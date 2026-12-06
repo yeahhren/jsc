@@ -208,17 +208,42 @@ pub fn step_slow(vm: &mut Vm, f: &mut Frame, code: &crate::bytecode::FuncCode) -
             f.push(v);
         }
         Op::ResolveName(i) => {
-            let holder = match vm.lookup_binding(&f.env.clone(), &name_of(f, *i))? {
+            let name = name_of(f, *i);
+            let env = f.env.clone();
+            let holder = match vm.lookup_binding(&env, &name)? {
                 Some(crate::names::Binding::Object(o)) => Value::Obj(o),
-                _ => Value::Undefined,
+                Some(crate::names::Binding::Slot(e, slot)) => {
+                    let mut hops = 0usize;
+                    let mut cur = env;
+                    while let Some(c) = cur {
+                        if std::rc::Rc::ptr_eq(&c.0, &e.0) {
+                            break;
+                        }
+                        hops += 1;
+                        cur = c.parent();
+                    }
+                    Value::Num(((hops << 20) | slot) as f64)
+                }
+                None if vm.global_binding_exists(&name)? => Value::Undefined,
+                None => Value::Null,
             };
             f.push(holder);
         }
         Op::GetNameRef(i) => {
             let holder = f.pop();
+            let name = name_of(f, *i);
             let v = match holder {
-                Value::Obj(o) => vm.get(&o, &PropKey::from_jsstr(name_of(f, *i)))?,
-                _ => vm.get_name(&f.env.clone(), &name_of(f, *i), false)?,
+                Value::Obj(o) => vm.get(&o, &PropKey::from_jsstr(name))?,
+                Value::Num(code) => {
+                    let code = code as usize;
+                    let env = f.env.as_ref().expect("scope chain").ancestor(code >> 20);
+                    let v = env.get(code & 0xFFFFF);
+                    if v.is_empty() {
+                        return vm.tdz_error(&name);
+                    }
+                    v
+                }
+                _ => vm.get_global(&name, false)?,
             };
             f.push(v);
         }
@@ -226,16 +251,29 @@ pub fn step_slow(vm: &mut Vm, f: &mut Frame, code: &crate::bytecode::FuncCode) -
             let v = f.pop();
             let keep = if *under { Some(f.pop()) } else { None };
             let holder = f.pop();
+            let name = name_of(f, *i);
             match holder {
                 Value::Obj(o) => {
-                    let key = PropKey::from_jsstr(name_of(f, *i));
+                    let key = PropKey::from_jsstr(name.clone());
+                    if strict && !vm.has_property(&o, &key)? {
+                        return vm.reference_error(&format!("{name} is not defined"));
+                    }
                     let recv = Value::Obj(o.clone());
                     let ok = vm.set(&o, &key, v.clone(), &recv)?;
                     if !ok && strict {
                         return vm.type_error("Cannot assign to read only property");
                     }
                 }
-                _ => vm.set_name(&f.env.clone(), &name_of(f, *i), v.clone(), strict)?,
+                Value::Num(code) => {
+                    let code = code as usize;
+                    let env = f.env.as_ref().expect("scope chain").ancestor(code >> 20);
+                    if env.get(code & 0xFFFFF).is_empty() {
+                        return vm.tdz_error(&name);
+                    }
+                    env.set(code & 0xFFFFF, v.clone());
+                }
+                Value::Null if strict => return vm.reference_error(&format!("{name} is not defined")),
+                _ => vm.set_global(&name, v.clone(), strict)?,
             }
             f.push(keep.unwrap_or(v));
         }

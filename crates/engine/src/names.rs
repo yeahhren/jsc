@@ -57,6 +57,14 @@ impl Vm {
         Ok(())
     }
 
+    pub fn global_binding_exists(&mut self, name: &JsStr) -> JsResult<bool> {
+        if self.global_lex.contains_key(name) {
+            return Ok(true);
+        }
+        let g = self.global.clone();
+        self.has_property(&g, &PropKey::from_jsstr(name.clone()))
+    }
+
     pub fn declare_global_lex(&mut self, name: &JsStr, mutable: bool) -> JsResult<()> {
         let key = PropKey::from_jsstr(name.clone());
         let already =
