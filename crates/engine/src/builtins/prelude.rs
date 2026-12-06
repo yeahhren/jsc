@@ -5,8 +5,28 @@ use crate::value::Value;
 use crate::vm::Vm;
 
 const SOURCE: &str = include_str!("prelude.js");
+const LIB: &str = include_str!("js/lib.js");
+const FEATURES: &[&str] = &[include_str!("js/promise.js")];
+
+fn install_features(vm: &mut Vm, is_constructor: Value) {
+    let natives = vm.new_object();
+    natives.set_raw("isConstructor", is_constructor, HIDDEN);
+    let Ok(factory) = vm.run_script(LIB) else { return };
+    let Ok(lib) = vm.call(&factory, &Value::Undefined, &[Value::Obj(natives)]) else { return };
+    for source in FEATURES {
+        if let Ok(feature) = vm.run_script(source) {
+            let _ = vm.call(&feature, &Value::Undefined, &[lib.clone()]);
+        }
+    }
+}
 
 pub fn init(vm: &mut Vm) {
+    let saved = std::mem::replace(&mut vm.script_origin, std::rc::Rc::from("native:prelude"));
+    install_all(vm);
+    vm.script_origin = saved;
+}
+
+fn install_all(vm: &mut Vm) {
     let is_constructor = vm.native_fn("isConstructor", 1, |_, _, args, _| {
         Ok(Value::Bool(matches!(arg(args, 0), Value::Obj(o) if o.is_constructor())))
     });
@@ -15,6 +35,7 @@ pub fn init(vm: &mut Vm) {
         let next = vm.get_v(&iter, &PropKey::name("next"))?;
         Ok(super::async_from_sync::wrap(vm, IterRecord { iter, next }).iter)
     });
+    install_features(vm, Value::Obj(is_constructor.clone()));
     let factory = match vm.run_script(SOURCE) {
         Ok(f) => f,
         Err(_) => return,

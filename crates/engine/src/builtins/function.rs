@@ -50,6 +50,9 @@ fn source_text(f: &Obj) -> Option<String> {
     let FuncKind::Closure(c) = &**k else {
         return None;
     };
+    if c.code.origin.starts_with("native:") {
+        return None;
+    }
     let (start, end) = c.code.span;
     c.code.source.get(start as usize..end as usize).filter(|t| !t.is_empty()).map(str::to_string)
 }
@@ -62,7 +65,10 @@ fn describe_function(f: &Obj) -> String {
     if is_class_constructor(f) {
         return format!("class {name} {{ }}");
     }
-    let is_native = matches!(&f.borrow().class, Class::Function(k) if !matches!(&**k, FuncKind::Closure(_)));
+    let is_native = matches!(&f.borrow().class, Class::Function(k) if match &**k {
+        FuncKind::Closure(c) => c.code.origin.starts_with("native:"),
+        _ => true,
+    });
     if is_native {
         format!("function {name}() {{ [native code] }}")
     } else {
