@@ -6,7 +6,13 @@ use crate::vm::Vm;
 
 const SOURCE: &str = include_str!("prelude.js");
 const LIB: &str = include_str!("js/lib.js");
-const FEATURES: &[&str] = &[include_str!("js/promise.js"), include_str!("js/disposable.js"), include_str!("js/iterator.js")];
+const FEATURES: &[&str] = &[
+    include_str!("js/promise.js"),
+    include_str!("js/disposable.js"),
+    include_str!("js/iterator.js"),
+    include_str!("js/math.js"),
+    include_str!("js/regexp.js"),
+];
 
 fn install_features(vm: &mut Vm, is_constructor: Value) {
     let natives = vm.new_object();
