@@ -1,6 +1,7 @@
 pub mod builtins;
 pub mod bytecode;
 pub mod call;
+pub mod compiler;
 pub mod convert;
 pub mod env;
 pub mod interp;

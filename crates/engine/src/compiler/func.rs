@@ -1,0 +1,260 @@
+use super::scope::{bound_names, collect_lexicals, collect_vars, function_decls, name_of};
+use super::stmt::BindKind;
+use super::{CResult, Compiler, FnState, Scope, ScopeKind};
+use crate::bytecode::Op;
+use crate::object::ClosureKind;
+use crate::string::JsStr;
+use oxc_ast::ast::*;
+
+pub enum FnBody<'a, 'b> {
+    Block(&'b FunctionBody<'a>),
+    Stmts(&'b [Statement<'a>]),
+    Expr(&'b Expression<'a>),
+    Empty,
+}
+
+pub struct FnSpec<'a, 'b> {
+    pub params: Option<&'b FormalParameters<'a>>,
+    pub body: FnBody<'a, 'b>,
+    pub kind: ClosureKind,
+    pub name: JsStr,
+    pub span: (u32, u32),
+    pub self_name: Option<JsStr>,
+    pub derived: bool,
+    pub strict: bool,
+    pub param_props: Vec<JsStr>,
+    pub has_fields: bool,
+    pub expr_name: Option<JsStr>,
+}
+
+fn declared_kind(generator: bool, is_async: bool) -> ClosureKind {
+    match (generator, is_async) {
+        (false, false) => ClosureKind::Normal,
+        (true, false) => ClosureKind::Generator,
+        (false, true) => ClosureKind::Async,
+        (true, true) => ClosureKind::AsyncGenerator,
+    }
+}
+
+pub fn has_use_strict(directives: &[Directive<'_>]) -> bool {
+    directives.iter().any(|d| d.directive.as_str() == "use strict")
+}
+
+impl<'s> Compiler<'s> {
+    pub fn function_closure(&mut self, f: &Function<'_>, name: Option<JsStr>) -> CResult<()> {
+        let own = f.id.as_ref().map(|i| name_of(i.name.as_str()));
+        let display = own.clone().or(name).unwrap_or_else(JsStr::empty);
+        let self_name = if f.r#type == FunctionType::FunctionExpression { own } else { None };
+        let spec = FnSpec {
+            params: Some(&f.params),
+            body: match &f.body {
+                Some(b) => FnBody::Block(b),
+                None => FnBody::Empty,
+            },
+            kind: declared_kind(f.generator, f.r#async),
+            name: display,
+            span: (f.span.start, f.span.end),
+            self_name,
+            derived: false,
+            strict: false,
+            param_props: Vec::new(),
+            has_fields: false,
+            expr_name: None,
+        };
+        let idx = self.compile_function(spec)?;
+        self.emit(Op::Closure(idx));
+        Ok(())
+    }
+
+    pub fn method_closure(&mut self, f: &Function<'_>, name: Option<JsStr>) -> CResult<()> {
+        let kind = match (f.generator, f.r#async) {
+            (false, false) => ClosureKind::Method,
+            (true, false) => ClosureKind::Generator,
+            (false, true) => ClosureKind::Async,
+            (true, true) => ClosureKind::AsyncGenerator,
+        };
+        let spec = FnSpec {
+            params: Some(&f.params),
+            body: match &f.body {
+                Some(b) => FnBody::Block(b),
+                None => FnBody::Empty,
+            },
+            kind,
+            name: name.unwrap_or_else(JsStr::empty),
+            span: (f.span.start, f.span.end),
+            self_name: None,
+            derived: false,
+            strict: false,
+            param_props: Vec::new(),
+            has_fields: false,
+            expr_name: None,
+        };
+        let idx = self.compile_function(spec)?;
+        self.emit(Op::Closure(idx));
+        Ok(())
+    }
+
+    pub fn arrow_closure(&mut self, a: &ArrowFunctionExpression<'_>, name: Option<JsStr>) -> CResult<()> {
+        let body = match &a.body {
+            ArrowFunctionBody::FunctionBody(b) => FnBody::Block(b),
+            other => FnBody::Expr(other.to_expression()),
+        };
+        let spec = FnSpec {
+            params: Some(&a.params),
+            body,
+            kind: if a.r#async { ClosureKind::AsyncArrow } else { ClosureKind::Arrow },
+            name: name.unwrap_or_else(JsStr::empty),
+            span: (a.span.start, a.span.end),
+            self_name: None,
+            derived: false,
+            strict: false,
+            param_props: Vec::new(),
+            has_fields: false,
+            expr_name: None,
+        };
+        let idx = self.compile_function(spec)?;
+        self.emit(Op::Closure(idx));
+        Ok(())
+    }
+
+    pub fn compile_function(&mut self, spec: FnSpec<'_, '_>) -> CResult<u32> {
+        let parent_strict = self.fns.last().map(|f| f.strict).unwrap_or(false);
+        let body_strict = match &spec.body {
+            FnBody::Block(b) => has_use_strict(&b.directives),
+            _ => false,
+        };
+        let strict = parent_strict || spec.strict || body_strict;
+        let mut st = FnState::new(spec.kind, strict, false);
+        st.name = spec.name.clone();
+        st.span = spec.span;
+        st.derived = spec.derived;
+        st.has_fields = spec.has_fields;
+        self.fns.push(st);
+        self.f().scopes.push(Scope::new(ScopeKind::Function));
+        let placeholder = self.emit(Op::Nop);
+        self.f().args_placeholder = Some(placeholder);
+
+        if let Some(n) = &spec.self_name {
+            let slot = self.f().scopes[0].add(n.clone(), false, false);
+            self.f().self_slot = Some(slot as u32);
+        }
+
+        let empty_items = Vec::new();
+        let items: &[FormalParameter<'_>] = match spec.params {
+            Some(p) => &p.items,
+            None => &empty_items,
+        };
+        let rest = spec.params.and_then(|p| p.rest.as_ref());
+        let mut simple_names = Vec::new();
+        for p in items.iter() {
+            bound_names(&p.pattern, &mut simple_names);
+        }
+        if let Some(r) = rest {
+            bound_names(&r.rest.argument, &mut simple_names);
+        }
+        for n in simple_names.iter() {
+            self.f().scopes[0].add(n.clone(), false, false);
+        }
+        let mut length = 0u32;
+        for p in items.iter() {
+            if p.initializer.is_some() || matches!(p.pattern, BindingPattern::AssignmentPattern(_)) {
+                break;
+            }
+            length += 1;
+        }
+        self.f().param_count = length;
+
+        let statements: &[Statement<'_>] = match &spec.body {
+            FnBody::Block(b) => &b.statements,
+            FnBody::Stmts(s) => s,
+            _ => &[],
+        };
+        let mut vars = Vec::new();
+        for s in statements {
+            collect_vars(s, &mut vars);
+        }
+        for v in vars {
+            self.f().scopes[0].add(v, false, false);
+        }
+        let funcs = function_decls(statements);
+        for f in funcs.iter() {
+            if let Some(id) = &f.id {
+                self.f().scopes[0].add(name_of(id.name.as_str()), false, false);
+            }
+        }
+        let mut lex = Vec::new();
+        collect_lexicals(statements, false, &mut lex);
+        for (n, konst) in lex {
+            let s = &mut self.f().scopes[0];
+            match s.find(&n) {
+                Some(i) => {
+                    s.tdz[i] = true;
+                    s.konst[i] = konst;
+                }
+                None => {
+                    s.add(n, true, konst);
+                }
+            }
+        }
+
+        for (i, p) in items.iter().enumerate() {
+            self.emit(Op::GetArg(i as u32));
+            if let Some(init) = &p.initializer {
+                let hint = match &p.pattern {
+                    BindingPattern::BindingIdentifier(b) => Some(name_of(b.name.as_str())),
+                    _ => None,
+                };
+                self.default_value(init, hint.as_ref())?;
+            }
+            self.bind_pattern(&p.pattern, BindKind::Init)?;
+        }
+        if let Some(r) = rest {
+            self.emit(Op::GetRestArgs(items.len() as u32));
+            self.bind_pattern(&r.rest.argument, BindKind::Init)?;
+        }
+        for n in spec.param_props.iter() {
+            let i = self.str_idx(n);
+            self.load_this();
+            self.load_name(n);
+            self.emit(Op::SetProp(i));
+            self.emit(Op::Pop);
+        }
+        if matches!(spec.kind, ClosureKind::Generator | ClosureKind::AsyncGenerator) {
+            self.emit(Op::GeneratorStart);
+        }
+        for f in funcs {
+            if let Some(id) = &f.id {
+                self.function_closure(f, None)?;
+                self.store_name(&name_of(id.name.as_str()), true);
+            }
+        }
+        match &spec.body {
+            FnBody::Block(b) => {
+                for s in b.statements.iter() {
+                    self.stmt(s)?;
+                }
+                self.emit(Op::Undefined);
+                self.emit(Op::Return);
+            }
+            FnBody::Stmts(stmts) => {
+                for s in stmts.iter() {
+                    self.stmt(s)?;
+                }
+                self.emit(Op::Undefined);
+                self.emit(Op::Return);
+            }
+            FnBody::Expr(e) => {
+                self.named_expr(e, spec.expr_name.as_ref())?;
+                self.emit(Op::Return);
+            }
+            FnBody::Empty => {
+                self.emit(Op::Undefined);
+                self.emit(Op::Return);
+            }
+        }
+        let code = self.finish_fn();
+        let f = self.f();
+        f.funcs.push(code);
+        Ok((f.funcs.len() - 1) as u32)
+    }
+}
