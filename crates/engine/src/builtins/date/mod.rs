@@ -3,6 +3,7 @@ mod getset;
 mod parse;
 mod time;
 
+use super::intl::hooks::{self, DateStyle};
 use super::link_constructor;
 use crate::convert::Hint;
 use crate::native::arg;
@@ -83,6 +84,16 @@ fn text_method(vm: &mut Vm, proto: &Obj, name: &str, f: fn(f64) -> String) {
     });
 }
 
+fn locale_method(vm: &mut Vm, proto: &Obj, name: &str, style: DateStyle) {
+    vm.def_fn(proto, name, 0, move |vm, this, args, _| {
+        let (_, t) = this_time(vm, this)?;
+        if t.is_nan() {
+            return Ok(Value::str("Invalid Date"));
+        }
+        hooks::date_to_locale_string(vm, t, args, style)
+    });
+}
+
 fn init_statics(vm: &mut Vm, ctor: &Obj) {
     vm.def_fn(ctor, "now", 0, |_, _, _, _| Ok(Value::Num(now())));
     vm.def_fn(ctor, "parse", 1, |vm, _, args, _| {
@@ -99,9 +110,9 @@ fn init_formatting(vm: &mut Vm, proto: &Obj) {
     text_method(vm, proto, "toString", format::to_string);
     text_method(vm, proto, "toDateString", format::to_date_string);
     text_method(vm, proto, "toTimeString", |t| format::time_part(t));
-    text_method(vm, proto, "toLocaleString", |t| format!("{}, {}", format::locale_date(t), format::locale_time(t)));
-    text_method(vm, proto, "toLocaleDateString", format::locale_date);
-    text_method(vm, proto, "toLocaleTimeString", format::locale_time);
+    locale_method(vm, proto, "toLocaleString", DateStyle::DateTime);
+    locale_method(vm, proto, "toLocaleDateString", DateStyle::Date);
+    locale_method(vm, proto, "toLocaleTimeString", DateStyle::Time);
     text_method(vm, proto, "toUTCString", format::to_utc_string);
     let utc = vm.get_str(proto, "toUTCString").unwrap_or(Value::Undefined);
     proto.set_raw("toGMTString", utc, crate::property::HIDDEN);

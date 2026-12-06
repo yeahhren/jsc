@@ -16,6 +16,7 @@ use crate::builtins::temporal::units::{round_to_increment, Unit, UnitGroup};
 use crate::native::arg;
 use crate::object::Obj;
 use crate::value::{JsResult, Value};
+use crate::builtins::intl::hooks::{temporal_to_locale_string, Temporal};
 use crate::vm::Vm;
 
 pub fn round_time(t: IsoTime, step_ns: i128, mode: crate::builtins::temporal::units::RoundingMode) -> IsoTime {
@@ -90,5 +91,7 @@ pub fn init(vm: &mut Vm, proto: &Obj) {
     });
     method::<PlainTimeData>(vm, proto, "toString", 0, |vm, t, a| to_string(vm, t.0, &arg(a, 0)));
     method::<PlainTimeData>(vm, proto, "toJSON", 0, |vm, t, _| to_string(vm, t.0, &Value::Undefined));
-    method::<PlainTimeData>(vm, proto, "toLocaleString", 0, |vm, t, _| to_string(vm, t.0, &Value::Undefined));
+    method::<PlainTimeData>(vm, proto, "toLocaleString", 0, |vm, t, a| {
+        temporal_to_locale_string(vm, Temporal::PlainTime(t.0), &arg(a, 0), &arg(a, 1))
+    });
 }

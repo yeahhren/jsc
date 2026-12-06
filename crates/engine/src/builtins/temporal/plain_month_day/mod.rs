@@ -12,6 +12,7 @@ use super::resolve::{date_from_fields, month_day_from_fields};
 use crate::native::arg;
 use crate::object::Obj;
 use crate::value::{JsResult, Value};
+use crate::builtins::intl::hooks::{temporal_to_locale_string, Temporal};
 use crate::vm::Vm;
 
 fn month_day_from_parsed(vm: &mut Vm, s: &str) -> JsResult<IsoDate> {
@@ -121,7 +122,9 @@ pub fn init(vm: &mut Vm, ns: &Obj) {
     });
     method::<M>(vm, &proto, "toString", 0, |vm, d, a| to_string(vm, d.0, &arg(a, 0)));
     method::<M>(vm, &proto, "toJSON", 0, |vm, d, _| to_string(vm, d.0, &Value::Undefined));
-    method::<M>(vm, &proto, "toLocaleString", 0, |vm, d, _| to_string(vm, d.0, &Value::Undefined));
+    method::<M>(vm, &proto, "toLocaleString", 0, |vm, d, a| {
+        temporal_to_locale_string(vm, Temporal::PlainMonthDay(d.0), &arg(a, 0), &arg(a, 1))
+    });
     method::<M>(vm, &proto, "toPlainDate", 1, |vm, d, a| to_plain_date(vm, d.0, &arg(a, 0)));
     def_value_of::<M>(vm, &proto);
 }

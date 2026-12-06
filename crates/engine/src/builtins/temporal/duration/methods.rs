@@ -106,7 +106,7 @@ pub fn init(vm: &mut Vm, proto: &Obj) {
     method::<DurationData>(vm, proto, "toJSON", 0, |_, d, _| {
         Ok(Value::str(&format_duration(&d.0, Precision::Auto)))
     });
-    method::<DurationData>(vm, proto, "toLocaleString", 0, |_, d, _| {
-        Ok(Value::str(&format_duration(&d.0, Precision::Auto)))
+    method::<DurationData>(vm, proto, "toLocaleString", 0, |vm, d, a| {
+        crate::builtins::intl::hooks::duration_to_locale_string(vm, &d.0, &arg(a, 0), &arg(a, 1))
     });
 }

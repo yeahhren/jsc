@@ -20,6 +20,7 @@ use crate::builtins::temporal::units::{round_to_increment, RoundingMode, Unit, U
 use crate::native::arg;
 use crate::object::Obj;
 use crate::value::{JsResult, Value};
+use crate::builtins::intl::hooks::{temporal_to_locale_string, Temporal};
 use crate::vm::Vm;
 
 fn add_duration(vm: &mut Vm, dt: IsoDateTime, like: &Value, options: &Value, negate: bool) -> JsResult<Value> {
@@ -134,7 +135,9 @@ pub fn init(vm: &mut Vm, proto: &Obj) {
     });
     method::<D>(vm, proto, "toString", 0, |vm, d, a| to_string(vm, d.0, &arg(a, 0)));
     method::<D>(vm, proto, "toJSON", 0, |vm, d, _| to_string(vm, d.0, &Value::Undefined));
-    method::<D>(vm, proto, "toLocaleString", 0, |vm, d, _| to_string(vm, d.0, &Value::Undefined));
+    method::<D>(vm, proto, "toLocaleString", 0, |vm, d, a| {
+        temporal_to_locale_string(vm, Temporal::PlainDateTime(d.0), &arg(a, 0), &arg(a, 1))
+    });
     method::<D>(vm, proto, "toZonedDateTime", 1, |vm, d, a| to_zoned(vm, d.0, &arg(a, 0), &arg(a, 1)));
     method::<D>(vm, proto, "toPlainDate", 0, |vm, d, _| Ok(create(vm, PlainDateData(d.0.date))));
     method::<D>(vm, proto, "toPlainTime", 0, |vm, d, _| Ok(create(vm, PlainTimeData(d.0.time))));

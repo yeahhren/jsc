@@ -81,16 +81,3 @@ pub fn to_utc_string(t: f64) -> String {
         f.seconds as i64
     )
 }
-
-pub fn locale_date(t_utc: f64) -> String {
-    let f = fields(local_time(t_utc));
-    format!("{}/{}/{}", f.month as i64 + 1, f.date as i64, f.year as i64)
-}
-
-pub fn locale_time(t_utc: f64) -> String {
-    let f = fields(local_time(t_utc));
-    let h = f.hours as i64;
-    let h12 = if h % 12 == 0 { 12 } else { h % 12 };
-    let suffix = if h < 12 { "AM" } else { "PM" };
-    format!("{h12}:{:02}:{:02} {suffix}", f.minutes as i64, f.seconds as i64)
-}

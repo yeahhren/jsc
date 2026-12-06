@@ -21,6 +21,7 @@ use crate::native::arg;
 use crate::object::Obj;
 use crate::property::PropKey;
 use crate::value::{JsResult, Value};
+use crate::builtins::intl::hooks::{temporal_to_locale_string, Temporal};
 use crate::vm::Vm;
 
 fn add_duration(vm: &mut Vm, date: IsoDate, like: &Value, options: &Value, negate: bool) -> JsResult<Value> {
@@ -131,7 +132,9 @@ pub fn init(vm: &mut Vm, proto: &Obj) {
     });
     method::<PlainDateData>(vm, proto, "toString", 0, |vm, d, a| to_string(vm, d.0, &arg(a, 0)));
     method::<PlainDateData>(vm, proto, "toJSON", 0, |vm, d, _| to_string(vm, d.0, &Value::Undefined));
-    method::<PlainDateData>(vm, proto, "toLocaleString", 0, |vm, d, _| to_string(vm, d.0, &Value::Undefined));
+    method::<PlainDateData>(vm, proto, "toLocaleString", 0, |vm, d, a| {
+        temporal_to_locale_string(vm, Temporal::PlainDate(d.0), &arg(a, 0), &arg(a, 1))
+    });
 }
 
 fn to_string(vm: &mut Vm, date: IsoDate, options: &Value) -> JsResult<Value> {

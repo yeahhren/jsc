@@ -8,6 +8,7 @@ use crate::builtins::temporal::units::round_to_increment_as_if_positive;
 use crate::native::arg;
 use crate::object::Obj;
 use crate::value::{JsResult, Value};
+use crate::builtins::intl::hooks::{temporal_to_locale_string, Temporal};
 use crate::vm::Vm;
 
 fn to_string(vm: &mut Vm, z: ZonedData, options: &Value) -> JsResult<Value> {
@@ -40,5 +41,7 @@ fn to_string(vm: &mut Vm, z: ZonedData, options: &Value) -> JsResult<Value> {
 pub fn init(vm: &mut Vm, proto: &Obj) {
     method::<ZonedData>(vm, proto, "toString", 0, |vm, z, a| to_string(vm, z, &arg(a, 0)));
     method::<ZonedData>(vm, proto, "toJSON", 0, |vm, z, _| to_string(vm, z, &Value::Undefined));
-    method::<ZonedData>(vm, proto, "toLocaleString", 0, |vm, z, _| to_string(vm, z, &Value::Undefined));
+    method::<ZonedData>(vm, proto, "toLocaleString", 0, |vm, z, a| {
+        temporal_to_locale_string(vm, Temporal::Zoned(z.ns, z.tz), &arg(a, 0), &arg(a, 1))
+    });
 }

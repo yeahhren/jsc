@@ -14,6 +14,7 @@ use crate::builtins::temporal::units::{round_to_increment_as_if_positive, Unit, 
 use crate::native::arg;
 use crate::object::Obj;
 use crate::value::{JsResult, Value};
+use crate::builtins::intl::hooks::{temporal_to_locale_string, Temporal};
 use crate::vm::Vm;
 
 fn add_duration(vm: &mut Vm, ns: i128, d: &Value, negate: bool) -> JsResult<Value> {
@@ -82,7 +83,9 @@ pub fn init(vm: &mut Vm, proto: &Obj) {
     });
     method::<InstantData>(vm, proto, "toString", 0, |vm, i, args| instant_string(vm, i.0, &arg(args, 0)));
     method::<InstantData>(vm, proto, "toJSON", 0, |vm, i, _| instant_string(vm, i.0, &Value::Undefined));
-    method::<InstantData>(vm, proto, "toLocaleString", 0, |vm, i, _| instant_string(vm, i.0, &Value::Undefined));
+    method::<InstantData>(vm, proto, "toLocaleString", 0, |vm, i, a| {
+        temporal_to_locale_string(vm, Temporal::Instant(i.0), &arg(a, 0), &arg(a, 1))
+    });
     method::<InstantData>(vm, proto, "toZonedDateTimeISO", 1, |vm, i, args| {
         let tz = zone_from_arg(vm, &arg(args, 0))?;
         Ok(create(vm, ZonedData { ns: i.0, tz }))
