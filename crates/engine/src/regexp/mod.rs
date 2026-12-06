@@ -1,6 +1,8 @@
 mod charset;
+mod classset;
 mod compile;
 mod exec;
+mod props;
 mod program;
 
 pub use compile::compile;

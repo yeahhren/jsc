@@ -1,10 +1,13 @@
 use super::charset::{self, CharSet};
+use super::classset::ClassSet;
+use super::props;
 use super::program::{Flags, Inst, Mode, Program};
 use oxc_allocator::Allocator;
 use oxc_regular_expression::ast::*;
 use oxc_regular_expression::{LiteralParser, Options};
 
 struct Compiler {
+    sets_mode: bool,
     insts: Vec<Inst>,
     sets: Vec<CharSet>,
     mode: Mode,
@@ -31,6 +34,7 @@ pub fn compile(pattern: &str, flags: &Flags) -> Result<Program, String> {
         sets: Vec::new(),
         mode: Mode { ignore_case: flags.ignore_case, multiline: flags.multiline, dot_all: flags.dot_all },
         unicode: flags.is_unicode(),
+        sets_mode: flags.unicode_sets,
         next_group: 1,
         names: Vec::new(),
         registers: 0,
@@ -175,12 +179,12 @@ impl Compiler {
                 self.class_inst(set, negate, back);
             }
             Term::UnicodePropertyEscape(p) => {
-                let set = charset::property(p.name.as_str(), p.value.as_ref().map(|v| v.as_str()))?;
-                self.class_inst(set, p.negative, back);
+                let set = props::property(p.name.as_str(), p.value.as_ref().map(|v| v.as_str()), self.sets_mode)?;
+                self.class_alternatives(set, p.negative, back);
             }
             Term::CharacterClass(c) => {
                 let set = self.class_set(c)?;
-                self.class_inst(set, c.negative, back);
+                self.class_alternatives(set, c.negative, back);
             }
             Term::CapturingGroup(g) => {
                 let index = self.next_group;
@@ -229,6 +233,7 @@ impl Compiler {
                 sets: Vec::new(),
                 mode: self.mode,
                 unicode: self.unicode,
+                sets_mode: self.sets_mode,
                 next_group: self.next_group,
                 names: self.names.clone(),
                 registers: 0,
@@ -251,8 +256,55 @@ impl Compiler {
         Ok(())
     }
 
-    fn class_set(&mut self, c: &CharacterClass<'_>) -> Result<CharSet, String> {
-        let mut result: Option<CharSet> = None;
+    fn class_alternatives(&mut self, set: ClassSet, negate: bool, back: bool) {
+        if negate || set.strings.is_empty() {
+            self.class_inst(set.chars, negate, back);
+            return;
+        }
+        let mut strings = set.strings;
+        strings.sort_by_key(|s| std::cmp::Reverse(s.len()));
+        let has_empty = strings.last().is_some_and(|s| s.is_empty());
+        if has_empty {
+            strings.pop();
+        }
+        let mut count = strings.len() + usize::from(!set.chars.is_empty()) + usize::from(has_empty);
+        let mut jumps = Vec::new();
+        let mut branch = |this: &mut Compiler, emit: &mut dyn FnMut(&mut Compiler)| {
+            count -= 1;
+            if count > 0 {
+                let split = this.emit(Inst::Split { first: 0, second: 0 });
+                emit(this);
+                jumps.push(this.emit(Inst::Jmp(0)));
+                let next = this.here();
+                this.insts[split] = Inst::Split { first: split + 1, second: next };
+            } else {
+                emit(this);
+            }
+        };
+        for s in strings {
+            branch(self, &mut |c: &mut Compiler| {
+                if back {
+                    s.iter().rev().for_each(|&cp| c.character(cp, true));
+                } else {
+                    s.iter().for_each(|&cp| c.character(cp, false));
+                }
+            });
+        }
+        if !set.chars.is_empty() {
+            let chars = set.chars.clone();
+            branch(self, &mut |c: &mut Compiler| c.class_inst(chars.clone(), false, back));
+        }
+        if has_empty {
+            branch(self, &mut |_: &mut Compiler| {});
+        }
+        let end = self.here();
+        for j in jumps {
+            self.insts[j] = Inst::Jmp(end);
+        }
+    }
+
+    fn class_set(&mut self, c: &CharacterClass<'_>) -> Result<ClassSet, String> {
+        let mut result: Option<ClassSet> = None;
         for item in c.body.iter() {
             let set = self.class_item(item)?;
             result = Some(match (result, c.kind) {
@@ -265,31 +317,27 @@ impl Compiler {
         Ok(result.unwrap_or_default())
     }
 
-    fn class_item(&mut self, item: &CharacterClassContents<'_>) -> Result<CharSet, String> {
+    fn class_item(&mut self, item: &CharacterClassContents<'_>) -> Result<ClassSet, String> {
         Ok(match item {
             CharacterClassContents::CharacterClassRange(r) => {
                 if r.min.value > r.max.value {
                     return Err("Range out of order in character class".into());
                 }
-                CharSet::from_ranges(&[(r.min.value, r.max.value)])
+                ClassSet::from_chars(CharSet::from_ranges(&[(r.min.value, r.max.value)]))
             }
             CharacterClassContents::CharacterClassEscape(e) => {
                 let (set, negate) = escape_set(e.kind);
-                if negate {
-                    set.negate()
-                } else {
-                    set
-                }
+                ClassSet::from_chars(if negate { set.negate() } else { set })
             }
             CharacterClassContents::UnicodePropertyEscape(p) => {
-                let set = charset::property(p.name.as_str(), p.value.as_ref().map(|v| v.as_str()))?;
+                let set = props::property(p.name.as_str(), p.value.as_ref().map(|v| v.as_str()), self.sets_mode)?;
                 if p.negative {
                     set.negate()
                 } else {
                     set
                 }
             }
-            CharacterClassContents::Character(c) => CharSet::from_ranges(&[(c.value, c.value)]),
+            CharacterClassContents::Character(c) => ClassSet::from_chars(CharSet::from_ranges(&[(c.value, c.value)])),
             CharacterClassContents::NestedCharacterClass(n) => {
                 let set = self.class_set(n)?;
                 if n.negative {
@@ -299,13 +347,9 @@ impl Compiler {
                 }
             }
             CharacterClassContents::ClassStringDisjunction(d) => {
-                let mut set = CharSet::new();
+                let mut set = ClassSet::default();
                 for s in d.body.iter() {
-                    if s.body.len() == 1 {
-                        set.add(s.body[0].value, s.body[0].value);
-                    } else {
-                        return Err("Class string disjunctions with multiple characters are not supported".into());
-                    }
+                    set.add_string(s.body.iter().map(|c| c.value).collect());
                 }
                 set
             }

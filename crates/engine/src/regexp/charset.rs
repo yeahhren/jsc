@@ -1,5 +1,3 @@
-use regex_syntax::hir::{Class, HirKind};
-
 pub const MAX_CODE_POINT: u32 = 0x10FFFF;
 
 #[derive(Clone, Default, Debug)]
@@ -38,6 +36,10 @@ impl CharSet {
             }
         }
         self.ranges = merged;
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.ranges.is_empty()
     }
 
     pub fn negate(&self) -> CharSet {
@@ -152,24 +154,4 @@ pub fn space() -> CharSet {
 
 pub fn is_line_terminator(c: u32) -> bool {
     matches!(c, 0x0A | 0x0D | 0x2028 | 0x2029)
-}
-
-pub fn property(name: &str, value: Option<&str>) -> Result<CharSet, String> {
-    let query = match value {
-        Some(v) => format!("\\p{{{name}={v}}}"),
-        None => format!("\\p{{{name}}}"),
-    };
-    let hir = regex_syntax::ParserBuilder::new()
-        .unicode(true)
-        .utf8(false)
-        .build()
-        .parse(&query)
-        .map_err(|_| format!("Invalid property name: {query}"))?;
-    match hir.kind() {
-        HirKind::Class(Class::Unicode(c)) => {
-            let ranges: Vec<(u32, u32)> = c.iter().map(|r| (r.start() as u32, r.end() as u32)).collect();
-            Ok(CharSet::from_ranges(&ranges))
-        }
-        _ => Err(format!("Invalid property name: {query}")),
-    }
 }
