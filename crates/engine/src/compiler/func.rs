@@ -221,6 +221,7 @@ impl<'s> Compiler<'s> {
                 || funcs.iter().any(|f| f.id.as_ref().is_some_and(|i| name_of(i.name.as_str()) == *n));
             if !shadowed {
                 let slot = self.f().scopes[0].add(n.clone(), false, true);
+                self.f().scopes[0].fname = Some(slot);
                 self.f().self_slot = Some(slot as u32);
             }
         }

@@ -274,10 +274,7 @@ pub fn step_slow(vm: &mut Vm, f: &mut Frame, code: &crate::bytecode::FuncCode) -
                 Value::Num(code) => {
                     let code = code as usize;
                     let env = f.env.as_ref().expect("scope chain").ancestor(code >> 20);
-                    if env.get(code & 0xFFFFF).is_empty() {
-                        return vm.tdz_error(&name);
-                    }
-                    env.set(code & 0xFFFFF, v.clone());
+                    vm.assign_slot(&env, code & 0xFFFFF, &name, v.clone(), strict)?;
                 }
                 Value::Null if strict => return vm.reference_error(&format!("{name} is not defined")),
                 _ => vm.set_global(&name, v.clone(), strict)?,

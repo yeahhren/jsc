@@ -80,9 +80,12 @@ impl Vm {
         }
         let mut names = d.layout.names.clone();
         let mut tdz = d.layout.tdz.clone();
+        let mut konst = d.layout.konst.clone();
+        konst.resize(names.len(), 0);
         names.push(name.clone());
         tdz.push(false);
-        d.layout = crate::bytecode::ScopeLayout::function(names, tdz);
+        konst.push(0);
+        d.layout = crate::bytecode::ScopeLayout::function(names, tdz, konst);
         d.vars.push(Value::Undefined);
         d.vars.len() - 1
     }

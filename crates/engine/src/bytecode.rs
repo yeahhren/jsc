@@ -202,24 +202,29 @@ pub struct Handler {
 
 #[derive(Debug)]
 pub struct ScopeLayout {
+    pub konst: Vec<u8>,
     pub names: Vec<JsStr>,
     pub tdz: Vec<bool>,
     pub var_scope: bool,
 }
 
 impl ScopeLayout {
-    pub fn new(names: Vec<JsStr>, tdz: Vec<bool>) -> Rc<ScopeLayout> {
-        Rc::new(ScopeLayout { names, tdz, var_scope: false })
+    pub fn new(names: Vec<JsStr>, tdz: Vec<bool>, konst: Vec<u8>) -> Rc<ScopeLayout> {
+        Rc::new(ScopeLayout { names, tdz, konst, var_scope: false })
     }
 
-    pub fn function(names: Vec<JsStr>, tdz: Vec<bool>) -> Rc<ScopeLayout> {
-        Rc::new(ScopeLayout { names, tdz, var_scope: true })
+    pub fn konst_at(&self, i: usize) -> u8 {
+        self.konst.get(i).copied().unwrap_or(0)
+    }
+
+    pub fn function(names: Vec<JsStr>, tdz: Vec<bool>, konst: Vec<u8>) -> Rc<ScopeLayout> {
+        Rc::new(ScopeLayout { names, tdz, konst, var_scope: true })
     }
 }
 
 impl ScopeLayout {
     pub fn empty() -> Rc<ScopeLayout> {
-        Rc::new(ScopeLayout { names: Vec::new(), tdz: Vec::new(), var_scope: false })
+        Rc::new(ScopeLayout { names: Vec::new(), tdz: Vec::new(), konst: Vec::new(), var_scope: false })
     }
 }
 

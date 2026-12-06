@@ -52,12 +52,13 @@ pub struct Scope {
     pub names: Vec<JsStr>,
     pub tdz: Vec<bool>,
     pub konst: Vec<bool>,
+    pub fname: Option<usize>,
     pub kind: ScopeKind,
 }
 
 impl Scope {
     pub fn new(kind: ScopeKind) -> Scope {
-        Scope { names: Vec::new(), tdz: Vec::new(), konst: Vec::new(), kind }
+        Scope { names: Vec::new(), tdz: Vec::new(), konst: Vec::new(), fname: None, kind }
     }
 
     pub fn find(&self, name: &JsStr) -> Option<usize> {
@@ -75,9 +76,15 @@ impl Scope {
     }
 
     pub fn layout(&self) -> Rc<ScopeLayout> {
+        let konst: Vec<u8> = self
+            .konst
+            .iter()
+            .enumerate()
+            .map(|(i, k)| if self.fname == Some(i) { 2 } else { u8::from(*k) })
+            .collect();
         match self.kind {
-            ScopeKind::Function => ScopeLayout::function(self.names.clone(), self.tdz.clone()),
-            _ => ScopeLayout::new(self.names.clone(), self.tdz.clone()),
+            ScopeKind::Function => ScopeLayout::function(self.names.clone(), self.tdz.clone(), konst),
+            _ => ScopeLayout::new(self.names.clone(), self.tdz.clone(), konst),
         }
     }
 }

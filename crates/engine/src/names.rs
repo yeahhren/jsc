@@ -206,13 +206,7 @@ impl Vm {
 
     pub fn set_name(&mut self, env: &Option<Env>, name: &JsStr, v: Value, strict: bool) -> JsResult<()> {
         match self.lookup_binding(env, name)? {
-            Some(Binding::Slot(e, s)) => {
-                if e.get(s).is_empty() {
-                    return self.tdz_error(name);
-                }
-                e.set(s, v);
-                Ok(())
-            }
+            Some(Binding::Slot(e, s)) => self.assign_slot(&e, s, name, v, strict),
             Some(Binding::Object(o)) => {
                 let key = PropKey::from_jsstr(name.clone());
                 if !self.has_property(&o, &key)? && strict {
@@ -227,6 +221,20 @@ impl Vm {
             }
             None => self.set_global(name, v, strict),
         }
+    }
+
+    pub fn assign_slot(&mut self, e: &Env, s: usize, name: &JsStr, v: Value, strict: bool) -> JsResult<()> {
+        if e.get(s).is_empty() {
+            return self.tdz_error(name);
+        }
+        let kind = e.borrow().layout.konst_at(s);
+        match kind {
+            0 => {}
+            2 if !strict => return Ok(()),
+            _ => return self.type_error("Assignment to constant variable."),
+        }
+        e.set(s, v);
+        Ok(())
     }
 
     pub fn delete_name(&mut self, env: &Option<Env>, name: &JsStr) -> JsResult<bool> {
