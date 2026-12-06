@@ -287,8 +287,9 @@ impl Vm {
             _ => Vec::new(),
         };
         let recv = Value::Obj(obj.clone());
+        let mut added: Vec<PropKey> = Vec::new();
         for field in fields.iter().filter(|f| f.kind != FieldKind::Field) {
-            self.define_private_member(obj, field)?;
+            self.define_private_member(obj, field, Some(&mut added))?;
         }
         for field in fields.iter().filter(|f| f.kind == FieldKind::Field) {
             let v = match &field.init {
@@ -305,16 +306,24 @@ impl Vm {
     }
 
     pub fn define_private_static(&mut self, ctor: &Obj, field: &ClassField) -> JsResult<()> {
-        self.define_private_member(ctor, field)
+        self.define_private_member(ctor, field, None)
     }
 
-    fn define_private_member(&mut self, obj: &Obj, field: &ClassField) -> JsResult<()> {
+    fn define_private_member(&mut self, obj: &Obj, field: &ClassField, added: Option<&mut Vec<PropKey>>) -> JsResult<()> {
         let f = field.init.clone();
         match field.kind {
             FieldKind::Method => {
                 self.private_add(obj, &field.key, Prop::data(f.map_or(Value::Undefined, Value::Obj), 0))
             }
             FieldKind::Getter | FieldKind::Setter => {
+                if let Some(added) = added {
+                    if !added.contains(&field.key) {
+                        if obj.borrow().props.contains_key(&field.key) {
+                            return self.type_error("Cannot initialize private member twice on the same object");
+                        }
+                        added.push(field.key.clone());
+                    }
+                }
                 let existing = obj.get_own(&field.key);
                 let (mut g, mut s) = match existing.map(|p| p.slot) {
                     Some(crate::property::Slot::Accessor { get, set }) => (get, set),
