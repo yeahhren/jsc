@@ -3,6 +3,7 @@ use crate::property::PropKey;
 use crate::value::{JsResult, Value};
 use crate::vm::Vm;
 
+#[derive(Clone)]
 pub struct IterRecord {
     pub iter: Value,
     pub next: Value,

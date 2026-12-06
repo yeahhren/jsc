@@ -12,6 +12,7 @@ mod generator;
 mod global;
 mod inspect;
 mod iterator;
+mod iterator_helpers;
 mod json;
 mod math;
 mod number;
@@ -93,6 +94,7 @@ pub fn init(vm: &mut Vm) {
     object::init(vm);
     error::init(vm);
     iterator::init(vm);
+    iterator_helpers::init(vm);
     generator::init(vm);
     async_generator::init(vm);
     array::init(vm);
