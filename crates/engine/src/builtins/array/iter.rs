@@ -6,7 +6,7 @@ use crate::value::{JsResult, Value};
 use crate::vm::Vm;
 
 #[derive(Clone, Copy)]
-enum Kind {
+pub enum Kind {
     Keys,
     Values,
     Entries,
@@ -20,9 +20,13 @@ struct ArrayIter {
 
 fn create(vm: &mut Vm, this: &Value, kind: Kind) -> JsResult<Value> {
     let target = vm.to_object(this)?;
+    Ok(create_array_iterator(vm, target, kind))
+}
+
+pub fn create_array_iterator(vm: &mut Vm, target: Obj, kind: Kind) -> Value {
     let proto = vm.intr.protos.get("ArrayIterator.prototype").cloned().unwrap_or_else(|| vm.intr.object_proto.clone());
     let state = ArrayIter { target: Some(target), index: 0.0, kind };
-    Ok(Value::Obj(Obj::new(Some(proto), Class::Host(Box::new(state)))))
+    Value::Obj(Obj::new(Some(proto), Class::Host(Box::new(state))))
 }
 
 fn next(vm: &mut Vm, this: &Value) -> JsResult<Value> {
@@ -32,7 +36,14 @@ fn next(vm: &mut Vm, this: &Value) -> JsResult<Value> {
     let Some(target) = target else {
         return Ok(vm.create_iter_result(Value::Undefined, true));
     };
-    let len = length_of(vm, &target)?;
+    let len = match crate::builtins::typedarray::iteration_length(vm, &target) {
+        Some(Err(e)) => {
+            host_state::<ArrayIter, _>(this, |s| s.target = None);
+            return Err(e);
+        }
+        Some(Ok(n)) => n,
+        None => length_of(vm, &target)?,
+    };
     if index >= len {
         host_state::<ArrayIter, _>(this, |s| s.target = None);
         return Ok(vm.create_iter_result(Value::Undefined, true));

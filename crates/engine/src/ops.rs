@@ -1,3 +1,4 @@
+use crate::builtins::typedarray::exotic as typed;
 use crate::convert::same_value;
 use crate::object::{Class, Obj};
 use crate::property::{Desc, Prop, PropKey, Slot, ALL, CONFIGURABLE, ENUMERABLE, WRITABLE};
@@ -151,6 +152,9 @@ impl Vm {
         if o.is_proxy() {
             return crate::proxy::prevent_extensions(self, o);
         }
+        if !typed::can_prevent_extensions(o) {
+            return Ok(false);
+        }
         o.borrow_mut().extensible = false;
         Ok(true)
     }
@@ -173,10 +177,16 @@ impl Vm {
         if o.is_proxy() {
             return crate::proxy::get_own_property(self, o, key);
         }
+        if let Some(index) = typed::typed_index(o, key) {
+            return Ok(typed::own_element(o, index));
+        }
         Ok(self.ordinary_get_own(o, key))
     }
 
     pub fn define_own_property(&mut self, o: &Obj, key: &PropKey, desc: &Desc) -> JsResult<bool> {
+        if let Some(index) = typed::typed_index(o, key) {
+            return typed::define(self, o, index, desc);
+        }
         let kind = match &o.borrow().class {
             Class::Proxy(_) => 1,
             Class::Namespace(_) => 4,
@@ -302,6 +312,9 @@ impl Vm {
             if cur.is_proxy() {
                 return crate::proxy::has(self, &cur, key);
             }
+            if let Some(index) = typed::typed_index(&cur, key) {
+                return Ok(typed::has_element(&cur, index));
+            }
             if self.ordinary_get_own(&cur, key).is_some() {
                 return Ok(true);
             }
@@ -329,6 +342,9 @@ impl Vm {
             }
             if cur.is_proxy() {
                 return crate::proxy::get(self, &cur, key, receiver);
+            }
+            if let Some(index) = typed::typed_index(&cur, key) {
+                return Ok(typed::get(&cur, index));
             }
             match self.ordinary_get_own(&cur, key) {
                 Some(Prop { slot: Slot::Data(v), .. }) => return Ok(v),
@@ -421,6 +437,12 @@ impl Vm {
             if cur.is_proxy() {
                 return crate::proxy::set(self, &cur, key, v, receiver);
             }
+            if let Some(index) = typed::typed_index(&cur, key) {
+                match typed::set(self, &cur, index, &v, receiver)? {
+                    Ok(p) => break p,
+                    Err(done) => return Ok(done),
+                }
+            }
             match self.ordinary_get_own(&cur, key) {
                 Some(p) => break p,
                 None => match cur.proto() {
@@ -475,6 +497,9 @@ impl Vm {
         if o.is_proxy() {
             return crate::proxy::delete(self, o, key);
         }
+        if let Some(index) = typed::typed_index(o, key) {
+            return Ok(typed::delete(o, index));
+        }
         let Some(p) = self.ordinary_get_own(o, key) else {
             return Ok(true);
         };
@@ -496,6 +521,9 @@ impl Vm {
         let mut indices: Vec<u32> = Vec::new();
         if let Class::String(s) = &d.class {
             indices.extend(0..s.len() as u32);
+        }
+        if let Some(n) = typed::element_count(o) {
+            indices.extend(0..n);
         }
         let mut extra: Vec<u32> = d
             .props

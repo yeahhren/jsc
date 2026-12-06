@@ -3,6 +3,8 @@ mod iter;
 mod search;
 mod sort;
 
+pub use iter::{create_array_iterator, Kind as ArrayIterKind};
+
 use super::link_constructor;
 use crate::native::arg;
 use crate::object::Obj;

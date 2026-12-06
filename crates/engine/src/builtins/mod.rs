@@ -1,4 +1,5 @@
 mod array;
+pub(crate) mod arraybuffer;
 pub(crate) mod async_from_sync;
 mod async_generator;
 mod bigint;
@@ -25,6 +26,7 @@ mod regexp;
 mod string;
 mod symbol;
 mod timers;
+pub(crate) mod typedarray;
 mod uri;
 
 use crate::object::{Class, FuncKind, Obj};
@@ -32,6 +34,7 @@ use crate::property::HIDDEN;
 use crate::value::{JsResult, Value};
 use crate::vm::Vm;
 
+pub use arraybuffer::detach as detach_array_buffer;
 pub use inspect::inspect;
 
 pub type NativeCall = dyn Fn(&mut Vm, &Value, &[Value], Option<&Obj>) -> JsResult<Value>;
@@ -110,6 +113,8 @@ pub fn init(vm: &mut Vm) {
     json::init(vm);
     date::init(vm);
     collections::init(vm);
+    arraybuffer::init(vm);
+    typedarray::init(vm);
     string::init(vm);
     regexp::init(vm);
     promise::init(vm);

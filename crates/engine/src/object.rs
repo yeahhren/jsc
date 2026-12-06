@@ -85,6 +85,9 @@ pub enum Class {
     Proxy(ProxyData),
     RegExp(Box<crate::regexp::RegExpData>),
     Namespace(Box<crate::module::namespace::NamespaceData>),
+    ArrayBuffer(Box<crate::builtins::arraybuffer::BufferData>),
+    TypedArray(Box<crate::builtins::arraybuffer::ViewData>),
+    DataView(Box<crate::builtins::arraybuffer::ViewData>),
     Host(Box<dyn std::any::Any>),
 }
 
