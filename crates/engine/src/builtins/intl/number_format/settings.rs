@@ -17,6 +17,28 @@ pub enum Notation {
     Compact,
 }
 
+pub const NOTATION_NAMES: &[&str] = &["standard", "scientific", "engineering", "compact"];
+
+impl Notation {
+    pub fn parse(s: &str) -> Notation {
+        match s {
+            "scientific" => Notation::Scientific,
+            "engineering" => Notation::Engineering,
+            "compact" => Notation::Compact,
+            _ => Notation::Standard,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Notation::Standard => "standard",
+            Notation::Scientific => "scientific",
+            Notation::Engineering => "engineering",
+            Notation::Compact => "compact",
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum SignDisplay {
     Auto,
@@ -122,4 +144,31 @@ pub struct Settings {
     pub sign_display: SignDisplay,
     pub grouping: Grouping,
     pub digits: Digits,
+}
+
+impl Settings {
+    pub fn for_plural(
+        locale: Locale,
+        data_locale: Locale,
+        notation: Notation,
+        compact_display: String,
+        digits: Digits,
+    ) -> Settings {
+        Settings {
+            locale,
+            data_locale,
+            numbering_system: "latn".into(),
+            style: Style::Decimal,
+            currency: None,
+            currency_display: "symbol".into(),
+            currency_sign: "standard".into(),
+            unit: None,
+            unit_display: "short".into(),
+            notation,
+            compact_display,
+            sign_display: SignDisplay::Auto,
+            grouping: Grouping::Off,
+            digits,
+        }
+    }
 }

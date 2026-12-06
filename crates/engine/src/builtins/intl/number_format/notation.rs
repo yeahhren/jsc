@@ -9,6 +9,7 @@ pub struct Numeric {
     pub parts: Vec<Part>,
     pub zero: bool,
     pub rounded: Option<Decimal>,
+    pub exponent: i16,
 }
 
 fn exponent_for(engine: &Engine, s: &Settings, magnitude: i16) -> i16 {
@@ -53,8 +54,15 @@ fn exponent_parts(engine: &Engine, exponent: i16) -> Vec<Part> {
 
 pub fn numeric_parts(engine: &Engine, s: &Settings, n: &Num) -> Numeric {
     match n {
-        Num::NaN => Numeric { parts: vec![Part::new(PartKind::Nan, engine.nan.clone())], zero: false, rounded: None },
-        Num::Inf(_) => Numeric { parts: vec![Part::new(PartKind::Infinity, "∞")], zero: false, rounded: None },
+        Num::NaN => Numeric {
+            parts: vec![Part::new(PartKind::Nan, engine.nan.clone())],
+            zero: false,
+            rounded: None,
+            exponent: 0,
+        },
+        Num::Inf(_) => {
+            Numeric { parts: vec![Part::new(PartKind::Infinity, "∞")], zero: false, rounded: None, exponent: 0 }
+        }
         Num::Fin(d) => {
             let mut x = d.clone();
             if s.style == Style::Percent {
@@ -73,7 +81,7 @@ pub fn numeric_parts(engine: &Engine, s: &Settings, n: &Num) -> Numeric {
             if matches!(s.notation, Notation::Scientific | Notation::Engineering) {
                 parts.extend(exponent_parts(engine, exponent));
             }
-            Numeric { parts, zero, rounded: Some(rounded) }
+            Numeric { parts, zero, rounded: Some(rounded), exponent }
         }
     }
 }

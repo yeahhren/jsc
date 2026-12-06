@@ -42,7 +42,7 @@ fn range_args(vm: &mut Vm, args: &[Value]) -> JsResult<(Num, Num)> {
     Ok((x, y))
 }
 
-fn set(o: &Obj, key: &str, v: Value) {
+pub fn set(o: &Obj, key: &str, v: Value) {
     o.set_raw(PropKey::name(key), v, ALL);
 }
 
@@ -84,7 +84,7 @@ fn style_fields(o: &Obj, s: &Settings) {
     }
 }
 
-fn digit_fields(o: &Obj, s: &Settings) {
+pub fn digit_fields(o: &Obj, s: &Settings) {
     let d = &s.digits;
     set(o, "minimumIntegerDigits", Value::Num(d.min_int as f64));
     if d.kind != RoundKind::Significant {
@@ -97,6 +97,14 @@ fn digit_fields(o: &Obj, s: &Settings) {
     }
 }
 
+pub fn rounding_fields(o: &Obj, s: &Settings) {
+    set(o, "roundingIncrement", Value::Num(s.digits.increment as f64));
+    set(o, "roundingMode", Value::str(s.digits.mode.name()));
+    set(o, "roundingPriority", Value::str(s.digits.priority));
+    let trailing = if s.digits.strip_trailing { "stripIfInteger" } else { "auto" };
+    set(o, "trailingZeroDisplay", Value::str(trailing));
+}
+
 fn resolved_options(vm: &mut Vm, data: &NumberFormatData) -> Value {
     let s = &data.formatter.settings;
     let o = vm.new_object();
@@ -105,22 +113,12 @@ fn resolved_options(vm: &mut Vm, data: &NumberFormatData) -> Value {
     style_fields(&o, s);
     digit_fields(&o, s);
     set(&o, "useGrouping", grouping_value(s.grouping));
-    let notation = match s.notation {
-        Notation::Standard => "standard",
-        Notation::Scientific => "scientific",
-        Notation::Engineering => "engineering",
-        Notation::Compact => "compact",
-    };
-    set(&o, "notation", Value::str(notation));
+    set(&o, "notation", Value::str(s.notation.name()));
     if s.notation == Notation::Compact {
         set(&o, "compactDisplay", Value::str(&s.compact_display));
     }
     set(&o, "signDisplay", Value::str(sign_name(s.sign_display)));
-    set(&o, "roundingIncrement", Value::Num(s.digits.increment as f64));
-    set(&o, "roundingMode", Value::str(s.digits.mode.name()));
-    set(&o, "roundingPriority", Value::str(s.digits.priority));
-    let trailing = if s.digits.strip_trailing { "stripIfInteger" } else { "auto" };
-    set(&o, "trailingZeroDisplay", Value::str(trailing));
+    rounding_fields(&o, s);
     Value::Obj(o)
 }
 

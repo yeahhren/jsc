@@ -1,6 +1,6 @@
 use super::digits::read_digits;
 use super::numbering::allowed_systems;
-use super::settings::{Grouping, Notation, Settings, SignDisplay, Style};
+use super::settings::{Grouping, Notation, Settings, SignDisplay, Style, NOTATION_NAMES};
 use super::{currency, units};
 use crate::builtins::intl::available::read_matcher;
 use crate::builtins::intl::locale_list::canonicalize_locale_list;
@@ -92,13 +92,8 @@ pub fn initialize(vm: &mut Vm, locales: &Value, options: &Value) -> JsResult<Set
         digits: super::digits_default(),
     };
     read_unit_options(vm, &opts, &mut s)?;
-    let notation = opts.string_or(vm, "notation", &["standard", "scientific", "engineering", "compact"], "standard")?;
-    s.notation = match notation.as_str() {
-        "scientific" => Notation::Scientific,
-        "engineering" => Notation::Engineering,
-        "compact" => Notation::Compact,
-        _ => Notation::Standard,
-    };
+    let notation = opts.string_or(vm, "notation", NOTATION_NAMES, "standard")?;
+    s.notation = Notation::parse(&notation);
     let (mnfd, mxfd) = match (s.style, s.notation) {
         (_, Notation::Compact) => (0, 0),
         (Style::Currency, Notation::Standard) => {
