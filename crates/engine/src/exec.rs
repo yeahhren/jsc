@@ -197,6 +197,38 @@ pub fn step(vm: &mut Vm, f: &mut Frame) -> JsResult<Flow> {
             let v = vm.get_name(&f.env.clone(), &name_of(f, *i), true)?;
             f.push(v);
         }
+        Op::ResolveName(i) => {
+            let holder = match vm.lookup_binding(&f.env.clone(), &name_of(f, *i))? {
+                Some(crate::names::Binding::Object(o)) => Value::Obj(o),
+                _ => Value::Undefined,
+            };
+            f.push(holder);
+        }
+        Op::GetNameRef(i) => {
+            let holder = f.pop();
+            let v = match holder {
+                Value::Obj(o) => vm.get(&o, &PropKey::from_jsstr(name_of(f, *i)))?,
+                _ => vm.get_name(&f.env.clone(), &name_of(f, *i), false)?,
+            };
+            f.push(v);
+        }
+        Op::SetNameRef(i, under) => {
+            let v = f.pop();
+            let keep = if *under { Some(f.pop()) } else { None };
+            let holder = f.pop();
+            match holder {
+                Value::Obj(o) => {
+                    let key = PropKey::from_jsstr(name_of(f, *i));
+                    let recv = Value::Obj(o.clone());
+                    let ok = vm.set(&o, &key, v.clone(), &recv)?;
+                    if !ok && strict {
+                        return vm.type_error("Cannot assign to read only property");
+                    }
+                }
+                _ => vm.set_name(&f.env.clone(), &name_of(f, *i), v.clone(), strict)?,
+            }
+            f.push(keep.unwrap_or(v));
+        }
         Op::SetName(i) => {
             let v = f.pop();
             vm.set_name(&f.env.clone(), &name_of(f, *i), v, strict)?;
@@ -459,6 +491,18 @@ pub fn step(vm: &mut Vm, f: &mut Frame) -> JsResult<Flow> {
         }
         Op::ToPropertyKey => {
             let v = f.pop();
+            let r = match vm.to_property_key(&v)? {
+                PropKey::Sym(s) => Value::Sym(s),
+                other => other.to_value(),
+            };
+            f.push(r);
+        }
+        Op::ToPropertyKeyOf => {
+            let v = f.pop();
+            let base_nullish = f.peek().is_nullish();
+            if base_nullish {
+                return vm.type_error("Cannot read properties of null or undefined");
+            }
             let r = match vm.to_property_key(&v)? {
                 PropKey::Sym(s) => Value::Sym(s),
                 other => other.to_value(),

@@ -528,6 +528,22 @@ impl<'s> Compiler<'s> {
         match &u.argument {
             SimpleAssignmentTarget::AssignmentTargetIdentifier(id) => {
                 let name = name_of(id.name.as_str());
+                if matches!(self.resolve(&name), Res::Dynamic) {
+                    let i = self.str_idx(&name);
+                    self.emit(Op::ResolveName(i));
+                    self.emit(Op::Dup);
+                    self.emit(Op::GetNameRef(i));
+                    self.emit(Op::ToNumeric);
+                    if u.prefix {
+                        self.emit(op);
+                        self.emit(Op::SetNameRef(i, false));
+                    } else {
+                        self.emit(Op::Dup);
+                        self.emit(op);
+                        self.emit(Op::SetNameRef(i, true));
+                    }
+                    return Ok(());
+                }
                 self.load_name(&name);
                 self.emit(Op::ToNumeric);
                 if u.prefix {
@@ -560,7 +576,7 @@ impl<'s> Compiler<'s> {
             SimpleAssignmentTarget::ComputedMemberExpression(m) => {
                 self.expr(&m.object)?;
                 self.expr(&m.expression)?;
-                self.emit(Op::ToPropertyKey);
+                self.emit(Op::ToPropertyKeyOf);
                 self.emit(Op::Dup2);
                 self.emit(Op::GetElem);
                 self.emit(Op::ToNumeric);
@@ -611,6 +627,16 @@ impl<'s> Compiler<'s> {
         match &a.left {
             AssignmentTarget::AssignmentTargetIdentifier(id) => {
                 let name = name_of(id.name.as_str());
+                if matches!(self.resolve(&name), Res::Dynamic) {
+                    let i = self.str_idx(&name);
+                    self.emit(Op::ResolveName(i));
+                    self.emit(Op::Dup);
+                    self.emit(Op::GetNameRef(i));
+                    self.expr(&a.right)?;
+                    self.emit(op);
+                    self.emit(Op::SetNameRef(i, false));
+                    return Ok(());
+                }
                 self.load_name(&name);
                 self.expr(&a.right)?;
                 self.emit(op);
@@ -639,7 +665,7 @@ impl<'s> Compiler<'s> {
             AssignmentTarget::ComputedMemberExpression(m) => {
                 self.expr(&m.object)?;
                 self.expr(&m.expression)?;
-                self.emit(Op::ToPropertyKey);
+                self.emit(Op::ToPropertyKeyOf);
                 self.emit(Op::Dup2);
                 self.emit(Op::GetElem);
                 self.expr(&a.right)?;
@@ -670,6 +696,22 @@ impl<'s> Compiler<'s> {
         match &a.left {
             AssignmentTarget::AssignmentTargetIdentifier(id) => {
                 let name = name_of(id.name.as_str());
+                if matches!(self.resolve(&name), Res::Dynamic) {
+                    let i = self.str_idx(&name);
+                    self.emit(Op::ResolveName(i));
+                    self.emit(Op::Dup);
+                    self.emit(Op::GetNameRef(i));
+                    let j = jump(self);
+                    self.emit(Op::Pop);
+                    self.named_expr(&a.right, Some(&name))?;
+                    self.emit(Op::SetNameRef(i, false));
+                    let end = self.emit(Op::Jump(0));
+                    self.patch(j);
+                    self.emit(Op::Swap);
+                    self.emit(Op::Pop);
+                    self.patch(end);
+                    return Ok(());
+                }
                 self.load_name(&name);
                 let j = jump(self);
                 self.named_expr(&a.right, Some(&name))?;
@@ -694,7 +736,7 @@ impl<'s> Compiler<'s> {
             AssignmentTarget::ComputedMemberExpression(m) => {
                 self.expr(&m.object)?;
                 self.expr(&m.expression)?;
-                self.emit(Op::ToPropertyKey);
+                self.emit(Op::ToPropertyKeyOf);
                 self.emit(Op::Dup2);
                 self.emit(Op::GetElem);
                 let j = jump(self);
@@ -716,6 +758,13 @@ impl<'s> Compiler<'s> {
         match &a.left {
             AssignmentTarget::AssignmentTargetIdentifier(id) => {
                 let name = name_of(id.name.as_str());
+                if matches!(self.resolve(&name), Res::Dynamic) {
+                    let i = self.str_idx(&name);
+                    self.emit(Op::ResolveName(i));
+                    self.named_expr(&a.right, Some(&name))?;
+                    self.emit(Op::SetNameRef(i, false));
+                    return Ok(());
+                }
                 self.named_expr(&a.right, Some(&name))?;
                 self.emit(Op::Dup);
                 self.store_name(&name, false);
