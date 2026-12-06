@@ -35,6 +35,13 @@ struct StaticSlots {
 
 impl<'s> Compiler<'s> {
     pub fn class_expr(&mut self, c: &Class<'_>, hint: Option<JsStr>) -> CResult<()> {
+        let outer_strict = std::mem::replace(&mut self.f().strict, true);
+        let result = self.class_body_expr(c, hint);
+        self.f().strict = outer_strict;
+        result
+    }
+
+    fn class_body_expr(&mut self, c: &Class<'_>, hint: Option<JsStr>) -> CResult<()> {
         let class_name = c.id.as_ref().map(|i| name_of(i.name.as_str()));
         let display = class_name.clone().or(hint).unwrap_or_else(JsStr::empty);
 
