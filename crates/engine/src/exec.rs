@@ -205,6 +205,8 @@ pub fn step_slow(vm: &mut Vm, f: &mut Frame, code: &crate::bytecode::FuncCode) -
             let v = f.pop();
             vm.declare_global_func(&name_of(f, *i), v)?;
         }
+        Op::CheckEvalVar(i) => vm.check_eval_decl(&f.env.clone(), &name_of(f, *i), false)?,
+        Op::CheckEvalFunc(i) => vm.check_eval_decl(&f.env.clone(), &name_of(f, *i), true)?,
         Op::DeclareEvalVar(i) => vm.declare_eval_var(&f.env.clone(), &name_of(f, *i))?,
         Op::DeclareEvalFunc(i) => {
             let v = f.pop();

@@ -225,6 +225,14 @@ impl<'s> Compiler<'s> {
                 }
             }
         } else {
+            for v in func_names.iter() {
+                let i = self.str_idx(v);
+                self.emit(Op::CheckEvalFunc(i));
+            }
+            for v in vars.iter().filter(|v| !func_names.contains(*v)) {
+                let i = self.str_idx(v);
+                self.emit(Op::CheckEvalVar(i));
+            }
             for v in vars.iter().chain(func_names.iter()) {
                 let i = self.str_idx(v);
                 self.emit(Op::DeclareEvalVar(i));

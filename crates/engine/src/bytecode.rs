@@ -42,6 +42,8 @@ pub enum Op {
     CheckGlobalFunc(u32),
     DeclareGlobalVar(u32),
     DeclareGlobalFunc(u32),
+    CheckEvalVar(u32),
+    CheckEvalFunc(u32),
     DeclareEvalVar(u32),
     DeclareEvalFunc(u32),
     DeclareEvalHoist(u32),

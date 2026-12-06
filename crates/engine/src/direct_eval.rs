@@ -90,6 +90,23 @@ impl Vm {
         d.vars.len() - 1
     }
 
+    pub fn check_eval_decl(&mut self, env: &Option<Env>, name: &JsStr, is_func: bool) -> JsResult<()> {
+        match self.eval_var_home(env, name)? {
+            VarHome::Function(e) => {
+                let lexical = {
+                    let d = e.borrow();
+                    d.layout.names.iter().position(|n| n == name).is_some_and(|i| d.layout.tdz[i])
+                };
+                if lexical {
+                    return self.syntax_error(&format!("Identifier '{name}' has already been declared"));
+                }
+                Ok(())
+            }
+            VarHome::Global if is_func => self.check_global_func(name),
+            VarHome::Global => self.check_global_var(name),
+        }
+    }
+
     pub fn declare_eval_var(&mut self, env: &Option<Env>, name: &JsStr) -> JsResult<()> {
         match self.eval_var_home(env, name)? {
             VarHome::Function(e) => {
