@@ -392,6 +392,14 @@ impl<'s> Compiler<'s> {
             match (&decl.init, &decl.id) {
                 (Some(init), BindingPattern::BindingIdentifier(b)) => {
                     let name = name_of(b.name.as_str());
+                    if kind == BindKind::Assign && matches!(self.resolve(&name), super::Res::Dynamic) {
+                        let i = self.str_idx(&name);
+                        self.emit(Op::ResolveName(i));
+                        self.named_expr(init, Some(&name))?;
+                        self.emit(Op::SetNameRef(i, false));
+                        self.emit(Op::Pop);
+                        continue;
+                    }
                     self.named_expr(init, Some(&name))?;
                     self.store_name(&name, kind == BindKind::Init);
                     if let Some(is_async) = declaration_using(d) {
@@ -470,6 +478,9 @@ impl<'s> Compiler<'s> {
                 self.emit(Op::Pop);
             }
             None => {}
+        }
+        if per_iteration {
+            self.emit(Op::CopyScope);
         }
         self.push_target(labels, TargetKind::Loop, Cleanup::None);
         let top = self.here();

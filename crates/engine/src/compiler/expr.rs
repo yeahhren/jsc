@@ -873,6 +873,23 @@ impl<'s> Compiler<'s> {
                     self.emit(Op::SetNameRef(i, false));
                     return Ok(());
                 }
+                let global_ref = self.f().strict
+                    && matches!(self.resolve(&name), Res::Global)
+                    && !matches!(
+                        a.right,
+                        Expression::NumericLiteral(_)
+                            | Expression::StringLiteral(_)
+                            | Expression::BooleanLiteral(_)
+                            | Expression::NullLiteral(_)
+                            | Expression::Identifier(_)
+                    );
+                if global_ref {
+                    let i = self.str_idx(&name);
+                    self.emit(Op::ResolveName(i));
+                    self.named_expr(&a.right, Some(&name))?;
+                    self.emit(Op::SetNameRef(i, false));
+                    return Ok(());
+                }
                 self.named_expr(&a.right, Some(&name))?;
                 self.emit(Op::Dup);
                 self.store_name(&name, false);
@@ -1079,13 +1096,18 @@ impl<'s> Compiler<'s> {
         }
         if has_spread(&c.arguments) {
             self.spread_args(&c.arguments)?;
-            self.emit(Op::CallSpread);
+            if !c.optional && matches!(&c.callee, Expression::Identifier(id) if id.name.as_str() == "eval") {
+                let flags = self.eval_flags();
+                self.emit(Op::DirectEvalSpread(flags));
+            } else {
+                self.emit(Op::CallSpread);
+            }
             return Ok(());
         }
         for a in c.arguments.iter() {
             self.expr(a.to_expression())?;
         }
-        let direct_eval = matches!(&c.callee, Expression::Identifier(id) if id.name.as_str() == "eval");
+        let direct_eval = !c.optional && matches!(&c.callee, Expression::Identifier(id) if id.name.as_str() == "eval");
         let argc = c.arguments.len() as u32;
         let op = if direct_eval { Op::DirectEval(argc, self.eval_flags()) } else { Op::Call(argc) };
         self.emit(op);

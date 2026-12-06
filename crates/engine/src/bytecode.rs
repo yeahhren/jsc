@@ -126,6 +126,7 @@ pub enum Op {
     SuperCallSpread,
     DirectEval(u32, u32),
     TailDirectEval(u32, u32),
+    DirectEvalSpread(u32),
     Return,
     StashRet,
     UnstashRet,

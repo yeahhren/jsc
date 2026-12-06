@@ -639,21 +639,16 @@ pub fn step_slow(vm: &mut Vm, f: &mut Frame, code: &crate::bytecode::FuncCode) -
             let args = pop_args(f, *n as usize);
             let this = f.pop();
             let func = f.pop();
-            if !func.is_callable() {
-                return vm.type_error(&format!("{} is not a function", describe(&func)));
+            if let Some(flow) = direct_eval_call(vm, f, func, this, args, *flags, tail)? {
+                return Ok(flow);
             }
-            let r = if crate::direct_eval::is_direct_eval(vm, &func) {
-                match args.first() {
-                    Some(Value::Str(s)) => vm.eval_code(&s.clone(), f.env.clone(), *flags)?,
-                    Some(other) => other.clone(),
-                    None => Value::Undefined,
-                }
-            } else if tail {
-                return Ok(Flow::TailCall(Box::new((func, this, args))));
-            } else {
-                vm.call(&func, &this, &args)?
-            };
-            f.push(r);
+        }
+        Op::DirectEvalSpread(flags) => {
+            let arr = f.pop();
+            let this = f.pop();
+            let func = f.pop();
+            let args = spread_array(vm, &arr)?;
+            direct_eval_call(vm, f, func, this, args, *flags, false)?;
         }
         Op::Call(n) => {
             let n = *n as usize;
@@ -1136,6 +1131,33 @@ fn delete_value(vm: &mut Vm, base: &Value, key: &PropKey, strict: bool) -> JsRes
         return vm.type_error("Cannot delete property");
     }
     Ok(ok)
+}
+
+fn direct_eval_call(
+    vm: &mut Vm,
+    f: &mut Frame,
+    func: Value,
+    this: Value,
+    args: Vec<Value>,
+    flags: u32,
+    tail: bool,
+) -> JsResult<Option<Flow>> {
+    if !func.is_callable() {
+        return vm.type_error(&format!("{} is not a function", describe(&func)));
+    }
+    let r = if crate::direct_eval::is_direct_eval(vm, &func) {
+        match args.first() {
+            Some(Value::Str(s)) => vm.eval_code(&s.clone(), f.env.clone(), flags)?,
+            Some(other) => other.clone(),
+            None => Value::Undefined,
+        }
+    } else if tail {
+        return Ok(Some(Flow::TailCall(Box::new((func, this, args)))));
+    } else {
+        vm.call(&func, &this, &args)?
+    };
+    f.push(r);
+    Ok(None)
 }
 
 fn super_base(vm: &mut Vm, home: &Value) -> JsResult<Option<Obj>> {
