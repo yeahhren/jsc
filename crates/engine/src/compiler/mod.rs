@@ -100,7 +100,7 @@ pub enum Ctl {
     Scope,
     Handler,
     Finally { sites: Vec<usize> },
-    FinallyBody,
+    FinallyBody { saved: bool },
     Target { labels: Vec<JsStr>, breaks: Vec<usize>, continues: Vec<usize>, kind: TargetKind, cleanup: Cleanup },
 }
 

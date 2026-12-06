@@ -304,7 +304,7 @@ impl<'s> Compiler<'s> {
                     &self.f().ctl[i],
                     Ctl::Handler
                         | Ctl::Finally { .. }
-                        | Ctl::FinallyBody
+                        | Ctl::FinallyBody { .. }
                         | Ctl::Target { cleanup: Cleanup::IterClose | Cleanup::Pop, .. }
                 )
             });
@@ -315,13 +315,14 @@ impl<'s> Compiler<'s> {
             enum Step {
                 Op(Op),
                 Finally,
+                Pops(usize),
                 Nothing,
             }
             let step = match &self.f().ctl[i] {
                 Ctl::Scope => Step::Op(Op::PopScope),
                 Ctl::Handler => Step::Op(Op::TryEnd),
                 Ctl::Finally { .. } => Step::Finally,
-                Ctl::FinallyBody => Step::Op(Op::Pop),
+                Ctl::FinallyBody { saved } => Step::Pops(if *saved { 3 } else { 2 }),
                 Ctl::Target { cleanup: Cleanup::IterClose, .. } => Step::Op(Op::IterClose),
                 Ctl::Target { cleanup: Cleanup::Pop, .. } => Step::Op(Op::Pop),
                 Ctl::Target { .. } => Step::Nothing,
@@ -332,9 +333,16 @@ impl<'s> Compiler<'s> {
                 }
                 Step::Finally => {
                     self.emit(Op::TryEnd);
+                    self.emit(Op::Undefined);
                     let site = self.emit(Op::Gosub(0));
                     if let Ctl::Finally { sites } = &mut self.f().ctl[i] {
                         sites.push(site);
+                    }
+                    self.emit(Op::Pop);
+                }
+                Step::Pops(n) => {
+                    for _ in 0..n {
+                        self.emit(Op::Pop);
                     }
                 }
                 Step::Nothing => {}
@@ -726,7 +734,9 @@ impl<'s> Compiler<'s> {
             panic!("control stack out of sync");
         };
         self.emit(Op::TryEnd);
+        self.emit(Op::Undefined);
         let normal = self.emit(Op::Gosub(0));
+        self.emit(Op::Pop);
         let end = self.emit(Op::Jump(0));
         self.patch(start);
         let exc = self.emit(Op::Gosub(0));
@@ -737,9 +747,16 @@ impl<'s> Compiler<'s> {
         for s in sites {
             self.patch_to(s, fin_start);
         }
-        self.f().ctl.push(Ctl::FinallyBody);
+        let saved = self.f().is_script;
+        self.f().ctl.push(Ctl::FinallyBody { saved });
+        if saved {
+            self.emit(Op::UnstashRet);
+        }
         self.block_body(&fin.body)?;
         self.f().ctl.pop();
+        if saved {
+            self.emit(Op::StashRet);
+        }
         self.emit(Op::Ret);
         self.patch(end);
         Ok(())

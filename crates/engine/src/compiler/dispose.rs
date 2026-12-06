@@ -46,7 +46,9 @@ impl<'s> Compiler<'s> {
             panic!("control stack out of sync");
         };
         self.emit(Op::TryEnd);
+        self.emit(Op::Undefined);
         let normal = self.emit(Op::Gosub(0));
+        self.emit(Op::Pop);
         let end = self.emit(Op::Jump(0));
         self.patch(d.start);
         let exc = self.emit(Op::Gosub(0));
