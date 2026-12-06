@@ -537,6 +537,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "jsc-engine"
+version = "0.1.0"
+dependencies = [
+ "indexmap",
+ "jsrt",
+ "oxc_allocator",
+ "oxc_ast",
+ "oxc_parser",
+ "oxc_span",
+ "oxc_syntax",
+ "rustc-hash",
+]
+
+[[package]]
 name = "jsrt"
 version = "0.1.0"
 

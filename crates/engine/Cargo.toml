@@ -1,0 +1,18 @@
+[package]
+name = "jsc-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "jsc_engine"
+
+[dependencies]
+indexmap = "2.14.2"
+rustc-hash = "2.1.4"
+jsrt = { path = "../rt" }
+oxc_allocator = "0.161.0"
+oxc_ast = "0.161.0"
+oxc_parser = "0.161.0"
+oxc_span = "0.161.0"
+oxc_syntax = "0.161.0"
