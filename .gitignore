@@ -1,0 +1,10 @@
+/target
+**/*.exe
+**/*.obj
+**/*.o
+**/*.pdb
+**/*.ilk
+*.actual
+.idea/
+.vscode/
+*.log
