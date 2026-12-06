@@ -160,8 +160,9 @@ impl<'s> Compiler<'s> {
         if let Some(r) = rest {
             bound_names(&r.rest.argument, &mut simple_names);
         }
+        let has_defaults = items.iter().any(|p| p.initializer.is_some() || !matches!(p.pattern, BindingPattern::BindingIdentifier(_)));
         for n in simple_names.iter() {
-            self.f().scopes[0].add(n.clone(), false, false);
+            self.f().scopes[0].add(n.clone(), has_defaults, false);
         }
         let mut length = 0u32;
         for p in items.iter() {

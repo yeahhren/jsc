@@ -138,5 +138,9 @@ pub fn init(vm: &mut Vm) {
     let thrower = vm.native_fn("", 0, |vm, _, _, _| {
         vm.type_error("'caller', 'callee', and 'arguments' properties may not be accessed")
     });
+    for name in ["caller", "arguments"] {
+        let acc = crate::property::Prop::accessor(Some(thrower.clone()), Some(thrower.clone()), crate::property::CONFIGURABLE);
+        proto.borrow_mut().props.insert(PropKey::name(name), acc);
+    }
     vm.intr.protos.insert("ThrowTypeError", thrower);
 }
