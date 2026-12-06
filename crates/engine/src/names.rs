@@ -229,7 +229,7 @@ impl Vm {
         }
         let kind = e.borrow().layout.konst_at(s);
         match kind {
-            0 => {}
+            0 | 3 => {}
             2 if !strict => return Ok(()),
             _ => return self.type_error("Assignment to constant variable."),
         }
@@ -239,7 +239,17 @@ impl Vm {
 
     pub fn delete_name(&mut self, env: &Option<Env>, name: &JsStr) -> JsResult<bool> {
         match self.lookup_binding(env, name)? {
-            Some(Binding::Slot(..)) => Ok(false),
+            Some(Binding::Slot(e, s)) => {
+                if e.borrow().layout.konst_at(s) != 3 {
+                    return Ok(false);
+                }
+                let mut d = e.borrow_mut();
+                let mut names = d.layout.names.clone();
+                names[s] = JsStr::empty();
+                let layout = crate::bytecode::ScopeLayout::function(names, d.layout.tdz.clone(), d.layout.konst.clone());
+                d.layout = layout;
+                Ok(true)
+            }
             Some(Binding::Object(o)) => self.delete(&o, &PropKey::from_jsstr(name.clone())),
             None => {
                 if self.global_lex.contains_key(name) {

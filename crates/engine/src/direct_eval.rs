@@ -84,7 +84,7 @@ impl Vm {
         konst.resize(names.len(), 0);
         names.push(name.clone());
         tdz.push(false);
-        konst.push(0);
+        konst.push(3);
         d.layout = crate::bytecode::ScopeLayout::function(names, tdz, konst);
         d.vars.push(Value::Undefined);
         d.vars.len() - 1
