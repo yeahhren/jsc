@@ -11,7 +11,7 @@ use jsc_engine::bytecode::{FuncCode, NativeFn};
 use std::cell::RefCell;
 use std::rc::Rc;
 
-fn native_sig(cc: CallConv) -> Signature {
+pub fn native_sig(cc: CallConv) -> Signature {
     let mut s = Signature::new(cc);
     s.params.push(AbiParam::new(types::I64));
     s.params.push(AbiParam::new(types::I64));
@@ -141,7 +141,7 @@ impl NativeJit {
             let mut fid = None;
             if use_fast && crate::fast::eligible(code) {
                 let f = self.module.declare_function(&format!("jsc_fast_{}", self.counter), Linkage::Local, &crate::fast::emit::fast_sig(self.cc))?;
-                if crate::fast::define(&mut self.module, &mut ctx, &mut fbc, f, &self.helpers, code, self.cc, self.frontend)? {
+                if crate::fast::define(&mut self.module, &mut ctx, &mut fbc, f, &self.helpers, code, self.cc, self.frontend, None)? {
                     fid = Some(f);
                 }
             }

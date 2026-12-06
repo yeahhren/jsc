@@ -1,12 +1,25 @@
 use jsc_engine::builtins::inspect;
-use jsc_engine::{image, Vm};
+use jsc_engine::bytecode::NativeFn;
+use jsc_engine::fast::FastFn;
+use jsc_engine::{aot, fast, image, Vm};
 
 extern "C" {
     static jsc_image: u8;
     static jsc_image_len: u64;
+    static jsc_native_table: usize;
+    static jsc_native_count: u64;
 }
 
 const STACK_BYTES: usize = 256 * 1024 * 1024;
+
+fn attach_native(code: &std::rc::Rc<jsc_engine::bytecode::FuncCode>) {
+    let n = unsafe { jsc_native_count } as usize;
+    let table = unsafe { std::slice::from_raw_parts(&jsc_native_table as *const usize, n * 2) };
+    let natives: Vec<Option<NativeFn>> = (0..n).map(|i| unsafe { std::mem::transmute::<usize, Option<NativeFn>>(table[i * 2]) }).collect();
+    let fasts: Vec<Option<FastFn>> = (0..n).map(|i| unsafe { std::mem::transmute::<usize, Option<FastFn>>(table[i * 2 + 1]) }).collect();
+    aot::attach(code, &natives);
+    fast::attach_fast(code, &fasts);
+}
 
 fn run() -> i32 {
     let bytes = unsafe { std::slice::from_raw_parts(&jsc_image as *const u8, jsc_image_len as usize) };
@@ -17,6 +30,7 @@ fn run() -> i32 {
             return 70;
         }
     };
+    attach_native(&code);
     let mut vm = Vm::new();
     match vm.run_code(code).and_then(|_| vm.run_event_loop()) {
         Ok(_) => 0,

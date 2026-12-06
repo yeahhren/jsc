@@ -94,6 +94,8 @@ pub struct Emitter<'a, 'b> {
     unwind: ir::Block,
     stack: Vec<Opd>,
     terminated: bool,
+    call_sites: Option<Vec<ir::GlobalValue>>,
+    global_sites: Option<Vec<ir::GlobalValue>>,
 }
 
 impl<'a, 'b> Emitter<'a, 'b> {
@@ -136,6 +138,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
             unwind,
             stack: Vec::new(),
             terminated: false,
+            call_sites: None,
+            global_sites: None,
         }
     }
 
@@ -693,10 +697,28 @@ impl<'a, 'b> Emitter<'a, 'b> {
         }
     }
 
+    pub fn set_sites(&mut self, calls: Vec<ir::GlobalValue>, globals: Vec<ir::GlobalValue>) {
+        self.call_sites = Some(calls);
+        self.global_sites = Some(globals);
+    }
+
+    fn site(&mut self, call: bool) -> Value {
+        let pool = if call { &mut self.call_sites } else { &mut self.global_sites };
+        match pool {
+            Some(p) => {
+                let gv = p.pop().expect("cache site data exhausted");
+                self.b.ins().symbol_value(types::I64, gv)
+            }
+            None => {
+                let addr = if call { jsc_engine::fast::new_call_cache() } else { jsc_engine::fast::new_global_cache() };
+                self.b.ins().iconst(types::I64, addr as i64)
+            }
+        }
+    }
+
     fn emit_call(&mut self, base: usize, argc: u32) {
         let a = self.pos(base);
-        let cache_ptr = jsc_engine::fast::new_call_cache() as i64;
-        let cache = self.b.ins().iconst(types::I64, cache_ptr);
+        let cache = self.site(true);
         let vm = self.vm;
         let tag = self.load_tag(a);
         let isobj = self.b.ins().icmp_imm(IntCC::Equal, tag, 7);
@@ -948,7 +970,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 let dst = self.pos(p);
                 let (vm, ctx, exc) = (self.vm, self.ctx, self.exc());
                 let k = self.iconst32(*idx as i64);
-                let cache = self.b.ins().iconst(types::I64, jsc_engine::fast::new_global_cache() as i64);
+                let cache = self.site(false);
                 let st = self.call("jsc_f_getglobal_cached", &[vm, ctx, k, dst, exc, cache]).unwrap();
                 self.check(st);
             }

@@ -2,12 +2,15 @@ use crate::codegen::{make_isa, IsaOptions};
 use crate::link::{self, Runtime};
 use crate::{BuildReport, CompileOptions, Timings};
 use anyhow::{anyhow, Result};
+use cranelift_codegen::Context;
+use cranelift_frontend::FunctionBuilderContext;
 use cranelift_module::{DataDescription, Linkage, Module};
+use jsc_engine::bytecode::FuncCode;
 use std::path::Path;
 use std::rc::Rc;
 use std::time::Instant;
 
-pub fn image_object(image: &[u8], opts: &CompileOptions) -> Result<Vec<u8>> {
+pub fn native_object(root: &Rc<FuncCode>, image: &[u8], opts: &CompileOptions) -> Result<Vec<u8>> {
     let isa = make_isa(&IsaOptions {
         triple: opts.target.clone(),
         opt_speed: opts.optimize,
@@ -16,8 +19,48 @@ pub fn image_object(image: &[u8], opts: &CompileOptions) -> Result<Vec<u8>> {
         native_cpu: opts.native_cpu,
         fast_regalloc: !opts.optimize,
     })?;
+    let cc = isa.default_call_conv();
+    let frontend = isa.frontend_config();
     let builder = cranelift_object::ObjectBuilder::new(isa, "jsc_image", cranelift_module::default_libcall_names())?;
     let mut module = cranelift_object::ObjectModule::new(builder);
+    let step = crate::bc::declare_helpers(&mut module, cc)?;
+    let helpers = crate::fast::declare_helpers(&mut module, cc)?;
+    let all = jsc_engine::aot::flatten(root);
+    let mut ctx = Context::new();
+    let mut fbc = FunctionBuilderContext::new();
+    let mut entries = Vec::with_capacity(all.len());
+    for (i, code) in all.iter().enumerate() {
+        let id = module.declare_function(&format!("jsc_native_{i}"), Linkage::Local, &crate::bc::native_sig(cc))?;
+        crate::bc::define_function(&mut module, &mut ctx, &mut fbc, id, step, code, cc, frontend)?;
+        let mut fast = None;
+        if crate::fast::eligible(code) {
+            let fid = module.declare_function(&format!("jsc_fast_{i}"), Linkage::Local, &crate::fast::emit::fast_sig(cc))?;
+            let (calls, globals) = crate::fast::site_counts(code);
+            let calls = site_data(&mut module, "call", i, calls, std::mem::size_of::<jsc_engine::fast::CallCache>())?;
+            let globals = site_data(&mut module, "global", i, globals, std::mem::size_of::<jsc_engine::fast::GlobalCache>())?;
+            let sites = crate::fast::SiteData { calls, globals };
+            if crate::fast::define(&mut module, &mut ctx, &mut fbc, fid, &helpers, code, cc, frontend, Some(&sites))? {
+                fast = Some(fid);
+            }
+        }
+        entries.push((id, fast));
+    }
+    let mut d = DataDescription::new();
+    d.define(vec![0u8; entries.len() * 16].into_boxed_slice());
+    for (i, (id, fast)) in entries.iter().enumerate() {
+        let r = module.declare_func_in_data(*id, &mut d);
+        d.write_function_addr((i * 16) as u32, r);
+        if let Some(f) = fast {
+            let r = module.declare_func_in_data(*f, &mut d);
+            d.write_function_addr((i * 16 + 8) as u32, r);
+        }
+    }
+    let table = module.declare_data("jsc_native_table", Linkage::Export, false, false)?;
+    module.define_data(table, &d)?;
+    let count = module.declare_data("jsc_native_count", Linkage::Export, false, false)?;
+    let mut d = DataDescription::new();
+    d.define((entries.len() as u64).to_le_bytes().to_vec().into_boxed_slice());
+    module.define_data(count, &d)?;
     let data = module.declare_data("jsc_image", Linkage::Export, false, false)?;
     let mut d = DataDescription::new();
     d.define(image.to_vec().into_boxed_slice());
@@ -29,6 +72,19 @@ pub fn image_object(image: &[u8], opts: &CompileOptions) -> Result<Vec<u8>> {
     module.finish().emit().map_err(|e| anyhow!("object emission failed: {e}"))
 }
 
+fn site_data<M: Module>(module: &mut M, kind: &str, func: usize, n: usize, size: usize) -> Result<Vec<cranelift_module::DataId>> {
+    let mut ids = Vec::with_capacity(n);
+    for k in 0..n {
+        let id = module.declare_data(&format!("jsc_{kind}_cache_{func}_{k}"), Linkage::Local, true, false)?;
+        let mut d = DataDescription::new();
+        d.define_zeroinit(size);
+        d.set_align(8);
+        module.define_data(id, &d)?;
+        ids.push(id);
+    }
+    Ok(ids)
+}
+
 pub fn build_executable(src: &Path, out: &Path, opts: &CompileOptions) -> Result<BuildReport> {
     let text = std::fs::read_to_string(src).map_err(|e| anyhow!("cannot read {}: {e}", src.display()))?;
     let t0 = Instant::now();
@@ -38,7 +94,7 @@ pub fn build_executable(src: &Path, out: &Path, opts: &CompileOptions) -> Result
     let mut t = Timings::default();
     t.parse = t0.elapsed();
     let t1 = Instant::now();
-    let obj = image_object(&image, opts)?;
+    let obj = native_object(&code, &image, opts)?;
     t.codegen = t1.elapsed();
     let t2 = Instant::now();
     let exe = link::link_with(&obj, out, opts.target.as_deref(), Runtime::Dynamic)?;

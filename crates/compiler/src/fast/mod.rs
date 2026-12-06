@@ -6,7 +6,8 @@ use cranelift_codegen::ir::{types, AbiParam, Signature};
 use cranelift_codegen::isa::{CallConv, TargetFrontendConfig};
 use cranelift_codegen::Context;
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
-use cranelift_module::{FuncId, Linkage, Module};
+use cranelift_module::{DataId, FuncId, Linkage, Module};
+use jsc_engine::bytecode::Op;
 use jsc_engine::bytecode::FuncCode;
 use std::collections::HashMap;
 
@@ -62,6 +63,17 @@ pub fn eligible(code: &FuncCode) -> bool {
     plan::build(code).is_some()
 }
 
+pub struct SiteData {
+    pub calls: Vec<DataId>,
+    pub globals: Vec<DataId>,
+}
+
+pub fn site_counts(code: &FuncCode) -> (usize, usize) {
+    let calls = code.ops.iter().filter(|o| matches!(o, Op::Call(_))).count();
+    let globals = code.ops.iter().filter(|o| matches!(o, Op::GetGlobal(_))).count();
+    (calls, globals)
+}
+
 pub fn define<M: Module>(
     module: &mut M,
     ctx: &mut Context,
@@ -71,6 +83,7 @@ pub fn define<M: Module>(
     code: &FuncCode,
     cc: CallConv,
     frontend: TargetFrontendConfig,
+    sites: Option<&SiteData>,
 ) -> Result<bool> {
     let Some(plan) = plan::build(code) else { return Ok(false) };
     ctx.clear();
@@ -81,7 +94,13 @@ pub fn define<M: Module>(
         for (name, fid) in helpers {
             hrefs.insert(*name, module.declare_func_in_func(*fid, b.func));
         }
-        emit::Emitter::new(b, code, &plan, hrefs).run(frontend);
+        let mut em = emit::Emitter::new(b, code, &plan, hrefs);
+        if let Some(sd) = sites {
+            let calls = sd.calls.iter().rev().map(|d| module.declare_data_in_func(*d, em.b.func)).collect();
+            let globals = sd.globals.iter().rev().map(|d| module.declare_data_in_func(*d, em.b.func)).collect();
+            em.set_sites(calls, globals);
+        }
+        em.run(frontend);
     }
     module.define_function(id, ctx).map_err(|e| anyhow!("fast codegen failed: {e:?}"))?;
     module.clear_context(ctx);
