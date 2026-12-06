@@ -20,7 +20,11 @@ fn total_ns_with_days(vm: &mut Vm, d: &Dur, base: &Relative) -> JsResult<i128> {
         }
         _ => d.days,
     };
-    Ok(days * NS_PER_DAY + d.time_ns())
+    let total = days * NS_PER_DAY + d.time_ns();
+    if total.abs() >= (1i128 << 53) * 1_000_000_000 {
+        return vm.range_error("duration is out of range");
+    }
+    Ok(total)
 }
 
 pub fn compare(vm: &mut Vm, _this: &Value, args: &[Value], _nt: Option<&Obj>) -> JsResult<Value> {
