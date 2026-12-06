@@ -93,5 +93,33 @@ pub fn init(vm: &mut Vm) {
     vm.def_fn(&base_proto, "toString", 0, |vm, this, _, _| error_to_string(vm, this));
     if let Some(base) = base_ctor {
         vm.def_fn(&base, "captureStackTrace", 1, |_, _, _, _| Ok(Value::Undefined));
+        init_aggregate(vm, &base_proto, &base);
     }
+}
+
+fn init_aggregate(vm: &mut Vm, base_proto: &Obj, base_ctor: &Obj) {
+    let proto = Obj::new(Some(base_proto.clone()), Class::Ordinary);
+    let captured = proto.clone();
+    let ctor = vm.native_ctor("AggregateError", 2, move |vm, _, args, nt| {
+        let e = construct_error(vm, &captured, nt, &arg(args, 1), &arg(args, 2))?;
+        if let Value::Obj(o) = &e {
+            let list = vm.iterate_to_vec(&arg(args, 0))?;
+            let errors = vm.new_array(list);
+            o.set_raw("errors", Value::Obj(errors), HIDDEN);
+        }
+        Ok(e)
+    });
+    link_constructor(vm, "AggregateError", "AggregateError.prototype", &ctor, &proto);
+    proto.set_raw("name", Value::str("AggregateError"), HIDDEN);
+    proto.set_raw("message", Value::str(""), HIDDEN);
+    ctor.borrow_mut().proto = Some(base_ctor.clone());
+}
+
+pub fn aggregate_error(vm: &mut Vm, errors: Vec<Value>) -> Value {
+    let proto = vm.intr.protos.get("AggregateError.prototype").cloned().unwrap_or_else(|| vm.intr.object_proto.clone());
+    let e = Obj::new(Some(proto), Class::Error);
+    e.set_raw("message", Value::str("All promises were rejected"), HIDDEN);
+    let list = vm.new_array(errors);
+    e.set_raw("errors", Value::Obj(list), HIDDEN);
+    Value::Obj(e)
 }

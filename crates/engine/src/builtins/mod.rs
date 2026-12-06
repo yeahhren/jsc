@@ -1,9 +1,13 @@
+mod array;
 mod console;
 mod error;
 mod function;
+mod generator;
 mod global;
 mod inspect;
+mod iterator;
 mod object;
+mod promise;
 
 use crate::object::{Class, FuncKind, Obj};
 use crate::property::HIDDEN;
@@ -24,6 +28,30 @@ pub fn link_constructor(vm: &mut Vm, name: &'static str, proto_key: &'static str
     vm.intr.ctors.insert(name, ctor.clone());
     vm.intr.protos.insert(proto_key, proto.clone());
     install_global(vm, name, Value::Obj(ctor.clone()));
+}
+
+impl Vm {
+    pub fn intr_ctor(&self, name: &str) -> Value {
+        self.intr.ctors.get(name).map_or(Value::Undefined, |c| Value::Obj(c.clone()))
+    }
+}
+
+pub fn species_constructor(vm: &mut Vm, o: &Obj, default: &Value) -> JsResult<Value> {
+    let c = vm.get_str(o, "constructor")?;
+    if c.is_undefined() {
+        return Ok(default.clone());
+    }
+    let Value::Obj(co) = &c else {
+        return vm.type_error("object.constructor is not an object");
+    };
+    let species = vm.get(co, &crate::property::PropKey::Sym(vm.sym.species.clone()))?;
+    if species.is_nullish() {
+        return Ok(default.clone());
+    }
+    if matches!(&species, Value::Obj(s) if s.is_constructor()) {
+        return Ok(species);
+    }
+    vm.type_error("object.constructor[Symbol.species] is not a constructor")
 }
 
 pub fn function_name(f: &Obj) -> String {
@@ -48,5 +76,9 @@ pub fn init(vm: &mut Vm) {
     function::init(vm);
     object::init(vm);
     error::init(vm);
+    iterator::init(vm);
+    generator::init(vm);
+    array::init(vm);
+    promise::init(vm);
     console::init(vm);
 }
