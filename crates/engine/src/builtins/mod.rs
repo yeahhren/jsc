@@ -25,6 +25,7 @@ mod promise;
 mod proxy;
 mod reflect;
 mod regexp;
+mod abstract_module_source;
 mod shadow_realm;
 mod string;
 mod symbol;
@@ -119,6 +120,7 @@ pub fn init(vm: &mut Vm) {
     date::init(vm);
     collections::init(vm);
     shadow_realm::init(vm);
+    abstract_module_source::init(vm);
     arraybuffer::init(vm);
     typedarray::init(vm);
     dataview::init(vm);
