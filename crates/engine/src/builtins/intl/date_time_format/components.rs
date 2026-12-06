@@ -1,6 +1,7 @@
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Kind {
     Instant,
+    Moment,
     PlainDate,
     PlainTime,
     PlainDateTime,
@@ -68,7 +69,7 @@ impl Components {
     pub fn restrict(&self, kind: Kind) -> Components {
         let mut c = self.clone();
         let (date, time) = match kind {
-            Kind::Instant | Kind::PlainDateTime => (true, true),
+            Kind::Instant | Kind::Moment | Kind::PlainDateTime => (true, true),
             Kind::PlainDate | Kind::PlainYearMonth | Kind::PlainMonthDay => (true, false),
             Kind::PlainTime => (false, true),
         };
@@ -98,7 +99,7 @@ impl Components {
             }
             _ => {}
         }
-        if kind != Kind::Instant {
+        if !matches!(kind, Kind::Instant | Kind::Moment) {
             c.zone_name = None;
         }
         c
@@ -108,7 +109,7 @@ impl Components {
         let mut c = Components::default();
         match kind {
             Kind::Instant | Kind::PlainDate => c.apply_defaults(Defaults::Date),
-            Kind::PlainDateTime => c.apply_defaults(Defaults::All),
+            Kind::Moment | Kind::PlainDateTime => c.apply_defaults(Defaults::All),
             Kind::PlainTime => c.apply_defaults(Defaults::Time),
             Kind::PlainYearMonth => {
                 c.year = Some(NUMERIC);

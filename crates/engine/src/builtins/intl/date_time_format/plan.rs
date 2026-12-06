@@ -1,4 +1,4 @@
-use super::components::{Components, Kind, Required};
+use super::components::{Components, Defaults, Kind, Required};
 use super::fieldset::Spec;
 use super::DateTimeFormatData;
 
@@ -12,7 +12,7 @@ fn styled(data: &DateTimeFormatData, kind: Kind) -> Option<Spec> {
     let (date, time) = (data.date_style, data.time_style);
     let spec = |d, t| Some(Spec { comps: Components::default(), date_style: d, time_style: t });
     match kind {
-        Kind::Instant | Kind::PlainDateTime => spec(date, time),
+        Kind::Instant | Kind::Moment | Kind::PlainDateTime => spec(date, time),
         Kind::PlainDate | Kind::PlainYearMonth | Kind::PlainMonthDay => date.and_then(|d| spec(Some(d), None)),
         Kind::PlainTime => time.and_then(|t| spec(None, Some(t))),
     }
@@ -24,10 +24,10 @@ pub fn plan(data: &DateTimeFormatData, kind: Kind) -> Option<Spec> {
     }
     let explicit = &data.explicit;
     let defaults = needs_defaults(explicit, data.required);
-    let comps = if kind == Kind::Instant {
+    let comps = if matches!(kind, Kind::Instant | Kind::Moment) {
         let mut c = explicit.clone();
         if defaults {
-            c.apply_defaults(data.defaults);
+            c.apply_defaults(if kind == Kind::Moment { Defaults::All } else { data.defaults });
         }
         c
     } else {

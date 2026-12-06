@@ -92,9 +92,9 @@ pub fn read_value(vm: &mut Vm, v: &Value) -> JsResult<Pending> {
 pub fn resolve(vm: &mut Vm, data: &DateTimeFormatData, pending: Pending) -> JsResult<FormatInput> {
     match pending {
         Pending::Legacy(ms) => from_millis(vm, data, ms),
-        Pending::Instant(ns) => Ok(at_instant(data, ns, Kind::Instant)),
+        Pending::Instant(ns) => Ok(at_instant(data, ns, Kind::Moment)),
         Pending::Plain(input) => {
-            check_calendar(vm, data, input.cal)?;
+            check_calendar(vm, data, input.cal, input.kind)?;
             Ok(input)
         }
         Pending::Zoned => vm.type_error("ZonedDateTime cannot be formatted by Intl.DateTimeFormat"),
@@ -110,15 +110,16 @@ impl Pending {
     pub fn family(&self) -> Option<(bool, Kind)> {
         match self {
             Pending::Legacy(_) => Some((true, Kind::Instant)),
-            Pending::Instant(_) => Some((false, Kind::Instant)),
+            Pending::Instant(_) => Some((false, Kind::Moment)),
             Pending::Plain(p) => Some((false, p.kind)),
             Pending::Zoned => None,
         }
     }
 }
 
-pub fn check_calendar(vm: &mut Vm, data: &DateTimeFormatData, cal: Cal) -> JsResult<()> {
-    if cal.is_iso() || cal.id() == data.calendar {
+pub fn check_calendar(vm: &mut Vm, data: &DateTimeFormatData, cal: Cal, kind: Kind) -> JsResult<()> {
+    let exact = matches!(kind, Kind::PlainYearMonth | Kind::PlainMonthDay);
+    if (cal.is_iso() && !exact) || cal.id() == data.calendar {
         return Ok(());
     }
     vm.range_error("calendar of the Temporal object does not match the DateTimeFormat calendar")

@@ -138,6 +138,9 @@ impl Built {
             self.override_names(data, a, b, &mut pieces);
         }
         self.localize_decimal(data, &mut pieces);
+        for piece in pieces.iter_mut().filter(|p| p.kind == "timeZoneName" && p.text == "GMT+0") {
+            piece.text = "GMT".to_string();
+        }
         append_year_suffix(&mut pieces, data.data_locale.id.language.as_str());
         if let Some(width) = self.spec.comps.day_period {
             if let Some(name) = flexible_name(data.data_locale.id.language.as_str(), width, &a.local.time) {

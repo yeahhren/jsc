@@ -88,11 +88,19 @@ pub fn to_locale_string(vm: &mut Vm, t: Temporal, locales: &Value, options: &Val
     let created = create(vm, locales, &options, None, Required::Any, defaults)?;
     let data = this_slot::<DateTimeFormatData>(vm, &Value::Obj(created), "toLocaleString")?;
     let input = match &t {
-        Temporal::Instant(ns) => at_instant(&data, *ns, Kind::Instant),
+        Temporal::Instant(ns) => at_instant(&data, *ns, Kind::Moment),
         Temporal::Zoned(ns, _, cal) => FormatInput { cal: *cal, ..at_instant(&data, *ns, Kind::Instant) },
         other => plain_input(other).unwrap_or_else(|| plain(Kind::PlainDate, EPOCH_DATE, EPOCH_TIME, Cal::Iso)),
     };
-    check_calendar(vm, &data, input.cal)?;
+    let conflicting = match input.kind {
+        Kind::PlainDate | Kind::PlainYearMonth | Kind::PlainMonthDay => data.time_style.is_some(),
+        Kind::PlainTime => data.date_style.is_some(),
+        _ => false,
+    };
+    if conflicting {
+        return vm.type_error("dateStyle or timeStyle does not match the Temporal object");
+    }
+    check_calendar(vm, &data, input.cal, input.kind)?;
     let built = built_for(vm, &data, input.kind)?;
     Ok(Value::str(&text(&built.pieces(&data, &input))))
 }

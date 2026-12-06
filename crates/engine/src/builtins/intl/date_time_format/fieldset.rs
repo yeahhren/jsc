@@ -41,7 +41,7 @@ fn style_builder(spec: &Spec, kind: Kind) -> FieldSetBuilder {
             b.length = Some(length_for(ts));
         }
         b.time_precision = Some(if ts == "short" { TimePrecision::Minute } else { TimePrecision::Second });
-        if kind == Kind::Instant {
+        if matches!(kind, Kind::Instant | Kind::Moment) {
             match ts {
                 "full" => b.zone_style = Some(ZoneStyle::SpecificLong),
                 "long" => b.zone_style = Some(ZoneStyle::SpecificShort),
