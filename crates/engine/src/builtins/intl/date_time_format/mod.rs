@@ -5,7 +5,7 @@ mod day_period;
 mod fieldset;
 mod format;
 mod input;
-mod locale_data;
+pub mod locale_data;
 mod names;
 mod options;
 mod plan;

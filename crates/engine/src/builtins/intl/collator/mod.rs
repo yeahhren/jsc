@@ -1,4 +1,4 @@
-mod collations;
+pub mod collations;
 mod proto;
 mod resolve;
 

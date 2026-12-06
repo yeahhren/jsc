@@ -1,8 +1,14 @@
+mod calendars;
 mod construct;
 mod getters;
+mod hour_cycles;
 mod info;
 mod methods;
+mod region;
+mod text;
 mod update;
+mod week;
+mod zones;
 
 use super::service::define_class;
 use crate::object::Obj;
