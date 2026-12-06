@@ -729,6 +729,22 @@ impl<'s> Compiler<'s> {
             }
             AssignmentTarget::StaticMemberExpression(m) => {
                 let i = self.str_idx(&name_of(m.property.name.as_str()));
+                if matches!(m.object, Expression::Super(_)) {
+                    self.load_this();
+                    self.load_special("%home");
+                    self.emit(Op::Dup2);
+                    self.emit(Op::GetSuperProp(i));
+                    let j = jump(self);
+                    self.expr(&a.right)?;
+                    self.emit(Op::SetSuperProp(i));
+                    let end = self.emit(Op::Jump(0));
+                    self.patch(j);
+                    self.emit(Op::Rot3);
+                    self.emit(Op::Pop);
+                    self.emit(Op::Pop);
+                    self.patch(end);
+                    return Ok(());
+                }
                 self.expr(&m.object)?;
                 self.emit(Op::Dup);
                 self.emit(Op::GetProp(i));
@@ -750,6 +766,21 @@ impl<'s> Compiler<'s> {
                 let j = jump(self);
                 self.expr(&a.right)?;
                 self.emit(Op::SetElem);
+                let end = self.emit(Op::Jump(0));
+                self.patch(j);
+                self.emit(Op::Rot3);
+                self.emit(Op::Pop);
+                self.emit(Op::Pop);
+                self.patch(end);
+            }
+            AssignmentTarget::PrivateFieldExpression(m) => {
+                self.expr(&m.object)?;
+                self.load_name(&private_name_ident(&m.field));
+                self.emit(Op::Dup2);
+                self.emit(Op::GetPrivate);
+                let j = jump(self);
+                self.expr(&a.right)?;
+                self.emit(Op::SetPrivate);
                 let end = self.emit(Op::Jump(0));
                 self.patch(j);
                 self.emit(Op::Rot3);
