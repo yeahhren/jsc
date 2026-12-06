@@ -71,8 +71,7 @@ pub fn set_keyword(locale: &mut Locale, key: &str, value: &str) {
     locale.extensions.unicode.keywords.set(key, value);
 }
 
-pub fn remove_keyword(locale: &mut Locale, key: &str) {
-    if let Ok(key) = Key::try_from_str(key) {
-        locale.extensions.unicode.keywords.remove(key);
-    }
+pub fn canonical_value(key: &str, value: &str) -> String {
+    let lower = value.to_ascii_lowercase();
+    replacement(key, &lower).unwrap_or(lower)
 }

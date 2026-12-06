@@ -39,6 +39,18 @@ fn create(vm: &mut Vm, args: &[Value], nt: Option<&Obj>) -> JsResult<Value> {
     Ok(Value::Obj(new_instance(proto, data)))
 }
 
+pub fn format_dur(
+    vm: &mut Vm,
+    d: &crate::builtins::temporal::dur::Dur,
+    locales: &Value,
+    options: &Value,
+) -> JsResult<Value> {
+    let data = options::initialize(vm, locales, options)?;
+    let pieces = partition::partition(&data, &record::from_dur(d));
+    let text: String = pieces.iter().map(|p| p.text.as_str()).collect();
+    Ok(Value::str(&text))
+}
+
 pub fn init(vm: &mut Vm, ns: &Obj) {
     let (_, proto) = define_service(vm, ns, "DurationFormat", 0, |vm, _, args, nt| create(vm, args, nt));
     proto::init(vm, &proto);

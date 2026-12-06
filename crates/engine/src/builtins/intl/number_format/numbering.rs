@@ -23,3 +23,15 @@ pub fn allowed_systems(locale: &Locale) -> Vec<String> {
     list.extend(SIMPLE_DIGITS.iter().map(|(n, _)| (*n).to_string()).filter(|n| *n != default));
     list
 }
+
+pub fn native_symbol(system: &str, text: &str) -> Option<&'static str> {
+    match (system, text) {
+        ("arab" | "arabext", ".") => Some("\u{066B}"),
+        ("arab" | "arabext", ",") => Some("\u{066C}"),
+        _ => None,
+    }
+}
+
+pub fn decimal_separator(system: &str) -> String {
+    native_symbol(system, ".").unwrap_or(".").to_string()
+}

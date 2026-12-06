@@ -1,4 +1,6 @@
 use super::collator;
+use super::date_time_format::components::{Defaults, Required};
+use super::date_time_format::format_millis;
 use super::host::this_slot;
 use super::number_format::{self, from_f64, Num};
 use crate::native::arg;
@@ -54,3 +56,22 @@ pub fn locale_compare(vm: &mut Vm, a: &JsStr, b: &JsStr, args: &[Value]) -> JsRe
 pub fn to_locale_case(vm: &mut Vm, s: &JsStr, locales: &Value, upper: bool) -> JsResult<JsStr> {
     super::casing::to_locale_case(vm, s, locales, upper)
 }
+
+#[derive(Clone, Copy)]
+pub enum DateStyle {
+    DateTime,
+    Date,
+    Time,
+}
+
+pub fn date_to_locale_string(vm: &mut Vm, ms: f64, args: &[Value], style: DateStyle) -> JsResult<Value> {
+    let (required, defaults) = match style {
+        DateStyle::DateTime => (Required::Any, Defaults::All),
+        DateStyle::Date => (Required::Date, Defaults::Date),
+        DateStyle::Time => (Required::Time, Defaults::Time),
+    };
+    format_millis(vm, ms, &arg(args, 0), &arg(args, 1), required, defaults)
+}
+
+pub use super::date_time_format::temporal::{to_locale_string as temporal_to_locale_string, Temporal};
+pub use super::duration_format::format_dur as duration_to_locale_string;

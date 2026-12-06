@@ -14,8 +14,18 @@ pub fn transliterate(parts: &mut [Part], system: &str) {
         return;
     };
     let table: Vec<char> = digits.chars().collect();
-    for p in parts.iter_mut().filter(|p| matches!(p.kind, PartKind::Integer | PartKind::Fraction)) {
-        p.text = p.text.chars().map(|c| c.to_digit(10).map_or(c, |d| table[d as usize])).collect();
+    for p in parts.iter_mut() {
+        match p.kind {
+            PartKind::Integer | PartKind::Fraction => {
+                p.text = p.text.chars().map(|c| c.to_digit(10).map_or(c, |d| table[d as usize])).collect();
+            }
+            PartKind::Decimal | PartKind::Group => {
+                if let Some(symbol) = super::numbering::native_symbol(system, &p.text) {
+                    p.text = symbol.to_string();
+                }
+            }
+            _ => {}
+        }
     }
 }
 

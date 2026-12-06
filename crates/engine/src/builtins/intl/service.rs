@@ -51,13 +51,3 @@ pub fn define_class(
     def_tag(vm, &proto, &format!("Intl.{name}"));
     (ctor, proto)
 }
-
-pub fn new_target_or_ctor(vm: &Vm, name: &str, nt: Option<&Obj>) -> Obj {
-    match nt {
-        Some(nt) => nt.clone(),
-        None => match vm.intr.ctors.get(ctor_key(name).as_str()) {
-            Some(c) => c.clone(),
-            None => vm.intr.object_proto.clone(),
-        },
-    }
-}
