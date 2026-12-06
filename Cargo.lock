@@ -978,6 +978,7 @@ name = "jsc-test262"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "jsc-compiler",
  "jsc-engine",
 ]
 
