@@ -119,6 +119,34 @@ impl<'s> Compiler<'s> {
         Ok(())
     }
 
+    fn declare_body_names(&mut self, vars: &[JsStr], using: bool, funcs: &[&Function<'_>], lex: &[(JsStr, bool)]) {
+        for v in vars {
+            if self.f().scopes[0].find(v).is_none() {
+                self.f().scopes[0].add(v.clone(), false, false);
+            }
+        }
+        if using {
+            self.f().scopes[0].add(name_of(DISPOSABLES), false, false);
+        }
+        for f in funcs.iter() {
+            if let Some(id) = &f.id {
+                self.f().scopes[0].add(name_of(id.name.as_str()), false, false);
+            }
+        }
+        for (n, konst) in lex {
+            let s = &mut self.f().scopes[0];
+            match s.find(n) {
+                Some(i) => {
+                    s.tdz[i] = true;
+                    s.konst[i] = *konst;
+                }
+                None => {
+                    s.add(n.clone(), true, *konst);
+                }
+            }
+        }
+    }
+
     pub fn compile_function(&mut self, spec: FnSpec<'_, '_>) -> CResult<u32> {
         let parent_strict = self.fns.last().map(|f| f.strict).unwrap_or(false);
         let body_strict = match &spec.body {
@@ -154,11 +182,6 @@ impl<'s> Compiler<'s> {
             }
         }
 
-        if let Some(n) = &spec.self_name {
-            let slot = self.f().scopes[0].add(n.clone(), false, true);
-            self.f().self_slot = Some(slot as u32);
-        }
-
         let empty_items = Vec::new();
         let items: &[FormalParameter<'_>] = match spec.params {
             Some(p) => &p.items,
@@ -171,6 +194,35 @@ impl<'s> Compiler<'s> {
         }
         if let Some(r) = rest {
             bound_names(&r.rest.argument, &mut simple_names);
+        }
+        let statements: &[Statement<'_>] = match &spec.body {
+            FnBody::Block(b) => &b.statements,
+            FnBody::Stmts(s) | FnBody::Module(s) => s,
+            _ => &[],
+        };
+        let mut vars = Vec::new();
+        for s in statements {
+            collect_vars(s, &mut vars);
+        }
+        if !strict {
+            let mut annexb = Vec::new();
+            collect_annexb(statements, &simple_names, &mut annexb);
+            vars.extend(annexb.iter().cloned());
+            self.f().annexb = annexb;
+        }
+        let using = using_kind(statements);
+        let funcs = function_decls(statements);
+        let mut lex = Vec::new();
+        collect_lexicals(statements, false, &mut lex);
+        if let Some(n) = &spec.self_name {
+            let shadowed = simple_names.contains(n)
+                || vars.contains(n)
+                || lex.iter().any(|(l, _)| l == n)
+                || funcs.iter().any(|f| f.id.as_ref().is_some_and(|i| name_of(i.name.as_str()) == *n));
+            if !shadowed {
+                let slot = self.f().scopes[0].add(n.clone(), false, true);
+                self.f().self_slot = Some(slot as u32);
+            }
         }
         let has_defaults = items.iter().any(|p| p.initializer.is_some() || !matches!(p.pattern, BindingPattern::BindingIdentifier(_)));
         for n in simple_names.iter() {
@@ -202,52 +254,11 @@ impl<'s> Compiler<'s> {
         }
         self.f().param_count = length;
 
-        let statements: &[Statement<'_>] = match &spec.body {
-            FnBody::Block(b) => &b.statements,
-            FnBody::Stmts(s) | FnBody::Module(s) => s,
-            _ => &[],
-        };
         if is_module {
             self.module_scope();
         }
-        let mut vars = Vec::new();
-        for s in statements {
-            collect_vars(s, &mut vars);
-        }
-        if !strict {
-            let mut annexb = Vec::new();
-            collect_annexb(statements, &simple_names, &mut annexb);
-            vars.extend(annexb.iter().cloned());
-            self.f().annexb = annexb;
-        }
-        for v in vars {
-            if self.f().scopes[0].find(&v).is_none() {
-                self.f().scopes[0].add(v, false, false);
-            }
-        }
-        let using = using_kind(statements);
-        if using.is_some() {
-            self.f().scopes[0].add(name_of(DISPOSABLES), false, false);
-        }
-        let funcs = function_decls(statements);
-        for f in funcs.iter() {
-            if let Some(id) = &f.id {
-                self.f().scopes[0].add(name_of(id.name.as_str()), false, false);
-            }
-        }
-        let mut lex = Vec::new();
-        collect_lexicals(statements, false, &mut lex);
-        for (n, konst) in lex {
-            let s = &mut self.f().scopes[0];
-            match s.find(&n) {
-                Some(i) => {
-                    s.tdz[i] = true;
-                    s.konst[i] = konst;
-                }
-                None => {
-                    s.add(n, true, konst);
-                }
-            }
+        if !has_defaults {
+            self.declare_body_names(&vars, using.is_some(), &funcs, &lex);
         }
 
         self.f().in_params = true;
@@ -267,6 +278,9 @@ impl<'s> Compiler<'s> {
             self.bind_pattern(&r.rest.argument, BindKind::Init)?;
         }
         self.f().in_params = false;
+        if has_defaults {
+            self.declare_body_names(&vars, using.is_some(), &funcs, &lex);
+        }
         for n in spec.param_props.iter() {
             let i = self.str_idx(n);
             self.load_this();
