@@ -232,6 +232,29 @@
     return undefined;
   }
 
+  const promiseResolve = PromiseCtor.resolve;
+  const promiseThen = PromiseCtor.prototype.then;
+  const asyncIteratorPrototype = ObjectCtor.getPrototypeOf(ObjectCtor.getPrototypeOf(async function* () {}).prototype);
+  const asyncIteratorMethods = {
+    [asyncDisposeSymbol]() {
+      const capability = lib.newCapability(PromiseCtor);
+      try {
+        const method = lib.getMethod(this, 'return');
+        if (method === undefined) {
+          capability.resolve(undefined);
+        } else {
+          const result = apply(method, this, []);
+          const wrapped = apply(promiseResolve, PromiseCtor, [result]);
+          capability.resolve(apply(promiseThen, wrapped, [() => undefined]));
+        }
+      } catch (e) {
+        capability.reject(e);
+      }
+      return capability.promise;
+    },
+  };
+  install(asyncIteratorPrototype, asyncIteratorMethods, false);
+
   lib.natives.register('DisposeSync', disposeList);
   lib.natives.register('DisposeAsync', disposeListAsync);
 })

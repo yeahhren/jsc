@@ -7,7 +7,7 @@ fn year_text(y: f64) -> String {
     if y >= 0.0 {
         format!("{:04}", y as i64)
     } else {
-        format!("-{:06}", (-y) as i64)
+        format!("-{:04}", (-y) as i64)
     }
 }
 

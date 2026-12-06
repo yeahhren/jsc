@@ -14,6 +14,7 @@ const FEATURES: &[&str] = &[
     include_str!("js/regexp.js"),
     include_str!("js/atomics.js"),
     include_str!("js/object.js"),
+    include_str!("js/date.js"),
 ];
 
 fn install_features(vm: &mut Vm, is_constructor: Value) {
