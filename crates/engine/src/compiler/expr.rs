@@ -762,8 +762,7 @@ impl<'s> Compiler<'s> {
                     self.emit(Op::Dup);
                     self.emit(Op::GetNameRef(i));
                     let j = jump(self);
-                    self.emit(Op::Pop);
-                    self.named_expr(&a.right, Some(&name))?;
+                    self.named_expr(&a.right, fn_hint(a, id, &name))?;
                     self.emit(Op::SetNameRef(i, false));
                     let end = self.emit(Op::Jump(0));
                     self.patch(j);
@@ -774,7 +773,7 @@ impl<'s> Compiler<'s> {
                 }
                 self.load_name(&name);
                 let j = jump(self);
-                self.named_expr(&a.right, Some(&name))?;
+                self.named_expr(&a.right, fn_hint(a, id, &name))?;
                 self.emit(Op::Dup);
                 self.store_name(&name, false);
                 self.patch(j);
@@ -869,7 +868,7 @@ impl<'s> Compiler<'s> {
                 if matches!(self.resolve(&name), Res::Dynamic) {
                     let i = self.str_idx(&name);
                     self.emit(Op::ResolveName(i));
-                    self.named_expr(&a.right, Some(&name))?;
+                    self.named_expr(&a.right, fn_hint(a, id, &name))?;
                     self.emit(Op::SetNameRef(i, false));
                     return Ok(());
                 }
@@ -886,11 +885,11 @@ impl<'s> Compiler<'s> {
                 if global_ref {
                     let i = self.str_idx(&name);
                     self.emit(Op::ResolveName(i));
-                    self.named_expr(&a.right, Some(&name))?;
+                    self.named_expr(&a.right, fn_hint(a, id, &name))?;
                     self.emit(Op::SetNameRef(i, false));
                     return Ok(());
                 }
-                self.named_expr(&a.right, Some(&name))?;
+                self.named_expr(&a.right, fn_hint(a, id, &name))?;
                 self.emit(Op::Dup);
                 self.store_name(&name, false);
             }
@@ -1136,6 +1135,10 @@ impl<'s> Compiler<'s> {
         self.emit(Op::InitFields);
         Ok(())
     }
+}
+
+fn fn_hint<'n>(a: &AssignmentExpression<'_>, id: &IdentifierReference<'_>, name: &'n JsStr) -> Option<&'n JsStr> {
+    (id.span.start == a.span.start).then_some(name)
 }
 
 pub fn private_name_ident(id: &PrivateIdentifier<'_>) -> JsStr {
