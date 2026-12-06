@@ -10,7 +10,7 @@ use crate::object::ClosureKind;
 use crate::string::JsStr;
 use oxc_allocator::Allocator;
 use oxc_ast::ast::Program;
-use oxc_parser::Parser;
+use oxc_parser::{ParseOptions, Parser};
 use oxc_span::SourceType;
 use rustc_hash::FxHashMap;
 use std::rc::Rc;
@@ -228,7 +228,8 @@ impl<'s> Compiler<'s> {
 
 pub fn compile_script(source: &str) -> CResult<Rc<FuncCode>> {
     let allocator = Allocator::default();
-    let ret = Parser::new(&allocator, source, SourceType::default().with_script(true)).parse();
+    let options = ParseOptions { parse_regular_expression: true, ..ParseOptions::default() };
+    let ret = Parser::new(&allocator, source, SourceType::default().with_script(true)).with_options(options).parse();
     if ret.fatal_error || ret.diagnostics.has_errors() {
         let msg = ret.diagnostics.iter().next().map(|d| d.to_string()).unwrap_or_else(|| "parse error".into());
         return fail(format!("SyntaxError: {msg}"));
