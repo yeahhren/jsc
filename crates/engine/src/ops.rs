@@ -1,0 +1,504 @@
+use crate::convert::same_value;
+use crate::object::{Class, Obj};
+use crate::property::{Desc, Prop, PropKey, Slot, ALL, CONFIGURABLE, ENUMERABLE, WRITABLE};
+use crate::string::JsStr;
+use crate::value::{JsResult, Value};
+use crate::vm::Vm;
+
+pub fn is_length_key(key: &PropKey) -> bool {
+    matches!(key, PropKey::Str(s) if s.units() == "length".encode_utf16().collect::<Vec<_>>().as_slice())
+}
+
+fn accessor_fn(v: &Option<Value>) -> Option<Option<Obj>> {
+    match v {
+        None => None,
+        Some(Value::Obj(o)) => Some(Some(o.clone())),
+        Some(_) => Some(None),
+    }
+}
+
+pub fn apply_desc(current: Option<&Prop>, desc: &Desc, extensible: bool) -> Option<Prop> {
+    let Some(cur) = current else {
+        if !extensible {
+            return None;
+        }
+        let mut flags = 0;
+        if desc.enumerable == Some(true) {
+            flags |= ENUMERABLE;
+        }
+        if desc.configurable == Some(true) {
+            flags |= CONFIGURABLE;
+        }
+        if desc.is_accessor() {
+            let get = accessor_fn(&desc.get).flatten();
+            let set = accessor_fn(&desc.set).flatten();
+            return Some(Prop::accessor(get, set, flags));
+        }
+        if desc.writable == Some(true) {
+            flags |= WRITABLE;
+        }
+        return Some(Prop::data(desc.value.clone().unwrap_or(Value::Undefined), flags));
+    };
+    if desc.is_generic() && desc.enumerable.is_none() && desc.configurable.is_none() {
+        return Some(cur.clone());
+    }
+    if !cur.configurable() {
+        if desc.configurable == Some(true) {
+            return None;
+        }
+        if desc.enumerable.is_some_and(|e| e != cur.enumerable()) {
+            return None;
+        }
+        if !desc.is_generic() && desc.is_accessor() != cur.is_accessor() {
+            return None;
+        }
+        match &cur.slot {
+            Slot::Accessor { get, set } => {
+                if let Some(g) = accessor_fn(&desc.get) {
+                    if g.as_ref() != get.as_ref() {
+                        return None;
+                    }
+                }
+                if let Some(s) = accessor_fn(&desc.set) {
+                    if s.as_ref() != set.as_ref() {
+                        return None;
+                    }
+                }
+            }
+            Slot::Data(v) => {
+                if !cur.writable() {
+                    if desc.writable == Some(true) {
+                        return None;
+                    }
+                    if desc.value.as_ref().is_some_and(|nv| !same_value(nv, v)) {
+                        return None;
+                    }
+                }
+            }
+        }
+    }
+    let mut flags = cur.flags;
+    if let Some(e) = desc.enumerable {
+        flags = if e { flags | ENUMERABLE } else { flags & !ENUMERABLE };
+    }
+    if let Some(c) = desc.configurable {
+        flags = if c { flags | CONFIGURABLE } else { flags & !CONFIGURABLE };
+    }
+    let slot = if desc.is_accessor() {
+        let (og, os) = match &cur.slot {
+            Slot::Accessor { get, set } => (get.clone(), set.clone()),
+            Slot::Data(_) => (None, None),
+        };
+        if !cur.is_accessor() {
+            flags &= !WRITABLE;
+        }
+        Slot::Accessor { get: accessor_fn(&desc.get).unwrap_or(og), set: accessor_fn(&desc.set).unwrap_or(os) }
+    } else if desc.is_data() {
+        let (ov, ow) = match &cur.slot {
+            Slot::Data(v) => (v.clone(), cur.writable()),
+            Slot::Accessor { .. } => (Value::Undefined, false),
+        };
+        let writable = desc.writable.unwrap_or(ow);
+        flags = if writable { flags | WRITABLE } else { flags & !WRITABLE };
+        Slot::Data(desc.value.clone().unwrap_or(ov))
+    } else {
+        cur.slot.clone()
+    };
+    Some(Prop { slot, flags })
+}
+
+impl Vm {
+    pub fn get_prototype_of(&mut self, o: &Obj) -> JsResult<Option<Obj>> {
+        if o.is_proxy() {
+            return crate::proxy::get_prototype_of(self, o);
+        }
+        Ok(o.proto())
+    }
+
+    pub fn set_prototype_of(&mut self, o: &Obj, proto: Option<Obj>) -> JsResult<bool> {
+        if o.is_proxy() {
+            return crate::proxy::set_prototype_of(self, o, proto);
+        }
+        let current = o.proto();
+        if current == proto {
+            return Ok(true);
+        }
+        if !o.borrow().extensible {
+            return Ok(false);
+        }
+        let mut p = proto.clone();
+        while let Some(x) = p {
+            if x.ptr_eq(o) {
+                return Ok(false);
+            }
+            if x.is_proxy() {
+                break;
+            }
+            p = x.proto();
+        }
+        o.borrow_mut().proto = proto;
+        Ok(true)
+    }
+
+    pub fn is_extensible(&mut self, o: &Obj) -> JsResult<bool> {
+        if o.is_proxy() {
+            return crate::proxy::is_extensible(self, o);
+        }
+        Ok(o.borrow().extensible)
+    }
+
+    pub fn prevent_extensions(&mut self, o: &Obj) -> JsResult<bool> {
+        if o.is_proxy() {
+            return crate::proxy::prevent_extensions(self, o);
+        }
+        o.borrow_mut().extensible = false;
+        Ok(true)
+    }
+
+    pub fn ordinary_get_own(&self, o: &Obj, key: &PropKey) -> Option<Prop> {
+        let d = o.borrow();
+        if let (Class::String(s), PropKey::Index(i)) = (&d.class, key) {
+            if (*i as usize) < s.len() {
+                let ch = s.slice(*i as usize, *i as usize + 1);
+                return Some(Prop::data(Value::Str(ch), ENUMERABLE));
+            }
+        }
+        d.props.get(key).cloned()
+    }
+
+    pub fn get_own_property(&mut self, o: &Obj, key: &PropKey) -> JsResult<Option<Prop>> {
+        if o.is_proxy() {
+            return crate::proxy::get_own_property(self, o, key);
+        }
+        Ok(self.ordinary_get_own(o, key))
+    }
+
+    pub fn define_own_property(&mut self, o: &Obj, key: &PropKey, desc: &Desc) -> JsResult<bool> {
+        let kind = match &o.borrow().class {
+            Class::Proxy(_) => 1,
+            Class::Array => 2,
+            Class::String(_) => 3,
+            _ => 0,
+        };
+        match kind {
+            1 => crate::proxy::define_own_property(self, o, key, desc),
+            2 => match key {
+                k if is_length_key(k) => self.array_set_length(o, desc),
+                PropKey::Index(i) => self.array_define_index(o, key, *i, desc),
+                _ => Ok(self.ordinary_define(o, key, desc)),
+            },
+            _ => Ok(self.ordinary_define(o, key, desc)),
+        }
+    }
+
+    pub fn ordinary_define(&mut self, o: &Obj, key: &PropKey, desc: &Desc) -> bool {
+        let current = self.ordinary_get_own(o, key);
+        let extensible = o.borrow().extensible;
+        let virtual_prop = matches!(&o.borrow().class, Class::String(s) if matches!(key, PropKey::Index(i) if (*i as usize) < s.len()));
+        match apply_desc(current.as_ref(), desc, extensible) {
+            Some(p) => {
+                if !virtual_prop {
+                    o.borrow_mut().props.insert(key.clone(), p);
+                }
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn array_length(&self, o: &Obj) -> (u32, bool) {
+        match o.borrow().props.get(&PropKey::name("length")) {
+            Some(Prop { slot: Slot::Data(Value::Num(n)), flags }) => (*n as u32, flags & WRITABLE != 0),
+            _ => (0, true),
+        }
+    }
+
+    fn array_define_index(&mut self, o: &Obj, key: &PropKey, index: u32, desc: &Desc) -> JsResult<bool> {
+        let (len, writable) = self.array_length(o);
+        if index >= len && !writable {
+            return Ok(false);
+        }
+        if !self.ordinary_define(o, key, desc) {
+            return Ok(false);
+        }
+        if index >= len {
+            if let Some(p) = o.borrow_mut().props.get_mut(&PropKey::name("length")) {
+                p.slot = Slot::Data(Value::Num(index as f64 + 1.0));
+            }
+        }
+        Ok(true)
+    }
+
+    fn array_set_length(&mut self, o: &Obj, desc: &Desc) -> JsResult<bool> {
+        let key = PropKey::name("length");
+        let Some(value) = desc.value.clone() else {
+            return Ok(self.ordinary_define(o, &key, desc));
+        };
+        let new_len = self.to_uint32(&value)?;
+        let number_len = self.to_number(&value)?;
+        if new_len as f64 != number_len {
+            return self.range_error("Invalid array length");
+        }
+        let (old_len, old_writable) = self.array_length(o);
+        let mut new_desc = desc.clone();
+        new_desc.value = Some(Value::Num(new_len as f64));
+        if new_len >= old_len {
+            return Ok(self.ordinary_define(o, &key, &new_desc));
+        }
+        if !old_writable {
+            return Ok(false);
+        }
+        let new_writable = desc.writable != Some(false);
+        if !new_writable {
+            new_desc.writable = Some(true);
+        }
+        if !self.ordinary_define(o, &key, &new_desc) {
+            return Ok(false);
+        }
+        let mut indices: Vec<u32> = o
+            .borrow()
+            .props
+            .keys()
+            .filter_map(|k| match k {
+                PropKey::Index(i) if *i >= new_len => Some(*i),
+                _ => None,
+            })
+            .collect();
+        indices.sort_unstable_by(|a, b| b.cmp(a));
+        for i in indices {
+            let k = PropKey::Index(i);
+            let configurable = o.borrow().props.get(&k).is_some_and(|p| p.configurable());
+            if configurable {
+                o.borrow_mut().props.shift_remove(&k);
+            } else {
+                let mut d = Desc::default();
+                d.value = Some(Value::Num(i as f64 + 1.0));
+                if !new_writable {
+                    d.writable = Some(false);
+                }
+                self.ordinary_define(o, &key, &d);
+                return Ok(false);
+            }
+        }
+        if !new_writable {
+            let mut d = Desc::default();
+            d.writable = Some(false);
+            self.ordinary_define(o, &key, &d);
+        }
+        Ok(true)
+    }
+
+    pub fn has_property(&mut self, o: &Obj, key: &PropKey) -> JsResult<bool> {
+        let mut cur = o.clone();
+        loop {
+            if cur.is_proxy() {
+                return crate::proxy::has(self, &cur, key);
+            }
+            if self.ordinary_get_own(&cur, key).is_some() {
+                return Ok(true);
+            }
+            match cur.proto() {
+                Some(p) => cur = p,
+                None => return Ok(false),
+            }
+        }
+    }
+
+    pub fn has_own_property(&mut self, o: &Obj, key: &PropKey) -> JsResult<bool> {
+        Ok(self.get_own_property(o, key)?.is_some())
+    }
+
+    pub fn get(&mut self, o: &Obj, key: &PropKey) -> JsResult<Value> {
+        let recv = Value::Obj(o.clone());
+        self.get_with_receiver(o, key, &recv)
+    }
+
+    pub fn get_with_receiver(&mut self, o: &Obj, key: &PropKey, receiver: &Value) -> JsResult<Value> {
+        let mut cur = o.clone();
+        loop {
+            if cur.is_proxy() {
+                return crate::proxy::get(self, &cur, key, receiver);
+            }
+            match self.ordinary_get_own(&cur, key) {
+                Some(Prop { slot: Slot::Data(v), .. }) => return Ok(v),
+                Some(Prop { slot: Slot::Accessor { get, .. }, .. }) => {
+                    return match get {
+                        Some(g) => self.call(&Value::Obj(g), receiver, &[]),
+                        None => Ok(Value::Undefined),
+                    };
+                }
+                None => match cur.proto() {
+                    Some(p) => cur = p,
+                    None => return Ok(Value::Undefined),
+                },
+            }
+        }
+    }
+
+    pub fn get_str(&mut self, o: &Obj, name: &str) -> JsResult<Value> {
+        self.get(o, &PropKey::name(name))
+    }
+
+    pub fn get_v(&mut self, v: &Value, key: &PropKey) -> JsResult<Value> {
+        match v {
+            Value::Obj(o) => self.get(o, key),
+            Value::Str(s) => {
+                match key {
+                    PropKey::Index(i) if (*i as usize) < s.len() => {
+                        return Ok(Value::Str(s.slice(*i as usize, *i as usize + 1)));
+                    }
+                    k if is_length_key(k) => return Ok(Value::Num(s.len() as f64)),
+                    _ => {}
+                }
+                let proto = self.intr.string_proto.clone();
+                self.get_with_receiver(&proto, key, v)
+            }
+            Value::Undefined | Value::Null | Value::Empty => {
+                let name = match key {
+                    PropKey::Sym(_) => "symbol".to_string(),
+                    k => k.as_jsstr().map(|s| s.to_rust()).unwrap_or_default(),
+                };
+                let what = if v.is_null() { "null" } else { "undefined" };
+                self.type_error(&format!("Cannot read properties of {what} (reading '{name}')"))
+            }
+            other => {
+                let proto = self.proto_for_primitive(other);
+                self.get_with_receiver(&proto, key, v)
+            }
+        }
+    }
+
+    pub fn proto_for_primitive(&self, v: &Value) -> Obj {
+        match v {
+            Value::Num(_) => self.intr.number_proto.clone(),
+            Value::Bool(_) => self.intr.boolean_proto.clone(),
+            Value::Sym(_) => self.intr.symbol_proto.clone(),
+            Value::Str(_) => self.intr.string_proto.clone(),
+            _ => self.intr.object_proto.clone(),
+        }
+    }
+
+    pub fn set(&mut self, o: &Obj, key: &PropKey, v: Value, receiver: &Value) -> JsResult<bool> {
+        if let Value::Obj(r) = receiver {
+            if r.ptr_eq(o) && !o.is_proxy() {
+                let fast = {
+                    let mut d = o.borrow_mut();
+                    let is_array = matches!(d.class, Class::Array);
+                    match d.props.get_mut(key) {
+                        Some(Prop { slot: Slot::Data(slot), flags })
+                            if *flags & WRITABLE != 0 && !(is_array && is_length_key(key)) =>
+                        {
+                            *slot = v.clone();
+                            true
+                        }
+                        _ => false,
+                    }
+                };
+                if fast {
+                    return Ok(true);
+                }
+            }
+        }
+        let mut cur = o.clone();
+        let own = loop {
+            if cur.is_proxy() {
+                return crate::proxy::set(self, &cur, key, v, receiver);
+            }
+            match self.ordinary_get_own(&cur, key) {
+                Some(p) => break p,
+                None => match cur.proto() {
+                    Some(p) => cur = p,
+                    None => break Prop::data(Value::Undefined, ALL),
+                },
+            }
+        };
+        match own.slot {
+            Slot::Data(_) => {
+                if !own.writable() {
+                    return Ok(false);
+                }
+                let Value::Obj(r) = receiver else {
+                    return Ok(false);
+                };
+                match self.get_own_property(r, key)? {
+                    Some(existing) => {
+                        if existing.is_accessor() || !existing.writable() {
+                            return Ok(false);
+                        }
+                        let d = Desc { value: Some(v), ..Desc::default() };
+                        self.define_own_property(r, key, &d)
+                    }
+                    None => self.define_own_property(r, key, &Desc::data(v, ALL)),
+                }
+            }
+            Slot::Accessor { set, .. } => match set {
+                Some(s) => {
+                    self.call(&Value::Obj(s), receiver, &[v])?;
+                    Ok(true)
+                }
+                None => Ok(false),
+            },
+        }
+    }
+
+    pub fn put(&mut self, o: &Obj, key: impl Into<PropKey>, v: Value) -> JsResult<()> {
+        let key = key.into();
+        let recv = Value::Obj(o.clone());
+        if !self.set(o, &key, v, &recv)? {
+            let name = key.as_jsstr().map(|s| s.to_rust()).unwrap_or_else(|| "symbol".into());
+            return self.type_error(&format!("Cannot assign to read only property '{name}'"));
+        }
+        Ok(())
+    }
+
+    pub fn delete(&mut self, o: &Obj, key: &PropKey) -> JsResult<bool> {
+        if o.is_proxy() {
+            return crate::proxy::delete(self, o, key);
+        }
+        let Some(p) = self.ordinary_get_own(o, key) else {
+            return Ok(true);
+        };
+        if !p.configurable() {
+            return Ok(false);
+        }
+        o.borrow_mut().props.shift_remove(key);
+        Ok(true)
+    }
+
+    pub fn own_keys(&mut self, o: &Obj) -> JsResult<Vec<PropKey>> {
+        if o.is_proxy() {
+            return crate::proxy::own_keys(self, o);
+        }
+        let d = o.borrow();
+        let mut indices: Vec<u32> = Vec::new();
+        if let Class::String(s) = &d.class {
+            indices.extend(0..s.len() as u32);
+        }
+        let mut extra: Vec<u32> = d
+            .props
+            .keys()
+            .filter_map(|k| match k {
+                PropKey::Index(i) => Some(*i),
+                _ => None,
+            })
+            .collect();
+        extra.sort_unstable();
+        indices.extend(extra);
+        let mut keys: Vec<PropKey> = indices.into_iter().map(PropKey::Index).collect();
+        keys.extend(d.props.keys().filter(|k| matches!(k, PropKey::Str(_))).cloned());
+        keys.extend(d.props.keys().filter(|k| k.is_symbol()).cloned());
+        Ok(keys)
+    }
+
+    pub fn create_data_property(&mut self, o: &Obj, key: &PropKey, v: Value) -> JsResult<bool> {
+        self.define_own_property(o, key, &Desc::data(v, ALL))
+    }
+
+    pub fn define_hidden(&mut self, o: &Obj, key: impl Into<PropKey>, v: Value) {
+        o.set_raw(key, v, crate::property::HIDDEN);
+    }
+
+    pub fn jsstr_key(&self, s: &JsStr) -> PropKey {
+        PropKey::from_jsstr(s.clone())
+    }
+}
