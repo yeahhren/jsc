@@ -184,6 +184,14 @@ fn hook(root: &Rc<FuncCode>) {
     });
 }
 
+pub fn release_native_jit() {
+    JIT.with(|j| {
+        if let Some(jit) = j.borrow_mut().take() {
+            unsafe { jit.module.free_memory() };
+        }
+    });
+}
+
 pub fn enable_native_jit(optimize: bool) -> Result<()> {
     let jit = NativeJit::new(optimize)?;
     JIT.with(|j| *j.borrow_mut() = Some(jit));

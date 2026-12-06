@@ -33,6 +33,7 @@ fn parse_args() -> Result<Options> {
                 opts.failures = Some(args.next().ok_or_else(|| anyhow!("--failures needs a value"))?.into())
             }
             "--verbose" => opts.verbose = true,
+            "--jit" => runner::JIT.store(true, std::sync::atomic::Ordering::Relaxed),
             other => opts.filters.push(other.replace('\\', "/")),
         }
     }

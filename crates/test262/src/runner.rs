@@ -101,6 +101,28 @@ fn install_host(vm: &mut Vm, output: &Rc<RefCell<String>>) -> jsc_engine::object
     host
 }
 
+pub static JIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+struct JitGuard(bool);
+
+impl JitGuard {
+    fn new() -> JitGuard {
+        let on = JIT.load(std::sync::atomic::Ordering::Relaxed);
+        if on {
+            let _ = jsc_compiler::bc::enable_native_jit(false);
+        }
+        JitGuard(on)
+    }
+}
+
+impl Drop for JitGuard {
+    fn drop(&mut self) {
+        if self.0 {
+            jsc_compiler::bc::release_native_jit();
+        }
+    }
+}
+
 fn canonical(path: &Path) -> String {
     let p = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let text = p.to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/");
@@ -109,6 +131,7 @@ fn canonical(path: &Path) -> String {
 
 fn run_module_once(prelude: &str, source: &str, path: &Path, meta: &Meta) -> Outcome {
     let output = Rc::new(RefCell::new(String::new()));
+    let _jit = JitGuard::new();
     let mut vm = Vm::new();
     vm.deadline = Some(Instant::now() + TIMEOUT);
     vm.script_origin = Rc::from(canonical(path).as_str());
@@ -128,6 +151,7 @@ fn run_module_once(prelude: &str, source: &str, path: &Path, meta: &Meta) -> Out
 
 fn run_once(source: &str, path: &Path, meta: &Meta) -> Outcome {
     let output = Rc::new(RefCell::new(String::new()));
+    let _jit = JitGuard::new();
     let mut vm = Vm::new();
     vm.deadline = Some(Instant::now() + TIMEOUT);
     vm.script_origin = Rc::from(canonical(path).as_str());
