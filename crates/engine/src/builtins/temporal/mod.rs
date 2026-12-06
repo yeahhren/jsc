@@ -1,0 +1,32 @@
+mod arith;
+mod calendar;
+mod convert;
+mod diff;
+mod difference;
+mod dur;
+mod duration;
+mod fields;
+mod format;
+mod host;
+mod iso;
+mod numeric;
+mod options;
+mod parse;
+mod resolve;
+mod round;
+mod timezone;
+mod tzdata;
+mod units;
+mod zoned;
+
+use super::arraybuffer::def_tag;
+use super::install_global;
+use crate::value::Value;
+use crate::vm::Vm;
+
+pub fn init(vm: &mut Vm) {
+    let ns = vm.new_object();
+    def_tag(vm, &ns, "Temporal");
+    duration::init(vm, &ns);
+    install_global(vm, "Temporal", Value::Obj(ns));
+}

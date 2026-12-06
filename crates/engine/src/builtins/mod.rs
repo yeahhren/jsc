@@ -26,6 +26,7 @@ mod reflect;
 mod regexp;
 mod string;
 mod symbol;
+mod temporal;
 mod timers;
 pub(crate) mod typedarray;
 mod uri;
@@ -117,6 +118,7 @@ pub fn init(vm: &mut Vm) {
     arraybuffer::init(vm);
     typedarray::init(vm);
     dataview::init(vm);
+    temporal::init(vm);
     string::init(vm);
     regexp::init(vm);
     promise::init(vm);
