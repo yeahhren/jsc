@@ -11,7 +11,7 @@ use crate::string::JsStr;
 use crate::value::{JsResult, Value};
 use crate::vm::Vm;
 
-pub use pattern::get_substitution;
+pub use pattern::{get_substitution, MAX_STRING_LENGTH};
 pub use transform::is_regexp;
 
 pub fn this_str(vm: &mut Vm, this: &Value) -> JsResult<JsStr> {

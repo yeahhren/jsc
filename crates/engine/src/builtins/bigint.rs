@@ -64,11 +64,17 @@ pub fn init(vm: &mut Vm) {
     vm.def_fn(&ctor, "asIntN", 2, |vm, _, args, _| {
         let bits = to_index(vm, &arg(args, 0))?;
         let b = to_bigint(vm, &arg(args, 1))?;
+        if bits > bigint::MAX_BITS && b.bits() >= bits {
+            return vm.range_error("Maximum BigInt size exceeded");
+        }
         Ok(Value::BigInt(Rc::new(bigint::as_int_n(bits, &b))))
     });
     vm.def_fn(&ctor, "asUintN", 2, |vm, _, args, _| {
         let bits = to_index(vm, &arg(args, 0))?;
         let b = to_bigint(vm, &arg(args, 1))?;
+        if bits > bigint::MAX_BITS && num_traits::Signed::is_negative(&*b) {
+            return vm.range_error("Maximum BigInt size exceeded");
+        }
         Ok(Value::BigInt(Rc::new(bigint::as_uint_n(bits, &b))))
     });
     vm.def_fn(&proto, "toString", 0, |vm, this, args, _| {

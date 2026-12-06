@@ -67,9 +67,14 @@ pub fn to_f64(b: &BigInt) -> f64 {
     b.to_f64().unwrap_or(if b.is_negative() { f64::NEG_INFINITY } else { f64::INFINITY })
 }
 
+pub const MAX_BITS: u64 = 1 << 30;
+
 pub fn as_uint_n(bits: u64, b: &BigInt) -> BigInt {
     if bits == 0 {
         return BigInt::zero();
+    }
+    if !b.is_negative() && b.bits() <= bits {
+        return b.clone();
     }
     let modulus = BigInt::one() << bits;
     b.mod_floor(&modulus)
@@ -78,6 +83,9 @@ pub fn as_uint_n(bits: u64, b: &BigInt) -> BigInt {
 pub fn as_int_n(bits: u64, b: &BigInt) -> BigInt {
     if bits == 0 {
         return BigInt::zero();
+    }
+    if b.bits() < bits {
+        return b.clone();
     }
     let m = as_uint_n(bits, b);
     let half = BigInt::one() << (bits - 1);

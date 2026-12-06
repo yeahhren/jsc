@@ -167,6 +167,9 @@ fn symbol_replace(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> 
         if position >= next {
             out.extend_from_slice(&s.units()[next..position]);
             out.extend_from_slice(&replacement);
+            if out.len() > crate::builtins::string::MAX_STRING_LENGTH {
+                return vm.range_error("Invalid string length");
+            }
             next = position + matched.len();
         }
     }

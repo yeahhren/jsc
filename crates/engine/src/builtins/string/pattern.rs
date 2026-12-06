@@ -6,6 +6,8 @@ use crate::string::JsStr;
 use crate::value::{JsResult, Value};
 use crate::vm::Vm;
 
+pub const MAX_STRING_LENGTH: usize = 536870888;
+
 pub fn get_substitution(
     vm: &mut Vm,
     matched: &[u16],
@@ -19,6 +21,9 @@ pub fn get_substitution(
     let dollar = b'$' as u16;
     let mut i = 0;
     while i < replacement.len() {
+        if out.len() > MAX_STRING_LENGTH {
+            return vm.range_error("Invalid string length");
+        }
         let c = replacement[i];
         if c != dollar || i + 1 >= replacement.len() {
             out.push(c);
@@ -199,6 +204,9 @@ fn replace_impl(vm: &mut Vm, this: &Value, args: &[Value], all: bool) -> JsResul
             get_substitution(vm, needle.units(), s.units(), p, &[], &Value::Undefined, template.units())?
         };
         out.extend_from_slice(&replacement);
+        if out.len() > MAX_STRING_LENGTH {
+            return vm.range_error("Invalid string length");
+        }
         end_of_last = p + needle.len();
     }
     out.extend_from_slice(&s.units()[end_of_last.min(s.len())..]);
