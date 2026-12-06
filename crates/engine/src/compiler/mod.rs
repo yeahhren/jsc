@@ -247,6 +247,7 @@ impl<'s> Compiler<'s> {
         for s in p.body.iter() {
             self.stmt(s)?;
         }
+        self.emit(Op::Undefined);
         self.emit(Op::Return);
         Ok(self.finish_fn())
     }
