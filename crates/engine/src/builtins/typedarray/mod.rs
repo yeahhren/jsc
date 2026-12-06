@@ -1,7 +1,9 @@
 mod access;
+mod base64;
 mod ctor;
 mod element;
 pub mod exotic;
+mod hex;
 mod iteration;
 mod search;
 mod slice;

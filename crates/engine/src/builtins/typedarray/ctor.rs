@@ -181,6 +181,10 @@ fn init_concrete(vm: &mut Vm, kind: Kind, base_ctor: &Obj, base_proto: &Obj) {
     let bpe = Value::Num(kind.size() as f64);
     ctor.set_raw("BYTES_PER_ELEMENT", bpe.clone(), 0);
     proto.set_raw("BYTES_PER_ELEMENT", bpe, 0);
+    if kind == Kind::Uint8 {
+        super::base64::init(vm, &ctor, &proto);
+        super::hex::init(vm, &ctor, &proto);
+    }
 }
 
 pub fn init(vm: &mut Vm) {
