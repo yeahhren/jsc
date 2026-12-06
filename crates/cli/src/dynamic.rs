@@ -1,0 +1,18 @@
+use anyhow::{anyhow, Result};
+use jsc_engine::builtins::inspect;
+use jsc_engine::Vm;
+use std::path::Path;
+
+pub fn run(file: &Path) -> Result<i32> {
+    let source = std::fs::read_to_string(file).map_err(|e| anyhow!("cannot read {}: {e}", file.display()))?;
+    let mut vm = Vm::new();
+    let result = vm.run_script(&source);
+    vm.run_jobs();
+    match result {
+        Ok(_) => Ok(0),
+        Err(e) => {
+            eprintln!("Uncaught {}", inspect(&mut vm, &e));
+            Ok(1)
+        }
+    }
+}

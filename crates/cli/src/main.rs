@@ -1,3 +1,5 @@
+mod dynamic;
+
 use anyhow::{anyhow, bail, Result};
 use jsc_compiler::{jit::HotSession, CompileOptions};
 use std::path::{Path, PathBuf};
@@ -8,6 +10,7 @@ jsc — ahead-of-time compiler for strict TypeScript/JavaScript (no GC, no VM)
 
 USAGE
   jsc build <file.ts> [-o out] [options]   compile to a native executable
+  jsc exec  <file.js>                      run any JavaScript on the dynamic engine
   jsc run   <file.ts> [options]            compile in-memory (JIT) and run immediately
   jsc dev   <file.ts> [options]            run with function-granular hot reload
   jsc check <file.ts>                      type-check only
@@ -142,6 +145,7 @@ fn real_main() -> Result<()> {
             }
             Ok(())
         }
+        "exec" => std::process::exit(dynamic::run(&file)?),
         "run" => run_jit(&file, &a),
         "dev" => dev(&file, &a),
         other => bail!("unknown command `{other}`\n\n{HELP}"),
