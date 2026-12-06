@@ -153,18 +153,30 @@ impl Vm {
     }
 
     pub fn op_lt(&mut self, a: &Value, b: &Value) -> JsResult<bool> {
+        if let (Value::Num(x), Value::Num(y)) = (a, b) {
+            return Ok(x < y);
+        }
         Ok(self.less_than(a, b, true)? == Some(true))
     }
 
     pub fn op_gt(&mut self, a: &Value, b: &Value) -> JsResult<bool> {
+        if let (Value::Num(x), Value::Num(y)) = (a, b) {
+            return Ok(x > y);
+        }
         Ok(self.less_than(b, a, false)? == Some(true))
     }
 
     pub fn op_le(&mut self, a: &Value, b: &Value) -> JsResult<bool> {
+        if let (Value::Num(x), Value::Num(y)) = (a, b) {
+            return Ok(x <= y);
+        }
         Ok(self.less_than(b, a, false)? == Some(false))
     }
 
     pub fn op_ge(&mut self, a: &Value, b: &Value) -> JsResult<bool> {
+        if let (Value::Num(x), Value::Num(y)) = (a, b) {
+            return Ok(x >= y);
+        }
         Ok(self.less_than(a, b, true)? == Some(false))
     }
 
@@ -195,6 +207,9 @@ impl Vm {
     }
 
     pub fn op_inc(&mut self, v: Value, delta: f64) -> JsResult<Value> {
+        if let Value::Num(x) = v {
+            return Ok(Value::Num(x + delta));
+        }
         match self.to_numeric(&v)? {
             Value::BigInt(b) => Ok(Value::BigInt(Rc::new(&*b + delta as i64))),
             other => Ok(Value::Num(self.to_number(&other)? + delta)),

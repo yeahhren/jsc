@@ -6,8 +6,17 @@ use crate::string::JsStr;
 use crate::value::{JsResult, Value};
 use crate::vm::Vm;
 
+thread_local! {
+    static LENGTH: PropKey = PropKey::name("length");
+}
+
+pub fn length_key() -> PropKey {
+    LENGTH.with(|k| k.clone())
+}
+
 pub fn is_length_key(key: &PropKey) -> bool {
-    matches!(key, PropKey::Str(s) if s.units() == "length".encode_utf16().collect::<Vec<_>>().as_slice())
+    const LENGTH_UNITS: [u16; 6] = [108, 101, 110, 103, 116, 104];
+    matches!(key, PropKey::Str(s) if s.units() == LENGTH_UNITS.as_slice())
 }
 
 fn accessor_fn(v: &Option<Value>) -> Option<Option<Obj>> {
@@ -267,8 +276,42 @@ impl Vm {
         }
     }
 
+    fn append_index(&mut self, o: &Obj, key: &PropKey, index: u32, v: &Value) -> bool {
+        {
+            let d = o.borrow();
+            if !matches!(d.class, Class::Array) || !d.extensible || d.props.get(key).is_some() {
+                return false;
+            }
+        }
+        let (len, writable) = self.array_length(o);
+        if index >= len && !writable {
+            return false;
+        }
+        let mut cur = o.proto();
+        while let Some(p) = cur {
+            if p.is_proxy() {
+                return false;
+            }
+            let d = p.borrow();
+            if !matches!(d.class, Class::Ordinary | Class::Array) || d.props.get(key).is_some() {
+                return false;
+            }
+            let next = d.proto.clone();
+            drop(d);
+            cur = next;
+        }
+        let mut d = o.borrow_mut();
+        d.props.insert(key.clone(), Prop::data(v.clone(), ALL));
+        if index >= len {
+            if let Some(p) = d.props.get_mut(&length_key()) {
+                p.slot = Slot::Data(Value::Num(index as f64 + 1.0));
+            }
+        }
+        true
+    }
+
     fn array_length(&self, o: &Obj) -> (u32, bool) {
-        match o.borrow().props.get(&PropKey::name("length")) {
+        match o.borrow().props.get(&length_key()) {
             Some(Prop { slot: Slot::Data(Value::Num(n)), flags }) => (*n as u32, flags & WRITABLE != 0),
             _ => (0, true),
         }
@@ -283,7 +326,7 @@ impl Vm {
             return Ok(false);
         }
         if index >= len {
-            if let Some(p) = o.borrow_mut().props.get_mut(&PropKey::name("length")) {
+            if let Some(p) = o.borrow_mut().props.get_mut(&length_key()) {
                 p.slot = Slot::Data(Value::Num(index as f64 + 1.0));
             }
         }
@@ -291,7 +334,7 @@ impl Vm {
     }
 
     fn array_set_length(&mut self, o: &Obj, desc: &Desc) -> JsResult<bool> {
-        let key = PropKey::name("length");
+        let key = length_key();
         let Some(value) = desc.value.clone() else {
             return Ok(self.ordinary_define(o, &key, desc));
         };
@@ -473,6 +516,11 @@ impl Vm {
                 };
                 if fast {
                     return Ok(true);
+                }
+                if let PropKey::Index(i) = key {
+                    if self.append_index(o, key, *i, &v) {
+                        return Ok(true);
+                    }
                 }
             }
         }
