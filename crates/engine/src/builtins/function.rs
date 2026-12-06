@@ -95,7 +95,13 @@ fn describe_function(f: &Obj) -> String {
     }
 }
 
-pub fn dynamic_function(vm: &mut Vm, args: &[Value], prefix: &str) -> crate::value::JsResult<Value> {
+pub fn dynamic_function(
+    vm: &mut Vm,
+    args: &[Value],
+    prefix: &str,
+    nt: Option<&Obj>,
+    default: &Obj,
+) -> crate::value::JsResult<Value> {
     let mut params = Vec::new();
     for a in args.iter().take(args.len().saturating_sub(1)) {
         params.push(vm.to_string(a)?.to_rust());
@@ -111,11 +117,19 @@ pub fn dynamic_function(vm: &mut Vm, args: &[Value], prefix: &str) -> crate::val
 }})",
         params.join(",")
     );
-    vm.run_script(&source)
+    let result = vm.run_script(&source)?;
+    if let (Some(nt), Value::Obj(f)) = (nt, &result) {
+        let proto = vm.proto_from_constructor(nt, default)?;
+        f.borrow_mut().proto = Some(proto);
+    }
+    Ok(result)
 }
 
 pub fn function_kind_ctor(vm: &mut Vm, name: &'static str, proto_key: &'static str, prefix: &'static str) {
-    let ctor = vm.native_ctor(name, 1, move |vm, _, args, _| dynamic_function(vm, args, prefix));
+    let ctor = vm.native_ctor(name, 1, move |vm, _, args, nt| {
+        let default = vm.intr.protos.get(proto_key).cloned().unwrap_or_else(|| vm.intr.function_proto.clone());
+        dynamic_function(vm, args, prefix, nt, &default)
+    });
     if let Some(function_ctor) = vm.intr.ctors.get("Function").cloned() {
         ctor.borrow_mut().proto = Some(function_ctor);
     }
@@ -128,7 +142,10 @@ pub fn function_kind_ctor(vm: &mut Vm, name: &'static str, proto_key: &'static s
 
 pub fn init(vm: &mut Vm) {
     let proto = vm.intr.function_proto.clone();
-    let ctor = vm.native_ctor("Function", 1, |vm, _, args, _| dynamic_function(vm, args, "function"));
+    let ctor = vm.native_ctor("Function", 1, |vm, _, args, nt| {
+        let default = vm.intr.function_proto.clone();
+        dynamic_function(vm, args, "function", nt, &default)
+    });
     link_constructor(vm, "Function", "Function.prototype", &ctor, &proto);
     proto.set_raw("length", Value::Num(0.0), CONFIGURABLE);
     proto.set_raw("name", Value::str(""), CONFIGURABLE);
