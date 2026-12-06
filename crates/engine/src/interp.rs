@@ -12,6 +12,25 @@ pub struct TryHandler {
     pub env: Option<Env>,
 }
 
+pub enum DelegateInput {
+    Incoming(Resume),
+    Settled(CallKind, Value),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum CallKind {
+    Next,
+    Throw,
+    Return,
+}
+
+pub enum Delegate {
+    Idle,
+    Yielded,
+    Awaiting(CallKind),
+    Input(DelegateInput),
+}
+
 pub struct Frame {
     pub code: Rc<FuncCode>,
     pub pc: usize,
@@ -22,16 +41,19 @@ pub struct Frame {
     pub args: Vec<Value>,
     pub retval: Value,
     pub func: Option<Obj>,
+    pub delegate: Delegate,
 }
 
 pub enum Flow {
     Next,
     Return(Value),
     Yield(Value),
+    YieldResult(Value),
     Await(Value),
     Start,
 }
 
+#[derive(Clone)]
 pub enum Resume {
     Next(Value),
     Throw(Value),
@@ -82,6 +104,20 @@ pub fn run(vm: &mut Vm, f: &mut Frame) -> JsResult<Flow> {
 }
 
 pub fn resume(vm: &mut Vm, f: &mut Frame, mode: Resume, started: bool) -> JsResult<Flow> {
+    let mode = match std::mem::replace(&mut f.delegate, Delegate::Idle) {
+        Delegate::Yielded => {
+            f.delegate = Delegate::Input(DelegateInput::Incoming(mode));
+            return finish(run(vm, f), f);
+        }
+        Delegate::Awaiting(kind) => match mode {
+            Resume::Next(v) => {
+                f.delegate = Delegate::Input(DelegateInput::Settled(kind, v));
+                return finish(run(vm, f), f);
+            }
+            other => other,
+        },
+        _ => mode,
+    };
     match mode {
         Resume::Next(v) => {
             if started {
@@ -96,7 +132,11 @@ pub fn resume(vm: &mut Vm, f: &mut Frame, mode: Resume, started: bool) -> JsResu
             }
         }
     }
-    match run(vm, f) {
+    finish(run(vm, f), f)
+}
+
+fn finish(outcome: JsResult<Flow>, f: &mut Frame) -> JsResult<Flow> {
+    match outcome {
         Err(e) if e.is_empty() => Ok(Flow::Return(std::mem::replace(&mut f.retval, Value::Undefined))),
         other => other,
     }
@@ -191,6 +231,7 @@ impl Vm {
             args: args.to_vec(),
             retval: Value::Undefined,
             func: Some(f.clone()),
+            delegate: Delegate::Idle,
         })
     }
 
@@ -212,6 +253,7 @@ impl Vm {
             args: Vec::new(),
             retval: Value::Undefined,
             func: None,
+            delegate: Delegate::Idle,
         };
         match run(self, &mut frame)? {
             Flow::Return(v) => Ok(v),

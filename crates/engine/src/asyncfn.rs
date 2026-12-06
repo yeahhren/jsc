@@ -67,14 +67,13 @@ pub fn start_async(vm: &mut Vm, frame: Frame) -> JsResult<Value> {
     Ok(Value::Obj(promise))
 }
 
-pub fn start_async_generator(vm: &mut Vm, _f: &Obj, _frame: Frame) -> JsResult<Value> {
-    vm.syntax_error("async generators are not supported yet")
-}
-
 pub fn get_async_iterator(vm: &mut Vm, v: &Value) -> JsResult<IterRecord> {
     let key = PropKey::Sym(vm.sym.async_iterator.clone());
     match vm.get_method(v, &key)? {
         Some(method) => vm.iterator_from_method(v, &method),
-        None => vm.get_iterator(v),
+        None => {
+            let rec = vm.get_iterator(v)?;
+            Ok(crate::builtins::async_from_sync::wrap(vm, rec))
+        }
     }
 }

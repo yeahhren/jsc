@@ -1,4 +1,6 @@
 mod array;
+pub(crate) mod async_from_sync;
+mod async_generator;
 mod boolean;
 mod collections;
 mod console;
@@ -89,6 +91,7 @@ pub fn init(vm: &mut Vm) {
     error::init(vm);
     iterator::init(vm);
     generator::init(vm);
+    async_generator::init(vm);
     array::init(vm);
     symbol::init(vm);
     boolean::init(vm);

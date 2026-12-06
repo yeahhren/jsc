@@ -248,9 +248,10 @@ impl<'s> Compiler<'s> {
                 }
                 if y.delegate {
                     self.emit(Op::YieldDelegate);
-                } else if self.f().kind == ClosureKind::AsyncGenerator {
-                    self.emit(Op::AsyncGeneratorYield);
                 } else {
+                    if self.f().kind == ClosureKind::AsyncGenerator {
+                        self.emit(Op::Await);
+                    }
                     self.emit(Op::Yield);
                 }
             }

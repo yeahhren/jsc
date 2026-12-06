@@ -1,10 +1,12 @@
 pub mod arith;
 pub mod asyncfn;
+pub mod asyncgen;
 pub mod builtins;
 pub mod bytecode;
 pub mod call;
 pub mod compiler;
 pub mod convert;
+pub mod delegate;
 pub mod env;
 pub mod exec;
 pub mod generator;

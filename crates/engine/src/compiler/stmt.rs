@@ -503,10 +503,13 @@ impl<'s> Compiler<'s> {
         self.emit(if f.r#await { Op::GetAsyncIterator } else { Op::GetIterator });
         self.push_target(labels, TargetKind::Loop, Cleanup::IterClose);
         let top = self.here();
-        let next = self.emit(Op::ForOfNext(0));
-        if f.r#await {
+        let next = if f.r#await {
+            self.emit(Op::ForAwaitNext);
             self.emit(Op::Await);
-        }
+            self.emit(Op::ForAwaitResult(0))
+        } else {
+            self.emit(Op::ForOfNext(0))
+        };
         let try_start = self.emit(Op::TryStart(0));
         self.f().ctl.push(Ctl::Handler);
         let pushed = match &names {

@@ -36,7 +36,7 @@ pub fn start_async(vm: &mut Vm, frame: Frame) -> JsResult<Value> {
 }
 
 pub fn start_async_generator(vm: &mut Vm, f: &Obj, frame: Frame) -> JsResult<Value> {
-    crate::asyncfn::start_async_generator(vm, f, frame)
+    crate::asyncgen::start_async_generator(vm, f, frame)
 }
 
 fn with_state<R>(o: &Obj, f: impl FnOnce(&mut GenState) -> R) -> Option<R> {
@@ -90,6 +90,10 @@ pub fn generator_resume(vm: &mut Vm, this: &Value, mode: Resume) -> JsResult<Val
                 Ok(Flow::Yield(v)) => {
                     set(GenStatus::Suspended, Some(frame));
                     Ok(vm.create_iter_result(v, false))
+                }
+                Ok(Flow::YieldResult(r)) => {
+                    set(GenStatus::Suspended, Some(frame));
+                    Ok(r)
                 }
                 Ok(Flow::Return(v)) => {
                     set(GenStatus::Done, None);

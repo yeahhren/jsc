@@ -912,9 +912,9 @@ pub fn step(vm: &mut Vm, f: &mut Frame) -> JsResult<Flow> {
             let this = f.stack[n - 2].clone();
             vm.call(&func, &this, &[])?;
         }
-        Op::YieldDelegate | Op::AsyncGeneratorYield => {
-            return vm.syntax_error("yield* and async generators are not supported yet")
-        }
+        Op::YieldDelegate => return crate::delegate::yield_delegate(vm, f),
+        Op::ForAwaitNext => crate::delegate::for_await_next(vm, f)?,
+        Op::ForAwaitResult(t) => crate::delegate::for_await_result(vm, f, *t)?,
         Op::ImportMeta | Op::DynamicImport => return vm.syntax_error("modules are not supported yet"),
         Op::Debugger | Op::Nop | Op::CheckThisInit => {}
     }

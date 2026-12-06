@@ -1,0 +1,198 @@
+use crate::asyncfn::await_value;
+use crate::interp::{resume, run, Flow, Frame, Resume};
+use crate::object::{Class, Obj};
+use crate::promise::NativeHandler;
+use crate::value::{JsResult, Value};
+use crate::vm::{ErrorKind, Vm};
+use std::collections::VecDeque;
+use std::rc::Rc;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Status {
+    SuspendedStart,
+    SuspendedYield,
+    Executing,
+    AwaitingReturn,
+    Completed,
+}
+
+struct Request {
+    mode: Resume,
+    promise: Obj,
+}
+
+struct AsyncGenState {
+    frame: Option<Frame>,
+    status: Status,
+    started: bool,
+    queue: VecDeque<Request>,
+}
+
+fn with_state<R>(o: &Obj, f: impl FnOnce(&mut AsyncGenState) -> R) -> Option<R> {
+    let mut d = o.borrow_mut();
+    match &mut d.class {
+        Class::Host(h) => h.downcast_mut::<AsyncGenState>().map(f),
+        _ => None,
+    }
+}
+
+pub fn start_async_generator(vm: &mut Vm, f: &Obj, mut frame: Frame) -> JsResult<Value> {
+    match run(vm, &mut frame)? {
+        Flow::Start => {}
+        _ => return vm.type_error("generator did not start"),
+    }
+    let fallback =
+        vm.intr.protos.get("AsyncGenerator.prototype").cloned().unwrap_or_else(|| vm.intr.object_proto.clone());
+    let proto = match vm.get_str(f, "prototype")? {
+        Value::Obj(p) => p,
+        _ => fallback,
+    };
+    let state =
+        AsyncGenState { frame: Some(frame), status: Status::SuspendedStart, started: false, queue: VecDeque::new() };
+    Ok(Value::Obj(Obj::new(Some(proto), Class::Host(Box::new(state)))))
+}
+
+pub fn enqueue(vm: &mut Vm, this: &Value, mode: Resume) -> Value {
+    let promise = vm.new_promise();
+    let gen = match this {
+        Value::Obj(o) if with_state(o, |_| ()).is_some() => o.clone(),
+        _ => {
+            let e = vm.make_error(ErrorKind::Type, "AsyncGenerator method called on incompatible receiver");
+            vm.reject_promise(&promise, e);
+            return Value::Obj(promise);
+        }
+    };
+    let status = with_state(&gen, |s| {
+        s.queue.push_back(Request { mode, promise: promise.clone() });
+        s.status
+    });
+    if !matches!(status, Some(Status::Executing | Status::AwaitingReturn)) {
+        drain(vm, &gen);
+    }
+    Value::Obj(promise)
+}
+
+fn set_status(gen: &Obj, status: Status) {
+    with_state(gen, |s| s.status = status);
+}
+
+fn complete_front(vm: &mut Vm, gen: &Obj, outcome: JsResult<Value>) {
+    let Some(req) = with_state(gen, |s| s.queue.pop_front()).flatten() else {
+        return;
+    };
+    match outcome {
+        Ok(v) => vm.resolve_promise(&req.promise, v),
+        Err(e) => vm.reject_promise(&req.promise, e),
+    }
+}
+
+fn handlers(
+    gen: &Obj,
+    on_ok: fn(&mut Vm, &Obj, Value),
+    on_err: fn(&mut Vm, &Obj, Value),
+) -> (NativeHandler, NativeHandler) {
+    let (g1, g2) = (gen.clone(), gen.clone());
+    let ok: NativeHandler = Rc::new(move |vm, v| {
+        on_ok(vm, &g1, v);
+        Ok(Value::Undefined)
+    });
+    let err: NativeHandler = Rc::new(move |vm, e| {
+        on_err(vm, &g2, e);
+        Ok(Value::Undefined)
+    });
+    (ok, err)
+}
+
+fn finish_return_ok(vm: &mut Vm, gen: &Obj, v: Value) {
+    set_status(gen, Status::Completed);
+    let r = vm.create_iter_result(v, true);
+    complete_front(vm, gen, Ok(r));
+    drain(vm, gen);
+}
+
+fn finish_return_err(vm: &mut Vm, gen: &Obj, e: Value) {
+    set_status(gen, Status::Completed);
+    complete_front(vm, gen, Err(e));
+    drain(vm, gen);
+}
+
+fn resume_return_ok(vm: &mut Vm, gen: &Obj, v: Value) {
+    run_frame(vm, gen, Resume::Return(v));
+}
+
+fn resume_throw(vm: &mut Vm, gen: &Obj, e: Value) {
+    run_frame(vm, gen, Resume::Throw(e));
+}
+
+fn resume_next(vm: &mut Vm, gen: &Obj, v: Value) {
+    run_frame(vm, gen, Resume::Next(v));
+}
+
+fn drain(vm: &mut Vm, gen: &Obj) {
+    loop {
+        let Some((status, mode)) = with_state(gen, |s| s.queue.front().map(|r| (s.status, r.mode.clone()))).flatten()
+        else {
+            return;
+        };
+        match (status, mode) {
+            (Status::Executing | Status::AwaitingReturn, _) => return,
+            (Status::SuspendedStart, mode) if !matches!(mode, Resume::Next(_)) => {
+                set_status(gen, Status::Completed);
+                with_state(gen, |s| s.frame = None);
+            }
+            (Status::Completed, Resume::Next(_)) => {
+                let r = vm.create_iter_result(Value::Undefined, true);
+                complete_front(vm, gen, Ok(r));
+            }
+            (Status::Completed, Resume::Throw(e)) => complete_front(vm, gen, Err(e)),
+            (Status::Completed, Resume::Return(v)) => {
+                set_status(gen, Status::AwaitingReturn);
+                let (ok, err) = handlers(gen, finish_return_ok, finish_return_err);
+                await_value(vm, v, ok, err);
+                return;
+            }
+            (Status::SuspendedYield, Resume::Return(v)) => {
+                set_status(gen, Status::Executing);
+                let (ok, err) = handlers(gen, resume_return_ok, resume_throw);
+                await_value(vm, v, ok, err);
+                return;
+            }
+            (_, mode) => {
+                set_status(gen, Status::Executing);
+                run_frame(vm, gen, mode);
+                return;
+            }
+        }
+    }
+}
+
+fn run_frame(vm: &mut Vm, gen: &Obj, mode: Resume) {
+    let Some((Some(mut frame), started)) = with_state(gen, |s| {
+        let started = s.started;
+        s.started = true;
+        (s.frame.take(), started)
+    }) else {
+        return;
+    };
+    let outcome = resume(vm, &mut frame, mode, started);
+    match outcome {
+        Ok(Flow::Await(v)) => {
+            with_state(gen, |s| s.frame = Some(frame));
+            let (ok, err) = handlers(gen, resume_next, resume_throw);
+            await_value(vm, v, ok, err);
+        }
+        Ok(Flow::Yield(v)) => {
+            with_state(gen, |s| s.frame = Some(frame));
+            set_status(gen, Status::SuspendedYield);
+            let r = vm.create_iter_result(v, false);
+            complete_front(vm, gen, Ok(r));
+            drain(vm, gen);
+        }
+        Ok(Flow::Return(v)) => finish_return_ok(vm, gen, v),
+        Ok(_) => {
+            let e = vm.make_error(ErrorKind::Type, "unexpected suspension in async generator");
+            finish_return_err(vm, gen, e);
+        }
+        Err(e) => finish_return_err(vm, gen, e),
+    }
+}

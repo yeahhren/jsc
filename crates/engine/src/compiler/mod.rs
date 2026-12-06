@@ -208,6 +208,7 @@ impl<'s> Compiler<'s> {
             | Op::TryStart(x)
             | Op::Gosub(x)
             | Op::ForOfNext(x)
+            | Op::ForAwaitResult(x)
             | Op::ForInNext(x) => *x = t,
             other => panic!("cannot patch {other:?}"),
         }
