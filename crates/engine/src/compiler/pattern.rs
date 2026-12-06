@@ -89,6 +89,53 @@ impl<'s> Compiler<'s> {
         Ok(())
     }
 
+    fn prepare_target(&mut self, t: &AssignmentTarget<'_>) -> CResult<u32> {
+        let before = self.f().ops.len();
+        match t {
+            AssignmentTarget::StaticMemberExpression(m) if !matches!(m.object, Expression::Super(_)) => {
+                self.expr(&m.object)?;
+            }
+            AssignmentTarget::ComputedMemberExpression(m) if !matches!(m.object, Expression::Super(_)) => {
+                self.expr(&m.object)?;
+                self.expr(&m.expression)?;
+            }
+            AssignmentTarget::PrivateFieldExpression(m) => {
+                self.expr(&m.object)?;
+                self.load_name(&JsStr::from(format!("#{}", m.field.name.as_str())));
+            }
+            _ => {}
+        }
+        let _ = before;
+        Ok(match t {
+            AssignmentTarget::StaticMemberExpression(m) if !matches!(m.object, Expression::Super(_)) => 1,
+            AssignmentTarget::ComputedMemberExpression(m) if !matches!(m.object, Expression::Super(_)) => 2,
+            AssignmentTarget::PrivateFieldExpression(_) => 2,
+            _ => 0,
+        })
+    }
+
+    fn finish_target(&mut self, t: &AssignmentTarget<'_>) -> CResult<()> {
+        match t {
+            AssignmentTarget::StaticMemberExpression(m) if !matches!(m.object, Expression::Super(_)) => {
+                let i = self.str_idx(&name_of(m.property.name.as_str()));
+                self.emit(Op::SetProp(i));
+                self.emit(Op::Pop);
+                Ok(())
+            }
+            AssignmentTarget::ComputedMemberExpression(m) if !matches!(m.object, Expression::Super(_)) => {
+                self.emit(Op::SetElem);
+                self.emit(Op::Pop);
+                Ok(())
+            }
+            AssignmentTarget::PrivateFieldExpression(_) => {
+                self.emit(Op::SetPrivate);
+                self.emit(Op::Pop);
+                Ok(())
+            }
+            other => self.assign_pattern(other),
+        }
+    }
+
     pub fn default_value(&mut self, init: &Expression<'_>, name: Option<&JsStr>) -> CResult<()> {
         let j = self.emit(Op::JumpIfNotUndefinedKeep(0));
         self.named_expr(init, name)?;
@@ -211,7 +258,11 @@ impl<'s> Compiler<'s> {
                     }
                     let (target, init) = split_default(&p.binding);
                     if let Some(init) = init {
-                        self.default_value(init, None)?;
+                        let hint = match target {
+                            AssignmentTarget::AssignmentTargetIdentifier(id) => Some(name_of(id.name.as_str())),
+                            _ => None,
+                        };
+                        self.default_value(init, hint.as_ref())?;
                     }
                     self.assign_pattern(target)?;
                 }
@@ -273,22 +324,29 @@ impl<'s> Compiler<'s> {
     ) -> CResult<()> {
         self.iterate_with_handler(|c| {
             for e in elems.iter() {
-                c.emit(Op::IterNextValue);
                 match e {
                     Some((t, init)) => {
+                        let k = c.prepare_target(t)?;
+                        c.emit(Op::IterNextValueAt(k));
                         if let Some(init) = init {
-                            c.default_value(init, None)?;
+                            let hint = match t {
+                                AssignmentTarget::AssignmentTargetIdentifier(id) => Some(name_of(id.name.as_str())),
+                                _ => None,
+                            };
+                            c.default_value(init, hint.as_ref())?;
                         }
-                        c.assign_pattern(t)?;
+                        c.finish_target(t)?;
                     }
                     None => {
+                        c.emit(Op::IterNextValue);
                         c.emit(Op::Pop);
                     }
                 }
             }
             if let Some(r) = rest {
-                c.emit(Op::IterRest);
-                c.assign_pattern(r)?;
+                let k = c.prepare_target(r)?;
+                c.emit(Op::IterRestAt(k));
+                c.finish_target(r)?;
             }
             Ok(())
         })

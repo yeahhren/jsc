@@ -86,6 +86,23 @@ impl<'s> Compiler<'s> {
 
     pub fn stmt(&mut self, s: &Statement<'_>) -> CResult<()> {
         let labels = std::mem::take(&mut self.f().pending_labels);
+        if self.f().is_script
+            && matches!(
+                s,
+                Statement::IfStatement(_)
+                    | Statement::WhileStatement(_)
+                    | Statement::DoWhileStatement(_)
+                    | Statement::ForStatement(_)
+                    | Statement::ForInStatement(_)
+                    | Statement::ForOfStatement(_)
+                    | Statement::SwitchStatement(_)
+                    | Statement::TryStatement(_)
+                    | Statement::WithStatement(_)
+            )
+        {
+            self.emit(Op::Undefined);
+            self.emit(Op::StashRet);
+        }
         match s {
             Statement::ExpressionStatement(e) => {
                 self.expr(&e.expression)?;

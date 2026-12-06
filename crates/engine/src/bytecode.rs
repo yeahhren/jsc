@@ -136,6 +136,8 @@ pub enum Op {
     Pick(u32),
     IterNextValue,
     IterRest,
+    IterNextValueAt(u32),
+    IterRestAt(u32),
     SetFunctionName(u32),
     SetFunctionNameElem,
     TemplateObject(u32),

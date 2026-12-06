@@ -819,39 +819,10 @@ pub fn step(vm: &mut Vm, f: &mut Frame) -> JsResult<Flow> {
             }
             f.push(exc);
         }
-        Op::IterNextValue => {
-            let n = f.stack.len();
-            let iter = f.stack[n - 2].clone();
-            let next = f.stack[n - 1].clone();
-            if matches!(iter, Value::Undefined) {
-                f.push(Value::Undefined);
-            } else {
-                let rec = crate::iter::IterRecord { iter, next };
-                f.stack[n - 2] = Value::Undefined;
-                match vm.iterator_step(&rec)? {
-                    Some(v) => {
-                        f.stack[n - 2] = rec.iter;
-                        f.push(v);
-                    }
-                    None => f.push(Value::Undefined),
-                }
-            }
-        }
-        Op::IterRest => {
-            let n = f.stack.len();
-            let iter = f.stack[n - 2].clone();
-            let next = f.stack[n - 1].clone();
-            let mut items = Vec::new();
-            if !matches!(iter, Value::Undefined) {
-                let rec = crate::iter::IterRecord { iter, next };
-                f.stack[n - 2] = Value::Undefined;
-                while let Some(v) = vm.iterator_step(&rec)? {
-                    items.push(v);
-                }
-            }
-            let a = vm.new_array(items);
-            f.push(Value::Obj(a));
-        }
+        Op::IterNextValue => iter_next(vm, f, 0)?,
+        Op::IterNextValueAt(k) => iter_next(vm, f, *k as usize)?,
+        Op::IterRest => iter_rest(vm, f, 0)?,
+        Op::IterRestAt(k) => iter_rest(vm, f, *k as usize)?,
         Op::ForInStart => {
             let v = f.pop();
             let it = vm.for_in_start(&v)?;
@@ -985,6 +956,43 @@ pub fn step(vm: &mut Vm, f: &mut Frame) -> JsResult<Flow> {
         Op::Debugger | Op::Nop | Op::CheckThisInit => {}
     }
     Ok(Flow::Next)
+}
+
+fn iter_next(vm: &mut Vm, f: &mut Frame, above: usize) -> JsResult<()> {
+    let n = f.stack.len() - above;
+    let iter = f.stack[n - 2].clone();
+    let next = f.stack[n - 1].clone();
+    if matches!(iter, Value::Undefined) {
+        f.push(Value::Undefined);
+        return Ok(());
+    }
+    let rec = crate::iter::IterRecord { iter, next };
+    f.stack[n - 2] = Value::Undefined;
+    match vm.iterator_step(&rec)? {
+        Some(v) => {
+            f.stack[n - 2] = rec.iter;
+            f.push(v);
+        }
+        None => f.push(Value::Undefined),
+    }
+    Ok(())
+}
+
+fn iter_rest(vm: &mut Vm, f: &mut Frame, above: usize) -> JsResult<()> {
+    let n = f.stack.len() - above;
+    let iter = f.stack[n - 2].clone();
+    let next = f.stack[n - 1].clone();
+    let mut items = Vec::new();
+    if !matches!(iter, Value::Undefined) {
+        let rec = crate::iter::IterRecord { iter, next };
+        f.stack[n - 2] = Value::Undefined;
+        while let Some(v) = vm.iterator_step(&rec)? {
+            items.push(v);
+        }
+    }
+    let a = vm.new_array(items);
+    f.push(Value::Obj(a));
+    Ok(())
 }
 
 fn arith(vm: &mut Vm, f: &mut Frame, op: Arith) -> JsResult<()> {
