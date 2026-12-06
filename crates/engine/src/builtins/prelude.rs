@@ -11,6 +11,14 @@ const FEATURES: &[&str] = &[include_str!("js/promise.js"), include_str!("js/disp
 fn install_features(vm: &mut Vm, is_constructor: Value) {
     let natives = vm.new_object();
     natives.set_raw("isConstructor", is_constructor, HIDDEN);
+    vm.def_fn(&natives, "register", 2, |vm, _, args, _| {
+        let name = vm.to_string(&arg(args, 0))?.to_rust();
+        if let Value::Obj(f) = arg(args, 1) {
+            let key: &'static str = Box::leak(name.into_boxed_str());
+            vm.intr.protos.insert(key, f);
+        }
+        Ok(Value::Undefined)
+    });
     let Ok(factory) = vm.run_script(LIB) else { return };
     let Ok(lib) = vm.call(&factory, &Value::Undefined, &[Value::Obj(natives)]) else { return };
     for source in FEATURES {

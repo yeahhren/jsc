@@ -1,3 +1,4 @@
+use super::dispose::{using_kind, DISPOSABLES};
 use super::scope::{bound_names, collect_annexb, collect_lexicals, collect_vars, function_decls, name_of};
 use super::stmt::BindKind;
 use super::{CResult, Compiler, FnState, Scope, ScopeKind};
@@ -196,6 +197,10 @@ impl<'s> Compiler<'s> {
                 self.f().scopes[0].add(v, false, false);
             }
         }
+        let using = using_kind(statements);
+        if using.is_some() {
+            self.f().scopes[0].add(name_of(DISPOSABLES), false, false);
+        }
         let funcs = function_decls(statements);
         for f in funcs.iter() {
             if let Some(id) = &f.id {
@@ -258,16 +263,16 @@ impl<'s> Compiler<'s> {
             self.emit(Op::GeneratorStart);
         }
         match &spec.body {
-            FnBody::Block(b) => {
-                for s in b.statements.iter() {
-                    self.stmt(s)?;
-                }
-                self.emit(Op::Undefined);
-                self.emit(Op::Return);
-            }
-            FnBody::Stmts(stmts) | FnBody::Module(stmts) => {
-                for s in stmts.iter() {
-                    self.stmt(s)?;
+            FnBody::Block(_) | FnBody::Stmts(_) | FnBody::Module(_) => {
+                let run = |c: &mut Self| -> CResult<()> {
+                    for s in statements.iter() {
+                        c.stmt(s)?;
+                    }
+                    Ok(())
+                };
+                match using {
+                    Some(is_async) => self.disposal_scope(is_async, run)?,
+                    None => run(self)?,
                 }
                 self.emit(Op::Undefined);
                 self.emit(Op::Return);

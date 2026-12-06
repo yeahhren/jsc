@@ -194,4 +194,44 @@
   });
   hidden(asyncDef.proto, 'constructor', asyncDef.ctor);
   hidden(globalThis, 'AsyncDisposableStack', asyncDef.ctor);
+
+  function disposeList(list, hasError, error) {
+    let thrown = false;
+    for (let i = list.length - 3; i >= 0; i -= 3) {
+      try {
+        const kind = list[i + 2];
+        if (kind !== 3) apply(list[i + 1], list[i], []);
+      } catch (e) {
+        error = hasError ? new SuppressedErrorCtor(e, error) : e;
+        hasError = true;
+        thrown = true;
+      }
+    }
+    if (thrown) throw error;
+    return undefined;
+  }
+
+  async function disposeListAsync(list, hasError, error) {
+    let thrown = false;
+    for (let i = list.length - 3; i >= 0; i -= 3) {
+      try {
+        const kind = list[i + 2];
+        if (kind === 3) {
+          await undefined;
+        } else {
+          const result = apply(list[i + 1], list[i], []);
+          if (kind !== 0) await result;
+        }
+      } catch (e) {
+        error = hasError ? new SuppressedErrorCtor(e, error) : e;
+        hasError = true;
+        thrown = true;
+      }
+    }
+    if (thrown) throw error;
+    return undefined;
+  }
+
+  lib.natives.register('DisposeSync', disposeList);
+  lib.natives.register('DisposeAsync', disposeListAsync);
 })

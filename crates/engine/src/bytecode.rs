@@ -171,6 +171,8 @@ pub enum Op {
     DefineMethod(u32, u8),
     DefineMethodElem(u8),
     DefinePrivateMethod(u8),
+    AddDisposable(bool),
+    Dispose(bool, bool),
     GetImport(u32),
     ImportMeta,
     DynamicImport,

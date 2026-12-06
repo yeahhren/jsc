@@ -1,3 +1,4 @@
+use super::dispose::{declaration_using, using_kind, DISPOSABLES};
 use super::scope::{bound_names, collect_lexicals, function_decls, name_of};
 use super::{fail, CResult, Cleanup, Compiler, Ctl, Scope, ScopeKind, TargetKind};
 use crate::bytecode::Op;
@@ -46,6 +47,10 @@ impl<'s> Compiler<'s> {
     pub fn block_body(&mut self, stmts: &[Statement<'_>]) -> CResult<()> {
         let mut lex = Vec::new();
         collect_lexicals(stmts, false, &mut lex);
+        let using = using_kind(stmts);
+        if using.is_some() {
+            lex.push((name_of(DISPOSABLES), false));
+        }
         let funcs = function_decls(stmts);
         let names: Vec<JsStr> = funcs.iter().filter_map(|f| f.id.as_ref().map(|i| name_of(i.name.as_str()))).collect();
         let pushed = self.open_scope(&lex, &names);
@@ -55,8 +60,15 @@ impl<'s> Compiler<'s> {
                 self.store_name(&name_of(id.name.as_str()), true);
             }
         }
-        for s in stmts {
-            self.stmt(s)?;
+        let run = |c: &mut Self| -> CResult<()> {
+            for s in stmts {
+                c.stmt(s)?;
+            }
+            Ok(())
+        };
+        match using {
+            Some(is_async) => self.disposal_scope(is_async, run)?,
+            None => run(self)?,
         }
         self.close_scope(pushed);
         Ok(())
@@ -367,6 +379,11 @@ impl<'s> Compiler<'s> {
                     let name = name_of(b.name.as_str());
                     self.named_expr(init, Some(&name))?;
                     self.store_name(&name, kind == BindKind::Init);
+                    if let Some(is_async) = declaration_using(d) {
+                        self.load_name(&name_of(DISPOSABLES));
+                        self.load_name(&name);
+                        self.register_disposable(is_async);
+                    }
                 }
                 (Some(init), pat) => {
                     self.expr(init)?;
@@ -421,8 +438,16 @@ impl<'s> Compiler<'s> {
                 lex.extend(names.into_iter().map(|n| (n, konst)));
             }
         }
+        let using = match &f.init {
+            Some(ForStatementInit::VariableDeclaration(d)) => declaration_using(d),
+            _ => None,
+        };
+        if using.is_some() {
+            lex.push((name_of(DISPOSABLES), false));
+        }
         let scoped = self.open_scope(&lex, &[]);
         let per_iteration = scoped && lex.iter().any(|(_, konst)| !konst);
+        let disposal = using.map(|a| self.disposal_begin(a));
         match &f.init {
             Some(ForStatementInit::VariableDeclaration(d)) => self.var_decl(d)?,
             Some(other) => {
@@ -453,6 +478,9 @@ impl<'s> Compiler<'s> {
             self.patch(e);
         }
         self.pop_target_patch(Some(cont));
+        if let Some(d) = disposal {
+            self.disposal_end(d);
+        }
         self.close_scope(scoped);
         Ok(())
     }
@@ -510,15 +538,33 @@ impl<'s> Compiler<'s> {
         self.push_target(labels, TargetKind::Loop, Cleanup::Pop);
         let top = self.here();
         let next = self.emit(Op::ForInNext(0));
+        let using = match &f.left {
+            ForStatementLeft::VariableDeclaration(d) => declaration_using(d),
+            _ => None,
+        };
         let pushed = match &names {
             Some((n, konst, _)) => {
-                let lex: Vec<(JsStr, bool)> = n.iter().map(|x| (x.clone(), *konst)).collect();
+                let mut lex: Vec<(JsStr, bool)> = n.iter().map(|x| (x.clone(), *konst)).collect();
+                if using.is_some() {
+                    lex.push((name_of(DISPOSABLES), false));
+                }
                 self.open_scope(&lex, &[])
             }
             None => false,
         };
+        let disposal = using.map(|a| self.disposal_begin(a));
         self.bind_for_left(&f.left)?;
+        if let (Some(is_async), Some((n, _, _))) = (using, &names) {
+            for name in n {
+                self.load_name(&name_of(DISPOSABLES));
+                self.load_name(name);
+                self.register_disposable(is_async);
+            }
+        }
         self.stmt(&f.body)?;
+        if let Some(d) = disposal {
+            self.disposal_end(d);
+        }
         self.close_scope(pushed);
         let j = self.emit(Op::Jump(0));
         self.patch_to(j, top);

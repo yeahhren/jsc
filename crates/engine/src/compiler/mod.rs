@@ -1,4 +1,5 @@
 mod class;
+mod dispose;
 mod expr;
 mod func;
 mod module;

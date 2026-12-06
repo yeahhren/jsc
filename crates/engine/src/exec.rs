@@ -937,6 +937,20 @@ pub fn step(vm: &mut Vm, f: &mut Frame) -> JsResult<Flow> {
         Op::YieldDelegate => return crate::delegate::yield_delegate(vm, f),
         Op::ForAwaitNext => crate::delegate::for_await_next(vm, f)?,
         Op::ForAwaitResult(t) => crate::delegate::for_await_result(vm, f, *t)?,
+        Op::AddDisposable(is_async) => {
+            let value = f.pop();
+            let list = f.pop();
+            crate::dispose::add_disposable(vm, &list, value, *is_async)?;
+        }
+        Op::Dispose(is_async, with_error) => {
+            let list = f.pop();
+            let exc = if *with_error { f.stack[f.stack.len() - 2].clone() } else { Value::Undefined };
+            let has_error = *with_error && !exc.is_empty();
+            let key = if *is_async { "DisposeAsync" } else { "DisposeSync" };
+            let helper = vm.intr.protos.get(key).cloned().map(Value::Obj).unwrap_or(Value::Undefined);
+            let r = vm.call(&helper, &Value::Undefined, &[list, Value::Bool(has_error), exc])?;
+            f.push(r);
+        }
         Op::GetImport(idx) => {
             let host = f.pop();
             let v = crate::module::read_import(vm, &host, *idx as usize)?;
