@@ -901,7 +901,11 @@ pub fn step_slow(vm: &mut Vm, f: &mut Frame, code: &crate::bytecode::FuncCode) -
             f.pop();
             let iter = f.pop();
             if !matches!(iter, Value::Undefined) {
-                vm.iterator_close_silent(&iter);
+                if exc.is_empty() {
+                    vm.iterator_close(&iter)?;
+                } else {
+                    vm.iterator_close_silent(&iter);
+                }
             }
             f.push(exc);
         }
