@@ -41,6 +41,11 @@ fn error_name(vm: &mut Vm, e: &Value) -> String {
         if let Ok(Value::Str(s)) = vm.get_str(o, "name") {
             return s.to_rust();
         }
+        if let Ok(Value::Obj(c)) = vm.get_str(o, "constructor") {
+            if let Ok(Value::Str(s)) = vm.get_str(&c, "name") {
+                return s.to_rust();
+            }
+        }
     }
     "Error".into()
 }
@@ -82,10 +87,35 @@ fn install_host(vm: &mut Vm, output: &Rc<RefCell<String>>) {
     vm.global.set_raw("$262", Value::Obj(host), jsc_engine::property::HIDDEN);
 }
 
-fn run_once(source: &str, meta: &Meta) -> Outcome {
+fn canonical(path: &Path) -> String {
+    let p = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let text = p.to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/");
+    text.strip_prefix("//?/").map(str::to_string).unwrap_or(text)
+}
+
+fn run_module_once(prelude: &str, source: &str, path: &Path, meta: &Meta) -> Outcome {
     let output = Rc::new(RefCell::new(String::new()));
     let mut vm = Vm::new();
     vm.deadline = Some(Instant::now() + TIMEOUT);
+    install_host(&mut vm, &output);
+    let result = vm.run_script(prelude).and_then(|_| {
+        let promise = jsc_engine::module::run_main(&mut vm, &canonical(path), source)?;
+        vm.run_event_loop()?;
+        match jsc_engine::promise::promise_state(&promise) {
+            Some(jsc_engine::promise::State::Rejected(e)) => Err(e),
+            _ => Ok(()),
+        }
+    });
+    let outcome = judge(&mut vm, result, meta.negative_type.as_deref(), meta, &output);
+    vm.teardown();
+    outcome
+}
+
+fn run_once(source: &str, path: &Path, meta: &Meta) -> Outcome {
+    let output = Rc::new(RefCell::new(String::new()));
+    let mut vm = Vm::new();
+    vm.deadline = Some(Instant::now() + TIMEOUT);
+    vm.script_origin = Rc::from(canonical(path).as_str());
     install_host(&mut vm, &output);
     let result = vm.run_script(source).and_then(|_| vm.run_event_loop());
     let negative = meta.negative_type.as_deref();
@@ -132,9 +162,6 @@ pub fn run_test(path: &Path, harness: &Harness) -> Outcome {
         return Outcome::Skip("unreadable");
     };
     let meta = meta::parse(&source);
-    if meta.has_flag("module") {
-        return Outcome::Skip("module");
-    }
     if meta.includes.iter().any(|i| i == "atomicsHelper.js") {
         return Outcome::Skip("agent");
     }
@@ -154,6 +181,13 @@ pub fn run_test(path: &Path, harness: &Harness) -> Outcome {
             prelude.push('\n');
         }
     }
+    if meta.has_flag("module") {
+        let run = || run_module_once(&prelude, &source, path, &meta);
+        return match catch_unwind(AssertUnwindSafe(run)) {
+            Ok(o) => o,
+            Err(_) => Outcome::Fail("panic".into()),
+        };
+    }
     let modes: Vec<bool> = if raw || meta.has_flag("noStrict") {
         vec![false]
     } else if meta.has_flag("onlyStrict") {
@@ -163,7 +197,7 @@ pub fn run_test(path: &Path, harness: &Harness) -> Outcome {
     };
     for strict in modes {
         let full = if strict { format!("\"use strict\";\n{prelude}{source}") } else { format!("{prelude}{source}") };
-        let outcome = match catch_unwind(AssertUnwindSafe(|| run_once(&full, &meta))) {
+        let outcome = match catch_unwind(AssertUnwindSafe(|| run_once(&full, path, &meta))) {
             Ok(o) => o,
             Err(p) => {
                 let msg = p
