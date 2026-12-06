@@ -303,12 +303,14 @@ fn format_object(vm: &mut Vm, ctx: &mut Ctx, o: &Obj, level: usize) -> String {
         None,
         Array,
         Error,
+        Typed(crate::builtins::arraybuffer::ViewData),
     }
     let mut special = Special::None;
     {
         let d = o.borrow();
         match &d.class {
             Class::Array => special = Special::Array,
+            Class::TypedArray(v) => special = Special::Typed((**v).clone()),
             Class::Error => special = Special::Error,
             Class::Boolean(b) => base = format!("[Boolean: {b}]"),
             Class::Number(n) => base = format!("[Number: {}]", format_number(*n)),
@@ -341,6 +343,13 @@ fn format_object(vm: &mut Vm, ctx: &mut Ctx, o: &Obj, level: usize) -> String {
         }
     }
     let mut is_collection = false;
+    if let Special::Typed(v) = &special {
+        let kind = v.kind.name();
+        let name = ctor.clone().unwrap_or_else(|| kind.to_string());
+        is_collection = name == kind;
+        prefix_name = format!("{name}({})", v.length_or_zero());
+    }
+    extra_entries.extend(buffer_entries(vm, ctx, o, level));
     if let Some((is_map, entries)) = super::collections::snapshot_entries(o) {
         is_collection = true;
         prefix_name = format!("{}({})", if is_map { "Map" } else { "Set" }, entries.len());
@@ -387,7 +396,23 @@ fn format_object(vm: &mut Vm, ctx: &mut Ctx, o: &Obj, level: usize) -> String {
     let mut output: Vec<String> = Vec::new();
     let mut all_numbers = true;
     let mut has_more = false;
-    if matches!(special, Special::Array) {
+    if let Special::Typed(v) = &special {
+        is_array = true;
+        open = "[";
+        close = "]";
+        let len = v.length_or_zero();
+        ctx.indentation += 2;
+        for i in 0..len.min(MAX_ARRAY) {
+            let item = crate::builtins::typedarray::read(v, i);
+            output.push(format_value(vm, ctx, &item, level + 1, false));
+        }
+        ctx.indentation -= 2;
+        if len > MAX_ARRAY {
+            let rest = len - MAX_ARRAY;
+            output.push(format!("... {rest} more item{}", if rest == 1 { "" } else { "s" }));
+            has_more = true;
+        }
+    } else if matches!(special, Special::Array) {
         is_array = true;
         open = "[";
         close = "]";
@@ -460,6 +485,41 @@ fn format_object(vm: &mut Vm, ctx: &mut Ctx, o: &Obj, level: usize) -> String {
         text = format!("<ref *{}> {text}", i + 1);
     }
     text
+}
+
+fn buffer_entries(vm: &mut Vm, ctx: &mut Ctx, o: &Obj, level: usize) -> Vec<String> {
+    let view = match &o.borrow().class {
+        Class::DataView(v) => Some((**v).clone()),
+        _ => None,
+    };
+    if let Some(v) = view {
+        let len = v.length();
+        ctx.indentation += 2;
+        let buffer = format_value(vm, ctx, &Value::Obj(v.buffer.clone()), level + 1, false);
+        ctx.indentation -= 2;
+        return vec![
+            format!("[byteLength]: {}", len.unwrap_or(0)),
+            format!("[byteOffset]: {}", if len.is_some() { v.offset } else { 0 }),
+            format!("[buffer]: {buffer}"),
+        ];
+    }
+    let contents = crate::builtins::arraybuffer::with_buffer(o, |b| {
+        (!b.detached).then(|| {
+            let hex: Vec<String> = b.bytes.iter().take(MAX_ARRAY).map(|x| format!("{x:02x}")).collect();
+            let rest = b.bytes.len().saturating_sub(MAX_ARRAY);
+            let more = match rest {
+                0 => String::new(),
+                1 => " ... 1 more byte".to_string(),
+                n => format!(" ... {n} more bytes"),
+            };
+            (format!("[Uint8Contents]: <{}{more}>", hex.join(" ")), b.bytes.len())
+        })
+    });
+    match contents {
+        None => Vec::new(),
+        Some(None) => vec!["(detached)".into(), "[byteLength]: 0".into()],
+        Some(Some((text, len))) => vec![text, format!("[byteLength]: {len}")],
+    }
 }
 
 fn format_value(vm: &mut Vm, ctx: &mut Ctx, v: &Value, level: usize, top: bool) -> String {
