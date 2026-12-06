@@ -1,4 +1,4 @@
-use crate::builtins::temporal::iso::{local_epoch_ns, IsoDate, IsoDateTime, IsoTime, NS_PER_MIN};
+use crate::builtins::temporal::iso::{date_epoch_days, local_epoch_ns, IsoDate, IsoDateTime, IsoTime, NS_PER_MIN};
 use crate::builtins::temporal::options::OffsetOpt;
 use crate::builtins::temporal::timezone::{disambiguate, epoch_ns_for, is_valid_epoch_ns, Disambiguation, TimeZone};
 use crate::builtins::temporal::units::{round_to_increment, RoundingMode};
@@ -51,6 +51,9 @@ pub fn interpret_offset(vm: &mut Vm, dt: &IsoDateTime, tz: &TimeZone, i: &Interp
             return vm.range_error("result is outside the representable range");
         }
         return Ok(ns);
+    }
+    if date_epoch_days(dt.date).abs() > 100_000_000 {
+        return vm.range_error("date is outside the representable range");
     }
     let possible = tz.possible_epoch_ns(dt);
     if possible.iter().any(|ns| !is_valid_epoch_ns(*ns)) {
