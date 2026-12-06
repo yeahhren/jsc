@@ -7,6 +7,7 @@ use icu_experimental::dimension::currency::options::{CurrencyFormatterOptions, C
 use icu_experimental::dimension::currency::CurrencyType;
 use icu_experimental::dimension::percent::formatter::PercentFormatter;
 use icu_locale::Locale;
+use writeable::Writeable;
 
 pub struct Localized {
     currency: Option<CurrencyFormatter<DecimalFormatter>>,
@@ -59,6 +60,10 @@ impl Localized {
     }
 
     pub fn percent_affixes(&self) -> Option<Affixes> {
-        affixes(&self.percent.as_ref()?.format(&Decimal::from(1)))
+        let text = self.percent.as_ref()?.format(&Decimal::from(1)).write_to_string().into_owned();
+        let at = text.find(char::is_numeric)?;
+        let digit = text[at..].chars().next()?;
+        let strip = |s: &str| s.chars().filter(|c| !matches!(c, '+' | '-' | '\u{2212}')).collect::<String>();
+        Some(Affixes { prefix: strip(&text[..at]), suffix: strip(&text[at + digit.len_utf8()..]) })
     }
 }

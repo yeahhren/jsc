@@ -1,18 +1,18 @@
 mod affix;
 mod currency;
-mod digits;
+pub mod digits;
 mod engine;
 mod format;
 mod localized;
-mod notation;
+pub mod notation;
 mod numbering;
 mod part;
-mod plural;
-mod proto;
+pub mod plural;
+pub mod proto;
 mod range;
 mod resolve;
 mod rounding;
-mod settings;
+pub mod settings;
 mod spans;
 mod units;
 mod value;
@@ -27,7 +27,7 @@ use settings::{Digits, RoundKind, RoundMode};
 use std::cell::RefCell;
 
 pub use format::Formatter;
-pub use value::{to_num, Num};
+pub use value::{from_f64, to_num, Num};
 
 pub struct NumberFormatData {
     pub formatter: Formatter,

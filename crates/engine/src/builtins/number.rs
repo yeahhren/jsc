@@ -372,7 +372,10 @@ pub fn init(vm: &mut Vm) {
     init_statics(vm, &ctor);
     init_globals(vm, &ctor);
     vm.def_fn(&proto, "toString", 1, |vm, this, args, _| number_to_string(vm, this, args));
-    vm.def_fn(&proto, "toLocaleString", 0, |vm, this, _, _| number_to_string(vm, this, &[]));
+    vm.def_fn(&proto, "toLocaleString", 0, |vm, this, args, _| {
+        let n = this_number(vm, this)?;
+        super::intl::hooks::number_to_locale_string(vm, n, args)
+    });
     vm.def_fn(&proto, "valueOf", 0, |vm, this, _, _| Ok(Value::Num(this_number(vm, this)?)));
     vm.def_fn(&proto, "toFixed", 1, |vm, this, args, _| to_fixed(vm, this, args));
     vm.def_fn(&proto, "toExponential", 1, |vm, this, args, _| to_exponential(vm, this, args));

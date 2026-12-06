@@ -91,7 +91,7 @@ fn join(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
     Ok(Value::Str(JsStr::new(out)))
 }
 
-fn to_locale_string(vm: &mut Vm, this: &Value) -> JsResult<Value> {
+fn to_locale_string(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
     let (_, v, len) = validate(vm, this, "toLocaleString")?;
     let mut out: Vec<u16> = Vec::new();
     for k in 0..len {
@@ -101,7 +101,8 @@ fn to_locale_string(vm: &mut Vm, this: &Value) -> JsResult<Value> {
         let e = get_element(&v, k as f64);
         if !e.is_nullish() {
             let f = vm.get_v(&e, &PropKey::name("toLocaleString"))?;
-            let r = vm.call(&f, &e, &[])?;
+            let locale_args = [arg(args, 0), arg(args, 1)];
+            let r = vm.call(&f, &e, &locale_args)?;
             out.extend_from_slice(vm.to_string(&r)?.units());
         }
     }
@@ -113,7 +114,7 @@ pub fn init(vm: &mut Vm, proto: &Obj) {
     vm.def_fn(proto, "lastIndexOf", 1, |vm, this, args, _| last_index_of(vm, this, args));
     vm.def_fn(proto, "includes", 1, |vm, this, args, _| includes(vm, this, args));
     vm.def_fn(proto, "join", 1, |vm, this, args, _| join(vm, this, args));
-    vm.def_fn(proto, "toLocaleString", 0, |vm, this, _, _| to_locale_string(vm, this));
+    vm.def_fn(proto, "toLocaleString", 0, |vm, this, args, _| to_locale_string(vm, this, args));
     if let Some(p) = vm.intr.array_proto.get_own(&PropKey::name("toString")) {
         if let crate::property::Slot::Data(f) = p.slot {
             proto.set_raw("toString", f, HIDDEN);

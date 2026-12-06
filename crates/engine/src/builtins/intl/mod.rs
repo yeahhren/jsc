@@ -4,6 +4,7 @@ mod data;
 mod date_time_format;
 mod display_names;
 mod duration_format;
+pub mod hooks;
 mod host;
 mod legacy;
 mod list_format;

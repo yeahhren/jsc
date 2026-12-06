@@ -88,9 +88,9 @@ pub fn init(vm: &mut Vm) {
         }
         Ok(Value::str(&bigint::to_string_radix(&b, radix as u32)))
     });
-    vm.def_fn(&proto, "toLocaleString", 0, |vm, this, _, _| {
+    vm.def_fn(&proto, "toLocaleString", 0, |vm, this, args, _| {
         let b = this_bigint(vm, this)?;
-        Ok(Value::str(&b.to_string()))
+        super::intl::hooks::bigint_to_locale_string(vm, &b.to_string(), args)
     });
     vm.def_fn(&proto, "valueOf", 0, |vm, this, _, _| Ok(Value::BigInt(this_bigint(vm, this)?)));
     let tag = PropKey::Sym(vm.sym.to_string_tag.clone());

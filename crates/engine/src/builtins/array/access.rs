@@ -241,6 +241,37 @@ fn join_elements(vm: &mut Vm, o: &Obj, len: f64, sep: &JsStr) -> JsResult<JsStr>
     Ok(JsStr::new(units))
 }
 
+fn to_locale_string(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
+    let o = this_object(vm, this)?;
+    let len = length_of(vm, &o)?;
+    if vm.cycle_guard.contains(&o.id()) {
+        return Ok(Value::str(""));
+    }
+    vm.cycle_guard.push(o.id());
+    let result = locale_elements(vm, &o, len, args);
+    vm.cycle_guard.pop();
+    result.map(Value::Str)
+}
+
+fn locale_elements(vm: &mut Vm, o: &Obj, len: f64, args: &[Value]) -> JsResult<JsStr> {
+    let locale_args = [arg(args, 0), arg(args, 1)];
+    let mut units: Vec<u16> = Vec::new();
+    let mut k = 0.0;
+    while k < len {
+        if k > 0.0 {
+            units.push(b',' as u16);
+        }
+        let v = get_index(vm, o, k)?;
+        if !v.is_nullish() {
+            let f = vm.get_v(&v, &PropKey::name("toLocaleString"))?;
+            let r = vm.call(&f, &v, &locale_args)?;
+            units.extend_from_slice(vm.to_string(&r)?.units());
+        }
+        k += 1.0;
+    }
+    Ok(JsStr::new(units))
+}
+
 fn reverse(vm: &mut Vm, this: &Value) -> JsResult<Value> {
     let o = this_object(vm, this)?;
     let len = length_of(vm, &o)?;
@@ -470,5 +501,5 @@ pub fn init(vm: &mut Vm, proto: &Obj) {
     vm.def_fn(proto, "toSpliced", 2, |vm, this, args, _| to_spliced(vm, this, args));
     vm.def_fn(proto, "with", 2, |vm, this, args, _| with(vm, this, args));
     vm.def_fn(proto, "toString", 0, |vm, this, _, _| to_string(vm, this));
-    vm.def_fn(proto, "toLocaleString", 0, |vm, this, _, _| join(vm, this, &[]));
+    vm.def_fn(proto, "toLocaleString", 0, |vm, this, args, _| to_locale_string(vm, this, args));
 }
