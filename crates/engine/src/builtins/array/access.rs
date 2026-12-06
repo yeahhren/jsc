@@ -471,15 +471,13 @@ fn with(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
     Ok(Value::Obj(a))
 }
 
-fn to_string(vm: &mut Vm, this: &Value) -> JsResult<Value> {
+fn to_string(vm: &mut Vm, this: &Value, fallback: &Value) -> JsResult<Value> {
     let o = vm.to_object(this)?;
     let join_fn = vm.get_str(&o, "join")?;
     if join_fn.is_callable() {
         return vm.call(&join_fn, &Value::Obj(o), &[]);
     }
-    let object_proto = vm.intr.object_proto.clone();
-    let to_string = vm.get_str(&object_proto, "toString")?;
-    vm.call(&to_string, &Value::Obj(o), &[])
+    vm.call(fallback, &Value::Obj(o), &[])
 }
 
 pub fn init(vm: &mut Vm, proto: &Obj) {
@@ -500,6 +498,11 @@ pub fn init(vm: &mut Vm, proto: &Obj) {
     vm.def_fn(proto, "toReversed", 0, |vm, this, _, _| to_reversed(vm, this));
     vm.def_fn(proto, "toSpliced", 2, |vm, this, args, _| to_spliced(vm, this, args));
     vm.def_fn(proto, "with", 2, |vm, this, args, _| with(vm, this, args));
-    vm.def_fn(proto, "toString", 0, |vm, this, _, _| to_string(vm, this));
+    let object_proto = vm.intr.object_proto.clone();
+    let fallback = match object_proto.get_own(&PropKey::name("toString")).map(|p| p.slot) {
+        Some(crate::property::Slot::Data(v)) => v,
+        _ => Value::Undefined,
+    };
+    vm.def_fn(proto, "toString", 0, move |vm, this, _, _| to_string(vm, this, &fallback));
     vm.def_fn(proto, "toLocaleString", 0, |vm, this, args, _| to_locale_string(vm, this, args));
 }

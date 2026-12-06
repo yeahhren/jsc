@@ -125,6 +125,7 @@ fn map(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
 
 fn filter(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
     let o = this_object(vm, this)?;
+    length_of(vm, &o)?;
     callback(vm, args)?;
     let a = species_create(vm, &o, 0.0)?;
     let mut to = 0.0;

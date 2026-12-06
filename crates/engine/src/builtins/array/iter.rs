@@ -48,7 +48,7 @@ fn next(vm: &mut Vm, this: &Value) -> JsResult<Value> {
         host_state::<ArrayIter, _>(this, |s| s.target = None);
         return Ok(vm.create_iter_result(Value::Undefined, true));
     }
-    host_state::<ArrayIter, _>(this, |s| s.index += 1.0);
+    host_state::<ArrayIter, _>(this, |s| s.index = index + 1.0);
     let result = match kind {
         Kind::Keys => Value::Num(index),
         Kind::Values => get_index(vm, &target, index)?,
