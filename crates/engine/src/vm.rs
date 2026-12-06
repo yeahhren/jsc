@@ -86,6 +86,9 @@ pub struct Vm {
     pub template_cache: FxHashMap<(usize, u32), Obj>,
     pub cycle_guard: Vec<usize>,
     pub timers: crate::timers::Timers,
+    pub deadline: Option<std::time::Instant>,
+    pub ticks: u32,
+    pub aborted: bool,
 }
 
 impl Vm {
@@ -118,10 +121,23 @@ impl Vm {
             template_cache: FxHashMap::default(),
             cycle_guard: Vec::new(),
             timers: Default::default(),
+            deadline: None,
+            ticks: 0,
+            aborted: false,
         };
         vm.intr.array_proto.set_raw("length", Value::Num(0.0), crate::property::WRITABLE);
         crate::builtins::init(&mut vm);
         vm
+    }
+
+    pub fn deadline_exceeded(&mut self) -> bool {
+        if self.aborted {
+            return true;
+        }
+        if self.deadline.is_some_and(|d| std::time::Instant::now() >= d) {
+            self.aborted = true;
+        }
+        self.aborted
     }
 
     pub fn error_proto(&self, kind: ErrorKind) -> Obj {

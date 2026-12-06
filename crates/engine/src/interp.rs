@@ -95,6 +95,11 @@ impl Frame {
 
 pub fn run(vm: &mut Vm, f: &mut Frame) -> JsResult<Flow> {
     loop {
+        vm.ticks = vm.ticks.wrapping_add(1);
+        if (vm.ticks & 0xFFF == 0 || vm.aborted) && vm.deadline_exceeded() {
+            f.handlers.clear();
+            return vm.range_error("Execution time limit exceeded");
+        }
         match crate::exec::step(vm, f) {
             Ok(Flow::Next) => {}
             Ok(other) => return Ok(other),

@@ -1,0 +1,12 @@
+[package]
+name = "jsc-test262"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "jsc-test262"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1.0.105"
+jsc-engine = { path = "../engine" }

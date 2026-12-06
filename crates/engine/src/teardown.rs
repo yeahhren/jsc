@@ -1,0 +1,79 @@
+use crate::object::{Class, FuncKind, Obj};
+use crate::property::Slot;
+use crate::value::Value;
+use crate::vm::Vm;
+use rustc_hash::FxHashSet;
+
+fn push_value(v: &Value, out: &mut Vec<Obj>) {
+    if let Value::Obj(o) = v {
+        out.push(o.clone());
+    }
+}
+
+fn detach(o: &Obj, out: &mut Vec<Obj>) {
+    let (proto, props, class_children) = {
+        let mut d = o.borrow_mut();
+        let proto = d.proto.take();
+        let props = std::mem::take(&mut d.props);
+        let mut children = Vec::new();
+        if let Class::Function(k) = &mut d.class {
+            match &mut **k {
+                FuncKind::Closure(c) => {
+                    c.env = None;
+                    children.extend(c.home.take());
+                    for f in c.fields.drain(..) {
+                        children.extend(f.init);
+                    }
+                }
+                FuncKind::Bound(b) => {
+                    children.push(b.target.clone());
+                    for a in &b.args {
+                        push_value(a, &mut children);
+                    }
+                    push_value(&b.this, &mut children);
+                }
+                FuncKind::Native(_) => {}
+            }
+        }
+        (proto, props, children)
+    };
+    out.extend(proto);
+    out.extend(class_children);
+    for (_, p) in props {
+        match p.slot {
+            Slot::Data(v) => push_value(&v, out),
+            Slot::Accessor { get, set } => {
+                out.extend(get);
+                out.extend(set);
+            }
+        }
+    }
+}
+
+impl Vm {
+    pub fn teardown(&mut self) {
+        self.jobs.clear();
+        self.timers.pending.clear();
+        let mut pending: Vec<Obj> = vec![self.global.clone()];
+        pending.extend(self.global_lex.drain().filter_map(|(_, b)| match b.value {
+            Value::Obj(o) => Some(o),
+            _ => None,
+        }));
+        let i = &self.intr;
+        pending.extend([&i.object_proto, &i.function_proto, &i.array_proto, &i.string_proto].map(Obj::clone));
+        pending.extend([&i.number_proto, &i.boolean_proto, &i.symbol_proto].map(Obj::clone));
+        pending.extend(i.error_protos.values().cloned());
+        pending.extend(i.protos.values().cloned());
+        pending.extend(i.ctors.values().cloned());
+        self.template_cache.drain().for_each(|(_, o)| pending.push(o));
+        let mut seen: FxHashSet<usize> = FxHashSet::default();
+        let mut graveyard: Vec<Obj> = Vec::new();
+        while let Some(o) = pending.pop() {
+            if !seen.insert(o.id()) {
+                continue;
+            }
+            detach(&o, &mut pending);
+            graveyard.push(o);
+        }
+    }
+}

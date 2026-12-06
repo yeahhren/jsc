@@ -1,0 +1,182 @@
+use crate::meta::{self, Meta};
+use jsc_engine::{Value, Vm};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::path::Path;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
+    Pass,
+    Fail(String),
+    Skip(&'static str),
+}
+
+pub struct Harness {
+    root: std::path::PathBuf,
+    cache: RefCell<HashMap<String, String>>,
+}
+
+impl Harness {
+    pub fn new(root: &Path) -> Harness {
+        Harness { root: root.join("harness"), cache: RefCell::new(HashMap::new()) }
+    }
+
+    fn load(&self, name: &str) -> String {
+        if let Some(s) = self.cache.borrow().get(name) {
+            return s.clone();
+        }
+        let text = std::fs::read_to_string(self.root.join(name)).unwrap_or_default();
+        self.cache.borrow_mut().insert(name.to_string(), text.clone());
+        text
+    }
+}
+
+const TIMEOUT: Duration = Duration::from_secs(10);
+
+fn error_name(vm: &mut Vm, e: &Value) -> String {
+    if let Value::Obj(o) = e {
+        if let Ok(Value::Str(s)) = vm.get_str(o, "name") {
+            return s.to_rust();
+        }
+    }
+    "Error".into()
+}
+
+fn describe(vm: &mut Vm, e: &Value) -> String {
+    let name = error_name(vm, e);
+    let message = match e {
+        Value::Obj(o) => match vm.get_str(o, "message") {
+            Ok(Value::Str(s)) => s.to_rust(),
+            _ => String::new(),
+        },
+        other => jsc_engine::builtins::inspect(vm, other),
+    };
+    format!("{name}: {message}")
+}
+
+fn install_host(vm: &mut Vm, output: &Rc<RefCell<String>>) {
+    let sink = output.clone();
+    let print = vm.native_fn("print", 1, move |vm, _, args, _| {
+        let line: Vec<String> = args
+            .iter()
+            .map(|a| match vm.to_string(a) {
+                Ok(s) => s.to_rust(),
+                Err(_) => "?".into(),
+            })
+            .collect();
+        sink.borrow_mut().push_str(&line.join(" "));
+        sink.borrow_mut().push('\n');
+        Ok(Value::Undefined)
+    });
+    vm.global.set_raw("print", Value::Obj(print), jsc_engine::property::HIDDEN);
+    let host = vm.new_object();
+    host.set_raw("global", Value::Obj(vm.global.clone()), jsc_engine::property::HIDDEN);
+    vm.def_fn(&host, "gc", 0, |_, _, _, _| Ok(Value::Undefined));
+    vm.def_fn(&host, "evalScript", 1, |vm, _, args, _| {
+        let src = vm.to_string(&args.first().cloned().unwrap_or(Value::Undefined))?;
+        vm.run_script(&src.to_rust())
+    });
+    vm.global.set_raw("$262", Value::Obj(host), jsc_engine::property::HIDDEN);
+}
+
+fn run_once(source: &str, meta: &Meta) -> Outcome {
+    let output = Rc::new(RefCell::new(String::new()));
+    let mut vm = Vm::new();
+    vm.deadline = Some(Instant::now() + TIMEOUT);
+    install_host(&mut vm, &output);
+    let result = vm.run_script(source).and_then(|_| vm.run_event_loop());
+    let negative = meta.negative_type.as_deref();
+    let outcome = judge(&mut vm, result, negative, meta, &output);
+    vm.teardown();
+    outcome
+}
+
+fn judge(
+    vm: &mut Vm,
+    result: Result<(), Value>,
+    negative: Option<&str>,
+    meta: &Meta,
+    output: &Rc<RefCell<String>>,
+) -> Outcome {
+    match (result, negative) {
+        (Ok(()), None) => {
+            if meta.has_flag("async") {
+                let out = output.borrow();
+                if out.contains("Test262:AsyncTestFailure") {
+                    return Outcome::Fail(out.lines().find(|l| l.contains("AsyncTestFailure")).unwrap_or("").into());
+                }
+                if !out.contains("Test262:AsyncTestComplete") {
+                    return Outcome::Fail("async test did not complete".into());
+                }
+            }
+            Outcome::Pass
+        }
+        (Ok(()), Some(t)) => Outcome::Fail(format!("expected {t} but no error was thrown")),
+        (Err(e), Some(t)) => {
+            let name = error_name(vm, &e);
+            if name == t {
+                Outcome::Pass
+            } else {
+                Outcome::Fail(format!("expected {t} but got {}", describe(vm, &e)))
+            }
+        }
+        (Err(e), None) => Outcome::Fail(describe(vm, &e)),
+    }
+}
+
+pub fn run_test(path: &Path, harness: &Harness) -> Outcome {
+    let Ok(source) = std::fs::read_to_string(path) else {
+        return Outcome::Skip("unreadable");
+    };
+    let meta = meta::parse(&source);
+    if meta.has_flag("module") {
+        return Outcome::Skip("module");
+    }
+    if meta.includes.iter().any(|i| i == "atomicsHelper.js") {
+        return Outcome::Skip("agent");
+    }
+    let raw = meta.has_flag("raw");
+    let mut prelude = String::new();
+    if !raw {
+        prelude.push_str(&harness.load("assert.js"));
+        prelude.push('\n');
+        prelude.push_str(&harness.load("sta.js"));
+        prelude.push('\n');
+        if meta.has_flag("async") {
+            prelude.push_str(&harness.load("doneprintHandle.js"));
+            prelude.push('\n');
+        }
+        for inc in &meta.includes {
+            prelude.push_str(&harness.load(inc));
+            prelude.push('\n');
+        }
+    }
+    let modes: Vec<bool> = if raw || meta.has_flag("noStrict") {
+        vec![false]
+    } else if meta.has_flag("onlyStrict") {
+        vec![true]
+    } else {
+        vec![false, true]
+    };
+    for strict in modes {
+        let full = if strict { format!("\"use strict\";\n{prelude}{source}") } else { format!("{prelude}{source}") };
+        let outcome = match catch_unwind(AssertUnwindSafe(|| run_once(&full, &meta))) {
+            Ok(o) => o,
+            Err(p) => {
+                let msg = p
+                    .downcast_ref::<String>()
+                    .cloned()
+                    .or_else(|| p.downcast_ref::<&str>().map(|s| s.to_string()))
+                    .unwrap_or_default();
+                Outcome::Fail(format!("panic: {msg}"))
+            }
+        };
+        if let Outcome::Fail(m) = outcome {
+            return Outcome::Fail(if strict { format!("[strict] {m}") } else { m });
+        }
+    }
+    Outcome::Pass
+}

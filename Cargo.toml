@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/rt", "crates/compiler", "crates/engine", "crates/cli"]
+members = ["crates/rt", "crates/compiler", "crates/engine", "crates/cli", "crates/test262"]
 
 [workspace.package]
 version = "0.1.0"
@@ -14,5 +14,11 @@ codegen-units = 1
 panic = "abort"
 
 [profile.dev]
-panic = "abort"
 opt-level = 1
+
+[profile.conformance]
+inherits = "release"
+lto = "off"
+codegen-units = 16
+panic = "unwind"
+debug = false
