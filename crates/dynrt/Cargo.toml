@@ -1,0 +1,12 @@
+[package]
+name = "jsc-dynrt"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "jsdynrt"
+crate-type = ["staticlib"]
+
+[dependencies]
+jsc-engine = { path = "../engine" }

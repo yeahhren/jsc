@@ -262,6 +262,10 @@ impl Vm {
                 return self.throw(ErrorKind::Syntax, &msg);
             }
         };
+        self.run_code(code)
+    }
+
+    pub fn run_code(&mut self, code: Rc<FuncCode>) -> JsResult<Value> {
         let mut frame = Frame {
             code,
             pc: 0,
