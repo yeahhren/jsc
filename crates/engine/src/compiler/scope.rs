@@ -415,14 +415,28 @@ impl<'s> Compiler<'s> {
         }
     }
 
+    fn is_function_name(&self, name: &JsStr) -> bool {
+        for st in self.fns.iter().rev() {
+            for (si, scope) in st.scopes.iter().enumerate().rev() {
+                if let Some(slot) = scope.find(name) {
+                    return si == 0 && st.self_slot == Some(slot as u32);
+                }
+            }
+        }
+        false
+    }
+
     pub fn store_name(&mut self, name: &JsStr, init: bool) {
         match self.resolve(name) {
             Res::Local { hops, slot, konst } => {
                 if init {
                     self.emit(Op::InitVar(hops, slot));
                 } else if konst {
-                    let i = self.str_idx(name);
                     self.emit(Op::Pop);
+                    if self.is_function_name(name) && !self.f().strict {
+                        return;
+                    }
+                    let i = self.str_idx(name);
                     self.emit(Op::ThrowConstAssign(i));
                 } else {
                     self.emit(Op::SetVar(hops, slot));

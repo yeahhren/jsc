@@ -154,7 +154,7 @@ impl<'s> Compiler<'s> {
         }
 
         if let Some(n) = &spec.self_name {
-            let slot = self.f().scopes[0].add(n.clone(), false, false);
+            let slot = self.f().scopes[0].add(n.clone(), false, true);
             self.f().self_slot = Some(slot as u32);
         }
 
