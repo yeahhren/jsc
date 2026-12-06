@@ -1,6 +1,7 @@
 use super::diff::{difference_date_time, difference_zoned};
 use super::dur::Internal;
 use super::iso::{local_epoch_ns, IsoDateTime};
+use super::numeric::ratio_f64;
 use super::round::round_relative;
 use super::timezone::TimeZone;
 use super::units::{round_to_increment, RoundingMode, Unit};
@@ -49,6 +50,5 @@ pub fn difference_plain_rounded(
 }
 
 pub fn ratio(ns: i128, unit: Unit) -> f64 {
-    let len = unit.ns();
-    (ns / len) as f64 + (ns % len) as f64 / len as f64
+    ratio_f64(ns, unit.ns())
 }

@@ -5,7 +5,7 @@ use crate::builtins::temporal::format::{format_date_time, format_offset_rounded}
 use crate::builtins::temporal::host::{create, method, InstantData, ZonedData};
 use crate::builtins::temporal::iso::date_time_from_local_ns;
 use crate::builtins::temporal::options::{
-    get_fractional_digits, options_object, round_to_options, string_options_after_digits,
+    get_fractional_digits, options_object, round_to_options, finish_precision, read_mode_and_unit,
 };
 use crate::builtins::temporal::settings::{difference_settings, round_inputs};
 use crate::builtins::temporal::dur::Internal;
@@ -44,8 +44,9 @@ fn difference(vm: &mut Vm, ns: i128, other: &Value, options: &Value, since: bool
 fn instant_string(vm: &mut Vm, ns: i128, options: &Value) -> JsResult<Value> {
     let opts = options_object(vm, options)?;
     let digits = get_fractional_digits(vm, &opts)?;
-    let (mode, prec) = string_options_after_digits(vm, &opts, digits)?;
+    let (mode, smallest) = read_mode_and_unit(vm, &opts)?;
     let tz_value = opts.get(vm, "timeZone")?;
+    let prec = finish_precision(vm, smallest, digits)?;
     let tz = if tz_value.is_undefined() { None } else { Some(zone_from_arg(vm, &tz_value)?) };
     let rounded = round_to_increment_as_if_positive(ns, prec.unit.ns() * prec.increment, mode);
     if !is_valid_epoch_ns(rounded) {

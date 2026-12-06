@@ -2,7 +2,7 @@ use super::arith::add_internal_date;
 use super::diff::difference_date;
 use super::dur::Internal;
 use super::iso::{add_days, local_epoch_ns, IsoDate, IsoDateTime, NS_PER_DAY};
-use super::numeric::sign_of;
+use super::numeric::{ratio_f64, sign_of};
 use super::options::Overflow;
 use super::timezone::{epoch_ns_for, Disambiguation, TimeZone};
 use super::units::{round_to_increment, round_up_decision, RoundingMode, Unit};
@@ -27,7 +27,7 @@ impl Progress {
         if self.den == 0 {
             return self.base as f64;
         }
-        ((self.base * self.den + self.num * self.step) as f64) / self.den as f64
+        ratio_f64(self.base * self.den + self.num * self.step, self.den)
     }
 }
 
@@ -225,5 +225,5 @@ pub fn total_relative(
         return Ok(p.total());
     }
     let time = d.time + d.days * NS_PER_DAY;
-    Ok(time as f64 / unit.ns() as f64)
+    Ok(ratio_f64(time, unit.ns()))
 }

@@ -53,6 +53,9 @@ pub fn interpret_offset(vm: &mut Vm, dt: &IsoDateTime, tz: &TimeZone, i: &Interp
         return Ok(ns);
     }
     let possible = tz.possible_epoch_ns(dt);
+    if possible.iter().any(|ns| !is_valid_epoch_ns(*ns)) {
+        return vm.range_error("result is outside the representable range");
+    }
     for ns in &possible {
         let candidate = ns_offset(*ns, local);
         if candidate == i.offset_ns {
@@ -66,11 +69,6 @@ pub fn interpret_offset(vm: &mut Vm, dt: &IsoDateTime, tz: &TimeZone, i: &Interp
     }
     if i.offset_opt == OffsetOpt::Reject {
         return vm.range_error("offset does not match the time zone");
-    }
-    for ns in &possible {
-        if !is_valid_epoch_ns(*ns) {
-            return vm.range_error("result is outside the representable range");
-        }
     }
     disambiguate(vm, tz, dt, possible, i.disambiguation)
 }

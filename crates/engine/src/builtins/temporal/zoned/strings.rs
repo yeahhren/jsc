@@ -1,7 +1,7 @@
 use crate::builtins::temporal::format::{calendar_suffix, format_date_time, format_offset_rounded};
 use crate::builtins::temporal::host::{method, ZonedData};
 use crate::builtins::temporal::options::{
-    get_fractional_digits, get_show, get_show_calendar, options_object, string_options_after_digits, Show,
+    finish_precision, get_fractional_digits, get_show, get_show_calendar, options_object, read_mode_and_unit, Show,
 };
 use crate::builtins::temporal::timezone::is_valid_epoch_ns;
 use crate::builtins::temporal::units::round_to_increment_as_if_positive;
@@ -15,8 +15,9 @@ fn to_string(vm: &mut Vm, z: ZonedData, options: &Value) -> JsResult<Value> {
     let show_calendar = get_show_calendar(vm, &opts)?;
     let digits = get_fractional_digits(vm, &opts)?;
     let show_offset = get_show(vm, &opts, "offset", &["auto", "never"])?;
-    let (mode, prec) = string_options_after_digits(vm, &opts, digits)?;
+    let (mode, smallest) = read_mode_and_unit(vm, &opts)?;
     let show_zone = get_show(vm, &opts, "timeZoneName", &["auto", "never", "critical"])?;
+    let prec = finish_precision(vm, smallest, digits)?;
     let ns = round_to_increment_as_if_positive(z.ns, prec.unit.ns() * prec.increment, mode);
     if !is_valid_epoch_ns(ns) {
         return vm.range_error("rounded value is outside the representable range");

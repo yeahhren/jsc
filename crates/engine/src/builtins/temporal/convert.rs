@@ -1,6 +1,7 @@
 use super::calendar::canonical_calendar;
 use super::host::{
-    brand_of, PlainDateData, PlainDateTimeData, PlainMonthDayData, PlainYearMonthData, ZonedData,
+    brand_of, DurationData, InstantData, PlainDateData, PlainDateTimeData, PlainMonthDayData, PlainTimeData,
+    PlainYearMonthData, ZonedData,
 };
 use super::iso::NS_PER_MIN;
 use super::parse::{parse_calendar_string, parse_offset_only, parse_zone_identifier};
@@ -32,6 +33,9 @@ pub fn time_zone_from_id(vm: &mut Vm, id: &str) -> JsResult<TimeZone> {
 }
 
 pub fn time_zone_from_value(vm: &mut Vm, v: &Value) -> JsResult<TimeZone> {
+    if let Some(z) = brand_of::<ZonedData>(v) {
+        return Ok(z.tz);
+    }
     let Value::Str(s) = v else {
         return vm.type_error("time zone must be a string");
     };
@@ -81,8 +85,15 @@ pub fn calendar_of_item(vm: &mut Vm, item: &Obj) -> JsResult<()> {
     calendar_from_value(vm, &v)
 }
 
+pub fn is_temporal_object(v: &Value) -> bool {
+    has_calendar_slot(v)
+        || brand_of::<PlainTimeData>(v).is_some()
+        || brand_of::<InstantData>(v).is_some()
+        || brand_of::<DurationData>(v).is_some()
+}
+
 pub fn reject_calendar_or_zone(vm: &mut Vm, item: &Obj) -> JsResult<()> {
-    if has_calendar_slot(&Value::Obj(item.clone())) {
+    if is_temporal_object(&Value::Obj(item.clone())) {
         return vm.type_error("argument must not be a Temporal object with a calendar");
     }
     if !vm.get(item, &PropKey::name("calendar"))?.is_undefined() {

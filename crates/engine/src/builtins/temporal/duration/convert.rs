@@ -23,6 +23,7 @@ const NAMES: [&str; 10] = [
 const ALPHABETICAL: [usize; 10] = [3, 4, 8, 7, 5, 1, 9, 6, 2, 0];
 
 pub fn validated(vm: &mut Vm, d: Dur) -> JsResult<Dur> {
+    let d = Dur::from_fields(d.fields().map(|f| f as f64 as i128));
     if !d.is_valid() {
         return vm.range_error("duration is out of range or has mixed signs");
     }

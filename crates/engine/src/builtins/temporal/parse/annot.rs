@@ -12,7 +12,7 @@ fn valid_key(k: &str) -> bool {
 }
 
 pub fn valid_calendar_value(v: &str) -> bool {
-    !v.is_empty() && v.split('-').all(|p| (3..=8).contains(&p.len()) && p.chars().all(|c| c.is_ascii_alphanumeric()))
+    !v.is_empty() && v.split('-').all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric()))
 }
 
 fn valid_iana_component(p: &str) -> bool {

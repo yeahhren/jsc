@@ -244,16 +244,25 @@ pub fn get_string_options(vm: &mut Vm, opts: &Opts) -> JsResult<(RoundingMode, S
     string_options_after_digits(vm, opts, digits)
 }
 
+pub fn read_mode_and_unit(vm: &mut Vm, opts: &Opts) -> JsResult<(RoundingMode, UnitOpt)> {
+    let mode = get_rounding_mode(vm, opts, RoundingMode::Trunc)?;
+    let smallest = get_unit_option(vm, opts, "smallestUnit")?;
+    Ok((mode, smallest))
+}
+
+pub fn finish_precision(vm: &mut Vm, smallest: UnitOpt, digits: Option<u8>) -> JsResult<StringPrecision> {
+    let smallest = validate_unit(vm, smallest, UnitGroup::Time, false)?;
+    if smallest == UnitOpt::Unit(Unit::Hour) {
+        return vm.range_error("smallestUnit hour is not allowed here");
+    }
+    Ok(string_precision(smallest, digits))
+}
+
 pub fn string_options_after_digits(
     vm: &mut Vm,
     opts: &Opts,
     digits: Option<u8>,
 ) -> JsResult<(RoundingMode, StringPrecision)> {
-    let mode = get_rounding_mode(vm, opts, RoundingMode::Trunc)?;
-    let smallest = get_unit_option(vm, opts, "smallestUnit")?;
-    let smallest = validate_unit(vm, smallest, UnitGroup::Time, false)?;
-    if smallest == UnitOpt::Unit(Unit::Hour) {
-        return vm.range_error("smallestUnit hour is not allowed here");
-    }
-    Ok((mode, string_precision(smallest, digits)))
+    let (mode, smallest) = read_mode_and_unit(vm, opts)?;
+    Ok((mode, finish_precision(vm, smallest, digits)?))
 }

@@ -119,11 +119,11 @@ pub fn parse_calendar_id(s: &str) -> Option<String> {
 }
 
 pub fn parse_calendar_string(s: &str) -> Option<Option<String>> {
-    if let Some(id) = parse_calendar_id(s) {
-        return Some(Some(id));
+    let parsed = parse_date_time(s).or_else(|| parse_time_string(s)).or_else(|| parse_year_month(s)).or_else(|| parse_month_day(s));
+    match parsed {
+        Some(p) => Some(p.calendar),
+        None => parse_calendar_id(s).map(Some),
     }
-    let p = parse_date_time(s).or_else(|| parse_time_string(s)).or_else(|| parse_year_month(s)).or_else(|| parse_month_day(s))?;
-    Some(p.calendar)
 }
 
 pub fn parse_offset_only(s: &str) -> Option<ParsedOffset> {
