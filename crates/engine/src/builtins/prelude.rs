@@ -6,11 +6,14 @@ use crate::vm::Vm;
 
 const SOURCE: &str = include_str!("prelude.js");
 const LIB: &str = include_str!("js/lib.js");
-const FEATURES: &[&str] = &[include_str!("js/promise.js"), include_str!("js/disposable.js")];
+const FEATURES: &[&str] = &[include_str!("js/promise.js"), include_str!("js/disposable.js"), include_str!("js/iterator.js")];
 
 fn install_features(vm: &mut Vm, is_constructor: Value) {
     let natives = vm.new_object();
     natives.set_raw("isConstructor", is_constructor, HIDDEN);
+    vm.def_fn(&natives, "helper", 3, |vm, _, args, _| {
+        Ok(super::iterator_helpers::create_scripted(vm, arg(args, 0), arg(args, 1), arg(args, 2)))
+    });
     vm.def_fn(&natives, "register", 2, |vm, _, args, _| {
         let name = vm.to_string(&arg(args, 0))?.to_rust();
         if let Value::Obj(f) = arg(args, 1) {

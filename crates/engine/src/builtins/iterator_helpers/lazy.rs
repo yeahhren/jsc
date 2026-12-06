@@ -14,6 +14,7 @@ enum Kind {
     Take,
     Drop,
     FlatMap,
+    Script,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -32,11 +33,40 @@ struct Helper {
     count: f64,
     limit: f64,
     inner: Option<IterRecord>,
+    closer: Value,
+    marker: Value,
 }
 
 fn create(vm: &mut Vm, rec: IterRecord, kind: Kind, func: Value, limit: f64) -> Value {
     let proto = vm.intr.protos.get("IteratorHelper.prototype").cloned();
-    let helper = Helper { rec, kind, state: State::Start, func, count: 0.0, limit, inner: None };
+    let helper = Helper {
+        rec,
+        kind,
+        state: State::Start,
+        func,
+        count: 0.0,
+        limit,
+        inner: None,
+        closer: Value::Undefined,
+        marker: Value::Undefined,
+    };
+    Value::Obj(Obj::new(proto, Class::Host(Box::new(helper))))
+}
+
+pub fn create_scripted(vm: &mut Vm, step: Value, closer: Value, marker: Value) -> Value {
+    let rec = IterRecord { iter: Value::Undefined, next: Value::Undefined };
+    let proto = vm.intr.protos.get("IteratorHelper.prototype").cloned();
+    let helper = Helper {
+        rec,
+        kind: Kind::Script,
+        state: State::Start,
+        func: step,
+        count: 0.0,
+        limit: 0.0,
+        inner: None,
+        closer,
+        marker,
+    };
     Value::Obj(Obj::new(proto, Class::Host(Box::new(helper))))
 }
 
@@ -62,11 +92,20 @@ struct Snapshot {
     count: f64,
     limit: f64,
     inner: Option<IterRecord>,
+    marker: Value,
 }
 
 fn run(vm: &mut Vm, s: &mut Snapshot) -> JsResult<Option<Value>> {
     let outer = s.rec.iter.clone();
     match s.kind {
+        Kind::Script => {
+            let r = vm.call(&s.func, &Value::Undefined, &[])?;
+            if crate::convert::strict_equals(&r, &s.marker) {
+                Ok(None)
+            } else {
+                Ok(Some(r))
+            }
+        }
         Kind::Map => {
             let Some(v) = vm.iterator_step(&s.rec)? else {
                 return Ok(None);
@@ -165,6 +204,7 @@ fn next(vm: &mut Vm, this: &Value) -> JsResult<Value> {
                 count: h.count,
                 limit: h.limit,
                 inner: h.inner.clone(),
+                marker: h.marker.clone(),
             })
         }
     });
@@ -195,15 +235,27 @@ fn finish(vm: &mut Vm, this: &Value) -> JsResult<Value> {
         State::Running => Err(()),
         State::Done => Ok(None),
         _ => {
+            let was_yielded = h.state == State::Yielded;
             h.state = State::Done;
-            Ok(Some((h.rec.iter.clone(), h.inner.take())))
+            if h.kind == Kind::Script {
+                if was_yielded {
+                    h.state = State::Running;
+                }
+                return Ok(Some((Value::Undefined, None, Some(h.closer.clone()))));
+            }
+            Ok(Some((h.rec.iter.clone(), h.inner.take(), None)))
         }
     });
     match taken {
         None => return vm.type_error("return method called on incompatible receiver"),
         Some(Err(())) => return vm.type_error("Generator is already running"),
         Some(Ok(None)) => {}
-        Some(Ok(Some((outer, inner)))) => {
+        Some(Ok(Some((_, _, Some(closer))))) => {
+            let closed = vm.call(&closer, &Value::Undefined, &[]);
+            host_state::<Helper, _>(this, |h| h.state = State::Done);
+            closed?;
+        }
+        Some(Ok(Some((outer, inner, None)))) => {
             if let Some(inner) = inner {
                 if let Err(e) = vm.iterator_close(&inner.iter) {
                     vm.iterator_close_silent(&outer);

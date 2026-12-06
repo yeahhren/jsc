@@ -37,7 +37,7 @@ pub fn limit_arg(vm: &mut Vm, o: &Obj, v: &Value) -> JsResult<f64> {
         return vm.range_error("limit must be a number");
     }
     let limit = n.trunc();
-    if limit < 0.0 {
+    if limit < 0.0 || (limit.is_finite() && limit > 9007199254740991.0) {
         vm.iterator_close_silent(&Value::Obj(o.clone()));
         return vm.range_error("limit must be non-negative");
     }

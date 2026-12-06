@@ -12,6 +12,8 @@ use crate::value::{JsResult, Value};
 use crate::vm::Vm;
 use support::flattenable;
 
+pub use lazy::create_scripted;
+
 fn setter_ignoring_prototype(vm: &mut Vm, this: &Value, home: &Obj, key: PropKey, v: Value) -> JsResult<Value> {
     let Value::Obj(o) = this else {
         return vm.type_error("Iterator.prototype setter called on non-object");
