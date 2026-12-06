@@ -117,9 +117,14 @@ impl Compiler {
 
     fn alternative(&mut self, alt: &Alternative<'_>, back: bool) -> Result<(), String> {
         if back {
-            for t in alt.body.iter().rev() {
+            let base = self.next_group;
+            let counts: Vec<usize> = alt.body.iter().map(count_term_groups).collect();
+            let total: usize = counts.iter().sum();
+            for (i, t) in alt.body.iter().enumerate().rev() {
+                self.next_group = base + counts[..i].iter().sum::<usize>();
                 self.term(t, back)?;
             }
+            self.next_group = base + total;
         } else {
             for t in alt.body.iter() {
                 self.term(t, back)?;
@@ -144,6 +149,23 @@ impl Compiler {
             Term::BoundaryAssertion(b) => {
                 let multiline = self.mode.multiline;
                 let ic = self.mode.ignore_case && self.unicode;
+                if matches!(
+                    b.kind,
+                    BoundaryAssertionKind::StartBuffer
+                        | BoundaryAssertionKind::EndBuffer
+                        | BoundaryAssertionKind::EndBufferOptionalNewline
+                ) {
+                    if self.unicode {
+                        return Err("Invalid escape".to_string());
+                    }
+                    let literal = match b.kind {
+                        BoundaryAssertionKind::StartBuffer => 'A',
+                        BoundaryAssertionKind::EndBuffer => 'z',
+                        _ => 'Z',
+                    };
+                    self.character(literal as u32, back);
+                    return Ok(());
+                }
                 match b.kind {
                     BoundaryAssertionKind::Start => self.emit(Inst::Bol { multiline }),
                     BoundaryAssertionKind::End => self.emit(Inst::Eol { multiline }),
@@ -179,8 +201,11 @@ impl Compiler {
                 self.class_inst(set, negate, back);
             }
             Term::UnicodePropertyEscape(p) => {
-                let set = props::property(p.name.as_str(), p.value.as_ref().map(|v| v.as_str()), self.sets_mode)?;
-                self.class_alternatives(set, p.negative, back);
+                let mut set = props::property(p.name.as_str(), p.value.as_ref().map(|v| v.as_str()), self.sets_mode)?;
+                if p.negative {
+                    set.chars = set.chars.negate();
+                }
+                self.class_alternatives(set, false, back);
             }
             Term::CharacterClass(c) => {
                 let set = self.class_set(c)?;
@@ -390,4 +415,18 @@ fn escape_set(kind: CharacterClassEscapeKind) -> (CharSet, bool) {
         CharacterClassEscapeKind::W => (charset::word(), false),
         CharacterClassEscapeKind::NegativeW => (charset::word(), true),
     }
+}
+
+fn count_term_groups(t: &Term<'_>) -> usize {
+    match t {
+        Term::CapturingGroup(g) => 1 + count_disjunction_groups(&g.body),
+        Term::IgnoreGroup(g) => count_disjunction_groups(&g.body),
+        Term::LookAroundAssertion(l) => count_disjunction_groups(&l.body),
+        Term::Quantifier(q) => count_term_groups(&q.body),
+        _ => 0,
+    }
+}
+
+fn count_disjunction_groups(d: &Disjunction<'_>) -> usize {
+    d.body.iter().map(|a| a.body.iter().map(count_term_groups).sum::<usize>()).sum()
 }

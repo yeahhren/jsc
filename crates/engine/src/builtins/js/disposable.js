@@ -18,9 +18,8 @@
     return apply(weakMapGet, states, [value]);
   }
 
-  function prototypeFor(newTarget, fallback) {
-    const proto = newTarget.prototype;
-    return isObject(proto) ? proto : fallback;
+  function prototypeFor(newTarget, key, fallback) {
+    return lib.natives.protoFor(newTarget, key, fallback);
   }
 
   function disposeMethod(value, async) {
@@ -86,9 +85,10 @@
     const proto = {};
     const states = new WeakMap();
     const key = async ? asyncDisposeSymbol : disposeSymbol;
+    lib.natives.register(name + '.prototype', proto);
     const ctor = function () {
       if (new.target === undefined) throw new TypeErrorCtor('Constructor ' + name + ' requires new');
-      const object = create(prototypeFor(new.target, proto));
+      const object = create(prototypeFor(new.target, name + '.prototype', proto));
       apply(weakMapSet, states, [object, { disposed: false, resources: [], async }]);
       return object;
     };
@@ -104,7 +104,10 @@
       use(value) {
         const state = stateOf(def.states, this, label + '.prototype.use');
         if (state.disposed) throw new ReferenceErrorCtor('stack is already disposed');
-        if (value === null || value === undefined) return value;
+        if (value === null || value === undefined) {
+          if (async) state.needsAwait = true;
+          return value;
+        }
         if (!isObject(value)) throw new TypeErrorCtor('value must be an object');
         state.resources.push({ value, method: disposeMethod(value, async) });
         return value;
@@ -179,6 +182,7 @@
       if (state.disposed) return PromiseCtor.resolve(undefined);
       if (state.resources.length === 0) {
         state.disposed = true;
+        if (state.needsAwait) return (async () => { await undefined; })();
         return PromiseCtor.resolve(undefined);
       }
       return disposeAsyncState(state);

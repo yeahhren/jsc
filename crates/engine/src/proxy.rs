@@ -147,6 +147,9 @@ pub fn get_own_property(vm: &mut Vm, o: &Obj, k: &PropKey) -> JsResult<Option<Pr
             Some(td) if td.configurable() => {
                 return vm.type_error("'getOwnPropertyDescriptor' on proxy: trap reported non-configurability for a configurable property");
             }
+            Some(td) if !td.is_accessor() && td.writable() && desc.writable == Some(false) => {
+                return vm.type_error("'getOwnPropertyDescriptor' on proxy: trap reported non-writability for a writable property");
+            }
             _ => {}
         }
     }
@@ -181,6 +184,9 @@ pub fn define_own_property(vm: &mut Vm, o: &Obj, k: &PropKey, d: &Desc) -> JsRes
             }
             if setting_non_configurable && td.configurable() {
                 return vm.type_error("'defineProperty' on proxy: trap returned truish for defining non-configurable property which is configurable in the target");
+            }
+            if !td.is_accessor() && !td.configurable() && td.writable() && d.writable == Some(false) {
+                return vm.type_error("'defineProperty' on proxy: trap returned truish for defining non-writable property which is writable in the target");
             }
         }
     }

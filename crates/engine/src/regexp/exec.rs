@@ -52,7 +52,7 @@ impl<'a> Matcher<'a> {
         }
     }
 
-    fn is_word(&self, pos: usize, back: bool) -> bool {
+    fn is_word(&self, pos: usize, back: bool, ic: bool) -> bool {
         let idx = if back {
             if pos == 0 {
                 return false;
@@ -65,7 +65,7 @@ impl<'a> Matcher<'a> {
             pos
         };
         let c = self.input[idx] as u32;
-        charset::word().contains(c)
+        charset::word().contains(c) || (ic && matches!(c, 0x17F | 0x212A))
     }
 
     fn step(&self, pos: usize, width: usize, back: bool) -> usize {
@@ -204,8 +204,8 @@ impl<'a> Matcher<'a> {
                     pc += 1;
                     ok
                 }
-                Inst::WordBoundary { negate, .. } => {
-                    let boundary = self.is_word(pos, true) != self.is_word(pos, false);
+                Inst::WordBoundary { negate, ic } => {
+                    let boundary = self.is_word(pos, true, *ic) != self.is_word(pos, false, *ic);
                     pc += 1;
                     boundary != *negate
                 }

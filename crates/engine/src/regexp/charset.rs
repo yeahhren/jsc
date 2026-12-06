@@ -96,6 +96,13 @@ impl CharSet {
         if self.contains(canon) {
             return true;
         }
+        if unicode {
+            for (a, b) in [(0x1FD3u32, 0x390u32), (0x1FE3, 0x3B0), (0xFB05, 0xFB06)] {
+                if (c == a || c == b) && (self.contains(a) || self.contains(b)) {
+                    return true;
+                }
+            }
+        }
         let Some(ch) = char::from_u32(c) else {
             return false;
         };
@@ -120,6 +127,12 @@ pub fn canonicalize(c: u32, unicode: bool) -> u32 {
         return c;
     };
     if unicode {
+        match c {
+            0x1FD3 => return 0x390,
+            0x1FE3 => return 0x3B0,
+            0xFB05 => return 0xFB06,
+            _ => {}
+        }
         let upper = single(ch.to_uppercase()).unwrap_or(ch);
         return single(upper.to_lowercase()).map_or(c, |l| l as u32);
     }

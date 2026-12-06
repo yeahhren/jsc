@@ -90,11 +90,15 @@
     try(callback, ...args) {
       if (!isObject(this)) throw new TypeErrorCtor('Promise.try called on non-object');
       const cap = newCapability(this);
+      let result;
       try {
-        apply(cap.resolve, undefined, [apply(callback, undefined, args)]);
+        result = apply(callback, undefined, args);
       } catch (e) {
         apply(cap.reject, undefined, [e]);
+        return cap.promise;
       }
+      if (result instanceof PromiseCtor && result.constructor === this) return result;
+      apply(cap.resolve, undefined, [result]);
       return cap.promise;
     },
   });

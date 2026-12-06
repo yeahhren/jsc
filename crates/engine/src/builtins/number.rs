@@ -113,12 +113,43 @@ fn to_fixed_string(x: f64, digits: usize) -> String {
 }
 
 fn exponential_parts(x: f64, fraction_digits: Option<usize>) -> (String, i32) {
-    let text = match fraction_digits {
-        Some(d) => format!("{x:.d$e}"),
-        None => format!("{x:e}"),
+    let Some(d) = fraction_digits else {
+        let text = format!("{x:e}");
+        let (mantissa, exp) = text.split_once('e').unwrap_or((&text, "0"));
+        return (mantissa.to_string(), exp.parse().unwrap_or(0));
     };
+    let text = format!("{x:.800e}");
     let (mantissa, exp) = text.split_once('e').unwrap_or((&text, "0"));
-    (mantissa.to_string(), exp.parse().unwrap_or(0))
+    let mut e: i32 = exp.parse().unwrap_or(0);
+    let mut digits: Vec<u8> = mantissa.bytes().filter(u8::is_ascii_digit).map(|b| b - b'0').collect();
+    let round_up = digits.get(d + 1).is_some_and(|n| *n >= 5);
+    digits.truncate(d + 1);
+    if round_up {
+        let mut i = digits.len();
+        loop {
+            if i == 0 {
+                digits.insert(0, 1);
+                digits.pop();
+                e += 1;
+                break;
+            }
+            i -= 1;
+            if digits[i] == 9 {
+                digits[i] = 0;
+            } else {
+                digits[i] += 1;
+                break;
+            }
+        }
+    }
+    let mut out = String::new();
+    for (i, n) in digits.iter().enumerate() {
+        if i == 1 {
+            out.push('.');
+        }
+        out.push((b'0' + n) as char);
+    }
+    (out, e)
 }
 
 fn format_exponent(mantissa: &str, e: i32) -> String {

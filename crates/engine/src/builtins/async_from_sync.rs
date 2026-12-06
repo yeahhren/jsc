@@ -63,12 +63,13 @@ fn state(vm: &mut Vm, this: &Value) -> JsResult<(Value, Value)> {
     }
 }
 
-fn step(vm: &mut Vm, this: &Value, mode: Resume) -> JsResult<Value> {
+fn step(vm: &mut Vm, this: &Value, mode: Resume, present: bool) -> JsResult<Value> {
     let (iter, next) = state(vm, this)?;
     let outcome = (|| -> JsResult<Value> {
         match mode {
             Resume::Next(v) => {
-                let r = vm.call(&next, &iter, &[v])?;
+                let given = [v];
+                let r = vm.call(&next, &iter, if present { &given } else { &[] })?;
                 settle(vm, r, &iter, true)
             }
             Resume::Return(v) => match vm.get_method(&iter, &PropKey::name("return"))? {
@@ -80,17 +81,19 @@ fn step(vm: &mut Vm, this: &Value, mode: Resume) -> JsResult<Value> {
                     vm.promise_resolve(&ctor, r)
                 }
                 Some(m) => {
-                    let r = vm.call(&m, &iter, &[v])?;
+                    let given = [v];
+                    let r = vm.call(&m, &iter, if present { &given } else { &[] })?;
                     settle(vm, r, &iter, false)
                 }
             },
             Resume::Throw(e) => match vm.get_method(&iter, &PropKey::name("throw"))? {
                 None => {
-                    vm.iterator_close_silent(&iter);
+                    vm.iterator_close(&iter)?;
                     vm.type_error("The iterator does not provide a 'throw' method")
                 }
                 Some(m) => {
-                    let r = vm.call(&m, &iter, &[e])?;
+                    let given = [e];
+                    let r = vm.call(&m, &iter, if present { &given } else { &[] })?;
                     settle(vm, r, &iter, true)
                 }
             },
@@ -112,8 +115,8 @@ pub fn wrap(vm: &mut Vm, rec: IterRecord) -> IterRecord {
 
 pub fn init(vm: &mut Vm) {
     let proto = vm.new_object();
-    vm.def_fn(&proto, "next", 1, |vm, this, args, _| step(vm, this, Resume::Next(arg(args, 0))));
-    vm.def_fn(&proto, "return", 1, |vm, this, args, _| step(vm, this, Resume::Return(arg(args, 0))));
-    vm.def_fn(&proto, "throw", 1, |vm, this, args, _| step(vm, this, Resume::Throw(arg(args, 0))));
+    vm.def_fn(&proto, "next", 1, |vm, this, args, _| step(vm, this, Resume::Next(arg(args, 0)), !args.is_empty()));
+    vm.def_fn(&proto, "return", 1, |vm, this, args, _| step(vm, this, Resume::Return(arg(args, 0)), !args.is_empty()));
+    vm.def_fn(&proto, "throw", 1, |vm, this, args, _| step(vm, this, Resume::Throw(arg(args, 0)), !args.is_empty()));
     vm.intr.protos.insert("AsyncFromSyncIterator.prototype", proto);
 }

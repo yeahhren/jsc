@@ -28,7 +28,8 @@ pub fn parse(source: &str) -> Meta {
         return meta;
     };
     let block = &source[start + 5..start + len];
-    let lines: Vec<&str> = block.lines().collect();
+    let normalized = block.replace("\r\n", "\n").replace('\r', "\n");
+    let lines: Vec<&str> = normalized.lines().collect();
     let mut i = 0;
     while i < lines.len() {
         let line = lines[i];

@@ -31,6 +31,23 @@ fn install_features(vm: &mut Vm, is_constructor: Value) {
         }
         Ok(Value::Undefined)
     });
+    vm.def_fn(&natives, "protoFor", 3, |vm, _, args, _| {
+        let Value::Obj(nt) = arg(args, 0) else {
+            return Ok(arg(args, 2));
+        };
+        if let Value::Obj(p) = vm.get_str(&nt, "prototype")? {
+            return Ok(Value::Obj(p));
+        }
+        let key = vm.to_string(&arg(args, 1))?.to_rust();
+        let Some(realm) = vm.checked_function_realm(&nt) else {
+            return vm.type_error("Cannot get the realm of a revoked proxy");
+        };
+        if realm == vm.realm {
+            return Ok(arg(args, 2));
+        }
+        let found = vm.realms.get(realm as usize).and_then(|r| r.as_ref()).and_then(|r| r.intr.protos.get(key.as_str()).cloned());
+        Ok(found.map_or_else(|| arg(args, 2), Value::Obj))
+    });
     let Ok(factory) = vm.run_script(LIB) else { return };
     let Ok(lib) = vm.call(&factory, &Value::Undefined, &[Value::Obj(natives)]) else { return };
     for source in FEATURES {
