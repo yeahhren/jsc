@@ -1,3 +1,4 @@
+use crate::env::{Env, EnvKind};
 use crate::object::{Class, FuncKind, Obj};
 use crate::property::Slot;
 use crate::value::Value;
@@ -10,7 +11,24 @@ fn push_value(v: &Value, out: &mut Vec<Obj>) {
     }
 }
 
-fn detach(o: &Obj, out: &mut Vec<Obj>) {
+fn drain_env(env: Env, seen: &mut FxHashSet<usize>, out: &mut Vec<Obj>) {
+    let mut cursor = Some(env);
+    while let Some(e) = cursor {
+        if !seen.insert(std::rc::Rc::as_ptr(&e.0) as usize) {
+            break;
+        }
+        let mut d = e.0.borrow_mut();
+        for v in std::mem::take(&mut d.vars) {
+            push_value(&v, out);
+        }
+        if let EnvKind::Object(o) = &d.kind {
+            out.push(o.clone());
+        }
+        cursor = d.parent.take();
+    }
+}
+
+fn detach(o: &Obj, out: &mut Vec<Obj>, envs: &mut FxHashSet<usize>) {
     let (proto, props, class_children) = {
         let mut d = o.borrow_mut();
         let proto = d.proto.take();
@@ -19,7 +37,9 @@ fn detach(o: &Obj, out: &mut Vec<Obj>) {
         if let Class::Function(k) = &mut d.class {
             match &mut **k {
                 FuncKind::Closure(c) => {
-                    c.env = None;
+                    if let Some(env) = c.env.take() {
+                        drain_env(env, envs, out);
+                    }
                     children.extend(c.home.take());
                     for f in c.fields.drain(..) {
                         children.extend(f.init);
@@ -79,13 +99,16 @@ impl Vm {
         }
         self.template_cache.drain().for_each(|(_, o)| pending.push(o));
         let mut seen: FxHashSet<usize> = FxHashSet::default();
+        let mut envs: FxHashSet<usize> = FxHashSet::default();
         let mut graveyard: Vec<Obj> = Vec::new();
         while let Some(o) = pending.pop() {
             if !seen.insert(o.id()) {
                 continue;
             }
-            detach(&o, &mut pending);
+            detach(&o, &mut pending, &mut envs);
             graveyard.push(o);
         }
+        drop(graveyard);
+        crate::heap::collect();
     }
 }

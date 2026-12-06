@@ -12,6 +12,7 @@ pub mod dispose;
 pub mod env;
 pub mod exec;
 pub mod generator;
+pub mod heap;
 pub mod interp;
 pub mod iter;
 pub mod module;

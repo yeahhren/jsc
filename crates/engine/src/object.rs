@@ -107,9 +107,11 @@ pub struct Obj(pub Rc<ObjCell>);
 
 impl Obj {
     pub fn new(proto: Option<Obj>, class: Class) -> Obj {
-        Obj(Rc::new(ObjCell {
+        let cell = Rc::new(ObjCell {
             data: RefCell::new(ObjData { proto, props: PropMap::default(), extensible: true, class }),
-        }))
+        });
+        crate::heap::register(&cell);
+        Obj(cell)
     }
 
     pub fn borrow(&self) -> Ref<'_, ObjData> {

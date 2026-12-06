@@ -100,6 +100,9 @@ pub fn run(vm: &mut Vm, f: &mut Frame) -> JsResult<Flow> {
             f.handlers.clear();
             return vm.range_error("Execution time limit exceeded");
         }
+        if vm.ticks & 0x3FF == 0 && crate::heap::collection_due() {
+            crate::heap::collect();
+        }
         match crate::exec::step(vm, f) {
             Ok(Flow::Next) => {}
             Ok(other) => return Ok(other),
