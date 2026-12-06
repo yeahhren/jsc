@@ -1,4 +1,5 @@
 mod array;
+mod boolean;
 mod console;
 mod error;
 mod function;
@@ -6,8 +7,13 @@ mod generator;
 mod global;
 mod inspect;
 mod iterator;
+mod math;
+mod number;
 mod object;
 mod promise;
+mod regexp;
+mod string;
+mod symbol;
 
 use crate::object::{Class, FuncKind, Obj};
 use crate::property::HIDDEN;
@@ -79,6 +85,12 @@ pub fn init(vm: &mut Vm) {
     iterator::init(vm);
     generator::init(vm);
     array::init(vm);
+    symbol::init(vm);
+    boolean::init(vm);
+    number::init(vm);
+    math::init(vm);
+    string::init(vm);
+    regexp::init(vm);
     promise::init(vm);
     console::init(vm);
 }

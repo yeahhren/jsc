@@ -1,0 +1,10 @@
+console.log("abc".toUpperCase(), "a-b-c".split("-"), "  x ".trim() + "|", "abc".padStart(5, "*"));
+console.log("a1b22".replace(/\d+/g, m => "<" + m + ">"), /(\d+)-(?<y>\d+)/.exec("x 12-34 z"));
+console.log("aXbX".replaceAll("X", "$&$&"), "hello".match(/l+/), [..."héllo"].length);
+console.log([3, 1, 2].sort(), [1, 2, 3].map(x => x * 2), [1, [2, [3]]].flat(Infinity), Array.from({ length: 3 }, (_, i) => i));
+console.log(Math.max(1, 5, 3), Math.round(2.5), Math.round(-2.5), (255).toString(16), (0.1).toFixed(20), (1234.5678).toFixed(2));
+console.log(parseInt("42px"), parseFloat("3.14abc"), Number("0x10"), Number(""), Number("abc"), 1 / 3);
+console.log(Symbol("x").toString(), Symbol.for("k") === Symbol.for("k"), typeof Symbol.iterator);
+console.log(String(123), (123.456).toPrecision(4), (1e21).toString(), (0.000001234).toExponential(2));
+console.log(/a.c/s.test("a\nc"), /(?<=\$)\d+/.exec("cost $42")[0], /\bfoo\b/i.test("a FOO b"), "x".repeat(3));
+console.log(JSON === undefined);
