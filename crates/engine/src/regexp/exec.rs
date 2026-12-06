@@ -5,6 +5,7 @@ pub const UNSET: usize = usize::MAX;
 
 enum Bt {
     Branch { pc: usize, pos: usize },
+    Repeat { pc: usize, floor: usize, cur: usize },
     Cap { slot: usize, old: usize },
     Reg { reg: usize, old: usize },
 }
@@ -79,6 +80,17 @@ impl<'a> Matcher<'a> {
         while self.stack.len() > base {
             match self.stack.pop() {
                 Some(Bt::Branch { pc, pos }) => return Some((pc, pos)),
+                Some(Bt::Repeat { pc, floor, cur }) => {
+                    let paired = self.prog.unicode
+                        && cur >= floor + 2
+                        && (0xDC00..0xE000).contains(&(self.input[cur - 1] as u32))
+                        && (0xD800..0xDC00).contains(&(self.input[cur - 2] as u32));
+                    let next = cur - if paired { 2 } else { 1 };
+                    if next > floor {
+                        self.stack.push(Bt::Repeat { pc, floor, cur: next });
+                    }
+                    return Some((pc, next));
+                }
                 Some(Bt::Cap { slot, old }) => self.caps[slot] = old,
                 Some(Bt::Reg { reg, old }) => self.regs[reg] = old,
                 None => break,
@@ -95,6 +107,19 @@ impl<'a> Matcher<'a> {
     fn set_reg(&mut self, reg: usize, v: usize) {
         self.stack.push(Bt::Reg { reg, old: self.regs[reg] });
         self.regs[reg] = v;
+    }
+
+    fn advance(&self, atom: &Inst, pos: usize) -> Option<usize> {
+        let (ch, w) = self.read(pos, false)?;
+        let hit = match atom {
+            Inst::Char { c, ic, .. } => {
+                ch == *c || (*ic && canonicalize(ch, self.prog.unicode) == canonicalize(*c, self.prog.unicode))
+            }
+            Inst::Any { dot_all, .. } => *dot_all || !is_line_terminator(ch),
+            Inst::Class { id, negate, ic, .. } => self.prog.sets[*id].matches(ch, *ic, self.prog.unicode) != *negate,
+            _ => false,
+        };
+        hit.then_some(pos + w)
     }
 
     fn run(&mut self, mut pc: usize, mut pos: usize, base: usize) -> Option<usize> {
@@ -127,6 +152,34 @@ impl<'a> Matcher<'a> {
                     }
                     _ => false,
                 },
+                Inst::Repeat { min, max } => {
+                    let atom = &prog.insts[pc + 1];
+                    let mut count = 0u64;
+                    let mut floor = pos;
+                    let mut end = pos;
+                    while max.is_none_or(|m| count < m) {
+                        match self.advance(atom, end) {
+                            Some(next) => {
+                                end = next;
+                                count += 1;
+                                if count == *min {
+                                    floor = end;
+                                }
+                            }
+                            None => break,
+                        }
+                    }
+                    if count < *min {
+                        false
+                    } else {
+                        if end > floor {
+                            self.stack.push(Bt::Repeat { pc: pc + 2, floor, cur: end });
+                        }
+                        pos = end;
+                        pc += 2;
+                        true
+                    }
+                }
                 Inst::Split { first, second } => {
                     self.stack.push(Bt::Branch { pc: *second, pos });
                     pc = *first;
@@ -190,7 +243,7 @@ impl<'a> Matcher<'a> {
                     match (matched, *negate) {
                         (true, false) => {
                             let tail: Vec<Bt> =
-                                self.stack.drain(base_len..).filter(|b| !matches!(b, Bt::Branch { .. })).collect();
+                                self.stack.drain(base_len..).filter(|b| matches!(b, Bt::Cap { .. } | Bt::Reg { .. })).collect();
                             self.stack.extend(tail);
                             pc = *end;
                             true

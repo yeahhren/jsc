@@ -55,6 +55,7 @@ pub enum Inst {
     Char { c: u32, ic: bool, back: bool },
     Any { dot_all: bool, back: bool },
     Class { id: usize, negate: bool, ic: bool, back: bool },
+    Repeat { min: u64, max: Option<u64> },
     Split { first: usize, second: usize },
     Jmp(usize),
     Save(usize),

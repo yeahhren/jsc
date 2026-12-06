@@ -242,6 +242,18 @@ impl Compiler {
             self.next_group = scratch.next_group;
             return Ok(());
         }
+        if q.greedy && !back {
+            let at = self.emit(Inst::Repeat { min: q.min, max: q.max });
+            self.term(&q.body, back)?;
+            let simple = self.insts.len() == at + 2
+                && self.next_group == first_group
+                && matches!(self.insts[at + 1], Inst::Char { .. } | Inst::Any { .. } | Inst::Class { .. });
+            if simple {
+                return Ok(());
+            }
+            self.insts.truncate(at);
+            self.next_group = first_group;
+        }
         let counter = self.register();
         let pos_reg = self.register();
         self.emit(Inst::SetCounter { reg: counter });
