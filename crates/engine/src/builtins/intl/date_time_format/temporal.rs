@@ -1,8 +1,9 @@
 use super::components::{Defaults, Kind, Required};
 use super::format::{built_for, text};
-use super::input::{at_instant, plain, FormatInput, EPOCH_DATE, EPOCH_TIME};
+use super::input::{at_instant, check_calendar, plain, FormatInput, EPOCH_DATE, EPOCH_TIME};
 use super::{create, DateTimeFormatData};
 use crate::builtins::intl::host::this_slot;
+use crate::builtins::temporal::cal::Cal;
 use crate::builtins::temporal::iso::{IsoDate, IsoDateTime, IsoTime};
 use crate::builtins::temporal::timezone::TimeZone;
 use crate::object::Obj;
@@ -12,21 +13,21 @@ use crate::vm::Vm;
 
 pub enum Temporal {
     Instant(i128),
-    PlainDate(IsoDate),
+    PlainDate(IsoDate, Cal),
     PlainTime(IsoTime),
-    PlainDateTime(IsoDateTime),
-    PlainYearMonth(IsoDate),
-    PlainMonthDay(IsoDate),
-    Zoned(i128, TimeZone),
+    PlainDateTime(IsoDateTime, Cal),
+    PlainYearMonth(IsoDate, Cal),
+    PlainMonthDay(IsoDate, Cal),
+    Zoned(i128, TimeZone, Cal),
 }
 
 fn plain_input(t: &Temporal) -> Option<FormatInput> {
     Some(match t {
-        Temporal::PlainDate(d) => plain(Kind::PlainDate, *d, EPOCH_TIME),
-        Temporal::PlainTime(x) => plain(Kind::PlainTime, EPOCH_DATE, *x),
-        Temporal::PlainDateTime(d) => plain(Kind::PlainDateTime, d.date, d.time),
-        Temporal::PlainYearMonth(d) => plain(Kind::PlainYearMonth, *d, EPOCH_TIME),
-        Temporal::PlainMonthDay(d) => plain(Kind::PlainMonthDay, *d, EPOCH_TIME),
+        Temporal::PlainDate(d, cal) => plain(Kind::PlainDate, *d, EPOCH_TIME, *cal),
+        Temporal::PlainTime(x) => plain(Kind::PlainTime, EPOCH_DATE, *x, Cal::Iso),
+        Temporal::PlainDateTime(d, cal) => plain(Kind::PlainDateTime, d.date, d.time, *cal),
+        Temporal::PlainYearMonth(d, cal) => plain(Kind::PlainYearMonth, *d, EPOCH_TIME, *cal),
+        Temporal::PlainMonthDay(d, cal) => plain(Kind::PlainMonthDay, *d, EPOCH_TIME, *cal),
         _ => return None,
     })
 }
@@ -77,7 +78,7 @@ fn zoned_options(vm: &mut Vm, options: &Value, tz: &TimeZone) -> JsResult<Value>
 
 pub fn to_locale_string(vm: &mut Vm, t: Temporal, locales: &Value, options: &Value) -> JsResult<Value> {
     let options = match &t {
-        Temporal::Zoned(_, tz) => zoned_options(vm, options, tz)?,
+        Temporal::Zoned(_, tz, _) => zoned_options(vm, options, tz)?,
         _ => options.clone(),
     };
     let defaults = match t {
@@ -87,9 +88,11 @@ pub fn to_locale_string(vm: &mut Vm, t: Temporal, locales: &Value, options: &Val
     let created = create(vm, locales, &options, None, Required::Any, defaults)?;
     let data = this_slot::<DateTimeFormatData>(vm, &Value::Obj(created), "toLocaleString")?;
     let input = match &t {
-        Temporal::Instant(ns) | Temporal::Zoned(ns, _) => at_instant(&data, *ns, Kind::Instant),
-        other => plain_input(other).unwrap_or_else(|| plain(Kind::PlainDate, EPOCH_DATE, EPOCH_TIME)),
+        Temporal::Instant(ns) => at_instant(&data, *ns, Kind::Instant),
+        Temporal::Zoned(ns, _, cal) => FormatInput { cal: *cal, ..at_instant(&data, *ns, Kind::Instant) },
+        other => plain_input(other).unwrap_or_else(|| plain(Kind::PlainDate, EPOCH_DATE, EPOCH_TIME, Cal::Iso)),
     };
+    check_calendar(vm, &data, input.cal)?;
     let built = built_for(vm, &data, input.kind)?;
     Ok(Value::str(&text(&built.pieces(&data, &input))))
 }

@@ -1,4 +1,4 @@
-use super::calendar::canonical_calendar;
+use super::cal::Cal;
 use super::host::{
     brand_of, DurationData, InstantData, PlainDateData, PlainDateTimeData, PlainMonthDayData, PlainTimeData,
     PlainYearMonthData, ZonedData,
@@ -45,42 +45,69 @@ pub fn time_zone_from_value(vm: &mut Vm, v: &Value) -> JsResult<TimeZone> {
     }
 }
 
-pub fn check_calendar_id(vm: &mut Vm, id: &str) -> JsResult<()> {
-    match canonical_calendar(id) {
-        Some(_) => Ok(()),
+pub fn check_calendar_id(vm: &mut Vm, id: &str) -> JsResult<Cal> {
+    match Cal::parse(id) {
+        Some(cal) => Ok(cal),
         None => vm.range_error(&format!("unsupported calendar: {id}")),
     }
 }
 
-pub fn calendar_from_value(vm: &mut Vm, v: &Value) -> JsResult<()> {
-    if has_calendar_slot(v) {
-        return Ok(());
+pub fn optional_calendar(vm: &mut Vm, id: &Option<String>) -> JsResult<Cal> {
+    match id {
+        Some(id) => check_calendar_id(vm, id),
+        None => Ok(Cal::Iso),
+    }
+}
+
+pub fn calendar_argument(vm: &mut Vm, v: &Value) -> JsResult<Cal> {
+    match v {
+        Value::Undefined => Ok(Cal::Iso),
+        Value::Str(s) => check_calendar_id(vm, &s.to_rust()),
+        _ => vm.type_error("calendar must be a string"),
+    }
+}
+
+pub fn calendar_from_value(vm: &mut Vm, v: &Value) -> JsResult<Cal> {
+    if let Some(cal) = calendar_slot(v) {
+        return Ok(cal);
     }
     let Value::Str(s) = v else {
         return vm.type_error("calendar must be a string");
     };
     match parse_calendar_string(&s.to_rust()) {
         Some(Some(id)) => check_calendar_id(vm, &id),
-        Some(None) => Ok(()),
+        Some(None) => Ok(Cal::Iso),
         None => vm.range_error("invalid calendar identifier"),
     }
 }
 
-pub fn has_calendar_slot(v: &Value) -> bool {
-    brand_of::<PlainDateData>(v).is_some()
-        || brand_of::<PlainDateTimeData>(v).is_some()
-        || brand_of::<PlainMonthDayData>(v).is_some()
-        || brand_of::<PlainYearMonthData>(v).is_some()
-        || brand_of::<ZonedData>(v).is_some()
+pub fn calendar_slot(v: &Value) -> Option<Cal> {
+    if let Some(d) = brand_of::<PlainDateData>(v) {
+        return Some(d.1);
+    }
+    if let Some(d) = brand_of::<PlainDateTimeData>(v) {
+        return Some(d.1);
+    }
+    if let Some(d) = brand_of::<PlainMonthDayData>(v) {
+        return Some(d.1);
+    }
+    if let Some(d) = brand_of::<PlainYearMonthData>(v) {
+        return Some(d.1);
+    }
+    brand_of::<ZonedData>(v).map(|z| z.cal)
 }
 
-pub fn calendar_of_item(vm: &mut Vm, item: &Obj) -> JsResult<()> {
-    if has_calendar_slot(&Value::Obj(item.clone())) {
-        return Ok(());
+pub fn has_calendar_slot(v: &Value) -> bool {
+    calendar_slot(v).is_some()
+}
+
+pub fn calendar_of_item(vm: &mut Vm, item: &Obj) -> JsResult<Cal> {
+    if let Some(cal) = calendar_slot(&Value::Obj(item.clone())) {
+        return Ok(cal);
     }
     let v = vm.get(item, &PropKey::name("calendar"))?;
     if v.is_undefined() {
-        return Ok(());
+        return Ok(Cal::Iso);
     }
     calendar_from_value(vm, &v)
 }

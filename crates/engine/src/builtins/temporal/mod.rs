@@ -1,4 +1,5 @@
 mod arith;
+pub(crate) mod cal;
 mod calendar;
 mod convert;
 mod diff;
@@ -18,8 +19,8 @@ mod parse;
 mod plain_date;
 mod plain_date_time;
 mod plain_month_day;
-mod plain_year_month;
 mod plain_time;
+mod plain_year_month;
 mod resolve;
 mod round;
 mod settings;

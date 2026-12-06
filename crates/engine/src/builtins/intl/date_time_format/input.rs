@@ -1,5 +1,6 @@
 use super::components::Kind;
 use super::DateTimeFormatData;
+use crate::builtins::temporal::cal::Cal;
 use crate::builtins::temporal::host::{
     brand_of, InstantData, PlainDateData, PlainDateTimeData, PlainMonthDayData, PlainTimeData, PlainYearMonthData,
     ZonedData,
@@ -12,6 +13,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 #[derive(Clone, Copy, Debug)]
 pub struct FormatInput {
     pub kind: Kind,
+    pub cal: Cal,
     pub local: IsoDateTime,
     pub instant_ns: Option<i128>,
     pub offset_seconds: i32,
@@ -38,11 +40,11 @@ pub fn time_clip(ms: f64) -> Option<f64> {
 pub fn at_instant(data: &DateTimeFormatData, ns: i128, kind: Kind) -> FormatInput {
     let local = data.zone.iso_date_time_for(ns);
     let offset = data.zone.offset_ns_at(ns).div_euclid(NS_PER_SEC) as i32;
-    FormatInput { kind, local, instant_ns: Some(ns), offset_seconds: offset }
+    FormatInput { kind, cal: Cal::Iso, local, instant_ns: Some(ns), offset_seconds: offset }
 }
 
-pub fn plain(kind: Kind, date: IsoDate, time: IsoTime) -> FormatInput {
-    FormatInput { kind, local: IsoDateTime { date, time }, instant_ns: None, offset_seconds: 0 }
+pub fn plain(kind: Kind, date: IsoDate, time: IsoTime, cal: Cal) -> FormatInput {
+    FormatInput { kind, cal, local: IsoDateTime { date, time }, instant_ns: None, offset_seconds: 0 }
 }
 
 pub fn from_millis(vm: &mut Vm, data: &DateTimeFormatData, ms: f64) -> JsResult<FormatInput> {
@@ -67,19 +69,19 @@ pub fn read_value(vm: &mut Vm, v: &Value) -> JsResult<Pending> {
         return Ok(Pending::Instant(i.0));
     }
     if let Some(d) = brand_of::<PlainDateData>(v) {
-        return Ok(Pending::Plain(plain(Kind::PlainDate, d.0, EPOCH_TIME)));
+        return Ok(Pending::Plain(plain(Kind::PlainDate, d.0, EPOCH_TIME, d.1)));
     }
     if let Some(d) = brand_of::<PlainDateTimeData>(v) {
-        return Ok(Pending::Plain(plain(Kind::PlainDateTime, d.0.date, d.0.time)));
+        return Ok(Pending::Plain(plain(Kind::PlainDateTime, d.0.date, d.0.time, d.1)));
     }
     if let Some(t) = brand_of::<PlainTimeData>(v) {
-        return Ok(Pending::Plain(plain(Kind::PlainTime, EPOCH_DATE, t.0)));
+        return Ok(Pending::Plain(plain(Kind::PlainTime, EPOCH_DATE, t.0, Cal::Iso)));
     }
     if let Some(d) = brand_of::<PlainYearMonthData>(v) {
-        return Ok(Pending::Plain(plain(Kind::PlainYearMonth, d.0, EPOCH_TIME)));
+        return Ok(Pending::Plain(plain(Kind::PlainYearMonth, d.0, EPOCH_TIME, d.1)));
     }
     if let Some(d) = brand_of::<PlainMonthDayData>(v) {
-        return Ok(Pending::Plain(plain(Kind::PlainMonthDay, d.0, EPOCH_TIME)));
+        return Ok(Pending::Plain(plain(Kind::PlainMonthDay, d.0, EPOCH_TIME, d.1)));
     }
     if brand_of::<ZonedData>(v).is_some() {
         return Ok(Pending::Zoned);
@@ -91,7 +93,10 @@ pub fn resolve(vm: &mut Vm, data: &DateTimeFormatData, pending: Pending) -> JsRe
     match pending {
         Pending::Legacy(ms) => from_millis(vm, data, ms),
         Pending::Instant(ns) => Ok(at_instant(data, ns, Kind::Instant)),
-        Pending::Plain(input) => Ok(input),
+        Pending::Plain(input) => {
+            check_calendar(vm, data, input.cal)?;
+            Ok(input)
+        }
         Pending::Zoned => vm.type_error("ZonedDateTime cannot be formatted by Intl.DateTimeFormat"),
     }
 }
@@ -110,4 +115,11 @@ impl Pending {
             Pending::Zoned => None,
         }
     }
+}
+
+pub fn check_calendar(vm: &mut Vm, data: &DateTimeFormatData, cal: Cal) -> JsResult<()> {
+    if cal.is_iso() || cal.id() == data.calendar {
+        return Ok(());
+    }
+    vm.range_error("calendar of the Temporal object does not match the DateTimeFormat calendar")
 }

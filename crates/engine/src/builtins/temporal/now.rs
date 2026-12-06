@@ -1,3 +1,4 @@
+use super::cal::Cal;
 use super::convert::time_zone_from_value;
 use super::host::{create, InstantData, PlainDateData, PlainDateTimeData, PlainTimeData, ZonedData};
 use super::timezone::TimeZone;
@@ -30,11 +31,11 @@ pub fn init(vm: &mut Vm, ns: &Obj) {
     vm.def_fn(&now, "instant", 0, |vm, _, _, _| Ok(create(vm, InstantData(now_ns()))));
     vm.def_fn(&now, "plainDateTimeISO", 0, |vm, _, args, _| {
         let tz = zone_arg(vm, &arg(args, 0))?;
-        Ok(create(vm, PlainDateTimeData(tz.iso_date_time_for(now_ns()))))
+        Ok(create(vm, PlainDateTimeData(tz.iso_date_time_for(now_ns()), Cal::Iso)))
     });
     vm.def_fn(&now, "plainDateISO", 0, |vm, _, args, _| {
         let tz = zone_arg(vm, &arg(args, 0))?;
-        Ok(create(vm, PlainDateData(tz.iso_date_time_for(now_ns()).date)))
+        Ok(create(vm, PlainDateData(tz.iso_date_time_for(now_ns()).date, Cal::Iso)))
     });
     vm.def_fn(&now, "plainTimeISO", 0, |vm, _, args, _| {
         let tz = zone_arg(vm, &arg(args, 0))?;
@@ -42,7 +43,7 @@ pub fn init(vm: &mut Vm, ns: &Obj) {
     });
     vm.def_fn(&now, "zonedDateTimeISO", 0, |vm, _, args, _| {
         let tz = zone_arg(vm, &arg(args, 0))?;
-        Ok(create(vm, ZonedData { ns: now_ns(), tz }))
+        Ok(create(vm, ZonedData { ns: now_ns(), tz, cal: Cal::Iso }))
     });
     ns.set_raw("Now", Value::Obj(now), HIDDEN);
 }

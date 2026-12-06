@@ -3,11 +3,10 @@ pub mod interpret;
 mod methods;
 mod strings;
 
-use super::calendar::canonical_calendar;
-use super::convert::time_zone_from_id;
+use super::convert::{calendar_argument, time_zone_from_id};
 use super::format::format_offset_exact;
 use super::getters::{install_date_fields, DATE_NAMES};
-use super::host::{create_from_new_target, define_class, def_value_of, getter, num_getter, ZonedData};
+use super::host::{create_from_new_target, def_value_of, define_class, getter, num_getter, ZonedData};
 use super::instant::{bigint_to_epoch, epoch_to_value};
 use super::iso::{add_days, IsoDateTime, NS_PER_HOUR, NS_PER_MS};
 use super::parse::is_time_zone_identifier;
@@ -41,17 +40,9 @@ pub fn init(vm: &mut Vm, ns: &Obj) {
             return vm.range_error("invalid time zone identifier");
         }
         let tz = time_zone_from_id(vm, &tz_text)?;
-        match arg(args, 2) {
-            Value::Undefined => {}
-            Value::Str(s) => {
-                if canonical_calendar(&s.to_rust()).is_none() {
-                    return vm.range_error("unsupported calendar");
-                }
-            }
-            _ => return vm.type_error("calendar must be a string"),
-        }
+        let cal = calendar_argument(vm, &arg(args, 2))?;
         let ns = bigint_to_epoch(vm, &b)?;
-        create_from_new_target(vm, ZonedData { ns, tz }, nt)
+        create_from_new_target(vm, ZonedData { ns, tz, cal }, nt)
     });
     vm.def_fn(&ctor, "from", 1, |vm, _, args, _| {
         let z = to_zoned(vm, &arg(args, 0), &arg(args, 1))?;
@@ -62,7 +53,7 @@ pub fn init(vm: &mut Vm, ns: &Obj) {
         let b = to_zoned(vm, &arg(args, 1), &Value::Undefined)?;
         Ok(Value::Num(a.ns.cmp(&b.ns) as i32 as f64))
     });
-    install_date_fields::<ZonedData>(vm, &proto, &DATE_NAMES, |z| local(z).date);
+    install_date_fields::<ZonedData>(vm, &proto, &DATE_NAMES, |z| (local(z).date, z.cal));
     num_getter::<ZonedData>(vm, &proto, "hour", |z| local(&z).time.hour as f64);
     num_getter::<ZonedData>(vm, &proto, "minute", |z| local(&z).time.minute as f64);
     num_getter::<ZonedData>(vm, &proto, "second", |z| local(&z).time.second as f64);

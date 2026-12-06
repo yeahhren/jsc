@@ -1,4 +1,5 @@
 use super::arith::add_internal_date;
+use super::cal::Cal;
 use super::diff::difference_date;
 use super::dur::Internal;
 use super::iso::{add_days, local_epoch_ns, IsoDate, IsoDateTime, NS_PER_DAY};
@@ -49,6 +50,7 @@ pub fn nudge_to_calendar_unit(
     d: &Internal,
     dest: i128,
     dt: &IsoDateTime,
+    cal: Cal,
     tz: Option<&TimeZone>,
     inc: i128,
     unit: Unit,
@@ -68,9 +70,9 @@ pub fn nudge_to_calendar_unit(
         }
         Unit::Week => {
             let ym = Internal { years: d.years, months: d.months, ..Internal::default() };
-            let weeks_start = add_internal_date(vm, dt.date, &ym, Overflow::Constrain)?;
+            let weeks_start = add_internal_date(vm, cal, dt.date, &ym, Overflow::Constrain)?;
             let weeks_end = add_days(weeks_start, d.days as i64);
-            let until = difference_date(weeks_start, weeks_end, Unit::Week);
+            let until = difference_date(cal, weeks_start, weeks_end, Unit::Week);
             r1 = trunc_to(d.weeks + until.weeks, inc);
             start = Internal { years: d.years, months: d.months, weeks: r1, ..Internal::default() };
         }
@@ -87,8 +89,8 @@ pub fn nudge_to_calendar_unit(
         Unit::Week => end.weeks = r2,
         _ => end.days = r2,
     }
-    let start_date = add_internal_date(vm, dt.date, &start, Overflow::Constrain)?;
-    let end_date = add_internal_date(vm, dt.date, &end, Overflow::Constrain)?;
+    let start_date = add_internal_date(vm, cal, dt.date, &start, Overflow::Constrain)?;
+    let end_date = add_internal_date(vm, cal, dt.date, &end, Overflow::Constrain)?;
     let start_ns = local_or_zoned(vm, tz, start_date, dt)?;
     let end_ns = local_or_zoned(vm, tz, end_date, dt)?;
     let (mut num, mut den) = (dest - start_ns, end_ns - start_ns);
@@ -117,12 +119,13 @@ fn nudge_to_zoned_time(
     sign: i128,
     d: &Internal,
     dt: &IsoDateTime,
+    cal: Cal,
     tz: &TimeZone,
     inc: i128,
     unit: Unit,
     mode: RoundingMode,
 ) -> JsResult<Nudged> {
-    let start_date = add_internal_date(vm, dt.date, &Internal { time: 0, ..*d }, Overflow::Constrain)?;
+    let start_date = add_internal_date(vm, cal, dt.date, &Internal { time: 0, ..*d }, Overflow::Constrain)?;
     let end_date = add_days(start_date, sign as i64);
     let start_ns = local_or_zoned(vm, Some(tz), start_date, dt)?;
     let end_ns = local_or_zoned(vm, Some(tz), end_date, dt)?;
@@ -151,7 +154,8 @@ fn nudge_to_day_or_time(d: &Internal, dest: i128, largest: Unit, inc: i128, unit
     let rounded_whole = rounded / NS_PER_DAY;
     let delta = rounded_whole - whole;
     let expanded = delta != 0 && sign_of(delta) == sign_of(time);
-    let (days, rest) = if largest >= Unit::Day { (rounded_whole, rounded - rounded_whole * NS_PER_DAY) } else { (0, rounded) };
+    let (days, rest) =
+        if largest >= Unit::Day { (rounded_whole, rounded - rounded_whole * NS_PER_DAY) } else { (0, rounded) };
     Nudged { dur: Internal { days, time: rest, ..*d }, ns: dest + diff, expanded }
 }
 
@@ -162,6 +166,7 @@ fn bubble(
     largest: Unit,
     smallest: Unit,
     dt: &IsoDateTime,
+    cal: Cal,
     tz: Option<&TimeZone>,
     sign: i128,
 ) -> JsResult<Internal> {
@@ -175,7 +180,7 @@ fn bubble(
             Unit::Month => Internal { years: d.years, months: d.months + sign, ..Internal::default() },
             _ => Internal { years: d.years, months: d.months, weeks: d.weeks + sign, ..Internal::default() },
         };
-        let end_date = add_internal_date(vm, dt.date, &end, Overflow::Constrain)?;
+        let end_date = add_internal_date(vm, cal, dt.date, &end, Overflow::Constrain)?;
         let end_ns = local_or_zoned(vm, tz, end_date, dt)?;
         if sign_of(nudged_ns - end_ns) as i128 == -sign {
             break;
@@ -190,6 +195,7 @@ pub fn round_relative(
     d: Internal,
     dest: i128,
     dt: &IsoDateTime,
+    cal: Cal,
     tz: Option<&TimeZone>,
     largest: Unit,
     inc: i128,
@@ -199,14 +205,14 @@ pub fn round_relative(
     let sign: i128 = if d.sign() < 0 { -1 } else { 1 };
     let irregular = smallest.is_calendar() || (tz.is_some() && smallest == Unit::Day);
     let nudged = if irregular {
-        nudge_to_calendar_unit(vm, sign, &d, dest, dt, tz, inc, smallest, mode)?.0
+        nudge_to_calendar_unit(vm, sign, &d, dest, dt, cal, tz, inc, smallest, mode)?.0
     } else if let Some(tz) = tz {
-        nudge_to_zoned_time(vm, sign, &d, dt, tz, inc, smallest, mode)?
+        nudge_to_zoned_time(vm, sign, &d, dt, cal, tz, inc, smallest, mode)?
     } else {
         nudge_to_day_or_time(&d, dest, largest, inc, smallest, mode)
     };
     if nudged.expanded && smallest != Unit::Week {
-        return bubble(vm, nudged.dur, nudged.ns, largest, smallest, dt, tz, sign);
+        return bubble(vm, nudged.dur, nudged.ns, largest, smallest, dt, cal, tz, sign);
     }
     Ok(nudged.dur)
 }
@@ -216,12 +222,13 @@ pub fn total_relative(
     d: Internal,
     dest: i128,
     dt: &IsoDateTime,
+    cal: Cal,
     tz: Option<&TimeZone>,
     unit: Unit,
 ) -> JsResult<f64> {
     if unit.is_calendar() || (tz.is_some() && unit == Unit::Day) {
         let sign: i128 = if d.sign() < 0 { -1 } else { 1 };
-        let (_, p) = nudge_to_calendar_unit(vm, sign, &d, dest, dt, tz, 1, unit, RoundingMode::Trunc)?;
+        let (_, p) = nudge_to_calendar_unit(vm, sign, &d, dest, dt, cal, tz, 1, unit, RoundingMode::Trunc)?;
         return Ok(p.total());
     }
     let time = d.time + d.days * NS_PER_DAY;

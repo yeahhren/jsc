@@ -1,14 +1,16 @@
 use super::{new_plain_year_month, to_plain_year_month, YEAR_MONTH_FIELDS};
+use crate::builtins::intl::hooks::{temporal_to_locale_string, Temporal};
 use crate::builtins::temporal::arith::add_date_unbounded;
+use crate::builtins::temporal::cal::{year_month_reference, Cal};
 use crate::builtins::temporal::calendar::regulate_date;
 use crate::builtins::temporal::convert::reject_calendar_or_zone;
 use crate::builtins::temporal::diff::{compare_dates, difference_date};
 use crate::builtins::temporal::dur::Dur;
 use crate::builtins::temporal::duration::convert::{create_duration, to_duration};
-use crate::builtins::temporal::fields::{read_fields, Fields, DAY};
+use crate::builtins::temporal::fields::{era_bits, merge_date_fields, read_fields, year_month_to_fields, DAY};
 use crate::builtins::temporal::format::{calendar_suffix, format_date, format_year_month};
 use crate::builtins::temporal::host::{create, method, PlainDateData, PlainYearMonthData};
-use crate::builtins::temporal::iso::{add_days, IsoDate, IsoDateTime};
+use crate::builtins::temporal::iso::{add_days, local_epoch_ns, IsoDate, IsoDateTime};
 use crate::builtins::temporal::options::{get_overflow, get_show_calendar, options_object, Overflow, Show};
 use crate::builtins::temporal::resolve::{date_from_fields, year_month_from_fields};
 use crate::builtins::temporal::round::round_relative;
@@ -17,10 +19,16 @@ use crate::builtins::temporal::units::{Unit, UnitGroup};
 use crate::native::arg;
 use crate::object::Obj;
 use crate::value::{JsResult, Value};
-use crate::builtins::intl::hooks::{temporal_to_locale_string, Temporal};
 use crate::vm::Vm;
 
-fn add_duration(vm: &mut Vm, ym: IsoDate, like: &Value, options: &Value, negate: bool) -> JsResult<Value> {
+fn first_of_month(vm: &mut Vm, cal: Cal, ym: IsoDate) -> JsResult<IsoDate> {
+    if cal.is_iso() {
+        return regulate_date(vm, ym.year as i128, ym.month as i128, 1, Overflow::Constrain);
+    }
+    Ok(year_month_reference(cal, ym))
+}
+
+fn add_duration(vm: &mut Vm, ym: PlainYearMonthData, like: &Value, options: &Value, negate: bool) -> JsResult<Value> {
     let mut dur = to_duration(vm, like)?;
     if negate {
         dur = dur.negated();
@@ -30,58 +38,51 @@ fn add_duration(vm: &mut Vm, ym: IsoDate, like: &Value, options: &Value, negate:
     if dur.weeks != 0 || dur.days != 0 || dur.time_ns() != 0 {
         return vm.range_error("PlainYearMonth arithmetic only supports years and months");
     }
-    let start = regulate_date(vm, ym.year as i128, ym.month as i128, 1, Overflow::Constrain)?;
+    let cal = ym.1;
+    let start = first_of_month(vm, cal, ym.0)?;
     let base = if dur.sign() < 0 {
-        let next = add_date_unbounded(vm, start, 0, 1, 0, 0, Overflow::Constrain)?;
+        let next = add_date_unbounded(vm, cal, start, 0, 1, 0, 0, Overflow::Constrain)?;
         add_days(next, -1)
     } else {
         start
     };
     let dd = dur.without_time();
-    let added = add_date_unbounded(vm, base, dd.years, dd.months, dd.weeks, dd.days, Overflow::Constrain)?;
-    let af = Fields { year: Some(added.year as i128), month: Some(added.month as i128), ..Fields::default() };
-    let r = year_month_from_fields(vm, &af, overflow)?;
-    Ok(new_plain_year_month(vm, r))
+    let added = add_date_unbounded(vm, cal, base, dd.years, dd.months, dd.weeks, dd.days, Overflow::Constrain)?;
+    let r = year_month_from_fields(vm, cal, &year_month_to_fields(cal, added), overflow)?;
+    Ok(new_plain_year_month(vm, r, cal))
 }
 
-fn with(vm: &mut Vm, ym: IsoDate, like: &Value, options: &Value) -> JsResult<Value> {
+fn with(vm: &mut Vm, ym: PlainYearMonthData, like: &Value, options: &Value) -> JsResult<Value> {
     let Value::Obj(o) = like else {
         return vm.type_error("argument must be an object");
     };
     reject_calendar_or_zone(vm, o)?;
-    let p = read_fields(vm, o, YEAR_MONTH_FIELDS, 0, true)?;
-    let mut f = Fields { year: p.year.or(Some(ym.year as i128)), ..Fields::default() };
-    if p.month.is_some() || p.month_code.is_some() {
-        f.month = p.month;
-        f.month_code = p.month_code;
-    } else {
-        f.month = Some(ym.month as i128);
-    }
+    let p = read_fields(vm, o, YEAR_MONTH_FIELDS | era_bits(ym.1), 0, true)?;
+    let f = merge_date_fields(year_month_to_fields(ym.1, ym.0), &p);
     let opts = options_object(vm, options)?;
     let overflow = get_overflow(vm, &opts)?;
-    let r = year_month_from_fields(vm, &f, overflow)?;
-    Ok(new_plain_year_month(vm, r))
+    let r = year_month_from_fields(vm, ym.1, &f, overflow)?;
+    Ok(new_plain_year_month(vm, r, ym.1))
 }
 
-fn first_of_month(vm: &mut Vm, ym: IsoDate) -> JsResult<IsoDate> {
-    regulate_date(vm, ym.year as i128, ym.month as i128, 1, Overflow::Constrain)
-}
-
-fn difference(vm: &mut Vm, ym: IsoDate, other: &Value, options: &Value, since: bool) -> JsResult<Value> {
+fn difference(vm: &mut Vm, ym: PlainYearMonthData, other: &Value, options: &Value, since: bool) -> JsResult<Value> {
     let other = to_plain_year_month(vm, other, &Value::Undefined)?;
+    if other.1 != ym.1 {
+        return vm.range_error("calendars must match");
+    }
+    let cal = ym.1;
     let opts = options_object(vm, options)?;
     let s = difference_settings(vm, since, &opts, UnitGroup::Date, &[Unit::Week, Unit::Day], Unit::Month, Unit::Year)?;
-    if compare_dates(ym, other) == 0 {
+    if compare_dates(ym.0, other.0) == 0 {
         return create_duration(vm, Dur::default());
     }
-    let this_date = first_of_month(vm, ym)?;
-    let other_date = first_of_month(vm, other)?;
-    let mut internal = difference_date(this_date, other_date, s.largest);
+    let this_date = first_of_month(vm, cal, ym.0)?;
+    let other_date = first_of_month(vm, cal, other.0)?;
+    let mut internal = difference_date(cal, this_date, other_date, s.largest);
     if s.smallest != Unit::Month || s.inc != 1 {
         let origin = IsoDateTime::midnight(this_date);
-        let dest = IsoDateTime::midnight(other_date);
-        let dest_ns = crate::builtins::temporal::iso::local_epoch_ns(&dest);
-        internal = round_relative(vm, internal, dest_ns, &origin, None, s.largest, s.inc, s.smallest, s.mode)?;
+        let dest_ns = local_epoch_ns(&IsoDateTime::midnight(other_date));
+        internal = round_relative(vm, internal, dest_ns, &origin, cal, None, s.largest, s.inc, s.smallest, s.mode)?;
     }
     let mut d = internal.to_dur(Unit::Day);
     if since {
@@ -90,43 +91,39 @@ fn difference(vm: &mut Vm, ym: IsoDate, other: &Value, options: &Value, since: b
     create_duration(vm, d)
 }
 
-fn to_string(vm: &mut Vm, ym: IsoDate, options: &Value) -> JsResult<Value> {
+fn to_string(vm: &mut Vm, ym: PlainYearMonthData, options: &Value) -> JsResult<Value> {
     let opts = options_object(vm, options)?;
     let show = get_show_calendar(vm, &opts)?;
-    let body = if matches!(show, Show::Always | Show::Critical) { format_date(ym) } else { format_year_month(ym) };
-    Ok(Value::str(&format!("{body}{}", calendar_suffix(show))))
+    let full = matches!(show, Show::Always | Show::Critical) || !ym.1.is_iso();
+    let body = if full { format_date(ym.0) } else { format_year_month(ym.0) };
+    Ok(Value::str(&format!("{body}{}", calendar_suffix(show, ym.1))))
 }
 
-fn to_plain_date(vm: &mut Vm, ym: IsoDate, item: &Value) -> JsResult<Value> {
+fn to_plain_date(vm: &mut Vm, ym: PlainYearMonthData, item: &Value) -> JsResult<Value> {
     let Value::Obj(o) = item else {
         return vm.type_error("argument must be an object");
     };
     let input = read_fields(vm, o, DAY, 0, false)?;
-    let f = Fields {
-        year: Some(ym.year as i128),
-        month: Some(ym.month as i128),
-        day: input.day,
-        ..Fields::default()
-    };
-    let d = date_from_fields(vm, &f, Overflow::Constrain)?;
-    Ok(create(vm, PlainDateData(d)))
+    let f = merge_date_fields(year_month_to_fields(ym.1, ym.0), &input);
+    let d = date_from_fields(vm, ym.1, &f, Overflow::Constrain)?;
+    Ok(create(vm, PlainDateData(d, ym.1)))
 }
 
 pub fn init(vm: &mut Vm, proto: &Obj) {
     type Y = PlainYearMonthData;
-    method::<Y>(vm, proto, "add", 1, |vm, d, a| add_duration(vm, d.0, &arg(a, 0), &arg(a, 1), false));
-    method::<Y>(vm, proto, "subtract", 1, |vm, d, a| add_duration(vm, d.0, &arg(a, 0), &arg(a, 1), true));
-    method::<Y>(vm, proto, "with", 1, |vm, d, a| with(vm, d.0, &arg(a, 0), &arg(a, 1)));
-    method::<Y>(vm, proto, "until", 1, |vm, d, a| difference(vm, d.0, &arg(a, 0), &arg(a, 1), false));
-    method::<Y>(vm, proto, "since", 1, |vm, d, a| difference(vm, d.0, &arg(a, 0), &arg(a, 1), true));
+    method::<Y>(vm, proto, "add", 1, |vm, d, a| add_duration(vm, d, &arg(a, 0), &arg(a, 1), false));
+    method::<Y>(vm, proto, "subtract", 1, |vm, d, a| add_duration(vm, d, &arg(a, 0), &arg(a, 1), true));
+    method::<Y>(vm, proto, "with", 1, |vm, d, a| with(vm, d, &arg(a, 0), &arg(a, 1)));
+    method::<Y>(vm, proto, "until", 1, |vm, d, a| difference(vm, d, &arg(a, 0), &arg(a, 1), false));
+    method::<Y>(vm, proto, "since", 1, |vm, d, a| difference(vm, d, &arg(a, 0), &arg(a, 1), true));
     method::<Y>(vm, proto, "equals", 1, |vm, d, a| {
         let other = to_plain_year_month(vm, &arg(a, 0), &Value::Undefined)?;
-        Ok(Value::Bool(d.0 == other))
+        Ok(Value::Bool(d.0 == other.0 && d.1 == other.1))
     });
-    method::<Y>(vm, proto, "toString", 0, |vm, d, a| to_string(vm, d.0, &arg(a, 0)));
-    method::<Y>(vm, proto, "toJSON", 0, |vm, d, _| to_string(vm, d.0, &Value::Undefined));
+    method::<Y>(vm, proto, "toString", 0, |vm, d, a| to_string(vm, d, &arg(a, 0)));
+    method::<Y>(vm, proto, "toJSON", 0, |vm, d, _| to_string(vm, d, &Value::Undefined));
     method::<Y>(vm, proto, "toLocaleString", 0, |vm, d, a| {
-        temporal_to_locale_string(vm, Temporal::PlainYearMonth(d.0), &arg(a, 0), &arg(a, 1))
+        temporal_to_locale_string(vm, Temporal::PlainYearMonth(d.0, d.1), &arg(a, 0), &arg(a, 1))
     });
-    method::<Y>(vm, proto, "toPlainDate", 1, |vm, d, a| to_plain_date(vm, d.0, &arg(a, 0)));
+    method::<Y>(vm, proto, "toPlainDate", 1, |vm, d, a| to_plain_date(vm, d, &arg(a, 0)));
 }

@@ -1,3 +1,4 @@
+use super::cal::Cal;
 use super::dur::Dur;
 use super::iso::{IsoDate, IsoDateTime, IsoTime};
 use super::timezone::TimeZone;
@@ -26,19 +27,20 @@ macro_rules! brand {
 #[derive(Clone, Copy)]
 pub struct InstantData(pub i128);
 #[derive(Clone, Copy)]
-pub struct PlainDateData(pub IsoDate);
+pub struct PlainDateData(pub IsoDate, pub Cal);
 #[derive(Clone, Copy)]
 pub struct PlainTimeData(pub IsoTime);
 #[derive(Clone, Copy)]
-pub struct PlainDateTimeData(pub IsoDateTime);
+pub struct PlainDateTimeData(pub IsoDateTime, pub Cal);
 #[derive(Clone, Copy)]
-pub struct PlainYearMonthData(pub IsoDate);
+pub struct PlainYearMonthData(pub IsoDate, pub Cal);
 #[derive(Clone, Copy)]
-pub struct PlainMonthDayData(pub IsoDate);
+pub struct PlainMonthDayData(pub IsoDate, pub Cal);
 #[derive(Clone)]
 pub struct ZonedData {
     pub ns: i128,
     pub tz: TimeZone,
+    pub cal: Cal,
 }
 #[derive(Clone, Copy)]
 pub struct DurationData(pub Dur);

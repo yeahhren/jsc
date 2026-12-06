@@ -3,12 +3,7 @@ use super::options::Overflow;
 use crate::value::JsResult;
 use crate::vm::Vm;
 
-pub const ISO_ID: &str = "iso8601";
 pub const REFERENCE_YEAR: i32 = 1972;
-
-pub fn canonical_calendar(id: &str) -> Option<&'static str> {
-    id.eq_ignore_ascii_case(ISO_ID).then_some(ISO_ID)
-}
 
 pub fn parse_month_code(s: &str) -> Option<(u8, bool)> {
     let b = s.as_bytes();
@@ -53,7 +48,13 @@ pub fn regulate_date(vm: &mut Vm, year: i128, month: i128, day: i128, overflow: 
     Ok(date)
 }
 
-pub fn regulate_date_unbounded(vm: &mut Vm, year: i128, month: i128, day: i128, overflow: Overflow) -> JsResult<IsoDate> {
+pub fn regulate_date_unbounded(
+    vm: &mut Vm,
+    year: i128,
+    month: i128,
+    day: i128,
+    overflow: Overflow,
+) -> JsResult<IsoDate> {
     if year.abs() > 1_000_000 {
         return vm.range_error("year is out of range");
     }
@@ -74,11 +75,7 @@ pub fn regulate_date_unbounded(vm: &mut Vm, year: i128, month: i128, day: i128, 
     Ok(date)
 }
 
-pub fn regulate_time(
-    vm: &mut Vm,
-    parts: [i128; 6],
-    overflow: Overflow,
-) -> JsResult<IsoTime> {
+pub fn regulate_time(vm: &mut Vm, parts: [i128; 6], overflow: Overflow) -> JsResult<IsoTime> {
     let [h, mi, s, ms, us, ns] = parts;
     match overflow {
         Overflow::Constrain => {

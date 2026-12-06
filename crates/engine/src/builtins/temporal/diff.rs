@@ -1,4 +1,5 @@
 use super::arith::{balance_year_month, time_difference};
+use super::cal::{self, Cal};
 use super::dur::Internal;
 use super::iso::{add_days, constrain_date, date_epoch_days, IsoDate, IsoDateTime, NS_PER_DAY};
 use super::numeric::sign_of;
@@ -17,7 +18,10 @@ pub fn compare_dates(a: IsoDate, b: IsoDate) -> i32 {
     sign_of(a.cmp(&b) as i128)
 }
 
-pub fn difference_date(one: IsoDate, two: IsoDate, largest: Unit) -> Internal {
+pub fn difference_date(cal: Cal, one: IsoDate, two: IsoDate, largest: Unit) -> Internal {
+    if !cal.is_iso() {
+        return cal::until(cal, one, two, largest);
+    }
     let sign = -(compare_dates(one, two) as i128);
     let mut out = Internal::default();
     if sign == 0 {
@@ -59,7 +63,7 @@ pub fn difference_date(one: IsoDate, two: IsoDate, largest: Unit) -> Internal {
     out
 }
 
-pub fn difference_date_time(a: &IsoDateTime, b: &IsoDateTime, largest: Unit) -> Internal {
+pub fn difference_date_time(cal: Cal, a: &IsoDateTime, b: &IsoDateTime, largest: Unit) -> Internal {
     let mut time = time_difference(&a.time, &b.time);
     let time_sign = sign_of(time);
     let date_sign = -compare_dates(a.date, b.date);
@@ -69,7 +73,7 @@ pub fn difference_date_time(a: &IsoDateTime, b: &IsoDateTime, largest: Unit) -> 
         time -= time_sign as i128 * NS_PER_DAY;
     }
     let date_largest = largest.max(Unit::Day);
-    let mut out = difference_date(a.date, end, date_largest);
+    let mut out = difference_date(cal, a.date, end, date_largest);
     if largest < Unit::Day {
         time += out.days * NS_PER_DAY;
         out.days = 0;
@@ -78,7 +82,14 @@ pub fn difference_date_time(a: &IsoDateTime, b: &IsoDateTime, largest: Unit) -> 
     out
 }
 
-pub fn difference_zoned(vm: &mut Vm, ns1: i128, ns2: i128, tz: &TimeZone, largest: Unit) -> JsResult<Internal> {
+pub fn difference_zoned(
+    vm: &mut Vm,
+    cal: Cal,
+    ns1: i128,
+    ns2: i128,
+    tz: &TimeZone,
+    largest: Unit,
+) -> JsResult<Internal> {
     if ns1 == ns2 {
         return Ok(Internal::default());
     }
@@ -99,7 +110,7 @@ pub fn difference_zoned(vm: &mut Vm, ns1: i128, ns2: i128, tz: &TimeZone, larges
         }
         correction += 1;
     }
-    let mut out = difference_date(start.date, intermediate_date, largest.max(Unit::Day));
+    let mut out = difference_date(cal, start.date, intermediate_date, largest.max(Unit::Day));
     out.time = time;
     Ok(out)
 }

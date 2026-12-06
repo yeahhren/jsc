@@ -1,5 +1,6 @@
-use crate::builtins::temporal::convert::{calendar_of_item, check_calendar_id, time_zone_from_id};
-use crate::builtins::temporal::fields::{read_fields, DATE_FIELDS, OFFSET, TIME_FIELDS, TIME_ZONE};
+use crate::builtins::temporal::cal::Cal;
+use crate::builtins::temporal::convert::{calendar_of_item, optional_calendar, time_zone_from_id};
+use crate::builtins::temporal::fields::{date_fields, read_fields, OFFSET, TIME_FIELDS, TIME_ZONE};
 use crate::builtins::temporal::host::{brand_of, PlainDateData, PlainDateTimeData, ZonedData};
 use crate::builtins::temporal::iso::{date_time_within_limits, date_within_limits, IsoDate, IsoDateTime};
 use crate::builtins::temporal::options::{OffsetOpt, Opts, Overflow};
@@ -12,7 +13,7 @@ use crate::vm::Vm;
 
 pub enum Relative {
     None,
-    Plain(IsoDate),
+    Plain(IsoDate, Cal),
     Zoned(ZonedData),
 }
 
@@ -25,19 +26,19 @@ pub fn get_relative_to(vm: &mut Vm, opts: &Opts) -> JsResult<Relative> {
                 return Ok(Relative::Zoned(z));
             }
             if let Some(d) = brand_of::<PlainDateData>(&v) {
-                return Ok(Relative::Plain(d.0));
+                return Ok(Relative::Plain(d.0, d.1));
             }
             if let Some(dt) = brand_of::<PlainDateTimeData>(&v) {
-                return Ok(Relative::Plain(dt.0.date));
+                return Ok(Relative::Plain(dt.0.date, dt.1));
             }
-            calendar_of_item(vm, o)?;
-            let want = DATE_FIELDS | TIME_FIELDS | OFFSET | TIME_ZONE;
+            let cal = calendar_of_item(vm, o)?;
+            let want = date_fields(cal) | TIME_FIELDS | OFFSET | TIME_ZONE;
             let f = read_fields(vm, o, want, 0, false)?;
-            let date = date_from_fields(vm, &f, Overflow::Constrain)?;
+            let date = date_from_fields(vm, cal, &f, Overflow::Constrain)?;
             let time = time_from_fields(vm, &f, Overflow::Constrain)?;
             let dt = IsoDateTime { date, time };
             let Some(tz) = f.time_zone.clone() else {
-                return Ok(Relative::Plain(dt.date));
+                return Ok(Relative::Plain(dt.date, cal));
             };
             let (behaviour, offset_ns) = match f.offset {
                 Some(ns) => (Behaviour::Option, ns),
@@ -51,7 +52,7 @@ pub fn get_relative_to(vm: &mut Vm, opts: &Opts) -> JsResult<Relative> {
                 mode: MatchMode::Exactly,
             };
             let ns = interpret_offset(vm, &dt, &tz, &i)?;
-            Ok(Relative::Zoned(ZonedData { ns, tz }))
+            Ok(Relative::Zoned(ZonedData { ns, tz, cal }))
         }
         Value::Str(s) => from_string(vm, &s.to_rust()),
         _ => vm.type_error("relativeTo must be an object or string"),
@@ -62,9 +63,7 @@ fn from_string(vm: &mut Vm, s: &str) -> JsResult<Relative> {
     let Some(p) = parse_date_time(s) else {
         return vm.range_error("invalid relativeTo string");
     };
-    if let Some(cal) = &p.calendar {
-        check_calendar_id(vm, cal)?;
-    }
+    let cal = optional_calendar(vm, &p.calendar)?;
     let date = IsoDate { year: p.year.unwrap_or(0), month: p.month.unwrap_or(1), day: p.day.unwrap_or(1) };
     let Some(tz_id) = &p.tz else {
         if p.z {
@@ -73,7 +72,7 @@ fn from_string(vm: &mut Vm, s: &str) -> JsResult<Relative> {
         if !date_within_limits(date) {
             return vm.range_error("date is outside the supported range");
         }
-        return Ok(Relative::Plain(date));
+        return Ok(Relative::Plain(date, cal));
     };
     let tz = time_zone_from_id(vm, tz_id)?;
     let (behaviour, offset_ns, mode) = match (&p.offset, p.z) {
@@ -103,5 +102,5 @@ fn from_string(vm: &mut Vm, s: &str) -> JsResult<Relative> {
             start_of_day(vm, &tz, date)?
         }
     };
-    Ok(Relative::Zoned(ZonedData { ns, tz }))
+    Ok(Relative::Zoned(ZonedData { ns, tz, cal }))
 }

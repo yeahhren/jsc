@@ -5,8 +5,12 @@ use crate::builtins::temporal::arith::add_zoned;
 use crate::builtins::temporal::convert::{calendar_from_value, reject_calendar_or_zone, time_zone_from_value};
 use crate::builtins::temporal::difference::difference_zoned_rounded;
 use crate::builtins::temporal::duration::convert::{create_duration, to_duration};
-use crate::builtins::temporal::fields::{read_fields, Fields, DATE_FIELDS, OFFSET, TIME_FIELDS};
-use crate::builtins::temporal::host::{create, method, InstantData, PlainDateData, PlainDateTimeData, PlainTimeData, ZonedData};
+use crate::builtins::temporal::fields::{
+    date_fields, date_to_fields, merge_date_fields, read_fields, OFFSET, TIME_FIELDS,
+};
+use crate::builtins::temporal::host::{
+    create, method, InstantData, PlainDateData, PlainDateTimeData, PlainTimeData, ZonedData,
+};
 use crate::builtins::temporal::iso::{add_days, IsoDateTime, IsoTime};
 use crate::builtins::temporal::options::{
     get_disambiguation, get_offset_option, get_overflow, options_object, round_to_options, OffsetOpt,
@@ -29,8 +33,8 @@ fn add_duration(vm: &mut Vm, z: ZonedData, like: &Value, options: &Value, negate
     }
     let opts = options_object(vm, options)?;
     let overflow = get_overflow(vm, &opts)?;
-    let ns = add_zoned(vm, z.ns, &z.tz, &dur.to_internal(), overflow)?;
-    Ok(create(vm, ZonedData { ns, tz: z.tz }))
+    let ns = add_zoned(vm, z.ns, &z.tz, z.cal, &dur.to_internal(), overflow)?;
+    Ok(create(vm, ZonedData { ns, tz: z.tz, cal: z.cal }))
 }
 
 fn with(vm: &mut Vm, z: ZonedData, like: &Value, options: &Value) -> JsResult<Value> {
@@ -38,32 +42,22 @@ fn with(vm: &mut Vm, z: ZonedData, like: &Value, options: &Value) -> JsResult<Va
         return vm.type_error("argument must be an object");
     };
     reject_calendar_or_zone(vm, o)?;
-    let p = read_fields(vm, o, DATE_FIELDS | TIME_FIELDS | OFFSET, 0, true)?;
+    let p = read_fields(vm, o, date_fields(z.cal) | TIME_FIELDS | OFFSET, 0, true)?;
     let dt = local(&z);
+    let mut f = merge_date_fields(date_to_fields(z.cal, dt.date), &p);
     let t = dt.time;
-    let mut f = Fields {
-        year: p.year.or(Some(dt.date.year as i128)),
-        day: p.day.or(Some(dt.date.day as i128)),
-        hour: p.hour.or(Some(t.hour as i128)),
-        minute: p.minute.or(Some(t.minute as i128)),
-        second: p.second.or(Some(t.second as i128)),
-        millisecond: p.millisecond.or(Some(t.millisecond as i128)),
-        microsecond: p.microsecond.or(Some(t.microsecond as i128)),
-        nanosecond: p.nanosecond.or(Some(t.nanosecond as i128)),
-        offset: p.offset.or(Some(z.tz.offset_ns_at(z.ns))),
-        ..Fields::default()
-    };
-    if p.month.is_some() || p.month_code.is_some() {
-        f.month = p.month;
-        f.month_code = p.month_code;
-    } else {
-        f.month = Some(dt.date.month as i128);
-    }
+    f.hour = p.hour.or(Some(t.hour as i128));
+    f.minute = p.minute.or(Some(t.minute as i128));
+    f.second = p.second.or(Some(t.second as i128));
+    f.millisecond = p.millisecond.or(Some(t.millisecond as i128));
+    f.microsecond = p.microsecond.or(Some(t.microsecond as i128));
+    f.nanosecond = p.nanosecond.or(Some(t.nanosecond as i128));
+    f.offset = p.offset.or(Some(z.tz.offset_ns_at(z.ns)));
     let opts = options_object(vm, options)?;
     let disambiguation = get_disambiguation(vm, &opts)?;
     let offset_opt = get_offset_option(vm, &opts, OffsetOpt::Prefer)?;
     let overflow = get_overflow(vm, &opts)?;
-    let new_dt = date_time_from_fields(vm, &f, overflow)?;
+    let new_dt = date_time_from_fields(vm, z.cal, &f, overflow)?;
     let i = Interpret {
         behaviour: Behaviour::Option,
         offset_ns: f.offset.unwrap_or(0),
@@ -72,7 +66,7 @@ fn with(vm: &mut Vm, z: ZonedData, like: &Value, options: &Value) -> JsResult<Va
         mode: MatchMode::Exactly,
     };
     let ns = interpret_offset(vm, &new_dt, &z.tz, &i)?;
-    Ok(create(vm, ZonedData { ns, tz: z.tz }))
+    Ok(create(vm, ZonedData { ns, tz: z.tz, cal: z.cal }))
 }
 
 fn with_plain_time(vm: &mut Vm, z: ZonedData, time: &Value) -> JsResult<Value> {
@@ -84,11 +78,14 @@ fn with_plain_time(vm: &mut Vm, z: ZonedData, time: &Value) -> JsResult<Value> {
         let dt = checked(vm, IsoDateTime { date, time: t })?;
         crate::builtins::temporal::timezone::epoch_ns_for(vm, &z.tz, &dt, Disambiguation::Compatible)?
     };
-    Ok(create(vm, ZonedData { ns, tz: z.tz }))
+    Ok(create(vm, ZonedData { ns, tz: z.tz, cal: z.cal }))
 }
 
 fn difference(vm: &mut Vm, z: ZonedData, other: &Value, options: &Value, since: bool) -> JsResult<Value> {
     let other = to_zoned(vm, other, &Value::Undefined)?;
+    if other.cal != z.cal {
+        return vm.range_error("calendars must match");
+    }
     let opts = options_object(vm, options)?;
     let s = difference_settings(vm, since, &opts, UnitGroup::DateTime, &[], Unit::Nanosecond, Unit::Hour)?;
     if s.largest.is_date() && !z.tz.same_zone(&other.tz) {
@@ -97,7 +94,7 @@ fn difference(vm: &mut Vm, z: ZonedData, other: &Value, options: &Value, since: 
     let internal = if z.ns == other.ns {
         Default::default()
     } else {
-        difference_zoned_rounded(vm, z.ns, other.ns, &z.tz, s.largest, s.inc, s.smallest, s.mode)?
+        difference_zoned_rounded(vm, z.cal, z.ns, other.ns, &z.tz, s.largest, s.inc, s.smallest, s.mode)?
     };
     let mut d = internal.to_dur(s.largest);
     if since {
@@ -134,7 +131,7 @@ fn round(vm: &mut Vm, z: ZonedData, round_to: &Value) -> JsResult<Value> {
         };
         interpret_offset(vm, &new_dt, &z.tz, &i)?
     };
-    Ok(create(vm, ZonedData { ns, tz: z.tz }))
+    Ok(create(vm, ZonedData { ns, tz: z.tz, cal: z.cal }))
 }
 
 fn transition(vm: &mut Vm, z: ZonedData, direction: &Value) -> JsResult<Value> {
@@ -150,7 +147,7 @@ fn transition(vm: &mut Vm, z: ZonedData, direction: &Value) -> JsResult<Value> {
         _ => return vm.range_error("direction is required"),
     };
     match found {
-        Some(ns) => Ok(create(vm, ZonedData { ns, tz: z.tz })),
+        Some(ns) => Ok(create(vm, ZonedData { ns, tz: z.tz, cal: z.cal })),
         None => Ok(Value::Null),
     }
 }
@@ -163,26 +160,26 @@ pub fn init(vm: &mut Vm, proto: &Obj) {
     method::<Z>(vm, proto, "withPlainTime", 0, |vm, z, a| with_plain_time(vm, z, &arg(a, 0)));
     method::<Z>(vm, proto, "withTimeZone", 1, |vm, z, a| {
         let tz = time_zone_from_value(vm, &arg(a, 0))?;
-        Ok(create(vm, ZonedData { ns: z.ns, tz }))
+        Ok(create(vm, ZonedData { ns: z.ns, tz, cal: z.cal }))
     });
     method::<Z>(vm, proto, "withCalendar", 1, |vm, z, a| {
-        calendar_from_value(vm, &arg(a, 0))?;
-        Ok(create(vm, z))
+        let cal = calendar_from_value(vm, &arg(a, 0))?;
+        Ok(create(vm, ZonedData { cal, ..z }))
     });
     method::<Z>(vm, proto, "until", 1, |vm, z, a| difference(vm, z, &arg(a, 0), &arg(a, 1), false));
     method::<Z>(vm, proto, "since", 1, |vm, z, a| difference(vm, z, &arg(a, 0), &arg(a, 1), true));
     method::<Z>(vm, proto, "round", 1, |vm, z, a| round(vm, z, &arg(a, 0)));
     method::<Z>(vm, proto, "equals", 1, |vm, z, a| {
         let other = to_zoned(vm, &arg(a, 0), &Value::Undefined)?;
-        Ok(Value::Bool(z.ns == other.ns && z.tz.same_zone(&other.tz)))
+        Ok(Value::Bool(z.ns == other.ns && z.tz.same_zone(&other.tz) && z.cal == other.cal))
     });
     method::<Z>(vm, proto, "startOfDay", 0, |vm, z, _| {
         let ns = start_of_day(vm, &z.tz, local(&z).date)?;
-        Ok(create(vm, ZonedData { ns, tz: z.tz }))
+        Ok(create(vm, ZonedData { ns, tz: z.tz, cal: z.cal }))
     });
     method::<Z>(vm, proto, "getTimeZoneTransition", 1, |vm, z, a| transition(vm, z, &arg(a, 0)));
     method::<Z>(vm, proto, "toInstant", 0, |vm, z, _| Ok(create(vm, InstantData(z.ns))));
-    method::<Z>(vm, proto, "toPlainDateTime", 0, |vm, z, _| Ok(create(vm, PlainDateTimeData(local(&z)))));
-    method::<Z>(vm, proto, "toPlainDate", 0, |vm, z, _| Ok(create(vm, PlainDateData(local(&z).date))));
+    method::<Z>(vm, proto, "toPlainDateTime", 0, |vm, z, _| Ok(create(vm, PlainDateTimeData(local(&z), z.cal))));
+    method::<Z>(vm, proto, "toPlainDate", 0, |vm, z, _| Ok(create(vm, PlainDateData(local(&z).date, z.cal))));
     method::<Z>(vm, proto, "toPlainTime", 0, |vm, z, _| Ok(create(vm, PlainTimeData(local(&z).time))));
 }

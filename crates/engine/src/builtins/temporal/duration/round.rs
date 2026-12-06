@@ -1,8 +1,11 @@
 use super::convert::create_duration;
 use super::relative::{get_relative_to, Relative};
 use crate::builtins::temporal::arith::{add_internal_date, add_time, add_zoned};
+use crate::builtins::temporal::cal::Cal;
 use crate::builtins::temporal::diff::{difference_date_time, difference_zoned};
-use crate::builtins::temporal::difference::{check_plain_limits, difference_plain_rounded, difference_zoned_rounded, ratio};
+use crate::builtins::temporal::difference::{
+    check_plain_limits, difference_plain_rounded, difference_zoned_rounded, ratio,
+};
 use crate::builtins::temporal::dur::{Dur, Internal};
 use crate::builtins::temporal::host::{method, DurationData};
 use crate::builtins::temporal::iso::{local_epoch_ns, IsoDateTime, IsoTime, NS_PER_DAY};
@@ -17,11 +20,16 @@ use crate::object::Obj;
 use crate::value::{JsResult, Value};
 use crate::vm::Vm;
 
-fn plain_target(vm: &mut Vm, date: crate::builtins::temporal::iso::IsoDate, d: &Dur) -> JsResult<(IsoDateTime, IsoDateTime)> {
+fn plain_target(
+    vm: &mut Vm,
+    cal: Cal,
+    date: crate::builtins::temporal::iso::IsoDate,
+    d: &Dur,
+) -> JsResult<(IsoDateTime, IsoDateTime)> {
     let internal = d.to_internal_24h();
     let (days, time) = add_time(IsoTime::MIDNIGHT, internal.time);
     let dated = Internal { days: internal.days + days as i128, time: 0, ..internal };
-    let target = add_internal_date(vm, date, &dated, Overflow::Constrain)?;
+    let target = add_internal_date(vm, cal, date, &dated, Overflow::Constrain)?;
     Ok((IsoDateTime::midnight(date), IsoDateTime { date: target, time }))
 }
 
@@ -57,12 +65,12 @@ fn round(vm: &mut Vm, d: Dur, round_to: &Value) -> JsResult<Value> {
     }
     let internal = match rel {
         Relative::Zoned(z) => {
-            let target = add_zoned(vm, z.ns, &z.tz, &d.to_internal(), Overflow::Constrain)?;
-            difference_zoned_rounded(vm, z.ns, target, &z.tz, largest, inc, smallest, mode)?
+            let target = add_zoned(vm, z.ns, &z.tz, z.cal, &d.to_internal(), Overflow::Constrain)?;
+            difference_zoned_rounded(vm, z.cal, z.ns, target, &z.tz, largest, inc, smallest, mode)?
         }
-        Relative::Plain(date) => {
-            let (a, b) = plain_target(vm, date, &d)?;
-            difference_plain_rounded(vm, &a, &b, largest, inc, smallest, mode)?
+        Relative::Plain(date, cal) => {
+            let (a, b) = plain_target(vm, cal, date, &d)?;
+            difference_plain_rounded(vm, cal, &a, &b, largest, inc, smallest, mode)?
         }
         Relative::None => {
             if d.has_calendar_units() || largest.is_calendar() || smallest.is_calendar() {
@@ -90,22 +98,22 @@ fn total(vm: &mut Vm, d: Dur, total_of: &Value) -> JsResult<Value> {
     };
     let value = match rel {
         Relative::Zoned(z) => {
-            let target = add_zoned(vm, z.ns, &z.tz, &d.to_internal(), Overflow::Constrain)?;
+            let target = add_zoned(vm, z.ns, &z.tz, z.cal, &d.to_internal(), Overflow::Constrain)?;
             if unit.is_time() {
                 ratio(target - z.ns, unit)
             } else {
-                let diff = difference_zoned(vm, z.ns, target, &z.tz, unit)?;
+                let diff = difference_zoned(vm, z.cal, z.ns, target, &z.tz, unit)?;
                 let dt = z.tz.iso_date_time_for(z.ns);
-                total_relative(vm, diff, target, &dt, Some(&z.tz), unit)?
+                total_relative(vm, diff, target, &dt, z.cal, Some(&z.tz), unit)?
             }
         }
-        Relative::Plain(date) => {
-            let (a, b) = plain_target(vm, date, &d)?;
+        Relative::Plain(date, cal) => {
+            let (a, b) = plain_target(vm, cal, date, &d)?;
             if a != b {
                 check_plain_limits(vm, &a, &b)?;
             }
-            let diff = difference_date_time(&a, &b, unit);
-            total_relative(vm, diff, local_epoch_ns(&b), &a, None, unit)?
+            let diff = difference_date_time(cal, &a, &b, unit);
+            total_relative(vm, diff, local_epoch_ns(&b), &a, cal, None, unit)?
         }
         Relative::None => {
             if d.has_calendar_units() || unit.is_calendar() {

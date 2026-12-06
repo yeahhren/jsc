@@ -1,3 +1,4 @@
+use super::cal::{self, Cal};
 use super::dur::Internal;
 use super::iso::{date_from_epoch_days, date_within_limits, days_in_month, IsoDate, IsoTime};
 use super::options::Overflow;
@@ -12,6 +13,7 @@ pub fn balance_year_month(year: i64, month: i64) -> (i64, u8) {
 
 pub fn add_date(
     vm: &mut Vm,
+    cal: Cal,
     d: IsoDate,
     years: i128,
     months: i128,
@@ -19,7 +21,7 @@ pub fn add_date(
     days: i128,
     overflow: Overflow,
 ) -> JsResult<IsoDate> {
-    let result = add_date_unbounded(vm, d, years, months, weeks, days, overflow)?;
+    let result = add_date_unbounded(vm, cal, d, years, months, weeks, days, overflow)?;
     if !date_within_limits(result) {
         return vm.range_error("date is outside the supported range");
     }
@@ -28,6 +30,7 @@ pub fn add_date(
 
 pub fn add_date_unbounded(
     vm: &mut Vm,
+    cal: Cal,
     d: IsoDate,
     years: i128,
     months: i128,
@@ -35,6 +38,9 @@ pub fn add_date_unbounded(
     days: i128,
     overflow: Overflow,
 ) -> JsResult<IsoDate> {
+    if !cal.is_iso() {
+        return cal::add(vm, cal, d, years, months, weeks, days, overflow);
+    }
     let total_months = years * 12 + months;
     if total_months.abs() > 12_000_000_000 || days.abs() > 1_000_000_000_000_000 || weeks.abs() > 1_000_000_000_000 {
         return vm.range_error("duration is out of range");
@@ -55,8 +61,8 @@ pub fn add_date_unbounded(
     Ok(date_from_epoch_days(total_days as i64))
 }
 
-pub fn add_internal_date(vm: &mut Vm, d: IsoDate, dur: &Internal, overflow: Overflow) -> JsResult<IsoDate> {
-    add_date(vm, d, dur.years, dur.months, dur.weeks, dur.days, overflow)
+pub fn add_internal_date(vm: &mut Vm, cal: Cal, d: IsoDate, dur: &Internal, overflow: Overflow) -> JsResult<IsoDate> {
+    add_date(vm, cal, d, dur.years, dur.months, dur.weeks, dur.days, overflow)
 }
 
 pub fn add_time(t: IsoTime, delta_ns: i128) -> (i64, IsoTime) {
@@ -75,12 +81,12 @@ pub fn add_instant(vm: &mut Vm, ns: i128, delta: i128) -> JsResult<i128> {
     Ok(r)
 }
 
-pub fn add_zoned(vm: &mut Vm, ns: i128, tz: &TimeZone, dur: &Internal, overflow: Overflow) -> JsResult<i128> {
+pub fn add_zoned(vm: &mut Vm, ns: i128, tz: &TimeZone, cal: Cal, dur: &Internal, overflow: Overflow) -> JsResult<i128> {
     if dur.years == 0 && dur.months == 0 && dur.weeks == 0 && dur.days == 0 {
         return add_instant(vm, ns, dur.time);
     }
     let dt = tz.iso_date_time_for(ns);
-    let date = add_internal_date(vm, dt.date, dur, overflow)?;
+    let date = add_internal_date(vm, cal, dt.date, dur, overflow)?;
     let intermediate = super::iso::IsoDateTime { date, time: dt.time };
     let mid = epoch_ns_for(vm, tz, &intermediate, Disambiguation::Compatible)?;
     add_instant(vm, mid, dur.time)

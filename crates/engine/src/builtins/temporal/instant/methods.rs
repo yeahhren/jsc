@@ -1,20 +1,20 @@
 use super::{new_instant, to_instant, zone_from_arg};
+use crate::builtins::intl::hooks::{temporal_to_locale_string, Temporal};
 use crate::builtins::temporal::arith::add_instant;
+use crate::builtins::temporal::dur::Internal;
 use crate::builtins::temporal::duration::convert::{create_duration, to_duration};
 use crate::builtins::temporal::format::{format_date_time, format_offset_rounded};
 use crate::builtins::temporal::host::{create, method, InstantData, ZonedData};
 use crate::builtins::temporal::iso::date_time_from_local_ns;
 use crate::builtins::temporal::options::{
-    get_fractional_digits, options_object, round_to_options, finish_precision, read_mode_and_unit,
+    finish_precision, get_fractional_digits, options_object, read_mode_and_unit, round_to_options,
 };
 use crate::builtins::temporal::settings::{difference_settings, round_inputs};
-use crate::builtins::temporal::dur::Internal;
 use crate::builtins::temporal::timezone::is_valid_epoch_ns;
 use crate::builtins::temporal::units::{round_to_increment_as_if_positive, Unit, UnitGroup};
 use crate::native::arg;
 use crate::object::Obj;
 use crate::value::{JsResult, Value};
-use crate::builtins::intl::hooks::{temporal_to_locale_string, Temporal};
 use crate::vm::Vm;
 
 fn add_duration(vm: &mut Vm, ns: i128, d: &Value, negate: bool) -> JsResult<Value> {
@@ -74,7 +74,9 @@ fn round(vm: &mut Vm, ns: i128, round_to: &Value) -> JsResult<Value> {
 pub fn init(vm: &mut Vm, proto: &Obj) {
     method::<InstantData>(vm, proto, "add", 1, |vm, i, args| add_duration(vm, i.0, &arg(args, 0), false));
     method::<InstantData>(vm, proto, "subtract", 1, |vm, i, args| add_duration(vm, i.0, &arg(args, 0), true));
-    method::<InstantData>(vm, proto, "until", 1, |vm, i, args| difference(vm, i.0, &arg(args, 0), &arg(args, 1), false));
+    method::<InstantData>(vm, proto, "until", 1, |vm, i, args| {
+        difference(vm, i.0, &arg(args, 0), &arg(args, 1), false)
+    });
     method::<InstantData>(vm, proto, "since", 1, |vm, i, args| difference(vm, i.0, &arg(args, 0), &arg(args, 1), true));
     method::<InstantData>(vm, proto, "round", 1, |vm, i, args| round(vm, i.0, &arg(args, 0)));
     method::<InstantData>(vm, proto, "equals", 1, |vm, i, args| {
@@ -88,6 +90,6 @@ pub fn init(vm: &mut Vm, proto: &Obj) {
     });
     method::<InstantData>(vm, proto, "toZonedDateTimeISO", 1, |vm, i, args| {
         let tz = zone_from_arg(vm, &arg(args, 0))?;
-        Ok(create(vm, ZonedData { ns: i.0, tz }))
+        Ok(create(vm, ZonedData { ns: i.0, tz, cal: crate::builtins::temporal::cal::Cal::Iso }))
     });
 }

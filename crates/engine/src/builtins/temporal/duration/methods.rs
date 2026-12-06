@@ -14,8 +14,8 @@ use crate::vm::Vm;
 
 fn total_ns_with_days(vm: &mut Vm, d: &Dur, base: &Relative) -> JsResult<i128> {
     let days = match base {
-        Relative::Plain(date) => {
-            let end = add_date(vm, *date, d.years, d.months, d.weeks, d.days, Overflow::Constrain)?;
+        Relative::Plain(date, cal) => {
+            let end = add_date(vm, *cal, *date, d.years, d.months, d.weeks, d.days, Overflow::Constrain)?;
             (date_epoch_days(end) - date_epoch_days(*date)) as i128
         }
         _ => d.days,
@@ -38,14 +38,14 @@ pub fn compare(vm: &mut Vm, _this: &Value, args: &[Value], _nt: Option<&Obj>) ->
     let calendar = one.has_calendar_units() || two.has_calendar_units();
     let (a, b) = match &rel {
         Relative::Zoned(z) if calendar || one.days != 0 || two.days != 0 => {
-            let a = add_zoned(vm, z.ns, &z.tz, &one.to_internal(), Overflow::Constrain)?;
-            let b = add_zoned(vm, z.ns, &z.tz, &two.to_internal(), Overflow::Constrain)?;
+            let a = add_zoned(vm, z.ns, &z.tz, z.cal, &one.to_internal(), Overflow::Constrain)?;
+            let b = add_zoned(vm, z.ns, &z.tz, z.cal, &two.to_internal(), Overflow::Constrain)?;
             (a, b)
         }
         _ if calendar => {
             let base = match &rel {
-                Relative::Zoned(z) => Relative::Plain(z.tz.iso_date_time_for(z.ns).date),
-                Relative::Plain(d) => Relative::Plain(*d),
+                Relative::Zoned(z) => Relative::Plain(z.tz.iso_date_time_for(z.ns).date, z.cal),
+                Relative::Plain(d, cal) => Relative::Plain(*d, *cal),
                 Relative::None => return vm.range_error("relativeTo is required for calendar units"),
             };
             (total_ns_with_days(vm, &one, &base)?, total_ns_with_days(vm, &two, &base)?)
@@ -103,9 +103,7 @@ pub fn init(vm: &mut Vm, proto: &Obj) {
     method::<DurationData>(vm, proto, "add", 1, |vm, d, args| add_or_subtract(vm, d.0, &arg(args, 0), false));
     method::<DurationData>(vm, proto, "subtract", 1, |vm, d, args| add_or_subtract(vm, d.0, &arg(args, 0), true));
     method::<DurationData>(vm, proto, "toString", 0, |vm, d, args| to_string(vm, d.0, &arg(args, 0)));
-    method::<DurationData>(vm, proto, "toJSON", 0, |_, d, _| {
-        Ok(Value::str(&format_duration(&d.0, Precision::Auto)))
-    });
+    method::<DurationData>(vm, proto, "toJSON", 0, |_, d, _| Ok(Value::str(&format_duration(&d.0, Precision::Auto))));
     method::<DurationData>(vm, proto, "toLocaleString", 0, |vm, d, a| {
         crate::builtins::intl::hooks::duration_to_locale_string(vm, &d.0, &arg(a, 0), &arg(a, 1))
     });

@@ -1,3 +1,4 @@
+use crate::builtins::intl::hooks::{temporal_to_locale_string, Temporal};
 use crate::builtins::temporal::format::{calendar_suffix, format_date_time, format_offset_rounded};
 use crate::builtins::temporal::host::{method, ZonedData};
 use crate::builtins::temporal::options::{
@@ -8,7 +9,6 @@ use crate::builtins::temporal::units::round_to_increment_as_if_positive;
 use crate::native::arg;
 use crate::object::Obj;
 use crate::value::{JsResult, Value};
-use crate::builtins::intl::hooks::{temporal_to_locale_string, Temporal};
 use crate::vm::Vm;
 
 fn to_string(vm: &mut Vm, z: ZonedData, options: &Value) -> JsResult<Value> {
@@ -34,7 +34,7 @@ fn to_string(vm: &mut Vm, z: ZonedData, options: &Value) -> JsResult<Value> {
         Show::Critical => out.push_str(&format!("[!{}]", z.tz.id())),
         _ => out.push_str(&format!("[{}]", z.tz.id())),
     }
-    out.push_str(calendar_suffix(show_calendar));
+    out.push_str(&calendar_suffix(show_calendar, z.cal));
     Ok(Value::str(&out))
 }
 
@@ -42,6 +42,6 @@ pub fn init(vm: &mut Vm, proto: &Obj) {
     method::<ZonedData>(vm, proto, "toString", 0, |vm, z, a| to_string(vm, z, &arg(a, 0)));
     method::<ZonedData>(vm, proto, "toJSON", 0, |vm, z, _| to_string(vm, z, &Value::Undefined));
     method::<ZonedData>(vm, proto, "toLocaleString", 0, |vm, z, a| {
-        temporal_to_locale_string(vm, Temporal::Zoned(z.ns, z.tz), &arg(a, 0), &arg(a, 1))
+        temporal_to_locale_string(vm, Temporal::Zoned(z.ns, z.tz, z.cal), &arg(a, 0), &arg(a, 1))
     });
 }

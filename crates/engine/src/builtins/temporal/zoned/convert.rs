@@ -1,6 +1,6 @@
 use super::interpret::{interpret_offset, start_of_day, Behaviour, Interpret, MatchMode};
-use crate::builtins::temporal::convert::{calendar_of_item, check_calendar_id, time_zone_from_id};
-use crate::builtins::temporal::fields::{read_fields, DATE_FIELDS, OFFSET, TIME_FIELDS, TIME_ZONE};
+use crate::builtins::temporal::convert::{calendar_of_item, optional_calendar, time_zone_from_id};
+use crate::builtins::temporal::fields::{date_fields, read_fields, OFFSET, TIME_FIELDS, TIME_ZONE};
 use crate::builtins::temporal::host::{brand_of, ZonedData};
 use crate::builtins::temporal::iso::{date_time_within_limits, date_within_limits, IsoDate, IsoDateTime};
 use crate::builtins::temporal::options::{
@@ -32,13 +32,13 @@ pub fn to_zoned(vm: &mut Vm, item: &Value, options: &Value) -> JsResult<ZonedDat
     }
     match item {
         Value::Obj(o) => {
-            calendar_of_item(vm, o)?;
-            let want = DATE_FIELDS | TIME_FIELDS | OFFSET | TIME_ZONE;
+            let cal = calendar_of_item(vm, o)?;
+            let want = date_fields(cal) | TIME_FIELDS | OFFSET | TIME_ZONE;
             let f = read_fields(vm, o, want, TIME_ZONE, false)?;
             let opts = options_object(vm, options)?;
             let zo = read_zoned_options(vm, &opts)?;
             let overflow = get_overflow(vm, &opts)?;
-            let dt = date_time_from_fields(vm, &f, overflow)?;
+            let dt = date_time_from_fields(vm, cal, &f, overflow)?;
             let tz = f.time_zone.unwrap_or_else(TimeZone::utc);
             let (behaviour, offset_ns) = match f.offset {
                 Some(ns) => (Behaviour::Option, ns),
@@ -52,7 +52,7 @@ pub fn to_zoned(vm: &mut Vm, item: &Value, options: &Value) -> JsResult<ZonedDat
                 mode: MatchMode::Exactly,
             };
             let ns = interpret_offset(vm, &dt, &tz, &i)?;
-            Ok(ZonedData { ns, tz })
+            Ok(ZonedData { ns, tz, cal })
         }
         Value::Str(s) => from_string(vm, &s.to_rust(), options),
         _ => vm.type_error("ZonedDateTime argument must be an object or string"),
@@ -65,9 +65,7 @@ fn from_string(vm: &mut Vm, s: &str, options: &Value) -> JsResult<ZonedData> {
     };
     let tz_id = p.tz.clone().unwrap_or_default();
     let tz = time_zone_from_id(vm, &tz_id)?;
-    if let Some(cal) = &p.calendar {
-        check_calendar_id(vm, cal)?;
-    }
+    let cal = optional_calendar(vm, &p.calendar)?;
     let opts = options_object(vm, options)?;
     let zo = read_zoned_options(vm, &opts)?;
     get_overflow(vm, &opts)?;
@@ -93,5 +91,5 @@ fn from_string(vm: &mut Vm, s: &str, options: &Value) -> JsResult<ZonedData> {
             start_of_day(vm, &tz, date)?
         }
     };
-    Ok(ZonedData { ns, tz })
+    Ok(ZonedData { ns, tz, cal })
 }

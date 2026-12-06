@@ -1,3 +1,4 @@
+use super::cal::Cal;
 use super::dur::Dur;
 use super::iso::{IsoDate, IsoDateTime, IsoTime, NS_PER_HOUR, NS_PER_MIN, NS_PER_SEC};
 use super::options::{Precision, Show};
@@ -48,11 +49,12 @@ pub fn format_date_time(dt: &IsoDateTime, precision: Precision) -> String {
     format!("{}T{}", format_date(dt.date), format_time(&dt.time, precision))
 }
 
-pub fn calendar_suffix(show: Show) -> &'static str {
+pub fn calendar_suffix(show: Show, cal: Cal) -> String {
     match show {
-        Show::Always => "[u-ca=iso8601]",
-        Show::Critical => "[!u-ca=iso8601]",
-        _ => "",
+        Show::Always => format!("[u-ca={}]", cal.id()),
+        Show::Critical => format!("[!u-ca={}]", cal.id()),
+        Show::Auto if !cal.is_iso() => format!("[u-ca={}]", cal.id()),
+        _ => String::new(),
     }
 }
 

@@ -1,3 +1,4 @@
+use super::cal::{self, Cal};
 use super::calendar::{regulate_date, regulate_date_unbounded, regulate_time, REFERENCE_YEAR};
 use super::fields::{resolved_month, Fields};
 use super::iso::{date_time_within_limits, days_in_month, IsoDate, IsoDateTime, IsoTime};
@@ -5,7 +6,10 @@ use super::options::Overflow;
 use crate::value::JsResult;
 use crate::vm::Vm;
 
-pub fn date_from_fields(vm: &mut Vm, f: &Fields, overflow: Overflow) -> JsResult<IsoDate> {
+pub fn date_from_fields(vm: &mut Vm, cal: Cal, f: &Fields, overflow: Overflow) -> JsResult<IsoDate> {
+    if !cal.is_iso() {
+        return cal::date_from_fields(vm, cal, f, overflow);
+    }
     let Some(year) = f.year else {
         return vm.type_error("year is required");
     };
@@ -16,7 +20,12 @@ pub fn date_from_fields(vm: &mut Vm, f: &Fields, overflow: Overflow) -> JsResult
     regulate_date(vm, year, month, day, overflow)
 }
 
-pub fn year_month_from_fields(vm: &mut Vm, f: &Fields, overflow: Overflow) -> JsResult<IsoDate> {
+pub fn year_month_from_fields(vm: &mut Vm, cal: Cal, f: &Fields, overflow: Overflow) -> JsResult<IsoDate> {
+    if !cal.is_iso() {
+        let date = cal::year_month_from_fields(vm, cal, f, overflow)?;
+        check_year_month(vm, date)?;
+        return Ok(date);
+    }
     let Some(year) = f.year else {
         return vm.type_error("year is required");
     };
@@ -37,7 +46,10 @@ pub fn year_month_within_limits(d: IsoDate) -> bool {
     (d.year, d.month) >= (-271821, 4) && (d.year, d.month) <= (275760, 9)
 }
 
-pub fn month_day_from_fields(vm: &mut Vm, f: &Fields, overflow: Overflow) -> JsResult<IsoDate> {
+pub fn month_day_from_fields(vm: &mut Vm, cal: Cal, f: &Fields, overflow: Overflow) -> JsResult<IsoDate> {
+    if !cal.is_iso() {
+        return cal::month_day_from_fields(vm, cal, f, overflow);
+    }
     let Some(day) = f.day else {
         return vm.type_error("day is required");
     };
@@ -64,8 +76,8 @@ pub fn time_from_fields(vm: &mut Vm, f: &Fields, overflow: Overflow) -> JsResult
     regulate_time(vm, f.time_parts(), overflow)
 }
 
-pub fn date_time_from_fields(vm: &mut Vm, f: &Fields, overflow: Overflow) -> JsResult<IsoDateTime> {
-    let date = date_from_fields(vm, f, overflow)?;
+pub fn date_time_from_fields(vm: &mut Vm, cal: Cal, f: &Fields, overflow: Overflow) -> JsResult<IsoDateTime> {
+    let date = date_from_fields(vm, cal, f, overflow)?;
     let time = time_from_fields(vm, f, overflow)?;
     let dt = IsoDateTime { date, time };
     if !date_time_within_limits(&dt) {
