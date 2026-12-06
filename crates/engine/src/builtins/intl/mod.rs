@@ -1,4 +1,5 @@
 mod available;
+mod casing;
 mod collator;
 mod data;
 mod date_time_format;

@@ -30,6 +30,7 @@ icu_locale = "2.4.0"
 icu_collator = "2.4.0"
 icu_segmenter = "2.4.0"
 icu_decimal = "2.4.0"
+icu_casemap = "2.4.0"
 icu_plurals = { version = "2.4.0", features = ["unstable"] }
 icu_list = "2.4.0"
 icu_calendar = "2.4.0"
