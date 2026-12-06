@@ -1,0 +1,97 @@
+use super::link_constructor;
+use crate::native::arg;
+use crate::object::{Class, Obj};
+use crate::property::{PropKey, HIDDEN};
+use crate::string::JsStr;
+use crate::value::{JsResult, Value};
+use crate::vm::{ErrorKind, Vm};
+
+const KINDS: [(ErrorKind, &str, &str); 7] = [
+    (ErrorKind::Error, "Error", "Error.prototype"),
+    (ErrorKind::Type, "TypeError", "TypeError.prototype"),
+    (ErrorKind::Range, "RangeError", "RangeError.prototype"),
+    (ErrorKind::Reference, "ReferenceError", "ReferenceError.prototype"),
+    (ErrorKind::Syntax, "SyntaxError", "SyntaxError.prototype"),
+    (ErrorKind::Eval, "EvalError", "EvalError.prototype"),
+    (ErrorKind::Uri, "URIError", "URIError.prototype"),
+];
+
+pub fn install_cause(vm: &mut Vm, e: &Obj, options: &Value) -> JsResult<()> {
+    if let Value::Obj(opts) = options {
+        let key = PropKey::name("cause");
+        if vm.has_property(opts, &key)? {
+            let cause = vm.get(opts, &key)?;
+            e.set_raw("cause", cause, HIDDEN);
+        }
+    }
+    Ok(())
+}
+
+pub fn construct_error(
+    vm: &mut Vm,
+    proto: &Obj,
+    nt: Option<&Obj>,
+    message: &Value,
+    options: &Value,
+) -> JsResult<Value> {
+    let p = match nt {
+        Some(nt) => vm.proto_from_constructor(nt, proto)?,
+        None => proto.clone(),
+    };
+    let e = Obj::new(Some(p), Class::Error);
+    if !message.is_undefined() {
+        let s = vm.to_string(message)?;
+        e.set_raw("message", Value::Str(s), HIDDEN);
+    }
+    install_cause(vm, &e, options)?;
+    Ok(Value::Obj(e))
+}
+
+fn error_to_string(vm: &mut Vm, this: &Value) -> JsResult<Value> {
+    let Value::Obj(o) = this else {
+        return vm.type_error("Error.prototype.toString called on non-object");
+    };
+    let name = match vm.get_str(o, "name")? {
+        Value::Undefined => JsStr::from("Error"),
+        v => vm.to_string(&v)?,
+    };
+    let msg = match vm.get_str(o, "message")? {
+        Value::Undefined => JsStr::empty(),
+        v => vm.to_string(&v)?,
+    };
+    if name.is_empty() {
+        return Ok(Value::Str(msg));
+    }
+    if msg.is_empty() {
+        return Ok(Value::Str(name));
+    }
+    Ok(Value::Str(JsStr::from(format!("{name}: {msg}"))))
+}
+
+pub fn init(vm: &mut Vm) {
+    let base_proto = vm.new_object();
+    let mut base_ctor: Option<Obj> = None;
+    for (kind, name, proto_key) in KINDS {
+        let proto = if kind == ErrorKind::Error {
+            base_proto.clone()
+        } else {
+            Obj::new(Some(base_proto.clone()), Class::Ordinary)
+        };
+        let captured = proto.clone();
+        let ctor = vm.native_ctor(name, 1, move |vm, _, args, nt| {
+            construct_error(vm, &captured, nt, &arg(args, 0), &arg(args, 1))
+        });
+        link_constructor(vm, name, proto_key, &ctor, &proto);
+        proto.set_raw("name", Value::str(name), HIDDEN);
+        proto.set_raw("message", Value::str(""), HIDDEN);
+        vm.intr.error_protos.insert(kind as u8, proto);
+        match &base_ctor {
+            None => base_ctor = Some(ctor),
+            Some(b) => ctor.borrow_mut().proto = Some(b.clone()),
+        }
+    }
+    vm.def_fn(&base_proto, "toString", 0, |vm, this, _, _| error_to_string(vm, this));
+    if let Some(base) = base_ctor {
+        vm.def_fn(&base, "captureStackTrace", 1, |_, _, _, _| Ok(Value::Undefined));
+    }
+}

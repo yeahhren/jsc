@@ -1,0 +1,519 @@
+use super::{function_name, is_class_constructor};
+use crate::convert::number_to_jsstr;
+use crate::object::{Class, Obj};
+use crate::promise::{promise_state, State};
+use crate::property::{PropKey, Slot};
+use crate::value::Value;
+use crate::vm::Vm;
+
+const BREAK_LENGTH: usize = 80;
+const MAX_DEPTH: usize = 2;
+const MAX_ARRAY: usize = 100;
+const COMPACT: usize = 3;
+
+struct Ctx {
+    seen: Vec<Obj>,
+    circular: Vec<Obj>,
+    indentation: usize,
+    current_depth: usize,
+}
+
+fn is_identifier(s: &str) -> bool {
+    let mut chars = s.chars();
+    match chars.next() {
+        Some(c) if c.is_alphabetic() || c == '_' || c == '$' => {}
+        _ => return false,
+    }
+    chars.all(|c| c.is_alphanumeric() || c == '_' || c == '$')
+}
+
+fn quote(s: &str) -> String {
+    let quote = if !s.contains('\'') {
+        '\''
+    } else if !s.contains('"') {
+        '"'
+    } else if !s.contains('`') {
+        '`'
+    } else {
+        '\''
+    };
+    let mut out = String::new();
+    out.push(quote);
+    for c in s.chars() {
+        match c {
+            '\n' => out.push_str("\\n"),
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
+            '\u{8}' => out.push_str("\\b"),
+            '\u{c}' => out.push_str("\\f"),
+            '\u{b}' => out.push_str("\\v"),
+            '\\' => out.push_str("\\\\"),
+            c if c == quote => {
+                out.push('\\');
+                out.push(c);
+            }
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\x{:02X}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push(quote);
+    out
+}
+
+fn format_number(n: f64) -> String {
+    if n == 0.0 && n.is_sign_negative() {
+        "-0".to_string()
+    } else {
+        number_to_jsstr(n).to_rust()
+    }
+}
+
+fn format_key(key: &PropKey) -> String {
+    match key {
+        PropKey::Sym(s) => format!("[{}]", symbol_text(s)),
+        PropKey::Index(i) => i.to_string(),
+        PropKey::Str(s) => {
+            let name = s.to_rust();
+            if is_identifier(&name) {
+                name
+            } else {
+                quote(&name)
+            }
+        }
+    }
+}
+
+fn symbol_text(s: &crate::symbol::Symbol) -> String {
+    format!("Symbol({})", s.description().map(|d| d.to_rust()).unwrap_or_default())
+}
+
+fn primitive(v: &Value, top: bool) -> Option<String> {
+    Some(match v {
+        Value::Undefined | Value::Empty => "undefined".into(),
+        Value::Null => "null".into(),
+        Value::Bool(b) => b.to_string(),
+        Value::Num(n) => format_number(*n),
+        Value::Str(s) => {
+            if top {
+                s.to_rust()
+            } else {
+                quote(&s.to_rust())
+            }
+        }
+        Value::Sym(s) => symbol_text(s),
+        Value::Obj(_) => return None,
+    })
+}
+
+fn constructor_name(vm: &mut Vm, o: &Obj) -> Option<String> {
+    let mut cur = Some(o.clone());
+    while let Some(c) = cur {
+        if let Some(p) = c.get_own(&PropKey::name("constructor")) {
+            if let Slot::Data(Value::Obj(f)) = &p.slot {
+                let name = function_name(f);
+                if !name.is_empty() {
+                    return Some(name);
+                }
+            }
+        }
+        cur = vm.get_prototype_of(&c).ok().flatten();
+    }
+    None
+}
+
+fn error_text(vm: &mut Vm, o: &Obj) -> String {
+    let name = match vm.get_str(o, "name") {
+        Ok(Value::Str(s)) => s.to_rust(),
+        _ => "Error".into(),
+    };
+    let msg = match vm.get_str(o, "message") {
+        Ok(Value::Str(s)) => s.to_rust(),
+        _ => String::new(),
+    };
+    if msg.is_empty() {
+        name
+    } else {
+        format!("{name}: {msg}")
+    }
+}
+
+fn function_text(o: &Obj) -> String {
+    let name = function_name(o);
+    if is_class_constructor(o) {
+        return if name.is_empty() { "[class (anonymous)]".into() } else { format!("[class {name}]") };
+    }
+    if name.is_empty() {
+        "[Function (anonymous)]".into()
+    } else {
+        format!("[Function: {name}]")
+    }
+}
+
+fn group_array_elements(ctx: &Ctx, output: Vec<String>, all_numbers: bool, has_more: bool) -> Vec<String> {
+    let output_length = if has_more { output.len() - 1 } else { output.len() };
+    let separator_space = 2;
+    let lens: Vec<usize> = output.iter().take(output_length).map(|s| s.chars().count()).collect();
+    let total_length: usize = lens.iter().map(|l| l + separator_space).sum();
+    let max_length = lens.iter().copied().max().unwrap_or(0);
+    let actual_max = max_length + separator_space;
+    if !(actual_max * 3 + ctx.indentation < BREAK_LENGTH
+        && (total_length as f64 / actual_max as f64 > 5.0 || max_length <= 6))
+    {
+        return output;
+    }
+    let average_bias = (actual_max as f64 - total_length as f64 / output.len() as f64).sqrt();
+    let biased_max = (actual_max as f64 - 3.0 - average_bias).max(1.0);
+    let columns = [
+        ((2.5 * biased_max * output_length as f64).sqrt() / biased_max).round() as usize,
+        (BREAK_LENGTH - ctx.indentation) / actual_max,
+        COMPACT * 4,
+        15,
+    ]
+    .into_iter()
+    .min()
+    .unwrap_or(1);
+    if columns <= 1 {
+        return output;
+    }
+    let mut max_line = Vec::new();
+    for i in 0..columns {
+        let mut line = 0;
+        let mut j = i;
+        while j < output_length {
+            line = line.max(lens[j]);
+            j += columns;
+        }
+        max_line.push(line + separator_space);
+    }
+    let mut grouped = Vec::new();
+    let mut i = 0;
+    while i < output_length {
+        let max = (i + columns).min(output_length);
+        let mut line = String::new();
+        for j in i..max - 1 {
+            let cell = format!("{}, ", output[j]);
+            let pad = max_line[j - i].saturating_sub(cell.chars().count());
+            if all_numbers {
+                line.push_str(&" ".repeat(pad));
+                line.push_str(&cell);
+            } else {
+                line.push_str(&cell);
+                line.push_str(&" ".repeat(pad));
+            }
+        }
+        let last = max - 1;
+        if all_numbers {
+            let pad = (max_line[last - i] - separator_space).saturating_sub(lens[last]);
+            line.push_str(&" ".repeat(pad));
+        }
+        line.push_str(&output[last]);
+        grouped.push(line);
+        i += columns;
+    }
+    if has_more {
+        grouped.push(output[output_length].clone());
+    }
+    grouped
+}
+
+fn reduce_to_single_string(
+    ctx: &Ctx,
+    output: Vec<String>,
+    base: &str,
+    open: &str,
+    close: &str,
+    level: usize,
+    is_array: bool,
+    all_numbers: bool,
+    has_more: bool,
+) -> String {
+    let entries = output.len();
+    let mut output = output;
+    if is_array && entries > 6 {
+        output = group_array_elements(ctx, output, all_numbers, has_more);
+    }
+    if ctx.current_depth - level < COMPACT && entries == output.len() {
+        let start = output.len() + ctx.indentation + open.chars().count() + base.chars().count() + 10;
+        let total: usize = output.iter().map(|s| s.chars().count()).sum::<usize>() + output.len();
+        if total + start <= BREAK_LENGTH && !output.iter().any(|s| s.contains('\n')) {
+            let joined = output.join(", ");
+            let prefix = if base.is_empty() { String::new() } else { format!("{base} ") };
+            return format!("{prefix}{open} {joined} {close}");
+        }
+    }
+    let indentation = format!("\n{}", " ".repeat(ctx.indentation));
+    let prefix = if base.is_empty() { String::new() } else { format!("{base} ") };
+    format!("{prefix}{open}{indentation}  {}{indentation}{close}", output.join(&format!(",{indentation}  ")))
+}
+
+fn format_property(vm: &mut Vm, ctx: &mut Ctx, o: &Obj, key: &PropKey, level: usize, array_item: bool) -> String {
+    let Some(p) = o.get_own(key) else {
+        return String::new();
+    };
+    let value_text = match &p.slot {
+        Slot::Data(v) => {
+            ctx.indentation += 2;
+            let s = format_value(vm, ctx, v, level + 1, false);
+            ctx.indentation -= 2;
+            s
+        }
+        Slot::Accessor { get: Some(_), set: Some(_) } => "[Getter/Setter]".into(),
+        Slot::Accessor { get: Some(_), set: None } => "[Getter]".into(),
+        Slot::Accessor { get: None, set: Some(_) } => "[Setter]".into(),
+        Slot::Accessor { get: None, set: None } => "undefined".into(),
+    };
+    if array_item {
+        return value_text;
+    }
+    format!("{}: {value_text}", format_key(key))
+}
+
+fn visible_keys(vm: &mut Vm, o: &Obj, skip_indices: bool) -> Vec<PropKey> {
+    let keys = vm.own_keys(o).unwrap_or_default();
+    keys.into_iter()
+        .filter(|k| !(skip_indices && matches!(k, PropKey::Index(_))))
+        .filter(|k| o.get_own(k).is_some_and(|p| p.enumerable()))
+        .collect()
+}
+
+fn format_object(vm: &mut Vm, ctx: &mut Ctx, o: &Obj, level: usize) -> String {
+    if ctx.seen.iter().any(|s| s.ptr_eq(o)) {
+        if !ctx.circular.iter().any(|c| c.ptr_eq(o)) {
+            ctx.circular.push(o.clone());
+        }
+        let idx = ctx.circular.iter().position(|c| c.ptr_eq(o)).unwrap_or(0) + 1;
+        return format!("[Circular *{idx}]");
+    }
+    let ctor = constructor_name(vm, o);
+    let is_callable = o.is_callable();
+    let mut base = String::new();
+    let mut open = "{";
+    let mut close = "}";
+    let mut is_array = false;
+    let mut keys = visible_keys(vm, o, false);
+    let mut prefix_name = match (&ctor, o.proto()) {
+        (Some(n), _) if n == "Object" => String::new(),
+        (Some(n), _) => n.clone(),
+        (None, None) => "[Object: null prototype]".into(),
+        (None, Some(_)) => String::new(),
+    };
+    let mut extra_entries: Vec<String> = Vec::new();
+    enum Special {
+        None,
+        Array,
+        Error,
+    }
+    let mut special = Special::None;
+    {
+        let d = o.borrow();
+        match &d.class {
+            Class::Array => special = Special::Array,
+            Class::Error => special = Special::Error,
+            Class::Boolean(b) => base = format!("[Boolean: {b}]"),
+            Class::Number(n) => base = format!("[Number: {}]", format_number(*n)),
+            Class::String(s) => base = format!("[String: {}]", quote(&s.to_rust())),
+            Class::Arguments => {
+                prefix_name = "[Arguments]".into();
+                special = Special::Array;
+            }
+            _ => {}
+        }
+    }
+    if let Some(state) = promise_state(o) {
+        prefix_name = "Promise".into();
+        match state {
+            State::Pending => extra_entries.push("<pending>".into()),
+            State::Fulfilled(v) => {
+                ctx.indentation += 2;
+                let s = format_value(vm, ctx, &v, level + 1, false);
+                ctx.indentation -= 2;
+                extra_entries.push(s);
+            }
+            State::Rejected(v) => {
+                ctx.indentation += 2;
+                let s = format_value(vm, ctx, &v, level + 1, false);
+                ctx.indentation -= 2;
+                extra_entries.push(format!("<rejected> {s}"));
+            }
+        }
+    }
+    if is_callable {
+        base = function_text(o);
+        keys.retain(
+            |k| !matches!(k, PropKey::Str(s) if matches!(s.to_rust().as_str(), "prototype" | "name" | "length")),
+        );
+        if keys.is_empty() {
+            return base;
+        }
+    }
+    if matches!(special, Special::Error) {
+        base = error_text(vm, o);
+        keys.retain(|k| !matches!(k, PropKey::Str(s) if matches!(s.to_rust().as_str(), "stack" | "message")));
+        if keys.is_empty() {
+            return if level == 0 { base } else { format!("[{base}]") };
+        }
+    }
+    if level > MAX_DEPTH {
+        let label = match special {
+            Special::Array => "Array".to_string(),
+            _ if !prefix_name.is_empty() => prefix_name.clone(),
+            _ => "Object".to_string(),
+        };
+        return format!("[{label}]");
+    }
+    ctx.seen.push(o.clone());
+    ctx.current_depth = level;
+    let mut output: Vec<String> = Vec::new();
+    let mut all_numbers = true;
+    let mut has_more = false;
+    if matches!(special, Special::Array) {
+        is_array = true;
+        open = "[";
+        close = "]";
+        let len = vm.array_len(o) as usize;
+        let mut i = 0usize;
+        let mut shown = 0usize;
+        while i < len && shown < MAX_ARRAY {
+            let key = PropKey::Index(i as u32);
+            if o.get_own(&key).is_none() {
+                let mut j = i;
+                while j < len && o.get_own(&PropKey::Index(j as u32)).is_none() {
+                    j += 1;
+                }
+                let n = j - i;
+                output.push(format!("<{n} empty item{}>", if n == 1 { "" } else { "s" }));
+                all_numbers = false;
+                i = j;
+            } else {
+                if !matches!(o.get_own(&key).map(|p| p.slot), Some(Slot::Data(Value::Num(_)))) {
+                    all_numbers = false;
+                }
+                output.push(format_property(vm, ctx, o, &key, level, true));
+                i += 1;
+            }
+            shown += 1;
+        }
+        if i < len {
+            let rest = len - i;
+            output.push(format!("... {rest} more item{}", if rest == 1 { "" } else { "s" }));
+            has_more = true;
+        }
+        keys.retain(|k| !matches!(k, PropKey::Index(_)));
+        if let Some(pos) = keys.iter().position(|k| matches!(k, PropKey::Str(s) if s.to_rust() == "length")) {
+            keys.remove(pos);
+        }
+        if prefix_name == "Array" {
+            prefix_name.clear();
+        }
+    } else if !base.is_empty() && keys.is_empty() && extra_entries.is_empty() {
+        ctx.seen.pop();
+        return base;
+    }
+    output.extend(extra_entries);
+    for key in keys {
+        output.push(format_property(vm, ctx, o, &key, level, false));
+    }
+    ctx.seen.pop();
+    let tag = match vm.get(o, &PropKey::Sym(vm.sym.to_string_tag.clone())) {
+        Ok(Value::Str(s)) if !s.is_empty() => Some(s.to_rust()),
+        _ => None,
+    };
+    let mut head = if matches!(special, Special::Error) || is_callable || !base.is_empty() {
+        base.clone()
+    } else {
+        prefix_name.clone()
+    };
+    if let Some(t) = tag {
+        if head.is_empty() {
+            head = format!("Object [{t}]");
+        } else if head != t {
+            head = format!("{head} [{t}]");
+        }
+    }
+    if output.is_empty() {
+        let empty = if is_array { "[]" } else { "{}" };
+        return if head.is_empty() { empty.to_string() } else { format!("{head} {empty}") };
+    }
+    let mut text = reduce_to_single_string(ctx, output, &head, open, close, level, is_array, all_numbers, has_more);
+    if let Some(i) = ctx.circular.iter().position(|c| c.ptr_eq(o)) {
+        text = format!("<ref *{}> {text}", i + 1);
+    }
+    text
+}
+
+fn format_value(vm: &mut Vm, ctx: &mut Ctx, v: &Value, level: usize, top: bool) -> String {
+    if let Some(s) = primitive(v, top) {
+        return s;
+    }
+    match v {
+        Value::Obj(o) => format_object(vm, ctx, o, level),
+        _ => String::new(),
+    }
+}
+
+pub fn inspect(vm: &mut Vm, v: &Value) -> String {
+    let mut ctx = Ctx { seen: Vec::new(), circular: Vec::new(), indentation: 0, current_depth: 0 };
+    format_value(vm, &mut ctx, v, 0, false)
+}
+
+fn display(vm: &mut Vm, v: &Value) -> String {
+    let mut ctx = Ctx { seen: Vec::new(), circular: Vec::new(), indentation: 0, current_depth: 0 };
+    format_value(vm, &mut ctx, v, 0, true)
+}
+
+fn apply_format(vm: &mut Vm, template: &str, rest: &mut std::slice::Iter<'_, Value>) -> String {
+    let mut out = String::new();
+    let mut chars = template.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '%' {
+            out.push(c);
+            continue;
+        }
+        let Some(&spec) = chars.peek() else {
+            out.push('%');
+            break;
+        };
+        if spec == '%' {
+            chars.next();
+            out.push('%');
+            continue;
+        }
+        if !matches!(spec, 's' | 'd' | 'i' | 'f' | 'j' | 'o' | 'O') {
+            out.push('%');
+            continue;
+        }
+        let Some(arg) = rest.next() else {
+            out.push('%');
+            continue;
+        };
+        chars.next();
+        match spec {
+            's' => match arg {
+                Value::Str(s) => out.push_str(&s.to_rust()),
+                Value::Obj(_) => out.push_str(&inspect(vm, arg)),
+                other => out.push_str(&display(vm, other)),
+            },
+            'd' | 'i' | 'f' => {
+                let n = vm.to_number(arg).unwrap_or(f64::NAN);
+                let n = if spec == 'i' { n.trunc() } else { n };
+                out.push_str(&format_number(n));
+            }
+            _ => out.push_str(&inspect(vm, arg)),
+        }
+    }
+    out
+}
+
+pub fn format_args(vm: &mut Vm, args: &[Value]) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    let mut iter = args.iter();
+    if let Some(Value::Str(first)) = args.first() {
+        iter.next();
+        let template = first.to_rust();
+        parts.push(apply_format(vm, &template, &mut iter));
+    }
+    for v in iter {
+        parts.push(display(vm, v));
+    }
+    parts.join(" ")
+}

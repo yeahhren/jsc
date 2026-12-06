@@ -1,0 +1,96 @@
+use super::{function_name, is_class_constructor, link_constructor};
+use crate::native::arg;
+use crate::object::{BoundFunc, Class, FuncKind, Obj};
+use crate::property::{PropKey, CONFIGURABLE};
+use crate::value::Value;
+use crate::vm::Vm;
+
+fn this_function(vm: &mut Vm, this: &Value) -> crate::value::JsResult<Obj> {
+    match this {
+        Value::Obj(o) if o.is_callable() => Ok(o.clone()),
+        _ => vm.type_error("Function.prototype method called on incompatible receiver"),
+    }
+}
+
+fn bound_length(vm: &mut Vm, target: &Obj, bound_args: usize) -> crate::value::JsResult<f64> {
+    let key = PropKey::name("length");
+    if !vm.has_own_property(target, &key)? {
+        return Ok(0.0);
+    }
+    match vm.get(target, &key)? {
+        Value::Num(n) if n == f64::INFINITY => Ok(f64::INFINITY),
+        Value::Num(n) if n == f64::NEG_INFINITY => Ok(0.0),
+        Value::Num(n) => Ok((n.trunc() - bound_args as f64).max(0.0)),
+        _ => Ok(0.0),
+    }
+}
+
+fn bind(vm: &mut Vm, this: &Value, args: &[Value]) -> crate::value::JsResult<Value> {
+    let target = this_function(vm, this)?;
+    let bound_this = arg(args, 0);
+    let bound_args: Vec<Value> = args.iter().skip(1).cloned().collect();
+    let length = bound_length(vm, &target, bound_args.len())?;
+    let name = match vm.get_str(&target, "name")? {
+        Value::Str(s) => s.to_rust(),
+        _ => String::new(),
+    };
+    let proto = vm.get_prototype_of(&target)?;
+    let kind = FuncKind::Bound(BoundFunc { target, this: bound_this, args: bound_args });
+    let f = Obj::new(proto, Class::Function(Box::new(kind)));
+    f.set_raw("length", Value::Num(length), CONFIGURABLE);
+    f.set_raw("name", Value::str(&format!("bound {name}")), CONFIGURABLE);
+    Ok(Value::Obj(f))
+}
+
+fn describe_function(f: &Obj) -> String {
+    let name = function_name(f);
+    if is_class_constructor(f) {
+        return format!("class {name} {{ }}");
+    }
+    let is_native = matches!(&f.borrow().class, Class::Function(k) if !matches!(&**k, FuncKind::Closure(_)));
+    if is_native {
+        format!("function {name}() {{ [native code] }}")
+    } else {
+        format!("function {name}() {{ }}")
+    }
+}
+
+pub fn init(vm: &mut Vm) {
+    let proto = vm.intr.function_proto.clone();
+    let ctor = vm.native_ctor("Function", 1, |vm, _, _, _| vm.type_error("Function constructor is not supported yet"));
+    link_constructor(vm, "Function", "Function.prototype", &ctor, &proto);
+    proto.set_raw("length", Value::Num(0.0), CONFIGURABLE);
+    proto.set_raw("name", Value::str(""), CONFIGURABLE);
+
+    vm.def_fn(&proto, "call", 1, |vm, this, args, _| {
+        let f = this_function(vm, this)?;
+        let rest: Vec<Value> = args.iter().skip(1).cloned().collect();
+        vm.call_obj(&f, &arg(args, 0), &rest)
+    });
+    vm.def_fn(&proto, "apply", 2, |vm, this, args, _| {
+        let f = this_function(vm, this)?;
+        let list = match arg(args, 1) {
+            Value::Undefined | Value::Null => Vec::new(),
+            Value::Obj(o) => vm.array_like_to_vec(&o)?,
+            _ => return vm.type_error("CreateListFromArrayLike called on non-object"),
+        };
+        vm.call_obj(&f, &arg(args, 0), &list)
+    });
+    vm.def_fn(&proto, "bind", 1, |vm, this, args, _| bind(vm, this, args));
+    vm.def_fn(&proto, "toString", 0, |vm, this, _, _| {
+        let f = this_function(vm, this)?;
+        Ok(Value::str(&describe_function(&f)))
+    });
+
+    let has_instance = vm.native_fn("[Symbol.hasInstance]", 1, |vm, this, args, _| {
+        let r = vm.ordinary_has_instance(this, &arg(args, 0))?;
+        Ok(Value::Bool(r))
+    });
+    let key = PropKey::Sym(vm.sym.has_instance.clone());
+    proto.borrow_mut().props.insert(key, crate::property::Prop::data(Value::Obj(has_instance), 0));
+
+    let thrower = vm.native_fn("", 0, |vm, _, _, _| {
+        vm.type_error("'caller', 'callee', and 'arguments' properties may not be accessed")
+    });
+    vm.intr.protos.insert("ThrowTypeError", thrower);
+}
