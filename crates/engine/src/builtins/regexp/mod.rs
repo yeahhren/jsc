@@ -1,4 +1,5 @@
 mod accessors;
+pub mod legacy;
 mod symbols;
 
 use super::link_constructor;
@@ -34,7 +35,7 @@ fn this_regexp(vm: &mut Vm, this: &Value) -> JsResult<(Obj, Compiled)> {
     vm.type_error("Receiver is not a RegExp object")
 }
 
-pub fn initialize(vm: &mut Vm, o: &Obj, pattern: &Value, flags: &Value) -> JsResult<()> {
+pub fn initialize(vm: &mut Vm, o: &Obj, pattern: &Value, flags: &Value, legacy: bool) -> JsResult<()> {
     let p = if pattern.is_undefined() { JsStr::empty() } else { vm.to_string(pattern)? };
     let f = if flags.is_undefined() { JsStr::empty() } else { vm.to_string(flags)? };
     let flag_text = f.to_rust();
@@ -46,7 +47,7 @@ pub fn initialize(vm: &mut Vm, o: &Obj, pattern: &Value, flags: &Value) -> JsRes
         Ok(prog) => prog,
         Err(msg) => return vm.syntax_error(&format!("Invalid regular expression: /{pattern_text}/{flag_text}: {msg}")),
     };
-    o.borrow_mut().class = Class::RegExp(Box::new(RegExpData { source: p, flags: parsed, program: Rc::new(program) }));
+    o.borrow_mut().class = Class::RegExp(Box::new(RegExpData { source: p, flags: parsed, program: Rc::new(program), legacy, realm: vm.realm }));
     vm.put(o, "lastIndex", Value::Num(0.0))
 }
 
@@ -88,7 +89,11 @@ fn construct(vm: &mut Vm, args: &[Value], nt: Option<&Obj>) -> JsResult<Value> {
     };
     let o = Obj::new(Some(proto), Class::Ordinary);
     o.set_raw("lastIndex", Value::Num(0.0), WRITABLE);
-    initialize(vm, &o, &p, &f)?;
+    let legacy = match (nt, &ctor) {
+        (Some(nt), Some(c)) => nt.ptr_eq(c),
+        _ => true,
+    };
+    initialize(vm, &o, &p, &f, legacy)?;
     Ok(Value::Obj(o))
 }
 
@@ -150,6 +155,7 @@ fn builtin_exec(vm: &mut Vm, o: &Obj, c: &Compiled, input: &JsStr) -> JsResult<V
     if use_last {
         set_last_index(vm, o, caps[1] as f64)?;
     }
+    legacy::record(vm, o, input, &caps);
     build_match(vm, c, input, &caps)
 }
 
@@ -286,6 +292,10 @@ pub fn init(vm: &mut Vm) {
     });
     vm.def_fn(&proto, "compile", 2, |vm, this, args, _| {
         let (o, _) = this_regexp(vm, this)?;
+        let allowed = matches!(&o.borrow().class, Class::RegExp(d) if d.legacy && d.realm == vm.realm);
+        if !allowed {
+            return vm.type_error("RegExp.prototype.compile cannot be used on this receiver");
+        }
         let (p, f) = match &arg(args, 0) {
             Value::Obj(po) if regexp_parts(po).is_some() => {
                 if !arg(args, 1).is_undefined() {
@@ -296,9 +306,10 @@ pub fn init(vm: &mut Vm) {
             }
             other => (other.clone(), arg(args, 1)),
         };
-        initialize(vm, &o, &p, &f)?;
+        initialize(vm, &o, &p, &f, true)?;
         Ok(this.clone())
     });
     accessors::init(vm, &ctor, &proto);
+    legacy::init(vm, &ctor);
     symbols::init(vm, &proto);
 }

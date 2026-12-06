@@ -39,6 +39,7 @@ use crate::vm::Vm;
 
 pub use arraybuffer::detach as detach_array_buffer;
 pub use inspect::inspect;
+pub use regexp::legacy::LegacyRegExp;
 
 pub type NativeCall = dyn Fn(&mut Vm, &Value, &[Value], Option<&Obj>) -> JsResult<Value>;
 

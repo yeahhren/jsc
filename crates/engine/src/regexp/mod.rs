@@ -16,4 +16,6 @@ pub struct RegExpData {
     pub source: JsStr,
     pub flags: Flags,
     pub program: Rc<Program>,
+    pub legacy: bool,
+    pub realm: u32,
 }
