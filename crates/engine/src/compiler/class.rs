@@ -214,8 +214,20 @@ impl<'s> Compiler<'s> {
         Ok(())
     }
 
+    fn method_span(&self, m: &MethodDefinition<'_>) -> (u32, u32) {
+        let mut start = m.span.start as usize;
+        if m.r#static {
+            let rest = &self.src[start..];
+            if let Some(after) = rest.strip_prefix("static") {
+                start += "static".len() + (after.len() - after.trim_start().len());
+            }
+        }
+        (start as u32, m.span.end)
+    }
+
     fn class_method(&mut self, m: &MethodDefinition<'_>) -> CResult<()> {
         let flags = method_flags(m);
+        let span = self.method_span(m);
         let prefix = if flags & GETTER != 0 {
             "get "
         } else if flags & SETTER != 0 {
@@ -227,19 +239,19 @@ impl<'s> Compiler<'s> {
             PropertyKey::PrivateIdentifier(p) => {
                 let n = private_ident(p);
                 self.load_name(&n);
-                self.method_closure(&m.value, Some(JsStr::from(format!("{prefix}{n}"))))?;
+                self.method_closure(&m.value, Some(JsStr::from(format!("{prefix}{n}"))), span)?;
                 self.emit(Op::DefinePrivateMethod(flags | PRIVATE));
             }
             key => match static_key(key) {
                 Some(k) => {
-                    self.method_closure(&m.value, Some(JsStr::from(format!("{prefix}{k}"))))?;
+                    self.method_closure(&m.value, Some(JsStr::from(format!("{prefix}{k}"))), span)?;
                     let i = self.str_idx(&k);
                     self.emit(Op::DefineMethod(i, flags));
                 }
                 None => {
                     self.expr(key.to_expression())?;
                     self.emit(Op::ToPropertyKey);
-                    self.method_closure(&m.value, None)?;
+                    self.method_closure(&m.value, None, span)?;
                     self.emit(Op::DefineMethodElem(flags));
                 }
             },

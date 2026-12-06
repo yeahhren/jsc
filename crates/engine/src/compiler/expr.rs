@@ -371,7 +371,7 @@ impl<'s> Compiler<'s> {
             ObjectMethodKind::Method => "",
         };
         let name = key.as_ref().map(|k| JsStr::from(format!("{prefix}{k}")));
-        self.method_closure(&m.value, name)?;
+        self.method_closure(&m.value, name, (m.span.start, m.span.end))?;
         match &key {
             Some(k) => {
                 self.emit(Op::SetHome(1));

@@ -42,7 +42,22 @@ fn bind(vm: &mut Vm, this: &Value, args: &[Value]) -> crate::value::JsResult<Val
     Ok(Value::Obj(f))
 }
 
+fn source_text(f: &Obj) -> Option<String> {
+    let d = f.borrow();
+    let Class::Function(k) = &d.class else {
+        return None;
+    };
+    let FuncKind::Closure(c) = &**k else {
+        return None;
+    };
+    let (start, end) = c.code.span;
+    c.code.source.get(start as usize..end as usize).filter(|t| !t.is_empty()).map(str::to_string)
+}
+
 fn describe_function(f: &Obj) -> String {
+    if let Some(text) = source_text(f) {
+        return text;
+    }
     let name = function_name(f);
     if is_class_constructor(f) {
         return format!("class {name} {{ }}");
@@ -55,9 +70,28 @@ fn describe_function(f: &Obj) -> String {
     }
 }
 
+fn dynamic_function(vm: &mut Vm, args: &[Value]) -> crate::value::JsResult<Value> {
+    let mut params = Vec::new();
+    for a in args.iter().take(args.len().saturating_sub(1)) {
+        params.push(vm.to_string(a)?.to_rust());
+    }
+    let body = match args.last() {
+        Some(b) => vm.to_string(b)?.to_rust(),
+        None => String::new(),
+    };
+    let source = format!(
+        "(function anonymous({}
+) {{
+{body}
+}})",
+        params.join(",")
+    );
+    vm.run_script(&source)
+}
+
 pub fn init(vm: &mut Vm) {
     let proto = vm.intr.function_proto.clone();
-    let ctor = vm.native_ctor("Function", 1, |vm, _, _, _| vm.type_error("Function constructor is not supported yet"));
+    let ctor = vm.native_ctor("Function", 1, |vm, _, args, _| dynamic_function(vm, args));
     link_constructor(vm, "Function", "Function.prototype", &ctor, &proto);
     proto.set_raw("length", Value::Num(0.0), CONFIGURABLE);
     proto.set_raw("name", Value::str(""), CONFIGURABLE);

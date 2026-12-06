@@ -255,10 +255,8 @@ impl Vm {
             func: None,
             delegate: Delegate::Idle,
         };
-        match run(self, &mut frame)? {
-            Flow::Return(v) => Ok(v),
-            _ => Ok(Value::Undefined),
-        }
+        run(self, &mut frame)?;
+        Ok(std::mem::replace(&mut frame.retval, Value::Undefined))
     }
 
     pub fn initialize_fields(&mut self, obj: &Obj, ctor: &Obj) -> JsResult<()> {

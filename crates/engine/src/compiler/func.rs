@@ -66,7 +66,7 @@ impl<'s> Compiler<'s> {
         Ok(())
     }
 
-    pub fn method_closure(&mut self, f: &Function<'_>, name: Option<JsStr>) -> CResult<()> {
+    pub fn method_closure(&mut self, f: &Function<'_>, name: Option<JsStr>, span: (u32, u32)) -> CResult<()> {
         let kind = match (f.generator, f.r#async) {
             (false, false) => ClosureKind::Method,
             (true, false) => ClosureKind::Generator,
@@ -81,7 +81,7 @@ impl<'s> Compiler<'s> {
             },
             kind,
             name: name.unwrap_or_else(JsStr::empty),
-            span: (f.span.start, f.span.end),
+            span,
             self_name: None,
             derived: false,
             strict: false,
