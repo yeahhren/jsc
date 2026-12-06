@@ -26,6 +26,7 @@ mod round;
 mod settings;
 pub(crate) mod timezone;
 pub(crate) mod tzdata;
+mod tzlinks;
 mod units;
 mod zoned;
 

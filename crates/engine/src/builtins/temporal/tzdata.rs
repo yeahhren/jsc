@@ -1,11 +1,12 @@
 use super::iso::NS_PER_DAY;
+use icu_time::zone::iana::IanaParserExtended;
+use icu_time::TimeZone as IcuZone;
 use jiff::tz::{TimeZone, TimeZoneDatabase};
 use jiff::Timestamp;
 use rustc_hash::FxHashMap;
 use std::cell::RefCell;
 
 const NS_PER_SEC: i128 = 1_000_000_000;
-const NON_CANONICAL: &[&str] = &["Etc/UTC", "Etc/GMT"];
 
 struct Registry {
     db: TimeZoneDatabase,
@@ -30,6 +31,7 @@ fn with_registry<R>(f: impl FnOnce(&mut Registry) -> R) -> R {
 }
 
 fn zone(name: &str) -> Option<TimeZone> {
+    let name = super::tzlinks::data_name(name);
     with_registry(|r| {
         if let Some(z) = r.zones.get(name) {
             return Some(z.clone());
@@ -50,9 +52,27 @@ pub fn canonical_name(name: &str) -> Option<String> {
     with_registry(|r| r.names.get(&name.to_ascii_lowercase()).cloned())
 }
 
+pub fn cldr_canonical(name: &str) -> Option<String> {
+    if super::tzlinks::is_utc(name) {
+        return Some("UTC".to_string());
+    }
+    let parsed = IanaParserExtended::new().parse(super::tzlinks::data_name(name));
+    (parsed.time_zone != IcuZone::UNKNOWN).then(|| parsed.canonical.to_string())
+}
+
+pub fn same_identity(a: &str, b: &str) -> bool {
+    if a.eq_ignore_ascii_case(b) {
+        return true;
+    }
+    match (cldr_canonical(a), cldr_canonical(b)) {
+        (Some(x), Some(y)) => x == y,
+        _ => false,
+    }
+}
+
 pub fn available_names() -> Vec<String> {
-    let mut names: Vec<String> =
-        with_registry(|r| r.names.values().filter(|n| !NON_CANONICAL.contains(&n.as_str())).cloned().collect());
+    let mut names: Vec<String> = with_registry(|r| r.names.values().cloned().collect());
+    names.retain(|n| cldr_canonical(n).as_deref() == Some(n.as_str()));
     names.sort();
     names
 }

@@ -87,7 +87,7 @@ impl TimeZone {
     pub fn same_zone(&self, other: &TimeZone) -> bool {
         match (self, other) {
             (TimeZone::Offset(a), TimeZone::Offset(b)) => a == b,
-            (TimeZone::Named(a), TimeZone::Named(b)) => a.eq_ignore_ascii_case(b),
+            (TimeZone::Named(a), TimeZone::Named(b)) => tzdata::same_identity(a, b),
             _ => false,
         }
     }

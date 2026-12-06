@@ -118,12 +118,15 @@ pub fn month_day_from_fields(vm: &mut Vm, cal: Cal, f: &Fields, overflow: Overfl
         return vm.type_error("month or monthCode is required");
     }
     let known_year = has_year(cal, f);
-    if f.month_code.is_none() && !known_year {
-        return vm.type_error("year is required when monthCode is missing");
+    if f.month.is_some() && !known_year {
+        return vm.type_error("year is required when month is present");
     }
     let mut resolved = f.clone();
     if known_year {
         let full = build(vm, cal, f, day_value(f), overflow, MissingFieldsStrategy::Reject)?;
+        if !date_within_limits(from_icu(&full)) {
+            return vm.range_error("date is outside the supported range");
+        }
         resolved = Fields {
             month_code: parse_code(&full.month().to_input().code().0),
             day: Some(full.day_of_month().0 as i128),

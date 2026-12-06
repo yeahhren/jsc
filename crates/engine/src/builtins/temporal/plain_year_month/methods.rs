@@ -47,6 +47,9 @@ fn add_duration(vm: &mut Vm, ym: PlainYearMonthData, like: &Value, options: &Val
         start
     };
     let dd = dur.without_time();
+    if overflow == Overflow::Reject && !cal.is_iso() {
+        add_date_unbounded(vm, cal, start, dd.years, dd.months, dd.weeks, dd.days, Overflow::Reject)?;
+    }
     let added = add_date_unbounded(vm, cal, base, dd.years, dd.months, dd.weeks, dd.days, Overflow::Constrain)?;
     let r = year_month_from_fields(vm, cal, &year_month_to_fields(cal, added), overflow)?;
     Ok(new_plain_year_month(vm, r, cal))
