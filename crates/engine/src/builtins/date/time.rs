@@ -54,10 +54,10 @@ pub fn fields(t: f64) -> Fields {
         year: y as f64,
         month: (m - 1) as f64,
         date: d as f64,
-        hours: (tod / MS_PER_HOUR).floor(),
-        minutes: ((tod / MS_PER_MINUTE).floor()) % 60.0,
-        seconds: ((tod / MS_PER_SECOND).floor()) % 60.0,
-        ms: tod % MS_PER_SECOND,
+        hours: (tod / MS_PER_HOUR).floor() + 0.0,
+        minutes: ((tod / MS_PER_MINUTE).floor()) % 60.0 + 0.0,
+        seconds: ((tod / MS_PER_SECOND).floor()) % 60.0 + 0.0,
+        ms: tod % MS_PER_SECOND + 0.0,
     }
 }
 

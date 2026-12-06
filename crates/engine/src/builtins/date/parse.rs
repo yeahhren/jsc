@@ -128,6 +128,7 @@ fn parse_legacy(s: &str) -> Option<f64> {
     let (mut h, mut mi, mut sec, mut ms) = (0.0, 0.0, 0.0, 0.0);
     let mut offset: Option<f64> = None;
     let mut pm: Option<bool> = None;
+    let mut time_seen = false;
     let mut numbers: Vec<f64> = Vec::new();
     let bytes = s.as_bytes();
     let mut i = 0;
@@ -168,6 +169,7 @@ fn parse_legacy(s: &str) -> Option<f64> {
             let n: f64 = s[start..i].parse().ok()?;
             if i < bytes.len() && bytes[i] == b':' && h == 0.0 && mi == 0.0 {
                 h = n;
+                time_seen = true;
                 i += 1;
                 let ms_start = i;
                 while i < bytes.len() && bytes[i].is_ascii_digit() {
@@ -197,7 +199,7 @@ fn parse_legacy(s: &str) -> Option<f64> {
                     i += 1;
                 }
             }
-        } else if ((b == b'+' || b == b'-') && offset.is_some()) || (b == b'+' && h != 0.0) {
+        } else if (b == b'+' || b == b'-') && (offset.is_some() || time_seen) {
             let neg = b == b'-';
             i += 1;
             let start = i;
@@ -253,5 +255,17 @@ fn parse_legacy(s: &str) -> Option<f64> {
 
 pub fn parse(s: &str) -> f64 {
     let s = s.trim();
-    parse_iso(s).or_else(|| parse_legacy(s)).unwrap_or(f64::NAN)
+    if let Some(v) = parse_iso(s) {
+        return v;
+    }
+    if looks_iso(s) {
+        return f64::NAN;
+    }
+    parse_legacy(s).unwrap_or(f64::NAN)
+}
+
+fn looks_iso(s: &str) -> bool {
+    let b = s.as_bytes();
+    let digits = |r: std::ops::Range<usize>| r.into_iter().all(|i| b.get(i).is_some_and(u8::is_ascii_digit));
+    digits(0..4) && b.get(4) == Some(&b'-') && digits(5..7) && b.get(7) == Some(&b'-') && digits(8..10) && b.get(10) == Some(&b'T')
 }
