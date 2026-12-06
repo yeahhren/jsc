@@ -10,7 +10,7 @@ pub const MF_GETTER: u8 = 2;
 pub const MF_SETTER: u8 = 4;
 pub const MF_PRIVATE: u8 = 8;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Op {
     Undefined,
     Null,

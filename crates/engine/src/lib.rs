@@ -1,4 +1,5 @@
 pub mod aot;
+pub mod image;
 pub mod arith;
 pub mod asyncfn;
 pub mod asyncgen;

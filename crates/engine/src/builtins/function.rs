@@ -78,7 +78,7 @@ fn describe_function(f: &Obj) -> String {
     }
     let is_native = match &f.borrow().class {
         Class::Function(k) => match &**k {
-            FuncKind::Closure(c) => c.code.origin.starts_with("native:"),
+            FuncKind::Closure(c) => c.code.origin.starts_with("native:") || c.code.source.is_empty(),
             _ => true,
         },
         _ => true,

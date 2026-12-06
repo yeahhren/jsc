@@ -24,7 +24,7 @@ pub struct BoundFunc {
     pub args: Vec<Value>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub enum ClosureKind {
     Normal,
     Arrow,

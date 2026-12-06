@@ -39,3 +39,5 @@ icu_experimental = "0.7.0"
 fixed_decimal = { version = "0.7.3", features = ["ryu"] }
 writeable = "0.6.4"
 jiff = { version = "0.2.5", default-features = false, features = ["std", "tz-system", "tzdb-bundle-always"] }
+serde = { version = "1.0.229", features = ["derive"] }
+postcard = { version = "1.2.0", features = ["alloc"] }
