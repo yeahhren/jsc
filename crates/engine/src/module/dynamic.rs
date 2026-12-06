@@ -8,20 +8,21 @@ use crate::value::{JsResult, Value};
 use crate::vm::{ErrorKind, Vm};
 use std::rc::Rc;
 
-fn validate_options(vm: &mut Vm, options: &Value) -> JsResult<()> {
+fn validate_options(vm: &mut Vm, options: &Value) -> JsResult<Option<String>> {
     if options.is_undefined() {
-        return Ok(());
+        return Ok(None);
     }
     let Value::Obj(o) = options else {
         return vm.type_error("The second argument of import() must be an object");
     };
     let with = vm.get(o, &PropKey::name("with"))?;
     if with.is_undefined() {
-        return Ok(());
+        return Ok(None);
     }
     let Value::Obj(w) = &with else {
         return vm.type_error("The 'with' option must be an object");
     };
+    let mut ty = None;
     for key in vm.own_keys(w)? {
         if key.is_symbol() {
             continue;
@@ -30,11 +31,14 @@ fn validate_options(vm: &mut Vm, options: &Value) -> JsResult<()> {
         if !p.enumerable() {
             continue;
         }
-        if !matches!(vm.get(w, &key)?, Value::Str(_)) {
+        let Value::Str(value) = vm.get(w, &key)? else {
             return vm.type_error("Import attribute values must be strings");
+        };
+        if key.as_jsstr().is_some_and(|k| k.to_rust() == "type") {
+            ty = Some(value.to_rust());
         }
     }
-    Ok(())
+    Ok(ty)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -47,9 +51,9 @@ pub enum Phase {
 pub fn dynamic_import(vm: &mut Vm, spec: Value, options: Value, origin: Rc<str>, phase: Phase) -> Value {
     let p = vm.new_promise();
     let origin = referrer_or_script(vm, &origin);
-    let prepared = vm.to_string(&spec).and_then(|s| validate_options(vm, &options).map(|_| s));
-    let specifier = match prepared {
-        Ok(s) => s.to_rust(),
+    let prepared = vm.to_string(&spec).and_then(|s| validate_options(vm, &options).map(|t| (s, t)));
+    let (specifier, ty) = match prepared {
+        Ok((s, t)) => (s.to_rust(), t),
         Err(e) => {
             vm.reject_promise(&p, e);
             return Value::Obj(p);
@@ -59,7 +63,7 @@ pub fn dynamic_import(vm: &mut Vm, spec: Value, options: Value, origin: Rc<str>,
     let realm = vm.realm;
     vm.enqueue(Box::new(move |vm| {
         vm.in_realm(realm, |vm| {
-            if let Err(e) = import_job(vm, &target, &specifier, &origin, phase) {
+            if let Err(e) = import_job(vm, &target, &specifier, &origin, phase, ty.as_deref()) {
                 vm.reject_promise(&target, e);
             }
         });
@@ -68,12 +72,12 @@ pub fn dynamic_import(vm: &mut Vm, spec: Value, options: Value, origin: Rc<str>,
     Value::Obj(p)
 }
 
-fn import_job(vm: &mut Vm, p: &crate::object::Obj, specifier: &str, origin: &str, phase: Phase) -> JsResult<()> {
+fn import_job(vm: &mut Vm, p: &crate::object::Obj, specifier: &str, origin: &str, phase: Phase, ty: Option<&str>) -> JsResult<()> {
     let key = match resolve_path(origin, specifier) {
         Ok(k) => k,
         Err(msg) => return vm.throw(ErrorKind::Error, &msg),
     };
-    let m = load(vm, &key)?;
+    let m = super::loader::load_typed(vm, &key, ty)?;
     if phase == Phase::Source {
         return vm.syntax_error("Source phase imports are not available for source text modules");
     }

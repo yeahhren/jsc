@@ -18,6 +18,7 @@ pub struct ModuleCode {
     pub code: Rc<FuncCode>,
     pub requests: Vec<JsStr>,
     pub request_defer: Vec<bool>,
+    pub request_type: Vec<Option<JsStr>>,
     pub named_imports: Vec<NamedImport>,
     pub ns_imports: Vec<(usize, JsStr)>,
     pub local_exports: Vec<(JsStr, JsStr)>,

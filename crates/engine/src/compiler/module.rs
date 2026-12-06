@@ -21,11 +21,23 @@ pub struct Info {
 struct Analysis {
     requests: Vec<JsStr>,
     request_defer: Vec<bool>,
+    request_type: Vec<Option<JsStr>>,
     named_imports: Vec<NamedImport>,
     ns_imports: Vec<(usize, JsStr)>,
     local_exports: Vec<(JsStr, JsStr)>,
     indirect_exports: Vec<IndirectExport>,
     star_exports: Vec<usize>,
+}
+
+fn attribute_type(clause: Option<&WithClause<'_>>) -> Option<JsStr> {
+    let clause = clause?;
+    clause.with_entries.iter().find_map(|entry| {
+        let key = match &entry.key {
+            ImportAttributeKey::Identifier(i) => i.name.to_string(),
+            ImportAttributeKey::StringLiteral(s) => jsstr(s.value).to_rust(),
+        };
+        (key == "type").then(|| jsstr(entry.value.value))
+    })
 }
 
 fn export_name(n: &ModuleExportName<'_>) -> JsStr {
@@ -37,13 +49,15 @@ fn export_name(n: &ModuleExportName<'_>) -> JsStr {
 }
 
 impl Analysis {
-    fn request(&mut self, spec: JsStr, defer: bool) -> usize {
-        let found = (0..self.requests.len()).find(|&i| self.requests[i] == spec && self.request_defer[i] == defer);
+    fn request(&mut self, spec: JsStr, defer: bool, ty: Option<JsStr>) -> usize {
+        let found = (0..self.requests.len())
+            .find(|&i| self.requests[i] == spec && self.request_defer[i] == defer && self.request_type[i] == ty);
         match found {
             Some(i) => i,
             None => {
                 self.requests.push(spec);
                 self.request_defer.push(defer);
+                self.request_type.push(ty);
                 self.requests.len() - 1
             }
         }
@@ -52,7 +66,11 @@ impl Analysis {
     fn statement(&mut self, s: &Statement<'_>) {
         match s {
             Statement::ImportDeclaration(d) => {
-                let req = self.request(jsstr(d.source.value), matches!(d.phase, Some(ImportPhase::Defer)));
+                let req = self.request(
+                    jsstr(d.source.value),
+                    matches!(d.phase, Some(ImportPhase::Defer)),
+                    attribute_type(d.with_clause.as_deref()),
+                );
                 let Some(specs) = &d.specifiers else { return };
                 for spec in specs.iter() {
                     match spec {
@@ -75,7 +93,7 @@ impl Analysis {
                 }
             }
             Statement::ExportFromDeclaration(e) => {
-                let req = self.request(jsstr(e.source.value), false);
+                let req = self.request(jsstr(e.source.value), false, attribute_type(e.with_clause.as_deref()));
                 for sp in e.specifiers.iter() {
                     self.indirect_exports.push(IndirectExport {
                         export: export_name(&sp.exported),
@@ -123,7 +141,7 @@ impl Analysis {
                 self.local_exports.push((name_of("default"), local));
             }
             Statement::ExportAllDeclaration(e) => {
-                let req = self.request(jsstr(e.source.value), false);
+                let req = self.request(jsstr(e.source.value), false, attribute_type(e.with_clause.as_deref()));
                 match &e.exported {
                     Some(n) => {
                         self.indirect_exports.push(IndirectExport { export: export_name(n), request: req, name: None })
@@ -168,6 +186,7 @@ pub fn compile_module(source: &str, origin: Rc<str>) -> CResult<ModuleCode> {
     let mut a = Analysis {
         requests: Vec::new(),
         request_defer: Vec::new(),
+        request_type: Vec::new(),
         named_imports: Vec::new(),
         ns_imports: Vec::new(),
         local_exports: Vec::new(),
@@ -200,6 +219,7 @@ pub fn compile_module(source: &str, origin: Rc<str>) -> CResult<ModuleCode> {
         code,
         requests: a.requests,
         request_defer: a.request_defer,
+        request_type: a.request_type,
         named_imports: a.named_imports,
         ns_imports: a.ns_imports,
         local_exports: a.local_exports,
