@@ -200,11 +200,11 @@ pub fn step_slow(vm: &mut Vm, f: &mut Frame, code: &crate::bytecode::FuncCode) -
             vm.assign_eval_var(&f.env.clone(), &name_of(f, *i), v)?;
         }
         Op::GetName(i) => {
-            let v = vm.get_name(&f.env.clone(), &name_of(f, *i), false)?;
+            let v = vm.get_name(&f.env.clone(), &name_of(f, *i), false, strict)?;
             f.push(v);
         }
         Op::TypeofName(i) => {
-            let v = vm.get_name(&f.env.clone(), &name_of(f, *i), true)?;
+            let v = vm.get_name(&f.env.clone(), &name_of(f, *i), true, strict)?;
             f.push(v);
         }
         Op::ResolveName(i) => {
@@ -229,11 +229,15 @@ pub fn step_slow(vm: &mut Vm, f: &mut Frame, code: &crate::bytecode::FuncCode) -
             };
             f.push(holder);
         }
+        Op::HolderThis => {
+            let h = f.pop();
+            f.push(if h.is_object() { h } else { Value::Undefined });
+        }
         Op::GetNameRef(i) => {
             let holder = f.pop();
             let name = name_of(f, *i);
             let v = match holder {
-                Value::Obj(o) => vm.get(&o, &PropKey::from_jsstr(name))?,
+                Value::Obj(o) => vm.get_object_binding(&o, &name, strict)?,
                 Value::Num(code) => {
                     let code = code as usize;
                     let env = f.env.as_ref().expect("scope chain").ancestor(code >> 20);
@@ -255,7 +259,7 @@ pub fn step_slow(vm: &mut Vm, f: &mut Frame, code: &crate::bytecode::FuncCode) -
             match holder {
                 Value::Obj(o) => {
                     let key = PropKey::from_jsstr(name.clone());
-                    if strict && !vm.has_property(&o, &key)? {
+                    if !vm.has_property(&o, &key)? && strict {
                         return vm.reference_error(&format!("{name} is not defined"));
                     }
                     let recv = Value::Obj(o.clone());

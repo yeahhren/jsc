@@ -137,7 +137,18 @@ impl Vm {
         Ok(None)
     }
 
-    pub fn get_name(&mut self, env: &Option<Env>, name: &JsStr, or_undefined: bool) -> JsResult<Value> {
+    pub fn get_object_binding(&mut self, o: &Obj, name: &JsStr, strict: bool) -> JsResult<Value> {
+        let key = PropKey::from_jsstr(name.clone());
+        if !self.has_property(o, &key)? {
+            if strict {
+                return self.reference_error(&format!("{name} is not defined"));
+            }
+            return Ok(Value::Undefined);
+        }
+        self.get(o, &key)
+    }
+
+    pub fn get_name(&mut self, env: &Option<Env>, name: &JsStr, or_undefined: bool, strict: bool) -> JsResult<Value> {
         match self.lookup_binding(env, name)? {
             Some(Binding::Slot(e, s)) => {
                 let v = e.get(s);
@@ -146,7 +157,7 @@ impl Vm {
                 }
                 Ok(v)
             }
-            Some(Binding::Object(o)) => self.get(&o, &PropKey::from_jsstr(name.clone())),
+            Some(Binding::Object(o)) => self.get_object_binding(&o, name, strict),
             None => {
                 let special = name.units().first() == Some(&(b'%' as u16));
                 if special {
@@ -168,6 +179,9 @@ impl Vm {
             }
             Some(Binding::Object(o)) => {
                 let key = PropKey::from_jsstr(name.clone());
+                if !self.has_property(&o, &key)? && strict {
+                    return self.reference_error(&format!("{name} is not defined"));
+                }
                 let recv = Value::Obj(o.clone());
                 let ok = self.set(&o, &key, v, &recv)?;
                 if !ok && strict {

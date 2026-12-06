@@ -957,6 +957,14 @@ impl<'s> Compiler<'s> {
                 self.emit(Op::GetPrivate);
                 self.emit(Op::Swap);
             }
+            Expression::Identifier(id) if matches!(self.resolve(&name_of(id.name.as_str())), Res::Dynamic) => {
+                let i = self.str_idx(&name_of(id.name.as_str()));
+                self.emit(Op::ResolveName(i));
+                self.emit(Op::Dup);
+                self.emit(Op::GetNameRef(i));
+                self.emit(Op::Swap);
+                self.emit(Op::HolderThis);
+            }
             other => {
                 self.expr_chain(other, sites)?;
                 self.emit(Op::Undefined);

@@ -46,6 +46,7 @@ pub enum Op {
     TypeofName(u32),
     ResolveName(u32),
     GetNameRef(u32),
+    HolderThis,
     SetNameRef(u32, bool),
     DeleteName(u32),
     PushScope(u32),
