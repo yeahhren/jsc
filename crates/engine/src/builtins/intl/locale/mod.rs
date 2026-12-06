@@ -1,0 +1,19 @@
+mod construct;
+mod getters;
+mod info;
+mod methods;
+mod update;
+
+use super::service::define_class;
+use crate::object::Obj;
+use crate::vm::Vm;
+use icu_locale::Locale;
+
+pub struct LocaleData(pub Locale);
+
+pub fn init(vm: &mut Vm, ns: &Obj) {
+    let (_, proto) = define_class(vm, ns, "Locale", 1, construct::construct);
+    getters::init(vm, &proto);
+    methods::init(vm, &proto);
+    info::init(vm, &proto);
+}

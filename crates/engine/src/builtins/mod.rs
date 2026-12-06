@@ -13,6 +13,7 @@ mod function;
 mod generator;
 mod global;
 mod inspect;
+mod intl;
 mod iterator;
 mod iterator_helpers;
 mod json;
@@ -122,6 +123,7 @@ pub fn init(vm: &mut Vm) {
     typedarray::init(vm);
     dataview::init(vm);
     temporal::init(vm);
+    intl::init(vm);
     string::init(vm);
     regexp::init(vm);
     promise::init(vm);
