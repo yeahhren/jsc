@@ -6,6 +6,7 @@ mod bigint;
 mod boolean;
 mod collections;
 mod console;
+mod dataview;
 mod date;
 mod error;
 mod function;
@@ -115,6 +116,7 @@ pub fn init(vm: &mut Vm) {
     collections::init(vm);
     arraybuffer::init(vm);
     typedarray::init(vm);
+    dataview::init(vm);
     string::init(vm);
     regexp::init(vm);
     promise::init(vm);
