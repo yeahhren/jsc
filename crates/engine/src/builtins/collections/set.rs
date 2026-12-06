@@ -88,14 +88,23 @@ fn set_record(vm: &mut Vm, other: &Value) -> JsResult<SetRecord> {
     Ok(SetRecord { size, has, keys, obj: other.clone() })
 }
 
-fn each_other_key(vm: &mut Vm, rec: &SetRecord, mut f: impl FnMut(&mut Vm, Value) -> JsResult<bool>) -> JsResult<()> {
+struct KeysIter {
+    iter: Value,
+    next: Value,
+}
+
+fn open_keys(vm: &mut Vm, rec: &SetRecord) -> JsResult<KeysIter> {
     let iter = vm.call(&rec.keys, &rec.obj, &[])?;
     if !iter.is_object() {
         return vm.type_error("keys() result is not an object");
     }
     let next = vm.get_v(&iter, &PropKey::name("next"))?;
+    Ok(KeysIter { iter, next })
+}
+
+fn drain_keys(vm: &mut Vm, keys: &KeysIter, mut f: impl FnMut(&mut Vm, Value) -> JsResult<bool>) -> JsResult<()> {
     loop {
-        let r = vm.call(&next, &iter, &[])?;
+        let r = vm.call(&keys.next, &keys.iter, &[])?;
         let Value::Obj(ro) = &r else {
             return vm.type_error("Iterator result is not an object");
         };
@@ -104,10 +113,15 @@ fn each_other_key(vm: &mut Vm, rec: &SetRecord, mut f: impl FnMut(&mut Vm, Value
         }
         let v = vm.get_str(ro, "value")?;
         if !f(vm, v)? {
-            vm.iterator_close(&iter)?;
+            vm.iterator_close(&keys.iter)?;
             return Ok(());
         }
     }
+}
+
+fn each_other_key(vm: &mut Vm, rec: &SetRecord, f: impl FnMut(&mut Vm, Value) -> JsResult<bool>) -> JsResult<()> {
+    let keys = open_keys(vm, rec)?;
+    drain_keys(vm, &keys, f)
 }
 
 fn snapshot(s: &Obj) -> Vec<Value> {
@@ -149,8 +163,9 @@ fn call_has(vm: &mut Vm, rec: &SetRecord, v: &Value) -> JsResult<bool> {
 fn union(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
     let s = this_collection(vm, this, false, "union")?;
     let rec = set_record(vm, &arg(args, 0))?;
+    let keys = open_keys(vm, &rec)?;
     let result = copy_of(vm, &s);
-    each_other_key(vm, &rec, |_, v| {
+    drain_keys(vm, &keys, |_, v| {
         add_to(&result, v);
         Ok(true)
     })?;
@@ -208,8 +223,9 @@ fn difference(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
 fn symmetric_difference(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
     let s = this_collection(vm, this, false, "symmetricDifference")?;
     let rec = set_record(vm, &arg(args, 0))?;
+    let keys = open_keys(vm, &rec)?;
     let result = copy_of(vm, &s);
-    each_other_key(vm, &rec, |_, v| {
+    drain_keys(vm, &keys, |_, v| {
         if this_has(&s, &v) {
             with_table(&result, false, |t| t.delete(&v));
         } else {

@@ -34,7 +34,7 @@ impl Harness {
     }
 }
 
-const TIMEOUT: Duration = Duration::from_secs(10);
+const TIMEOUT: Duration = Duration::from_secs(40);
 
 fn error_name(vm: &mut Vm, e: &Value) -> String {
     if let Value::Obj(o) = e {

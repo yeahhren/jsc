@@ -285,8 +285,8 @@ pub fn init(vm: &mut Vm) {
             return vm.type_error("RegExp.prototype.toString called on incompatible receiver");
         };
         let source = vm.get_str(o, "source")?;
-        let flags = vm.get_str(o, "flags")?;
         let s = vm.to_string(&source)?;
+        let flags = vm.get_str(o, "flags")?;
         let f = vm.to_string(&flags)?;
         Ok(Value::str(&format!("/{s}/{f}")))
     });

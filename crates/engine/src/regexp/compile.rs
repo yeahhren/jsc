@@ -17,6 +17,25 @@ struct Compiler {
     registers: usize,
 }
 
+const LONE_BASE: u32 = 0x10F000;
+
+pub fn pattern_text(units: &[u16]) -> String {
+    char::decode_utf16(units.iter().copied())
+        .map(|r| match r {
+            Ok(c) => c,
+            Err(e) => char::from_u32(LONE_BASE + (e.unpaired_surrogate() as u32 - 0xD800)).unwrap_or('\u{FFFD}'),
+        })
+        .collect()
+}
+
+fn real(v: u32) -> u32 {
+    if (LONE_BASE..LONE_BASE + 0x800).contains(&v) {
+        0xD800 + (v - LONE_BASE)
+    } else {
+        v
+    }
+}
+
 pub fn compile(pattern: &str, flags: &Flags) -> Result<Program, String> {
     let allocator = Allocator::default();
     let flag_text = if flags.unicode_sets {
@@ -191,7 +210,7 @@ impl Compiler {
                 self.insts[at] = Inst::Look { ahead, negate, end };
             }
             Term::Quantifier(q) => self.quantifier(q, back)?,
-            Term::Character(c) => self.character(c.value, back),
+            Term::Character(c) => self.character(real(c.value), back),
             Term::Dot(_) => {
                 let dot_all = self.mode.dot_all;
                 self.emit(Inst::Any { dot_all, back });
@@ -357,10 +376,10 @@ impl Compiler {
     fn class_item(&mut self, item: &CharacterClassContents<'_>) -> Result<ClassSet, String> {
         Ok(match item {
             CharacterClassContents::CharacterClassRange(r) => {
-                if r.min.value > r.max.value {
+                if real(r.min.value) > real(r.max.value) {
                     return Err("Range out of order in character class".into());
                 }
-                ClassSet::from_chars(CharSet::from_ranges(&[(r.min.value, r.max.value)]))
+                ClassSet::from_chars(CharSet::from_ranges(&[(real(r.min.value), real(r.max.value))]))
             }
             CharacterClassContents::CharacterClassEscape(e) => {
                 let (set, negate) = escape_set(e.kind);
@@ -374,7 +393,7 @@ impl Compiler {
                     set
                 }
             }
-            CharacterClassContents::Character(c) => ClassSet::from_chars(CharSet::from_ranges(&[(c.value, c.value)])),
+            CharacterClassContents::Character(c) => ClassSet::from_chars(CharSet::from_ranges(&[(real(c.value), real(c.value))])),
             CharacterClassContents::NestedCharacterClass(n) => {
                 let set = self.class_set(n)?;
                 if n.negative {
@@ -386,7 +405,7 @@ impl Compiler {
             CharacterClassContents::ClassStringDisjunction(d) => {
                 let mut set = ClassSet::default();
                 for s in d.body.iter() {
-                    set.add_string(s.body.iter().map(|c| c.value).collect());
+                    set.add_string(s.body.iter().map(|c| real(c.value)).collect());
                 }
                 set
             }
