@@ -143,6 +143,23 @@ impl<'s> Compiler<'s> {
         Ok(())
     }
 
+    fn dynamic_var_target<'p, 'a>(&mut self, t: &Target<'p, 'a>) -> Option<(JsStr, Option<&'p Expression<'a>>)> {
+        let Target::Binding(p, kind) = t;
+        if *kind != BindKind::Assign {
+            return None;
+        }
+        let (id, init) = match p {
+            BindingPattern::BindingIdentifier(b) => (b, None),
+            BindingPattern::AssignmentPattern(a) => match &a.left {
+                BindingPattern::BindingIdentifier(b) => (b, Some(&a.right)),
+                _ => return None,
+            },
+            _ => return None,
+        };
+        let name = name_of(id.name.as_str());
+        matches!(self.resolve(&name), super::Res::Dynamic).then_some((name, init))
+    }
+
     fn store_target(&mut self, t: &Target<'_, '_>) -> CResult<()> {
         match t {
             Target::Binding(p, kind) => self.bind_pattern(p, *kind),
@@ -157,6 +174,35 @@ impl<'s> Compiler<'s> {
         self.emit(Op::CheckObjectCoercible);
         if rest.is_none() {
             for (key, target) in props.iter() {
+                if let Some((name, init)) = self.dynamic_var_target(target) {
+                    let computed = static_key(key).is_none();
+                    if computed {
+                        self.expr(key.to_expression())?;
+                        self.emit(Op::ToPropertyKey);
+                    }
+                    let i = self.str_idx(&name);
+                    self.emit(Op::ResolveName(i));
+                    self.emit(Op::Pick(1 + u32::from(computed)));
+                    match static_key(key) {
+                        Some(k) => {
+                            let ki = self.str_idx(&k);
+                            self.emit(Op::GetProp(ki));
+                        }
+                        None => {
+                            self.emit(Op::Pick(2));
+                            self.emit(Op::GetElem);
+                        }
+                    }
+                    if let Some(init) = init {
+                        self.default_value(init, Some(&name))?;
+                    }
+                    self.emit(Op::SetNameRef(i, false));
+                    self.emit(Op::Pop);
+                    if computed {
+                        self.emit(Op::Pop);
+                    }
+                    continue;
+                }
                 self.emit(Op::Dup);
                 match static_key(key) {
                     Some(k) => {
@@ -223,6 +269,35 @@ impl<'s> Compiler<'s> {
                         self.default_value(init, Some(&name))?;
                     }
                     self.store_name(&name, false);
+                }
+                AssignmentTargetProperty::AssignmentTargetPropertyProperty(p)
+                    if !has_rest && is_reference_target(split_default(&p.binding).0) =>
+                {
+                    let (target, init) = split_default(&p.binding);
+                    let computed = static_key(&p.name).is_none();
+                    if computed {
+                        self.expr(p.name.to_expression())?;
+                        self.emit(Op::ToPropertyKey);
+                    }
+                    let k = self.prepare_target(target)?;
+                    self.emit(Op::Pick(k + u32::from(computed)));
+                    match static_key(&p.name) {
+                        Some(key) => {
+                            let ki = self.str_idx(&key);
+                            self.emit(Op::GetProp(ki));
+                        }
+                        None => {
+                            self.emit(Op::Pick(k + 1));
+                            self.emit(Op::GetElem);
+                        }
+                    }
+                    if let Some(init) = init {
+                        self.default_value(init, None)?;
+                    }
+                    self.finish_target(target)?;
+                    if computed {
+                        self.emit(Op::Pop);
+                    }
                 }
                 AssignmentTargetProperty::AssignmentTargetPropertyProperty(p) => {
                     match static_key(&p.name) {
@@ -350,6 +425,15 @@ impl<'s> Compiler<'s> {
             }
             Ok(())
         })
+    }
+}
+
+fn is_reference_target(t: &AssignmentTarget<'_>) -> bool {
+    match t {
+        AssignmentTarget::StaticMemberExpression(m) => !matches!(m.object, Expression::Super(_)),
+        AssignmentTarget::ComputedMemberExpression(m) => !matches!(m.object, Expression::Super(_)),
+        AssignmentTarget::PrivateFieldExpression(_) => true,
+        _ => false,
     }
 }
 
