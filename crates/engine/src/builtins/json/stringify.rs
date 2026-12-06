@@ -58,6 +58,13 @@ fn property_value(vm: &mut Vm, st: &mut State, holder: &Obj, key: &PropKey) -> J
     if let Some(r) = &st.replacer {
         value = vm.call(r, &Value::Obj(holder.clone()), &[key.to_value(), value])?;
     }
+    if super::raw::is_raw_json(&value) {
+        if let Value::Obj(o) = &value {
+            if let Value::Str(s) = vm.get_str(o, "rawJSON")? {
+                return Ok(Some(s.units().to_vec()));
+            }
+        }
+    }
     if let Value::Obj(o) = &value {
         let unwrapped = match &o.borrow().class {
             Class::Number(_) => Some(0),

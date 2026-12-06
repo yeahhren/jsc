@@ -5,9 +5,27 @@ use crate::string::JsStr;
 use crate::value::{JsResult, Value};
 use crate::vm::Vm;
 
+pub struct Rec {
+    value: Value,
+    source: Option<JsStr>,
+    elements: Vec<Rec>,
+    entries: Vec<(PropKey, Rec)>,
+}
+
+impl Rec {
+    fn leaf(value: Value, source: JsStr) -> Rec {
+        Rec { value, source: Some(source), elements: Vec::new(), entries: Vec::new() }
+    }
+
+    fn none() -> Rec {
+        Rec { value: Value::Empty, source: None, elements: Vec::new(), entries: Vec::new() }
+    }
+}
+
 struct Parser<'a> {
     src: &'a [u16],
     pos: usize,
+    record: bool,
 }
 
 type PResult<T> = Result<T, String>;
@@ -49,18 +67,25 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    fn value(&mut self, vm: &mut Vm) -> PResult<Value> {
+    fn value(&mut self, vm: &mut Vm) -> PResult<(Value, Rec)> {
         self.skip_ws();
-        match self.peek() {
-            Some(c) if c == b'{' as u16 => self.object(vm),
-            Some(c) if c == b'[' as u16 => self.array(vm),
-            Some(c) if c == b'"' as u16 => Ok(Value::Str(self.string()?)),
-            Some(c) if c == b't' as u16 => self.literal("true").map(|_| Value::Bool(true)),
-            Some(c) if c == b'f' as u16 => self.literal("false").map(|_| Value::Bool(false)),
-            Some(c) if c == b'n' as u16 => self.literal("null").map(|_| Value::Null),
-            Some(c) if c == b'-' as u16 || (b'0' as u16..=b'9' as u16).contains(&c) => self.number(),
-            _ => self.error(),
-        }
+        let start = self.pos;
+        let v = match self.peek() {
+            Some(c) if c == b'{' as u16 => return self.object(vm),
+            Some(c) if c == b'[' as u16 => return self.array(vm),
+            Some(c) if c == b'"' as u16 => Value::Str(self.string()?),
+            Some(c) if c == b't' as u16 => self.literal("true").map(|_| Value::Bool(true))?,
+            Some(c) if c == b'f' as u16 => self.literal("false").map(|_| Value::Bool(false))?,
+            Some(c) if c == b'n' as u16 => self.literal("null").map(|_| Value::Null)?,
+            Some(c) if c == b'-' as u16 || (b'0' as u16..=b'9' as u16).contains(&c) => self.number()?,
+            _ => return self.error(),
+        };
+        let rec = if self.record {
+            Rec::leaf(v.clone(), JsStr::new(self.src[start..self.pos].to_vec()))
+        } else {
+            Rec::none()
+        };
+        Ok((v, rec))
     }
 
     fn number(&mut self) -> PResult<Value> {
@@ -148,81 +173,113 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn array(&mut self, vm: &mut Vm) -> PResult<Value> {
+    fn array(&mut self, vm: &mut Vm) -> PResult<(Value, Rec)> {
         self.expect(b'[')?;
         let mut items = Vec::new();
+        let mut elements = Vec::new();
         self.skip_ws();
         if self.peek() == Some(b']' as u16) {
             self.pos += 1;
-            return Ok(Value::Obj(vm.new_array(items)));
+            return Ok(self.finish_array(vm, items, elements));
         }
         loop {
-            items.push(self.value(vm)?);
+            let (v, r) = self.value(vm)?;
+            items.push(v);
+            if self.record {
+                elements.push(r);
+            }
             self.skip_ws();
             match self.peek() {
                 Some(c) if c == b',' as u16 => self.pos += 1,
                 Some(c) if c == b']' as u16 => {
                     self.pos += 1;
-                    return Ok(Value::Obj(vm.new_array(items)));
+                    return Ok(self.finish_array(vm, items, elements));
                 }
                 _ => return self.error(),
             }
         }
     }
 
-    fn object(&mut self, vm: &mut Vm) -> PResult<Value> {
+    fn finish_array(&self, vm: &mut Vm, items: Vec<Value>, elements: Vec<Rec>) -> (Value, Rec) {
+        let v = Value::Obj(vm.new_array(items));
+        let rec = if self.record { Rec { value: v.clone(), source: None, elements, entries: Vec::new() } } else { Rec::none() };
+        (v, rec)
+    }
+
+    fn object(&mut self, vm: &mut Vm) -> PResult<(Value, Rec)> {
         self.expect(b'{')?;
         let o = vm.new_object();
+        let mut entries = Vec::new();
         self.skip_ws();
         if self.peek() == Some(b'}' as u16) {
             self.pos += 1;
-            return Ok(Value::Obj(o));
+            return Ok(self.finish_object(o, entries));
         }
         loop {
             self.skip_ws();
-            let key = self.string()?;
+            let key = PropKey::from_jsstr(self.string()?);
             self.skip_ws();
             self.expect(b':')?;
-            let v = self.value(vm)?;
-            o.set_raw(PropKey::from_jsstr(key), v, crate::property::ALL);
+            let (v, r) = self.value(vm)?;
+            o.set_raw(key.clone(), v, crate::property::ALL);
+            if self.record {
+                entries.push((key, r));
+            }
             self.skip_ws();
             match self.peek() {
                 Some(c) if c == b',' as u16 => self.pos += 1,
                 Some(c) if c == b'}' as u16 => {
                     self.pos += 1;
-                    return Ok(Value::Obj(o));
+                    return Ok(self.finish_object(o, entries));
                 }
                 _ => return self.error(),
             }
         }
     }
+
+    fn finish_object(&self, o: Obj, entries: Vec<(PropKey, Rec)>) -> (Value, Rec) {
+        let v = Value::Obj(o);
+        let rec = if self.record { Rec { value: v.clone(), source: None, elements: Vec::new(), entries } } else { Rec::none() };
+        (v, rec)
+    }
 }
 
-fn internalize(vm: &mut Vm, holder: &Obj, key: PropKey, reviver: &Value) -> JsResult<Value> {
+fn internalize(vm: &mut Vm, holder: &Obj, key: PropKey, reviver: &Value, rec: &Rec) -> JsResult<Value> {
     let val = vm.get(holder, &key)?;
+    let context = vm.new_object();
+    let matches = rec.source.is_some() || !matches!(rec.value, Value::Empty);
+    let live = matches && crate::convert::same_value(&rec.value, &val);
+    if live && !val.is_object() {
+        if let Some(src) = &rec.source {
+            context.set_raw("source", Value::Str(src.clone()), crate::property::ALL);
+        }
+    }
     if let Value::Obj(o) = &val {
         if super::super::array::is_array(vm, &val)? {
             let len_v = vm.get_str(o, "length")?;
             let len = vm.to_length(&len_v)? as u32;
             for i in 0..len {
-                revive_property(vm, o, PropKey::Index(i), reviver)?;
+                let child = if live { rec.elements.get(i as usize) } else { None };
+                revive_property(vm, o, PropKey::Index(i), reviver, child.unwrap_or(&Rec::none()))?;
             }
         } else {
+            let mut keys = Vec::new();
             for k in vm.own_keys(o)? {
-                if k.is_symbol() {
-                    continue;
+                if !k.is_symbol() && vm.get_own_property(o, &k)?.is_some_and(|p| p.enumerable()) {
+                    keys.push(k);
                 }
-                if vm.get_own_property(o, &k)?.is_some_and(|p| p.enumerable()) {
-                    revive_property(vm, o, k, reviver)?;
-                }
+            }
+            for k in keys {
+                let child = if live { rec.entries.iter().rev().find(|(ek, _)| *ek == k).map(|(_, r)| r) } else { None };
+                revive_property(vm, o, k, reviver, child.unwrap_or(&Rec::none()))?;
             }
         }
     }
-    vm.call(reviver, &Value::Obj(holder.clone()), &[key.to_value(), val])
+    vm.call(reviver, &Value::Obj(holder.clone()), &[key.to_value(), val, Value::Obj(context)])
 }
 
-fn revive_property(vm: &mut Vm, o: &Obj, key: PropKey, reviver: &Value) -> JsResult<()> {
-    let new = internalize(vm, o, key.clone(), reviver)?;
+fn revive_property(vm: &mut Vm, o: &Obj, key: PropKey, reviver: &Value, rec: &Rec) -> JsResult<()> {
+    let new = internalize(vm, o, key.clone(), reviver, rec)?;
     if new.is_undefined() {
         vm.delete(o, &key)?;
     } else {
@@ -231,9 +288,8 @@ fn revive_property(vm: &mut Vm, o: &Obj, key: PropKey, reviver: &Value) -> JsRes
     Ok(())
 }
 
-pub fn parse(vm: &mut Vm, args: &[Value]) -> JsResult<Value> {
-    let text = vm.to_string(&arg(args, 0))?;
-    let mut p = Parser { src: text.units(), pos: 0 };
+fn parse_with(vm: &mut Vm, text: &JsStr, record: bool) -> JsResult<(Value, Rec)> {
+    let mut p = Parser { src: text.units(), pos: 0, record };
     let result = p.value(vm).and_then(|v| {
         p.skip_ws();
         if p.pos < p.src.len() {
@@ -242,15 +298,25 @@ pub fn parse(vm: &mut Vm, args: &[Value]) -> JsResult<Value> {
             Ok(v)
         }
     });
-    let value = match result {
-        Ok(v) => v,
-        Err(msg) => return vm.syntax_error(&msg),
-    };
+    match result {
+        Ok(v) => Ok(v),
+        Err(msg) => vm.syntax_error(&msg),
+    }
+}
+
+pub fn parse_text(vm: &mut Vm, text: &JsStr) -> JsResult<Value> {
+    parse_with(vm, text, false).map(|(v, _)| v)
+}
+
+pub fn parse(vm: &mut Vm, args: &[Value]) -> JsResult<Value> {
+    let text = vm.to_string(&arg(args, 0))?;
     let reviver = arg(args, 1);
-    if reviver.is_callable() {
+    let callable = reviver.is_callable();
+    let (value, rec) = parse_with(vm, &text, callable)?;
+    if callable {
         let root = vm.new_object();
         root.set_raw("", value, crate::property::ALL);
-        return internalize(vm, &root, PropKey::name(""), &reviver);
+        return internalize(vm, &root, PropKey::name(""), &reviver, &rec);
     }
     Ok(value)
 }

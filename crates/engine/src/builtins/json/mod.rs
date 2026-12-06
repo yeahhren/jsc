@@ -1,4 +1,5 @@
 mod parse;
+pub mod raw;
 mod stringify;
 
 use super::install_global;
@@ -9,6 +10,8 @@ use crate::vm::Vm;
 pub fn init(vm: &mut Vm) {
     let json = vm.new_object();
     vm.def_fn(&json, "parse", 2, |vm, _, args, _| parse::parse(vm, args));
+    vm.def_fn(&json, "rawJSON", 1, |vm, _, args, _| raw::raw_json(vm, args));
+    vm.def_fn(&json, "isRawJSON", 1, |vm, _, args, _| raw::is_raw(vm, args));
     vm.def_fn(&json, "stringify", 3, |vm, _, args, _| stringify::stringify(vm, args));
     let tag = PropKey::Sym(vm.sym.to_string_tag.clone());
     json.borrow_mut().props.insert(tag, Prop::data(Value::str("JSON"), CONFIGURABLE));
