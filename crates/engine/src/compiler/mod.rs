@@ -11,6 +11,7 @@ use crate::string::JsStr;
 use oxc_allocator::Allocator;
 use oxc_ast::ast::Program;
 use oxc_parser::{ParseOptions, Parser};
+use oxc_semantic::SemanticBuilder;
 use oxc_span::SourceType;
 use rustc_hash::FxHashMap;
 use std::rc::Rc;
@@ -233,6 +234,10 @@ pub fn compile_script(source: &str) -> CResult<Rc<FuncCode>> {
     if ret.fatal_error || ret.diagnostics.has_errors() {
         let msg = ret.diagnostics.iter().next().map(|d| d.to_string()).unwrap_or_else(|| "parse error".into());
         return fail(format!("SyntaxError: {msg}"));
+    }
+    let semantic = SemanticBuilder::new().with_check_syntax_error(true).build(&ret.program);
+    if let Some(d) = semantic.diagnostics.first() {
+        return fail(format!("SyntaxError: {d}"));
     }
     let mut c = Compiler { src: source, src_rc: Rc::from(source), fns: Vec::new() };
     c.program(&ret.program)
