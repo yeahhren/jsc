@@ -1,5 +1,5 @@
+use crate::bytecode::ScopeLayout;
 use crate::object::Obj;
-use crate::string::JsStr;
 use crate::value::Value;
 use std::cell::{Ref, RefCell, RefMut};
 use std::rc::Rc;
@@ -11,7 +11,7 @@ pub enum EnvKind {
 
 pub struct EnvData {
     pub vars: Vec<Value>,
-    pub names: Rc<[JsStr]>,
+    pub layout: Rc<ScopeLayout>,
     pub kind: EnvKind,
     pub parent: Option<Env>,
 }
@@ -20,15 +20,15 @@ pub struct EnvData {
 pub struct Env(pub Rc<RefCell<EnvData>>);
 
 impl Env {
-    pub fn new(names: Rc<[JsStr]>, parent: Option<Env>) -> Env {
-        let vars = vec![Value::Undefined; names.len()];
-        Env(Rc::new(RefCell::new(EnvData { vars, names, kind: EnvKind::Declarative, parent })))
+    pub fn new(layout: Rc<ScopeLayout>, parent: Option<Env>) -> Env {
+        let vars = layout.tdz.iter().map(|t| if *t { Value::Empty } else { Value::Undefined }).collect();
+        Env(Rc::new(RefCell::new(EnvData { vars, layout, kind: EnvKind::Declarative, parent })))
     }
 
     pub fn with_object(obj: Obj, parent: Option<Env>) -> Env {
         Env(Rc::new(RefCell::new(EnvData {
             vars: Vec::new(),
-            names: Rc::from(Vec::new()),
+            layout: ScopeLayout::empty(),
             kind: EnvKind::Object(obj),
             parent,
         })))
@@ -67,7 +67,7 @@ impl Env {
         let d = self.borrow();
         Env(Rc::new(RefCell::new(EnvData {
             vars: d.vars.clone(),
-            names: d.names.clone(),
+            layout: d.layout.clone(),
             kind: match &d.kind {
                 EnvKind::Declarative => EnvKind::Declarative,
                 EnvKind::Object(o) => EnvKind::Object(o.clone()),

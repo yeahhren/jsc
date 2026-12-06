@@ -24,7 +24,8 @@ pub enum Op {
     GetGlobal(u32),
     TypeofGlobal(u32),
     SetGlobal(u32),
-    InitGlobalLex(u32, bool),
+    DeclareGlobalLex(u32, bool),
+    InitGlobalLex(u32),
     DeclareGlobalVar(u32),
     DeclareGlobalFunc(u32),
     GetName(u32),
@@ -45,10 +46,13 @@ pub enum Op {
     GetSuperElem,
     SetSuperProp(u32),
     SetSuperElem,
-    GetPrivate(u32),
-    SetPrivate(u32),
-    HasPrivate(u32),
-    DefinePrivate(u32),
+    GetPrivate,
+    SetPrivate,
+    HasPrivate,
+    DefinePrivate,
+    NewPrivateName(u32),
+    BindThis(u32, u32),
+    InitFields,
     Add,
     Sub,
     Mul,
@@ -98,6 +102,8 @@ pub enum Op {
     SuperCallSpread,
     DirectEval(u32),
     Return,
+    StashRet,
+    UnstashRet,
     Throw,
     ThrowError(u32, u32),
     NewObject,
@@ -115,7 +121,10 @@ pub enum Op {
     ObjectSpread,
     CopyRest(u32),
     Closure(u32),
-    SetHome,
+    SetHome(u8),
+    Pick(u32),
+    IterNextValue,
+    IterRest,
     SetFunctionName(u32),
     SetFunctionNameElem,
     TemplateObject(u32),
@@ -146,13 +155,12 @@ pub enum Op {
     CheckObjectCoercible,
     CheckThisInit,
     ClassCreate(u32),
-    ClassFinish,
+    AddField(u8),
+    DefineStaticField(u8),
+    RunStaticBlock,
     DefineMethod(u32, u8),
     DefineMethodElem(u8),
-    DefineField(u32),
-    DefineFieldElem,
-    DefinePrivateMethod(u32, u8),
-    DefineStaticBlock,
+    DefinePrivateMethod(u8),
     ImportMeta,
     DynamicImport,
     Debugger,
@@ -168,6 +176,12 @@ pub struct Handler {
 pub struct ScopeLayout {
     pub names: Vec<JsStr>,
     pub tdz: Vec<bool>,
+}
+
+impl ScopeLayout {
+    pub fn new(names: Vec<JsStr>, tdz: Vec<bool>) -> Rc<ScopeLayout> {
+        Rc::new(ScopeLayout { names, tdz })
+    }
 }
 
 impl ScopeLayout {
@@ -192,6 +206,12 @@ pub struct FuncCode {
     pub span: (u32, u32),
     pub is_class_constructor: bool,
     pub has_fields: bool,
+    pub this_slot: Option<u32>,
+    pub new_target_slot: Option<u32>,
+    pub home_slot: Option<u32>,
+    pub func_slot: Option<u32>,
+    pub args_slot: Option<u32>,
+    pub self_slot: Option<u32>,
     pub lines: Vec<(u32, u32)>,
 }
 
