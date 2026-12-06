@@ -68,6 +68,11 @@ pub enum FuncKind {
     Bound(BoundFunc),
 }
 
+pub struct MappedArgs {
+    pub env: crate::env::Env,
+    pub slots: Vec<Option<u32>>,
+}
+
 pub struct ProxyData {
     pub target: Option<Obj>,
     pub handler: Option<Obj>,
@@ -84,6 +89,7 @@ pub enum Class {
     Symbol(Symbol),
     Date(f64),
     Arguments,
+    MappedArguments(Box<MappedArgs>),
     Function(Box<FuncKind>),
     Proxy(ProxyData),
     RegExp(Box<crate::regexp::RegExpData>),

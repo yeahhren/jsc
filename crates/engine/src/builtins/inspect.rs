@@ -317,7 +317,7 @@ fn format_object(vm: &mut Vm, ctx: &mut Ctx, o: &Obj, level: usize) -> String {
             Class::BigInt(b) => base = format!("[BigInt: {b}n]"),
             Class::String(s) => base = format!("[String: {}]", quote(&s.to_rust())),
             Class::Date(t) => base = super::date::inspect_text(*t),
-            Class::Arguments => {
+            Class::Arguments | Class::MappedArguments(_) => {
                 prefix_name = "[Arguments]".into();
                 special = Special::Array;
             }

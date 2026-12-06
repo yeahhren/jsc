@@ -786,6 +786,11 @@ pub fn step(vm: &mut Vm, f: &mut Frame) -> JsResult<Flow> {
         }
         Op::CreateArguments => {
             let a = vm.create_arguments(&f.args.clone(), f.func.clone(), strict);
+            if let (false, Some(env)) = (code.param_slots.is_empty(), f.fn_env.as_ref()) {
+                let count = f.args.len().min(code.param_slots.len());
+                let slots = code.param_slots[..count].iter().map(|s| (*s != u32::MAX).then_some(*s)).collect();
+                a.borrow_mut().class = Class::MappedArguments(Box::new(crate::object::MappedArgs { env: env.clone(), slots }));
+            }
             if let (Some(s), Some(env)) = (code.args_slot, f.fn_env.as_ref()) {
                 env.set(s as usize, Value::Obj(a));
             }

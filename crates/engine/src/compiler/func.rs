@@ -175,6 +175,22 @@ impl<'s> Compiler<'s> {
         for n in simple_names.iter() {
             self.f().scopes[0].add(n.clone(), has_defaults, false);
         }
+        if !strict && rest.is_none() && !has_defaults && !matches!(spec.kind, ClosureKind::Arrow | ClosureKind::AsyncArrow) {
+            let mut seen: Vec<JsStr> = Vec::new();
+            let mut slots = vec![u32::MAX; items.len()];
+            for (i, p) in items.iter().enumerate().rev() {
+                if let BindingPattern::BindingIdentifier(b) = &p.pattern {
+                    let name = name_of(b.name.as_str());
+                    if !seen.contains(&name) {
+                        if let Some(slot) = self.f().scopes[0].find(&name) {
+                            slots[i] = slot as u32;
+                        }
+                        seen.push(name);
+                    }
+                }
+            }
+            self.f().param_slots = slots;
+        }
         let mut length = 0u32;
         for p in items.iter() {
             if p.initializer.is_some() || matches!(p.pattern, BindingPattern::AssignmentPattern(_)) {

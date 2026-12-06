@@ -167,7 +167,15 @@ impl Vm {
                 return Some(Prop::data(Value::Str(ch), ENUMERABLE));
             }
         }
-        d.props.get(key).cloned()
+        let found = d.props.get(key).cloned();
+        if let (Class::MappedArguments(m), PropKey::Index(i), Some(Prop { slot: Slot::Data(_), flags })) =
+            (&d.class, key, &found)
+        {
+            if let Some(Some(slot)) = m.slots.get(*i as usize) {
+                return Some(Prop::data(m.env.get(*slot as usize), *flags));
+            }
+        }
+        found
     }
 
     pub fn get_own_property(&mut self, o: &Obj, key: &PropKey) -> JsResult<Option<Prop>> {
@@ -190,6 +198,7 @@ impl Vm {
         let kind = match &o.borrow().class {
             Class::Proxy(_) => 1,
             Class::Namespace(_) => 4,
+            Class::MappedArguments(_) => 5,
             Class::Array => 2,
             Class::String(_) => 3,
             _ => 0,
@@ -197,6 +206,7 @@ impl Vm {
         match kind {
             1 => crate::proxy::define_own_property(self, o, key, desc),
             4 => crate::module::namespace::define_own_property(self, o, key, desc),
+            5 => Ok(self.mapped_define(o, key, desc)),
             2 => match key {
                 k if is_length_key(k) => self.array_set_length(o, desc),
                 PropKey::Index(i) => self.array_define_index(o, key, *i, desc),
@@ -204,6 +214,42 @@ impl Vm {
             },
             _ => Ok(self.ordinary_define(o, key, desc)),
         }
+    }
+
+    fn mapped_slot(o: &Obj, key: &PropKey) -> Option<(crate::env::Env, u32)> {
+        let PropKey::Index(i) = key else { return None };
+        match &o.borrow().class {
+            Class::MappedArguments(m) => m.slots.get(*i as usize).copied().flatten().map(|s| (m.env.clone(), s)),
+            _ => None,
+        }
+    }
+
+    fn mapped_define(&mut self, o: &Obj, key: &PropKey, desc: &Desc) -> bool {
+        let mapped = Self::mapped_slot(o, key);
+        let mut adjusted = desc.clone();
+        if let Some((env, slot)) = &mapped {
+            if !desc.is_accessor() && desc.value.is_none() && desc.writable == Some(false) {
+                adjusted.value = Some(env.get(*slot as usize));
+            }
+        }
+        if !self.ordinary_define(o, key, &adjusted) {
+            return false;
+        }
+        if let (Some((env, slot)), PropKey::Index(i)) = (mapped, key) {
+            let mut unmap = desc.is_accessor();
+            if !unmap {
+                if let Some(v) = &desc.value {
+                    env.set(slot as usize, v.clone());
+                }
+                unmap = desc.writable == Some(false);
+            }
+            if unmap {
+                if let Class::MappedArguments(m) = &mut o.borrow_mut().class {
+                    m.slots[*i as usize] = None;
+                }
+            }
+        }
+        true
     }
 
     pub fn ordinary_define(&mut self, o: &Obj, key: &PropKey, desc: &Desc) -> bool {
@@ -414,9 +460,10 @@ impl Vm {
                 let fast = {
                     let mut d = o.borrow_mut();
                     let is_array = matches!(d.class, Class::Array);
+                    let mapped = matches!(d.class, Class::MappedArguments(_));
                     match d.props.get_mut(key) {
                         Some(Prop { slot: Slot::Data(slot), flags })
-                            if *flags & WRITABLE != 0 && !(is_array && is_length_key(key)) =>
+                            if *flags & WRITABLE != 0 && !mapped && !(is_array && is_length_key(key)) =>
                         {
                             *slot = v.clone();
                             true
@@ -507,6 +554,11 @@ impl Vm {
             return Ok(false);
         }
         o.borrow_mut().props.shift_remove(key);
+        if let (Class::MappedArguments(m), PropKey::Index(i)) = (&mut o.borrow_mut().class, key) {
+            if let Some(slot) = m.slots.get_mut(*i as usize) {
+                *slot = None;
+            }
+        }
         Ok(true)
     }
 

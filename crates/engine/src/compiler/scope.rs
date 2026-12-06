@@ -539,6 +539,7 @@ impl<'s> Compiler<'s> {
             home_slot: slot("%home"),
             func_slot: slot("%func"),
             args_slot: slot("arguments"),
+            param_slots: st.param_slots,
             self_slot: st.self_slot,
             ops: st.ops,
             strs: st.strs,

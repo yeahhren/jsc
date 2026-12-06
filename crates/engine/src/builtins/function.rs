@@ -84,7 +84,12 @@ fn describe_function(f: &Obj) -> String {
         _ => true,
     };
     if is_native {
-        format!("function {name}() {{ [native code] }}")
+        let base = name.strip_prefix("get ").or_else(|| name.strip_prefix("set ")).unwrap_or(&name);
+        let plain = !base.is_empty()
+            && !base.chars().next().is_some_and(|c| c.is_ascii_digit())
+            && base.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '$');
+        let shown = if plain || base.starts_with('[') { name.clone() } else { String::new() };
+        format!("function {shown}() {{ [native code] }}")
     } else {
         format!("function {name}() {{ }}")
     }
@@ -159,7 +164,7 @@ pub fn init(vm: &mut Vm) {
         vm.type_error("'caller', 'callee', and 'arguments' properties may not be accessed")
     });
     let legacy = vm.native_fn("", 0, |vm, this, args, _| match this {
-        Value::Obj(o) if args.is_empty() && is_sloppy_function(o) => Ok(Value::Null),
+        Value::Obj(o) if args.is_empty() && is_sloppy_function(o) => Ok(Value::Undefined),
         _ => vm.type_error("'caller', 'callee', and 'arguments' properties may not be accessed"),
     });
     for name in ["caller", "arguments"] {

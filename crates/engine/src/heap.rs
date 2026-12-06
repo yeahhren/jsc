@@ -79,6 +79,7 @@ fn children(obj: &Obj, visit: &mut dyn FnMut(Child)) -> bool {
                 visit(Child::Obj(o));
             }
         }
+        Class::MappedArguments(m) => visit(Child::Env(&m.env)),
         _ => {}
     }
     true

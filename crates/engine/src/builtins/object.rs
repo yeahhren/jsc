@@ -331,7 +331,7 @@ fn builtin_tag(vm: &mut Vm, o: &Obj) -> JsResult<&'static str> {
         Class::String(_) => "String",
         Class::Date(_) => "Date",
         Class::RegExp(_) => "RegExp",
-        Class::Arguments => "Arguments",
+        Class::Arguments | Class::MappedArguments(_) => "Arguments",
         _ if o.is_callable() => "Function",
         _ => "Object",
     })
