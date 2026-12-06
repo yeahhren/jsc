@@ -1,0 +1,87 @@
+use anyhow::{anyhow, bail, Result};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+fn rt_lib_name() -> &'static str {
+    if cfg!(windows) {
+        "jsrt.lib"
+    } else {
+        "libjsrt.a"
+    }
+}
+
+pub fn find_runtime_lib() -> Result<PathBuf> {
+    if let Ok(p) = std::env::var("JSC_RT_LIB") {
+        return Ok(PathBuf::from(p));
+    }
+    let name = rt_lib_name();
+    if let Ok(exe) = std::env::current_exe() {
+        let mut dir = exe.parent().map(|p| p.to_path_buf());
+        for _ in 0..3 {
+            if let Some(d) = &dir {
+                let cand = d.join(name);
+                if cand.exists() {
+                    return Ok(cand);
+                }
+
+                let cand = d.join("deps").join(name);
+                if cand.exists() {
+                    return Ok(cand);
+                }
+            }
+            dir = dir.and_then(|d| d.parent().map(|p| p.to_path_buf()));
+        }
+    }
+    bail!("cannot find the runtime library `{name}`; build it with `cargo build -p jsrt --release` or set JSC_RT_LIB")
+}
+
+pub fn link_executable(obj: &[u8], out: &Path, target: Option<&str>) -> Result<PathBuf> {
+    if let Some(t) = target {
+        if t != target_lexicon::Triple::host().to_string() {
+            bail!("cross-linking for `{t}` is not wired up: use `--emit obj` and link with your platform toolchain (Xcode / NDK)");
+        }
+    }
+    let rt = find_runtime_lib()?;
+    let obj_path = out.with_extension(if cfg!(windows) { "obj" } else { "o" });
+    std::fs::write(&obj_path, obj)?;
+    let exe = if cfg!(windows) && out.extension().is_none() { out.with_extension("exe") } else { out.to_path_buf() };
+
+    if cfg!(windows) {
+        let triple = if cfg!(target_arch = "aarch64") { "aarch64-pc-windows-msvc" } else { "x86_64-pc-windows-msvc" };
+        let linker = cc::windows_registry::find(triple, "link.exe")
+            .ok_or_else(|| anyhow!("MSVC link.exe not found (install the Visual Studio C++ build tools)"))?;
+        let mut cmd = linker;
+        cmd.arg("/nologo")
+            .arg(format!("/OUT:{}", exe.display()))
+            .arg("/SUBSYSTEM:CONSOLE")
+            .arg("/OPT:REF")
+            .arg("/OPT:ICF")
+            .arg(&obj_path)
+            .arg(&rt)
+            .args([
+                "msvcrt.lib",
+                "vcruntime.lib",
+                "ucrt.lib",
+                "kernel32.lib",
+                "ntdll.lib",
+                "userenv.lib",
+                "ws2_32.lib",
+                "advapi32.lib",
+                "bcrypt.lib",
+                "dbghelp.lib",
+            ]);
+        let o = cmd.output()?;
+        if !o.status.success() {
+            bail!("link.exe failed:\n{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+        }
+    } else {
+        let cc = std::env::var("CC").unwrap_or_else(|_| "cc".into());
+        let o =
+            Command::new(cc).arg(&obj_path).arg(&rt).arg("-o").arg(&exe).args(["-lpthread", "-ldl", "-lm"]).output()?;
+        if !o.status.success() {
+            bail!("linker failed:\n{}", String::from_utf8_lossy(&o.stderr));
+        }
+    }
+    let _ = std::fs::remove_file(&obj_path);
+    Ok(exe)
+}
