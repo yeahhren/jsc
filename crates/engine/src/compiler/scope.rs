@@ -571,6 +571,7 @@ impl<'s> Compiler<'s> {
             has_fields: st.has_fields,
             lines: Vec::new(),
             origin: self.origin.clone(),
+            native: std::cell::Cell::new(None),
         })
     }
 }

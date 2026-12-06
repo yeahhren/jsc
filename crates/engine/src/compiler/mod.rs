@@ -273,7 +273,9 @@ pub fn compile_script_in(source: &str, origin: Rc<str>) -> CResult<Rc<FuncCode>>
         return fail(format!("SyntaxError: {d}"));
     }
     let mut c = Compiler { src: source, src_rc: Rc::from(source), fns: Vec::new(), origin, module: None };
-    c.program(&ret.program)
+    let code = c.program(&ret.program)?;
+    crate::aot::on_compiled(&code);
+    Ok(code)
 }
 
 impl<'s> Compiler<'s> {

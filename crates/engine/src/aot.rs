@@ -1,0 +1,80 @@
+use crate::bytecode::{FuncCode, NativeFn};
+use crate::interp::{Flow, Frame};
+use crate::value::JsResult;
+use crate::vm::Vm;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+pub const SPECIAL: u32 = u32::MAX;
+
+thread_local! {
+    static OUTCOME: RefCell<Option<JsResult<Flow>>> = const { RefCell::new(None) };
+    static HOOK: Cell<Option<fn(&Rc<FuncCode>)>> = const { Cell::new(None) };
+}
+
+pub fn set_compile_hook(hook: fn(&Rc<FuncCode>)) {
+    HOOK.with(|h| h.set(Some(hook)));
+}
+
+pub fn on_compiled(code: &Rc<FuncCode>) {
+    if let Some(h) = HOOK.with(|h| h.get()) {
+        h(code);
+    }
+}
+
+pub fn flatten(root: &Rc<FuncCode>) -> Vec<Rc<FuncCode>> {
+    fn walk(c: &Rc<FuncCode>, out: &mut Vec<Rc<FuncCode>>) {
+        out.push(c.clone());
+        for f in &c.funcs {
+            walk(f, out);
+        }
+    }
+    let mut out = Vec::new();
+    walk(root, &mut out);
+    out
+}
+
+pub fn attach(root: &Rc<FuncCode>, natives: &[Option<NativeFn>]) {
+    for (code, n) in flatten(root).iter().zip(natives) {
+        code.native.set(*n);
+    }
+}
+
+pub unsafe fn run_native(vm: &mut Vm, f: &mut Frame, native: NativeFn) -> JsResult<Flow> {
+    loop {
+        native(vm as *mut Vm, f as *mut Frame, f.pc as u32);
+        match OUTCOME.with(|o| o.borrow_mut().take()).expect("native code returned without an outcome") {
+            Ok(Flow::Next) => {}
+            Ok(other) => return Ok(other),
+            Err(e) => f.handle_exception(e)?,
+        }
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn jsc_step(vm: *mut Vm, f: *mut Frame, i: u32) -> u32 {
+    let (vm, f) = (&mut *vm, &mut *f);
+    f.pc = i as usize;
+    vm.ticks = vm.ticks.wrapping_add(1);
+    if (vm.ticks & 0xFFF == 0 || vm.aborted) && vm.deadline_exceeded() {
+        f.handlers.clear();
+        let r = vm.range_error::<()>("Execution time limit exceeded");
+        OUTCOME.with(|o| *o.borrow_mut() = Some(r.map(|_| Flow::Next)));
+        return SPECIAL;
+    }
+    if vm.ticks & 0x3FF == 0 && crate::heap::collection_due() {
+        crate::heap::collect();
+    }
+    let code: *const FuncCode = &*f.code;
+    match crate::exec::step_slow(vm, f, &*code) {
+        Ok(Flow::Next) => f.pc as u32,
+        other => {
+            OUTCOME.with(|o| *o.borrow_mut() = Some(other));
+            SPECIAL
+        }
+    }
+}
+
+pub fn helper_symbols() -> Vec<(&'static str, usize)> {
+    vec![("jsc_step", jsc_step as usize)]
+}

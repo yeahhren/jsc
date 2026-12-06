@@ -1,6 +1,9 @@
 use crate::object::ClosureKind;
 use crate::string::JsStr;
+use std::cell::Cell;
 use std::rc::Rc;
+
+pub type NativeFn = unsafe extern "C" fn(*mut crate::vm::Vm, *mut crate::interp::Frame, u32) -> u32;
 
 pub const MF_STATIC: u8 = 1;
 pub const MF_GETTER: u8 = 2;
@@ -240,6 +243,7 @@ pub struct FuncCode {
     pub self_slot: Option<u32>,
     pub lines: Vec<(u32, u32)>,
     pub origin: Rc<str>,
+    pub native: Cell<Option<NativeFn>>,
 }
 
 #[derive(Debug, Clone)]

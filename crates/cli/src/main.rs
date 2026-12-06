@@ -10,7 +10,7 @@ jsc — ahead-of-time compiler for strict TypeScript/JavaScript (no GC, no VM)
 
 USAGE
   jsc build <file.ts> [-o out] [options]   compile to a native executable
-  jsc exec  <file.js>                      run any JavaScript on the dynamic engine
+  jsc exec  <file.js> [--jit]              run any JavaScript on the dynamic engine (--jit: native code)
   jsc run   <file.ts> [options]            compile in-memory (JIT) and run immediately
   jsc dev   <file.ts> [options]            run with function-granular hot reload
   jsc check <file.ts>                      type-check only
@@ -33,6 +33,7 @@ struct Args {
     out: Option<PathBuf>,
     emit_obj: bool,
     time: bool,
+    jit: bool,
     frames: Option<u64>,
     opts: CompileOptions,
     rest: Vec<String>,
@@ -47,6 +48,7 @@ fn parse_args() -> Result<Args> {
         out: None,
         emit_obj: false,
         time: false,
+        jit: false,
         frames: None,
         opts: CompileOptions::default(),
         rest: vec![],
@@ -60,6 +62,7 @@ fn parse_args() -> Result<Args> {
             "--native" => a.opts.native_cpu = true,
             "--verify" => a.opts.verify = true,
             "--time" => a.time = true,
+            "--jit" => a.jit = true,
             "--emit" => {
                 let v = it.next().unwrap_or_default();
                 if v == "obj" {
@@ -145,7 +148,12 @@ fn real_main() -> Result<()> {
             }
             Ok(())
         }
-        "exec" => std::process::exit(dynamic::run(&file)?),
+        "exec" => {
+            if a.jit {
+                jsc_compiler::bc::enable_native_jit(true)?;
+            }
+            std::process::exit(dynamic::run(&file)?)
+        }
         "run" => run_jit(&file, &a),
         "dev" => dev(&file, &a),
         other => bail!("unknown command `{other}`\n\n{HELP}"),

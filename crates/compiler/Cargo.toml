@@ -15,6 +15,7 @@ cranelift-jit = "0.138.1"
 cranelift-module = "0.138.1"
 cranelift-native = "0.138.1"
 cranelift-object = "0.138.1"
+jsc-engine = { path = "../engine" }
 jsrt = { path = "../rt" }
 oxc_allocator = "0.161.0"
 oxc_ast = "0.161.0"

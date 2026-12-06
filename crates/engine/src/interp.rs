@@ -94,6 +94,9 @@ impl Frame {
 }
 
 pub fn run(vm: &mut Vm, f: &mut Frame) -> JsResult<Flow> {
+    if let Some(n) = f.code.native.get() {
+        return unsafe { crate::aot::run_native(vm, f, n) };
+    }
     let code = f.code.clone();
     loop {
         vm.ticks = vm.ticks.wrapping_add(1);
