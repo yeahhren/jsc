@@ -172,6 +172,57 @@ pub unsafe extern "C" fn jsc_f_getglobal(vm: *mut Vm, ctx: *const FastCtx, idx: 
     done((*vm).get_global(&name, false), dst, exc)
 }
 
+#[repr(C)]
+pub struct GlobalCache {
+    pub epoch: u32,
+    pub realm: u32,
+    pub idx: usize,
+    pub valid: bool,
+}
+
+pub fn new_global_cache() -> usize {
+    Box::into_raw(Box::new(GlobalCache { epoch: 0, realm: 0, idx: 0, valid: false })) as usize
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn jsc_f_getglobal_cached(
+    vm: *mut Vm,
+    ctx: *const FastCtx,
+    idx: u32,
+    dst: *mut Value,
+    exc: *mut Value,
+    cache: *mut GlobalCache,
+) -> u32 {
+    let vm = &mut *vm;
+    let name = &code(ctx).strs[idx as usize];
+    let c = &mut *cache;
+    if c.valid && c.epoch == vm.lex_epoch && c.realm == vm.realm {
+        let b = vm.global.borrow();
+        if let Some((k, p)) = b.props.get_index(c.idx) {
+            if let (PropKey::Str(ks), crate::property::Slot::Data(v)) = (k, &p.slot) {
+                if ks.ptr_eq(name) || ks == name {
+                    std::ptr::write(dst, v.clone());
+                    return 0;
+                }
+            }
+        }
+    }
+    let r = vm.get_global(name, false);
+    if r.is_ok() && !vm.global_lex.contains_key(name) {
+        let key = PropKey::from_jsstr(name.clone());
+        let b = vm.global.borrow();
+        if let Some(i) = b.props.get_index_of(&key) {
+            if matches!(b.props.get_index(i).map(|(_, p)| &p.slot), Some(crate::property::Slot::Data(_))) {
+                c.epoch = vm.lex_epoch;
+                c.realm = vm.realm;
+                c.idx = i;
+                c.valid = true;
+            }
+        }
+    }
+    done(r, dst, exc)
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn jsc_f_setglobal(vm: *mut Vm, ctx: *const FastCtx, idx: u32, src: *mut Value, exc: *mut Value) -> u32 {
     let c = code(ctx);
@@ -227,18 +278,72 @@ pub unsafe extern "C" fn jsc_f_setelem(vm: *mut Vm, ctx: *const FastCtx, base: *
     done(r, base, exc)
 }
 
+#[repr(C)]
+pub struct CallCache {
+    pub obj: usize,
+    pub ff: usize,
+    pub code: usize,
+    pub env: usize,
+    pub realm: u32,
+    pub pad: u32,
+    pub keep: Option<Obj>,
+}
+
+pub const CC_OBJ: i32 = 0;
+pub const CC_FF: i32 = 8;
+pub const CC_CODE: i32 = 16;
+pub const CC_ENV: i32 = 24;
+pub const CC_REALM: i32 = 32;
+pub const CC_KEEP: i32 = 40;
+pub const VM_DEPTH: i32 = 0;
+pub const VM_MAX_DEPTH: i32 = 8;
+pub const VM_REALM: i32 = 16;
+
+pub fn new_call_cache() -> usize {
+    Box::into_raw(Box::new(CallCache { obj: 0, ff: 0, code: 0, env: 0, realm: 0, pad: 0, keep: None })) as usize
+}
+
+unsafe fn fill_cache(cache: *mut CallCache, o: &Obj) {
+    let b = o.borrow();
+    let crate::object::Class::Function(k) = &b.class else { return };
+    let crate::object::FuncKind::Closure(c) = &**k else { return };
+    let Some(ff) = c.code.fast.get() else { return };
+    if c.code.is_class_constructor {
+        return;
+    }
+    let cache = &mut *cache;
+    cache.obj = std::rc::Rc::as_ptr(&o.0) as usize;
+    cache.ff = ff as usize;
+    cache.code = &*c.code as *const FuncCode as usize;
+    cache.env = &c.env as *const Option<Env> as usize;
+    cache.realm = c.realm;
+    drop(b);
+    cache.keep = Some(o.clone());
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn jsc_f_call_cached(vm: *mut Vm, argc: u32, base: *mut Value, exc: *mut Value, cache: *mut CallCache) -> u32 {
+    if let Value::Obj(o) = &*base {
+        fill_cache(cache, o);
+    }
+    jsc_f_call(vm, argc, base, exc)
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn jsc_f_call(vm: *mut Vm, argc: u32, base: *mut Value, exc: *mut Value) -> u32 {
     let vm = &mut *vm;
     let func = take(base);
     let this = take(base.add(1));
     let n = argc as usize;
-    let args: Vec<Value> = (0..n).map(|i| take(base.add(2 + i))).collect();
+    let args = std::slice::from_raw_parts(base.add(2), n);
     let r = if func.is_callable() {
-        vm.call(&func, &this, &args)
+        vm.call(&func, &this, args)
     } else {
         vm.type_error(&format!("{} is not a function", crate::exec::describe(&func)))
     };
+    for i in 0..n {
+        take(base.add(2 + i));
+    }
     done(r, base, exc)
 }
 
@@ -362,11 +467,13 @@ pub fn symbols() -> Vec<(&'static str, usize)> {
         ("jsc_f_truthy_ref", jsc_f_truthy_ref as usize),
         ("jsc_f_getglobal", jsc_f_getglobal as usize),
         ("jsc_f_setglobal", jsc_f_setglobal as usize),
+        ("jsc_f_getglobal_cached", jsc_f_getglobal_cached as usize),
         ("jsc_f_getprop", jsc_f_getprop as usize),
         ("jsc_f_setprop", jsc_f_setprop as usize),
         ("jsc_f_getelem", jsc_f_getelem as usize),
         ("jsc_f_setelem", jsc_f_setelem as usize),
         ("jsc_f_call", jsc_f_call as usize),
+        ("jsc_f_call_cached", jsc_f_call_cached as usize),
         ("jsc_f_new", jsc_f_new as usize),
         ("jsc_f_tdz", jsc_f_tdz as usize),
         ("jsc_f_getouter", jsc_f_getouter as usize),

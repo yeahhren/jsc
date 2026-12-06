@@ -67,7 +67,7 @@ impl Kind {
         matches!(self, Kind::And | Kind::Or | Kind::Xor | Kind::Shl | Kind::Shr | Kind::UShr)
     }
     fn has_fast(self) -> bool {
-        !matches!(self, Kind::Mod | Kind::Exp)
+        !matches!(self, Kind::Exp)
     }
 }
 
@@ -88,6 +88,8 @@ pub struct Emitter<'a, 'b> {
     exc_idx: usize,
     total: usize,
     budget: Variable,
+    ctx_ss: StackSlot,
+    cc: CallConv,
     blocks: HashMap<usize, ir::Block>,
     unwind: ir::Block,
     stack: Vec<Opd>,
@@ -108,6 +110,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let total = nmem + plan.max_depth + 1;
         let mut b = b;
         let ss = b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, (total as u32) * VSZ as u32, 3));
+        let ctx_ss = b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 40, 3));
         let unwind = b.create_block();
         let budget = b.declare_var(types::I32);
         Emitter {
@@ -127,6 +130,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
             exc_idx: nmem + plan.max_depth,
             total,
             budget,
+            ctx_ss,
+            cc: CallConv::SystemV,
             blocks: HashMap::new(),
             unwind,
             stack: Vec::new(),
@@ -297,6 +302,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
     }
 
     pub fn run(mut self, frontend: cranelift_codegen::isa::TargetFrontendConfig) {
+        self.cc = frontend.default_call_conv;
         let n = self.code.ops.len();
         let entry = self.b.create_block();
         self.b.append_block_params_for_function_params(entry);
@@ -436,6 +442,12 @@ impl<'a, 'b> Emitter<'a, 'b> {
             Kind::Sub => self.b.ins().fsub(x, y),
             Kind::Mul => self.b.ins().fmul(x, y),
             Kind::Div => self.b.ins().fdiv(x, y),
+            Kind::Mod => {
+                let xi = self.b.ins().fcvt_to_sint_sat(types::I64, x);
+                let yi = self.b.ins().fcvt_to_sint_sat(types::I64, y);
+                let r = self.b.ins().srem(xi, yi);
+                self.b.ins().fcvt_from_sint(types::F64, r)
+            }
             _ => {
                 let xi = self.b.ins().fcvt_to_sint_sat(types::I64, x);
                 let yi = self.b.ins().fcvt_to_sint_sat(types::I64, y);
@@ -475,7 +487,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             (None, Some(_)) => true,
             _ => false,
         };
-        let needs_guard = kind.map(|k| k.is_bit()).unwrap_or(false);
+        let needs_guard = kind.map(|k| k.is_bit() || k == Kind::Mod).unwrap_or(false);
         let bool_involved = matches!(oa, Opd::Bool(_)) || matches!(ob, Opd::Bool(_));
 
         if both_num && fast_ok && !needs_guard {
@@ -536,7 +548,14 @@ impl<'a, 'b> Emitter<'a, 'b> {
             let fastb = self.b.create_block();
             if needs_guard {
                 let (e1, e2) = (self.exact_int(x), self.exact_int(y));
-                let e = self.b.ins().band(e1, e2);
+                let mut e = self.b.ins().band(e1, e2);
+                if kind == Some(Kind::Mod) {
+                    let z = self.b.ins().f64const(0.0);
+                    let xp = self.b.ins().fcmp(FloatCC::GreaterThan, x, z);
+                    let yp = self.b.ins().fcmp(FloatCC::GreaterThan, y, z);
+                    let p = self.b.ins().band(xp, yp);
+                    e = self.b.ins().band(e, p);
+                }
                 self.b.ins().brif(e, fastb, &[], slow, &[]);
             } else {
                 self.b.ins().jump(fastb, &[]);
@@ -664,6 +683,84 @@ impl<'a, 'b> Emitter<'a, 'b> {
         args.push(exc);
         let st = self.call(name, &args).unwrap();
         self.check(st);
+    }
+
+
+    fn drop_range(&mut self, from: usize, to: usize) {
+        for i in from..to {
+            let a = self.pos(i);
+            self.drop_at(a);
+        }
+    }
+
+    fn emit_call(&mut self, base: usize, argc: u32) {
+        let a = self.pos(base);
+        let cache_ptr = jsc_engine::fast::new_call_cache() as i64;
+        let cache = self.b.ins().iconst(types::I64, cache_ptr);
+        let vm = self.vm;
+        let tag = self.load_tag(a);
+        let isobj = self.b.ins().icmp_imm(IntCC::Equal, tag, 7);
+        let payload = self.b.ins().load(types::I64, TRUSTED, a, 8);
+        let cobj = self.b.ins().load(types::I64, TRUSTED, cache, jsc_engine::fast::CC_OBJ);
+        let same = self.b.ins().icmp(IntCC::Equal, payload, cobj);
+        let realm = self.b.ins().load(types::I32, TRUSTED, vm, jsc_engine::fast::VM_REALM);
+        let crealm = self.b.ins().load(types::I32, TRUSTED, cache, jsc_engine::fast::CC_REALM);
+        let sr = self.b.ins().icmp(IntCC::Equal, realm, crealm);
+        let depth = self.b.ins().load(types::I64, TRUSTED, vm, jsc_engine::fast::VM_DEPTH);
+        let max = self.b.ins().load(types::I64, TRUSTED, vm, jsc_engine::fast::VM_MAX_DEPTH);
+        let room = self.b.ins().icmp(IntCC::UnsignedLessThan, depth, max);
+        let c1 = self.b.ins().band(isobj, same);
+        let c2 = self.b.ins().band(sr, room);
+        let hit = self.b.ins().band(c1, c2);
+        let fast = self.b.create_block();
+        let slow = self.b.create_block();
+        let join = self.b.create_block();
+        self.b.ins().brif(hit, fast, &[], slow, &[]);
+
+        self.b.switch_to_block(fast);
+        let d1 = self.b.ins().iadd_imm_s(depth, 1);
+        self.b.ins().store(TRUSTED, d1, vm, jsc_engine::fast::VM_DEPTH);
+        let ff = self.b.ins().load(types::I64, TRUSTED, cache, jsc_engine::fast::CC_FF);
+        let cx = self.b.ins().stack_addr(types::I64, self.ctx_ss, 0);
+        let code = self.b.ins().load(types::I64, TRUSTED, cache, jsc_engine::fast::CC_CODE);
+        self.b.ins().store(TRUSTED, code, cx, 0);
+        let env = self.b.ins().load(types::I64, TRUSTED, cache, jsc_engine::fast::CC_ENV);
+        self.b.ins().store(TRUSTED, env, cx, 8);
+        let this = self.b.ins().iadd_imm_s(a, VSZ as i64);
+        self.b.ins().store(TRUSTED, this, cx, 16);
+        let keep = self.b.ins().iadd_imm_s(cache, jsc_engine::fast::CC_KEEP as i64);
+        self.b.ins().store(TRUSTED, keep, cx, 24);
+        let zero = self.b.ins().iconst(types::I64, 0);
+        self.b.ins().store(TRUSTED, zero, cx, 32);
+        self.call("jsc_f_drop", &[a]);
+        let args_ptr = self.b.ins().iadd_imm_s(a, 2 * VSZ as i64);
+        let argc_v = self.iconst32(argc as i64);
+        let sig = self.b.import_signature(fast_sig(self.cc));
+        let c = self.b.ins().call_indirect(sig, ff, &[vm, cx, args_ptr, argc_v, a]);
+        let st = self.b.inst_results(c)[0];
+        let d2 = self.b.ins().load(types::I64, TRUSTED, vm, jsc_engine::fast::VM_DEPTH);
+        let d3 = self.b.ins().iadd_imm_s(d2, -1);
+        self.b.ins().store(TRUSTED, d3, vm, jsc_engine::fast::VM_DEPTH);
+        let err = self.b.create_block();
+        let okb = self.b.create_block();
+        self.b.ins().brif(st, err, &[], okb, &[]);
+        self.b.switch_to_block(okb);
+        self.drop_range(base + 1, base + 2 + argc as usize);
+        self.b.ins().jump(join, &[]);
+        self.b.switch_to_block(err);
+        let exc = self.exc();
+        self.copy_val(exc, a);
+        self.store_tag(a, 0);
+        self.drop_range(base + 1, base + 2 + argc as usize);
+        self.b.ins().jump(self.unwind, &[]);
+
+        self.b.switch_to_block(slow);
+        let exc = self.exc();
+        let argc_v = self.iconst32(argc as i64);
+        let st = self.call("jsc_f_call_cached", &[vm, argc_v, a, exc, cache]).unwrap();
+        self.check(st);
+        self.b.ins().jump(join, &[]);
+        self.b.switch_to_block(join);
     }
 
     fn op(&mut self, pc: usize) {
@@ -849,7 +946,11 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 let p = self.stack.len();
                 self.stack.push(Opd::Mem);
                 let dst = self.pos(p);
-                self.helper_stmt("jsc_f_getglobal", &[*idx as i64], dst, true);
+                let (vm, ctx, exc) = (self.vm, self.ctx, self.exc());
+                let k = self.iconst32(*idx as i64);
+                let cache = self.b.ins().iconst(types::I64, jsc_engine::fast::new_global_cache() as i64);
+                let st = self.call("jsc_f_getglobal_cached", &[vm, ctx, k, dst, exc, cache]).unwrap();
+                self.check(st);
             }
             Op::SetGlobal(idx) => {
                 let i = self.stack.len() - 1;
@@ -895,8 +996,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 for i in base..n {
                     self.materialize(i);
                 }
-                let a = self.pos(base);
-                self.helper_stmt("jsc_f_call", &[*argc as i64], a, false);
+                self.emit_call(base, *argc);
                 self.stack.truncate(base);
                 self.stack.push(Opd::Mem);
             }
@@ -994,9 +1094,17 @@ impl<'a, 'b> Emitter<'a, 'b> {
                         self.store_tag(src, 0);
                     }
                 }
-                let base = self.addr(0);
-                let tot = self.iconst32(self.total as i64);
-                self.call("jsc_f_cleanup", &[base, tot]);
+                for j in 0..i {
+                    if let Opd::Mem = self.stack[j] {
+                        let a = self.pos(j);
+                        self.drop_at(a);
+                    }
+                }
+                let mem_locals: Vec<usize> = (0..self.plan.locals.len()).filter(|l| self.mem_of[*l].is_some()).collect();
+                for l in mem_locals {
+                    let a = self.mem_local(l);
+                    self.drop_at(a);
+                }
                 let z = self.iconst32(0);
                 self.b.ins().return_(&[z]);
                 self.terminated = true;

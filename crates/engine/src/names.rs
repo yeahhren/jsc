@@ -109,6 +109,7 @@ impl Vm {
             return self.syntax_error(&format!("Identifier '{name}' has already been declared"));
         }
         self.global_lex.insert(name.clone(), LexBinding { value: Value::Empty, mutable });
+        self.lex_epoch = self.lex_epoch.wrapping_add(1);
         Ok(())
     }
 

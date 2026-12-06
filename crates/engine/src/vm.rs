@@ -81,17 +81,19 @@ pub struct LexBinding {
 
 pub type Job = Box<dyn FnOnce(&mut Vm) -> JsResult<()>>;
 
+#[repr(C)]
 pub struct Vm {
+    pub depth: usize,
+    pub max_depth: usize,
+    pub realm: u32,
+    pub lex_epoch: u32,
     pub global: Obj,
     pub intr: Intrinsics,
     pub sym: WellKnown,
     pub global_lex: FxHashMap<JsStr, LexBinding>,
-    pub realm: u32,
     pub realms: Vec<Option<RealmState>>,
     pub symbol_registry: FxHashMap<JsStr, Symbol>,
     pub jobs: VecDeque<Job>,
-    pub depth: usize,
-    pub max_depth: usize,
     pub template_cache: FxHashMap<(usize, u32), Obj>,
     pub cycle_guard: Vec<usize>,
     pub timers: crate::timers::Timers,
@@ -143,6 +145,7 @@ impl Vm {
             global_lex,
             symbol_registry: FxHashMap::default(),
             jobs: VecDeque::new(),
+            lex_epoch: 0,
             depth: 0,
             max_depth: 600,
             template_cache: FxHashMap::default(),
