@@ -5,6 +5,7 @@ mod date_time_format;
 mod display_names;
 mod duration_format;
 mod host;
+mod legacy;
 mod list_format;
 mod locale;
 mod locale_list;
