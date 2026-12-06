@@ -265,7 +265,9 @@ pub fn parse(s: &str) -> f64 {
 }
 
 fn looks_iso(s: &str) -> bool {
-    let b = s.as_bytes();
-    let digits = |r: std::ops::Range<usize>| r.into_iter().all(|i| b.get(i).is_some_and(u8::is_ascii_digit));
-    digits(0..4) && b.get(4) == Some(&b'-') && digits(5..7) && b.get(7) == Some(&b'-') && digits(8..10) && b.get(10) == Some(&b'T')
+    let Some(t) = s.find('T') else {
+        return false;
+    };
+    let prefix = s[..t].trim_start_matches(['+', '-']);
+    !prefix.is_empty() && prefix.chars().all(|c| c.is_ascii_digit() || c == '-') && prefix.matches('-').count() == 2
 }
