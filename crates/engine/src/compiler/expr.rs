@@ -1002,55 +1002,87 @@ impl<'s> Compiler<'s> {
         self.emit(Op::Pick(2));
     }
 
+    fn callee_static(&mut self, m: &StaticMemberExpression<'_>, sites: &mut Vec<usize>) -> CResult<()> {
+        let i = self.str_idx(&name_of(m.property.name.as_str()));
+        if matches!(m.object, Expression::Super(_)) {
+            self.load_this();
+            self.emit(Op::Dup);
+            self.load_super_base();
+            self.emit(Op::GetSuperProp(i));
+            self.emit(Op::Swap);
+            return Ok(());
+        }
+        self.expr_chain(&m.object, sites)?;
+        if m.optional {
+            sites.push(self.emit(Op::OptJump(0)));
+        }
+        self.emit(Op::Dup);
+        self.emit(Op::GetProp(i));
+        self.emit(Op::Swap);
+        Ok(())
+    }
+
+    fn callee_computed(&mut self, m: &ComputedMemberExpression<'_>, sites: &mut Vec<usize>) -> CResult<()> {
+        if matches!(m.object, Expression::Super(_)) {
+            self.load_this();
+            self.emit(Op::Dup);
+            self.expr(&m.expression)?;
+            self.load_super_base();
+            self.emit(Op::Swap);
+            self.emit(Op::GetSuperElem);
+            self.emit(Op::Swap);
+            return Ok(());
+        }
+        self.expr_chain(&m.object, sites)?;
+        if m.optional {
+            sites.push(self.emit(Op::OptJump(0)));
+        }
+        self.emit(Op::Dup);
+        self.expr(&m.expression)?;
+        self.emit(Op::GetElem);
+        self.emit(Op::Swap);
+        Ok(())
+    }
+
+    fn callee_private(&mut self, m: &PrivateFieldExpression<'_>, sites: &mut Vec<usize>) -> CResult<()> {
+        self.expr_chain(&m.object, sites)?;
+        if m.optional {
+            sites.push(self.emit(Op::OptJump(0)));
+        }
+        self.emit(Op::Dup);
+        self.load_name(&private_name_ident(&m.field));
+        self.emit(Op::GetPrivate);
+        self.emit(Op::Swap);
+        Ok(())
+    }
+
+    fn callee_chain(&mut self, c: &ChainExpression<'_>) -> CResult<bool> {
+        let mut inner = Vec::new();
+        match &c.expression {
+            ChainElement::StaticMemberExpression(m) => self.callee_static(m, &mut inner)?,
+            ChainElement::ComputedMemberExpression(m) => self.callee_computed(m, &mut inner)?,
+            ChainElement::PrivateFieldExpression(m) => self.callee_private(m, &mut inner)?,
+            _ => return Ok(false),
+        }
+        let done = self.emit(Op::Jump(0));
+        for s in inner {
+            self.patch(s);
+        }
+        self.emit(Op::Undefined);
+        self.patch(done);
+        Ok(true)
+    }
+
     pub fn callee_and_this(&mut self, callee: &Expression<'_>, sites: &mut Vec<usize>) -> CResult<()> {
         match strip_parens(callee) {
-            Expression::StaticMemberExpression(m) => {
-                let i = self.str_idx(&name_of(m.property.name.as_str()));
-                if matches!(m.object, Expression::Super(_)) {
-                    self.load_this();
-                    self.emit(Op::Dup);
-                    self.load_super_base();
-                    self.emit(Op::GetSuperProp(i));
-                    self.emit(Op::Swap);
-                    return Ok(());
+            Expression::StaticMemberExpression(m) => self.callee_static(m, sites)?,
+            Expression::ComputedMemberExpression(m) => self.callee_computed(m, sites)?,
+            Expression::PrivateFieldExpression(m) => self.callee_private(m, sites)?,
+            Expression::ChainExpression(c) if matches!(callee, Expression::ParenthesizedExpression(_)) => {
+                if !self.callee_chain(c)? {
+                    self.expr_chain(strip_parens(callee), sites)?;
+                    self.emit(Op::Undefined);
                 }
-                self.expr_chain(&m.object, sites)?;
-                if m.optional {
-                    sites.push(self.emit(Op::OptJump(0)));
-                }
-                self.emit(Op::Dup);
-                self.emit(Op::GetProp(i));
-                self.emit(Op::Swap);
-            }
-            Expression::ComputedMemberExpression(m) => {
-                if matches!(m.object, Expression::Super(_)) {
-                    self.load_this();
-                    self.emit(Op::Dup);
-                    self.expr(&m.expression)?;
-                    self.load_super_base();
-                    self.emit(Op::Swap);
-                    self.emit(Op::GetSuperElem);
-                    self.emit(Op::Swap);
-                    return Ok(());
-                }
-                self.expr_chain(&m.object, sites)?;
-                if m.optional {
-                    sites.push(self.emit(Op::OptJump(0)));
-                }
-                self.emit(Op::Dup);
-                self.expr(&m.expression)?;
-                self.emit(Op::GetElem);
-                self.emit(Op::Swap);
-            }
-            Expression::PrivateFieldExpression(m) => {
-                self.expr_chain(&m.object, sites)?;
-                if m.optional {
-                    sites.push(self.emit(Op::OptJump(0)));
-                }
-                self.emit(Op::Dup);
-                self.load_name(&private_name_ident(&m.field));
-                self.emit(Op::GetPrivate);
-                self.emit(Op::Swap);
             }
             Expression::Identifier(id) if matches!(self.resolve(&name_of(id.name.as_str())), Res::Dynamic) => {
                 let i = self.str_idx(&name_of(id.name.as_str()));
