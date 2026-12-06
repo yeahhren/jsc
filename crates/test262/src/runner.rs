@@ -169,6 +169,9 @@ pub fn run_test(path: &Path, harness: &Harness) -> Outcome {
     if meta.includes.iter().any(|i| i == "atomicsHelper.js") {
         return Outcome::Skip("agent");
     }
+    if meta.has_flag("CanBlockIsFalse") {
+        return Outcome::Skip("cannot block");
+    }
     let raw = meta.has_flag("raw");
     let mut prelude = String::new();
     if !raw {

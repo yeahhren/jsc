@@ -12,6 +12,7 @@ const FEATURES: &[&str] = &[
     include_str!("js/iterator.js"),
     include_str!("js/math.js"),
     include_str!("js/regexp.js"),
+    include_str!("js/atomics.js"),
 ];
 
 fn install_features(vm: &mut Vm, is_constructor: Value) {
