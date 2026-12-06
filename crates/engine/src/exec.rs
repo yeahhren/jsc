@@ -184,6 +184,9 @@ pub fn step_slow(vm: &mut Vm, f: &mut Frame, code: &crate::bytecode::FuncCode) -
                 b.value = v;
             }
         }
+        Op::CheckGlobalLex(i) => vm.check_global_lex(&name_of(f, *i))?,
+        Op::CheckGlobalVar(i) => vm.check_global_var(&name_of(f, *i))?,
+        Op::CheckGlobalFunc(i) => vm.check_global_func(&name_of(f, *i))?,
         Op::DeclareGlobalVar(i) => vm.declare_global_var(&name_of(f, *i))?,
         Op::DeclareGlobalFunc(i) => {
             let v = f.pop();

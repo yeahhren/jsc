@@ -65,6 +65,42 @@ impl Vm {
         self.has_property(&g, &PropKey::from_jsstr(name.clone()))
     }
 
+    pub fn check_global_lex(&mut self, name: &JsStr) -> JsResult<()> {
+        let key = PropKey::from_jsstr(name.clone());
+        let clash = self.global_lex.contains_key(name) || self.global.get_own(&key).is_some_and(|p| !p.configurable());
+        if clash {
+            return self.syntax_error(&format!("Identifier '{name}' has already been declared"));
+        }
+        Ok(())
+    }
+
+    pub fn check_global_var(&mut self, name: &JsStr) -> JsResult<()> {
+        if self.global_lex.contains_key(name) {
+            return self.syntax_error(&format!("Identifier '{name}' has already been declared"));
+        }
+        let key = PropKey::from_jsstr(name.clone());
+        if self.global.get_own(&key).is_none() && !self.global.borrow().extensible {
+            return self.type_error("Cannot define global variable on a non-extensible global object");
+        }
+        Ok(())
+    }
+
+    pub fn check_global_func(&mut self, name: &JsStr) -> JsResult<()> {
+        if self.global_lex.contains_key(name) {
+            return self.syntax_error(&format!("Identifier '{name}' has already been declared"));
+        }
+        let key = PropKey::from_jsstr(name.clone());
+        let ok = match self.global.get_own(&key) {
+            Some(p) if p.configurable() => true,
+            Some(p) => !p.is_accessor() && p.writable() && p.enumerable(),
+            None => self.global.borrow().extensible,
+        };
+        if !ok {
+            return self.type_error(&format!("Cannot define global function '{name}'"));
+        }
+        Ok(())
+    }
+
     pub fn declare_global_lex(&mut self, name: &JsStr, mutable: bool) -> JsResult<()> {
         let key = PropKey::from_jsstr(name.clone());
         let already =

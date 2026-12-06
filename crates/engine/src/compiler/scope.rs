@@ -516,15 +516,30 @@ impl<'s> Compiler<'s> {
             vars.extend(annexb.iter().cloned());
             self.f().annexb = annexb;
         }
+        let mut lex = Vec::new();
+        collect_lexicals(body, false, &mut lex);
+        for (n, _) in lex.iter() {
+            let i = self.str_idx(n);
+            self.emit(Op::CheckGlobalLex(i));
+        }
         let mut seen = rustc_hash::FxHashSet::default();
+        let mut unique = Vec::new();
         for v in vars {
             if seen.insert(v.clone()) {
                 let i = self.str_idx(&v);
-                self.emit(Op::DeclareGlobalVar(i));
+                self.emit(Op::CheckGlobalVar(i));
+                unique.push(i);
             }
         }
-        let mut lex = Vec::new();
-        collect_lexicals(body, false, &mut lex);
+        for f in function_decls(body) {
+            if let Some(id) = &f.id {
+                let i = self.str_idx(&name_of(id.name.as_str()));
+                self.emit(Op::CheckGlobalFunc(i));
+            }
+        }
+        for i in unique {
+            self.emit(Op::DeclareGlobalVar(i));
+        }
         for (n, konst) in lex {
             let i = self.str_idx(&n);
             self.emit(Op::DeclareGlobalLex(i, !konst));
