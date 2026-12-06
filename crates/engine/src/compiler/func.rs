@@ -210,7 +210,9 @@ impl<'s> Compiler<'s> {
         if !strict {
             let mut annexb = AnnexB::default();
             let mut reserved = simple_names.clone();
-            reserved.push(JsStr::from("arguments"));
+            if !self.f().sloppy_eval {
+                reserved.push(JsStr::from("arguments"));
+            }
             collect_annexb(statements, &reserved, &mut annexb);
             vars.extend(annexb.names.iter().cloned());
             self.f().annexb = annexb.names;
