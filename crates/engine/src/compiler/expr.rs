@@ -1,0 +1,918 @@
+use super::scope::name_of;
+use super::{fail, jsstr, CResult, Compiler, Res};
+use crate::bytecode::{Op, Template};
+use crate::object::ClosureKind;
+use crate::string::JsStr;
+use oxc_ast::ast::*;
+
+pub fn static_key(k: &PropertyKey<'_>) -> Option<JsStr> {
+    match k {
+        PropertyKey::StaticIdentifier(i) => Some(name_of(i.name.as_str())),
+        PropertyKey::StaticStringLiteral(s) => Some(jsstr(s.value)),
+        PropertyKey::StaticNumericLiteral(n) => Some(JsStr::from(jsrt::js_num_to_string(n.value))),
+        _ => None,
+    }
+}
+
+pub fn is_anonymous_fn(e: &Expression<'_>) -> bool {
+    match e {
+        Expression::FunctionExpression(f) => f.id.is_none(),
+        Expression::ArrowFunctionExpression(_) => true,
+        Expression::ClassExpression(c) => c.id.is_none(),
+        Expression::ParenthesizedExpression(p) => is_anonymous_fn(&p.expression),
+        _ => false,
+    }
+}
+
+pub fn has_spread(args: &[Argument<'_>]) -> bool {
+    args.iter().any(|a| matches!(a, Argument::SpreadElement(_)))
+}
+
+pub fn strip_parens<'a, 'b>(e: &'b Expression<'a>) -> &'b Expression<'a> {
+    match e {
+        Expression::ParenthesizedExpression(p) => strip_parens(&p.expression),
+        Expression::TSAsExpression(x) => strip_parens(&x.expression),
+        Expression::TSNonNullExpression(x) => strip_parens(&x.expression),
+        Expression::TSSatisfiesExpression(x) => strip_parens(&x.expression),
+        Expression::TSTypeAssertion(x) => strip_parens(&x.expression),
+        other => other,
+    }
+}
+
+pub fn binary_op(op: BinaryOperator) -> Op {
+    use BinaryOperator as B;
+    match op {
+        B::Equality => Op::Eq,
+        B::Inequality => Op::Ne,
+        B::StrictEquality => Op::StrictEq,
+        B::StrictInequality => Op::StrictNe,
+        B::LessThan => Op::Lt,
+        B::LessEqualThan => Op::Le,
+        B::GreaterThan => Op::Gt,
+        B::GreaterEqualThan => Op::Ge,
+        B::Addition => Op::Add,
+        B::Subtraction => Op::Sub,
+        B::Multiplication => Op::Mul,
+        B::Division => Op::Div,
+        B::Remainder => Op::Mod,
+        B::Exponential => Op::Exp,
+        B::ShiftLeft => Op::Shl,
+        B::ShiftRight => Op::Shr,
+        B::ShiftRightZeroFill => Op::UShr,
+        B::BitwiseOR => Op::BitOr,
+        B::BitwiseXOR => Op::BitXor,
+        B::BitwiseAnd => Op::BitAnd,
+        B::In => Op::In,
+        B::Instanceof => Op::InstanceOf,
+    }
+}
+
+pub fn compound_op(op: AssignmentOperator) -> Op {
+    use AssignmentOperator as A;
+    match op {
+        A::Addition => Op::Add,
+        A::Subtraction => Op::Sub,
+        A::Multiplication => Op::Mul,
+        A::Division => Op::Div,
+        A::Remainder => Op::Mod,
+        A::Exponential => Op::Exp,
+        A::ShiftLeft => Op::Shl,
+        A::ShiftRight => Op::Shr,
+        A::ShiftRightZeroFill => Op::UShr,
+        A::BitwiseOR => Op::BitOr,
+        A::BitwiseXOR => Op::BitXor,
+        A::BitwiseAnd => Op::BitAnd,
+        _ => Op::Nop,
+    }
+}
+
+fn private_name(id: &PrivateIdentifier<'_>) -> JsStr {
+    JsStr::from(format!("#{}", id.name.as_str()))
+}
+
+fn cooked_or_empty(q: &TemplateElement<'_>) -> JsStr {
+    q.value.cooked.map(jsstr).unwrap_or_else(JsStr::empty)
+}
+
+impl<'s> Compiler<'s> {
+    pub fn expr(&mut self, e: &Expression<'_>) -> CResult<()> {
+        let mut sites = Vec::new();
+        self.expr_chain(e, &mut sites)
+    }
+
+    pub fn named_expr(&mut self, e: &Expression<'_>, name: Option<&JsStr>) -> CResult<()> {
+        match (e, name) {
+            (Expression::FunctionExpression(f), Some(n)) if f.id.is_none() => self.function_closure(f, Some(n.clone())),
+            (Expression::ArrowFunctionExpression(a), Some(n)) => self.arrow_closure(a, Some(n.clone())),
+            (Expression::ClassExpression(c), Some(n)) if c.id.is_none() => self.class_expr(c, Some(n.clone())),
+            (Expression::ParenthesizedExpression(p), Some(_)) => self.named_expr(&p.expression, name),
+            _ => self.expr(e),
+        }
+    }
+
+    pub fn expr_chain(&mut self, e: &Expression<'_>, sites: &mut Vec<usize>) -> CResult<()> {
+        match e {
+            Expression::BooleanLiteral(b) => {
+                self.emit(if b.value { Op::True } else { Op::False });
+            }
+            Expression::NullLiteral(_) => {
+                self.emit(Op::Null);
+            }
+            Expression::NumericLiteral(n) => {
+                self.emit(Op::Num(n.value));
+            }
+            Expression::StringLiteral(s) => {
+                let i = self.str_idx(&jsstr(s.value));
+                self.emit(Op::Str(i));
+            }
+            Expression::BigIntLiteral(_) => return fail("SyntaxError: BigInt is not supported yet"),
+            Expression::RegExpLiteral(_) => return fail("SyntaxError: RegExp literals are not supported yet"),
+            Expression::TemplateLiteral(t) => self.template_literal(t)?,
+            Expression::Identifier(id) => {
+                let name = name_of(id.name.as_str());
+                if id.name.as_str() == "undefined" && matches!(self.resolve(&name), Res::Global) {
+                    self.emit(Op::Undefined);
+                } else {
+                    self.load_name(&name);
+                }
+            }
+            Expression::ThisExpression(_) => self.load_this(),
+            Expression::Super(_) => return fail("SyntaxError: 'super' keyword unexpected here"),
+            Expression::ArrayExpression(a) => {
+                self.emit(Op::NewArray);
+                for el in a.elements.iter() {
+                    match el {
+                        ArrayExpressionElement::SpreadElement(s) => {
+                            self.expr(&s.argument)?;
+                            self.emit(Op::ArraySpread);
+                        }
+                        ArrayExpressionElement::Elision(_) => {
+                            self.emit(Op::ArrayHole);
+                        }
+                        other => {
+                            self.expr(other.to_expression())?;
+                            self.emit(Op::ArrayPush);
+                        }
+                    }
+                }
+            }
+            Expression::ObjectExpression(o) => self.object_literal(o)?,
+            Expression::FunctionExpression(f) => self.function_closure(f, None)?,
+            Expression::ArrowFunctionExpression(a) => self.arrow_closure(a, None)?,
+            Expression::ClassExpression(c) => self.class_expr(c, None)?,
+            Expression::ParenthesizedExpression(p) => self.expr_chain(&p.expression, sites)?,
+            Expression::SequenceExpression(s) => {
+                let n = s.expressions.len();
+                for (i, x) in s.expressions.iter().enumerate() {
+                    self.expr(x)?;
+                    if i + 1 < n {
+                        self.emit(Op::Pop);
+                    }
+                }
+            }
+            Expression::UnaryExpression(u) => self.unary(u)?,
+            Expression::UpdateExpression(u) => self.update(u)?,
+            Expression::BinaryExpression(b) => {
+                self.expr(&b.left)?;
+                self.expr(&b.right)?;
+                self.emit(binary_op(b.operator));
+            }
+            Expression::PrivateInExpression(p) => {
+                self.load_name(&private_name_ident(&p.left));
+                self.expr(&p.right)?;
+                self.emit(Op::HasPrivate);
+            }
+            Expression::LogicalExpression(l) => {
+                self.expr(&l.left)?;
+                let j = match l.operator {
+                    LogicalOperator::And => self.emit(Op::JumpIfFalseKeep(0)),
+                    LogicalOperator::Or => self.emit(Op::JumpIfTrueKeep(0)),
+                    LogicalOperator::Coalesce => self.emit(Op::JumpIfNotNullishKeep(0)),
+                };
+                self.expr(&l.right)?;
+                self.patch(j);
+            }
+            Expression::ConditionalExpression(c) => {
+                self.expr(&c.test)?;
+                let jf = self.emit(Op::JumpIfFalse(0));
+                self.expr(&c.consequent)?;
+                let je = self.emit(Op::Jump(0));
+                self.patch(jf);
+                self.expr(&c.alternate)?;
+                self.patch(je);
+            }
+            Expression::AssignmentExpression(a) => self.assignment(a)?,
+            Expression::CallExpression(c) => self.call(c, sites)?,
+            Expression::NewExpression(n) => {
+                self.expr(&n.callee)?;
+                if has_spread(&n.arguments) {
+                    self.spread_args(&n.arguments)?;
+                    self.emit(Op::NewSpread);
+                } else {
+                    for a in n.arguments.iter() {
+                        self.expr(a.to_expression())?;
+                    }
+                    self.emit(Op::New(n.arguments.len() as u32));
+                }
+            }
+            Expression::ChainExpression(c) => {
+                let mut inner = Vec::new();
+                match &c.expression {
+                    ChainElement::CallExpression(call) => self.call(call, &mut inner)?,
+                    ChainElement::TSNonNullExpression(n) => self.expr_chain(&n.expression, &mut inner)?,
+                    other => self.member_get(other.to_member_expression(), &mut inner)?,
+                }
+                for s in inner {
+                    self.patch(s);
+                }
+            }
+            Expression::StaticMemberExpression(m) => self.static_member(m, sites)?,
+            Expression::ComputedMemberExpression(m) => self.computed_member(m, sites)?,
+            Expression::PrivateFieldExpression(m) => self.private_member(m, sites)?,
+            Expression::TaggedTemplateExpression(t) => self.tagged_template(t)?,
+            Expression::NewTarget(_) => self.load_special("%newtarget"),
+            Expression::AwaitExpression(a) => {
+                self.expr(&a.argument)?;
+                self.emit(Op::Await);
+            }
+            Expression::YieldExpression(y) => {
+                match &y.argument {
+                    Some(a) => self.expr(a)?,
+                    None => {
+                        self.emit(Op::Undefined);
+                    }
+                }
+                if y.delegate {
+                    self.emit(Op::YieldDelegate);
+                } else if self.f().kind == ClosureKind::AsyncGenerator {
+                    self.emit(Op::AsyncGeneratorYield);
+                } else {
+                    self.emit(Op::Yield);
+                }
+            }
+            Expression::ImportExpression(_) | Expression::ImportMeta(_) => {
+                return fail("SyntaxError: modules are not supported yet");
+            }
+            Expression::TSAsExpression(x) => self.expr_chain(&x.expression, sites)?,
+            Expression::TSSatisfiesExpression(x) => self.expr_chain(&x.expression, sites)?,
+            Expression::TSTypeAssertion(x) => self.expr_chain(&x.expression, sites)?,
+            Expression::TSNonNullExpression(x) => self.expr_chain(&x.expression, sites)?,
+            Expression::TSInstantiationExpression(x) => self.expr_chain(&x.expression, sites)?,
+            _ => return fail("SyntaxError: unsupported expression"),
+        }
+        Ok(())
+    }
+
+    pub fn load_this(&mut self) {
+        match self.resolve(&JsStr::from("%this")) {
+            Res::Local { hops, slot, .. } => {
+                self.emit(Op::GetVar(hops, slot));
+            }
+            _ => {
+                self.emit(Op::LoadThis);
+            }
+        }
+    }
+
+    pub fn load_special(&mut self, name: &str) {
+        match self.resolve(&JsStr::from(name)) {
+            Res::Local { hops, slot, .. } => {
+                self.emit(Op::GetVar(hops, slot));
+            }
+            _ => {
+                self.emit(Op::Undefined);
+            }
+        }
+    }
+
+    fn template_literal(&mut self, t: &TemplateLiteral<'_>) -> CResult<()> {
+        let first = cooked_or_empty(&t.quasis[0]);
+        let i = self.str_idx(&first);
+        self.emit(Op::Str(i));
+        for (n, e) in t.expressions.iter().enumerate() {
+            self.expr(e)?;
+            self.emit(Op::ToStr);
+            self.emit(Op::Add);
+            let q = cooked_or_empty(&t.quasis[n + 1]);
+            if !q.is_empty() {
+                let i = self.str_idx(&q);
+                self.emit(Op::Str(i));
+                self.emit(Op::Add);
+            }
+        }
+        Ok(())
+    }
+
+    fn tagged_template(&mut self, t: &TaggedTemplateExpression<'_>) -> CResult<()> {
+        self.callee_and_this(&t.tag, &mut Vec::new())?;
+        let cooked = t.quasi.quasis.iter().map(|q| q.value.cooked.map(jsstr)).collect();
+        let raw = t.quasi.quasis.iter().map(|q| JsStr::from(q.value.raw.as_str())).collect();
+        let f = self.f();
+        f.templates.push(Template { cooked, raw });
+        let idx = (f.templates.len() - 1) as u32;
+        self.emit(Op::TemplateObject(idx));
+        for e in t.quasi.expressions.iter() {
+            self.expr(e)?;
+        }
+        self.emit(Op::Call(1 + t.quasi.expressions.len() as u32));
+        Ok(())
+    }
+
+    fn object_literal(&mut self, o: &ObjectExpression<'_>) -> CResult<()> {
+        self.emit(Op::NewObject);
+        for p in o.properties.iter() {
+            match p {
+                ObjectPropertyKind::ObjectProperty(op) => match static_key(&op.key) {
+                    Some(k) => {
+                        let literal_key = !matches!(op.key, PropertyKey::StaticNumericLiteral(_));
+                        if !op.shorthand && literal_key && k.to_rust() == "__proto__" {
+                            self.expr(&op.value)?;
+                            self.emit(Op::InitProto);
+                        } else {
+                            self.named_expr(&op.value, Some(&k))?;
+                            let i = self.str_idx(&k);
+                            self.emit(Op::InitProp(i));
+                        }
+                    }
+                    None => {
+                        self.expr(op.key.to_expression())?;
+                        self.emit(Op::ToPropertyKey);
+                        self.expr(&op.value)?;
+                        if is_anonymous_fn(&op.value) {
+                            self.emit(Op::SetFunctionNameElem);
+                        }
+                        self.emit(Op::InitElem);
+                    }
+                },
+                ObjectPropertyKind::MethodProperty(m) => self.object_method(m)?,
+                ObjectPropertyKind::SpreadProperty(s) => {
+                    self.expr(&s.argument)?;
+                    self.emit(Op::ObjectSpread);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn object_method(&mut self, m: &ObjectMethodProperty<'_>) -> CResult<()> {
+        let key = static_key(&m.key);
+        if key.is_none() {
+            self.expr(m.key.to_expression())?;
+            self.emit(Op::ToPropertyKey);
+        }
+        let prefix = match m.kind {
+            ObjectMethodKind::Get => "get ",
+            ObjectMethodKind::Set => "set ",
+            ObjectMethodKind::Method => "",
+        };
+        let name = key.as_ref().map(|k| JsStr::from(format!("{prefix}{k}")));
+        self.method_closure(&m.value, name)?;
+        match &key {
+            Some(k) => {
+                self.emit(Op::SetHome(1));
+                let i = self.str_idx(k);
+                self.emit(match m.kind {
+                    ObjectMethodKind::Get => Op::InitGetter(i),
+                    ObjectMethodKind::Set => Op::InitSetter(i),
+                    ObjectMethodKind::Method => Op::InitProp(i),
+                });
+            }
+            None => {
+                self.emit(Op::SetHome(2));
+                self.emit(Op::SetFunctionNameElem);
+                self.emit(match m.kind {
+                    ObjectMethodKind::Get => Op::InitGetterElem,
+                    ObjectMethodKind::Set => Op::InitSetterElem,
+                    ObjectMethodKind::Method => Op::InitElem,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn unary(&mut self, u: &UnaryExpression<'_>) -> CResult<()> {
+        match u.operator {
+            UnaryOperator::Typeof => {
+                match strip_parens(&u.argument) {
+                    Expression::Identifier(id) => self.typeof_name(&name_of(id.name.as_str())),
+                    other => self.expr(other)?,
+                }
+                self.emit(Op::Typeof);
+            }
+            UnaryOperator::Void => {
+                self.expr(&u.argument)?;
+                self.emit(Op::Pop);
+                self.emit(Op::Undefined);
+            }
+            UnaryOperator::Delete => self.delete(&u.argument)?,
+            UnaryOperator::LogicalNot => {
+                self.expr(&u.argument)?;
+                self.emit(Op::Not);
+            }
+            UnaryOperator::UnaryNegation => {
+                self.expr(&u.argument)?;
+                self.emit(Op::Neg);
+            }
+            UnaryOperator::UnaryPlus => {
+                self.expr(&u.argument)?;
+                self.emit(Op::Plus);
+            }
+            UnaryOperator::BitwiseNot => {
+                self.expr(&u.argument)?;
+                self.emit(Op::BitNot);
+            }
+        }
+        Ok(())
+    }
+
+    fn delete(&mut self, arg: &Expression<'_>) -> CResult<()> {
+        match strip_parens(arg) {
+            Expression::StaticMemberExpression(m) => {
+                if matches!(m.object, Expression::Super(_)) {
+                    self.emit(Op::ThrowError(1, 0));
+                    return Ok(());
+                }
+                self.expr(&m.object)?;
+                let i = self.str_idx(&name_of(m.property.name.as_str()));
+                self.emit(Op::DeleteProp(i));
+            }
+            Expression::ComputedMemberExpression(m) => {
+                if matches!(m.object, Expression::Super(_)) {
+                    self.emit(Op::ThrowError(1, 0));
+                    return Ok(());
+                }
+                self.expr(&m.object)?;
+                self.expr(&m.expression)?;
+                self.emit(Op::DeleteElem);
+            }
+            Expression::Identifier(id) => {
+                let name = name_of(id.name.as_str());
+                match self.resolve(&name) {
+                    Res::Local { .. } => {
+                        self.emit(Op::False);
+                    }
+                    _ => {
+                        let i = self.str_idx(&name);
+                        self.emit(Op::DeleteName(i));
+                    }
+                }
+            }
+            Expression::ChainExpression(c) => {
+                let mut sites = Vec::new();
+                match &c.expression {
+                    ChainElement::StaticMemberExpression(m) => {
+                        self.expr_chain(&m.object, &mut sites)?;
+                        if m.optional {
+                            sites.push(self.emit(Op::OptJump(0)));
+                        }
+                        let i = self.str_idx(&name_of(m.property.name.as_str()));
+                        self.emit(Op::DeleteProp(i));
+                    }
+                    ChainElement::ComputedMemberExpression(m) => {
+                        self.expr_chain(&m.object, &mut sites)?;
+                        if m.optional {
+                            sites.push(self.emit(Op::OptJump(0)));
+                        }
+                        self.expr(&m.expression)?;
+                        self.emit(Op::DeleteElem);
+                    }
+                    _ => {
+                        self.expr(arg)?;
+                        self.emit(Op::Pop);
+                        self.emit(Op::True);
+                    }
+                }
+                if !sites.is_empty() {
+                    let j = self.emit(Op::Jump(0));
+                    for s in sites {
+                        self.patch(s);
+                    }
+                    self.emit(Op::Pop);
+                    self.emit(Op::True);
+                    self.patch(j);
+                }
+            }
+            other => {
+                self.expr(other)?;
+                self.emit(Op::Pop);
+                self.emit(Op::True);
+            }
+        }
+        Ok(())
+    }
+
+    fn update(&mut self, u: &UpdateExpression<'_>) -> CResult<()> {
+        let op = if u.operator == UpdateOperator::Increment { Op::Inc } else { Op::Dec };
+        match &u.argument {
+            SimpleAssignmentTarget::AssignmentTargetIdentifier(id) => {
+                let name = name_of(id.name.as_str());
+                self.load_name(&name);
+                self.emit(Op::ToNumeric);
+                if u.prefix {
+                    self.emit(op);
+                    self.emit(Op::Dup);
+                } else {
+                    self.emit(Op::Dup);
+                    self.emit(op);
+                }
+                self.store_name(&name, false);
+            }
+            SimpleAssignmentTarget::StaticMemberExpression(m) => {
+                let i = self.str_idx(&name_of(m.property.name.as_str()));
+                self.expr(&m.object)?;
+                self.emit(Op::Dup);
+                self.emit(Op::GetProp(i));
+                self.emit(Op::ToNumeric);
+                if u.prefix {
+                    self.emit(op);
+                } else {
+                    self.emit(Op::Dup);
+                    self.emit(Op::Rot3);
+                    self.emit(op);
+                }
+                self.emit(Op::SetProp(i));
+                if !u.prefix {
+                    self.emit(Op::Pop);
+                }
+            }
+            SimpleAssignmentTarget::ComputedMemberExpression(m) => {
+                self.expr(&m.object)?;
+                self.expr(&m.expression)?;
+                self.emit(Op::ToPropertyKey);
+                self.emit(Op::Dup2);
+                self.emit(Op::GetElem);
+                self.emit(Op::ToNumeric);
+                if u.prefix {
+                    self.emit(op);
+                } else {
+                    self.emit(Op::Dup);
+                    self.emit(Op::Rot4);
+                    self.emit(op);
+                }
+                self.emit(Op::SetElem);
+                if !u.prefix {
+                    self.emit(Op::Pop);
+                }
+            }
+            SimpleAssignmentTarget::PrivateFieldExpression(m) => {
+                self.expr(&m.object)?;
+                self.load_name(&private_name_ident(&m.field));
+                self.emit(Op::Dup2);
+                self.emit(Op::GetPrivate);
+                self.emit(Op::ToNumeric);
+                if u.prefix {
+                    self.emit(op);
+                } else {
+                    self.emit(Op::Dup);
+                    self.emit(Op::Rot4);
+                    self.emit(op);
+                }
+                self.emit(Op::SetPrivate);
+                if !u.prefix {
+                    self.emit(Op::Pop);
+                }
+            }
+            _ => return fail("SyntaxError: Invalid left-hand side expression in update operation"),
+        }
+        Ok(())
+    }
+
+    fn assignment(&mut self, a: &AssignmentExpression<'_>) -> CResult<()> {
+        use AssignmentOperator as A;
+        if a.operator == A::Assign {
+            return self.plain_assign(a);
+        }
+        if matches!(a.operator, A::LogicalOr | A::LogicalAnd | A::LogicalNullish) {
+            return self.logical_assign(a);
+        }
+        let op = compound_op(a.operator);
+        match &a.left {
+            AssignmentTarget::AssignmentTargetIdentifier(id) => {
+                let name = name_of(id.name.as_str());
+                self.load_name(&name);
+                self.expr(&a.right)?;
+                self.emit(op);
+                self.emit(Op::Dup);
+                self.store_name(&name, false);
+            }
+            AssignmentTarget::StaticMemberExpression(m) => {
+                let i = self.str_idx(&name_of(m.property.name.as_str()));
+                if matches!(m.object, Expression::Super(_)) {
+                    self.load_this();
+                    self.load_special("%home");
+                    self.emit(Op::Dup2);
+                    self.emit(Op::GetSuperProp(i));
+                    self.expr(&a.right)?;
+                    self.emit(op);
+                    self.emit(Op::SetSuperProp(i));
+                    return Ok(());
+                }
+                self.expr(&m.object)?;
+                self.emit(Op::Dup);
+                self.emit(Op::GetProp(i));
+                self.expr(&a.right)?;
+                self.emit(op);
+                self.emit(Op::SetProp(i));
+            }
+            AssignmentTarget::ComputedMemberExpression(m) => {
+                self.expr(&m.object)?;
+                self.expr(&m.expression)?;
+                self.emit(Op::ToPropertyKey);
+                self.emit(Op::Dup2);
+                self.emit(Op::GetElem);
+                self.expr(&a.right)?;
+                self.emit(op);
+                self.emit(Op::SetElem);
+            }
+            AssignmentTarget::PrivateFieldExpression(m) => {
+                self.expr(&m.object)?;
+                self.load_name(&private_name_ident(&m.field));
+                self.emit(Op::Dup2);
+                self.emit(Op::GetPrivate);
+                self.expr(&a.right)?;
+                self.emit(op);
+                self.emit(Op::SetPrivate);
+            }
+            _ => return fail("SyntaxError: Invalid left-hand side in assignment"),
+        }
+        Ok(())
+    }
+
+    fn logical_assign(&mut self, a: &AssignmentExpression<'_>) -> CResult<()> {
+        let kind = a.operator;
+        let jump = |c: &mut Self| match kind {
+            AssignmentOperator::LogicalOr => c.emit(Op::JumpIfTrueKeep(0)),
+            AssignmentOperator::LogicalAnd => c.emit(Op::JumpIfFalseKeep(0)),
+            _ => c.emit(Op::JumpIfNotNullishKeep(0)),
+        };
+        match &a.left {
+            AssignmentTarget::AssignmentTargetIdentifier(id) => {
+                let name = name_of(id.name.as_str());
+                self.load_name(&name);
+                let j = jump(self);
+                self.named_expr(&a.right, Some(&name))?;
+                self.emit(Op::Dup);
+                self.store_name(&name, false);
+                self.patch(j);
+            }
+            AssignmentTarget::StaticMemberExpression(m) => {
+                let i = self.str_idx(&name_of(m.property.name.as_str()));
+                self.expr(&m.object)?;
+                self.emit(Op::Dup);
+                self.emit(Op::GetProp(i));
+                let j = jump(self);
+                self.expr(&a.right)?;
+                self.emit(Op::SetProp(i));
+                let end = self.emit(Op::Jump(0));
+                self.patch(j);
+                self.emit(Op::Swap);
+                self.emit(Op::Pop);
+                self.patch(end);
+            }
+            AssignmentTarget::ComputedMemberExpression(m) => {
+                self.expr(&m.object)?;
+                self.expr(&m.expression)?;
+                self.emit(Op::ToPropertyKey);
+                self.emit(Op::Dup2);
+                self.emit(Op::GetElem);
+                let j = jump(self);
+                self.expr(&a.right)?;
+                self.emit(Op::SetElem);
+                let end = self.emit(Op::Jump(0));
+                self.patch(j);
+                self.emit(Op::Rot3);
+                self.emit(Op::Pop);
+                self.emit(Op::Pop);
+                self.patch(end);
+            }
+            _ => return fail("SyntaxError: Invalid left-hand side in assignment"),
+        }
+        Ok(())
+    }
+
+    fn plain_assign(&mut self, a: &AssignmentExpression<'_>) -> CResult<()> {
+        match &a.left {
+            AssignmentTarget::AssignmentTargetIdentifier(id) => {
+                let name = name_of(id.name.as_str());
+                self.named_expr(&a.right, Some(&name))?;
+                self.emit(Op::Dup);
+                self.store_name(&name, false);
+            }
+            AssignmentTarget::StaticMemberExpression(m) => {
+                let i = self.str_idx(&name_of(m.property.name.as_str()));
+                if matches!(m.object, Expression::Super(_)) {
+                    self.load_this();
+                    self.load_special("%home");
+                    self.expr(&a.right)?;
+                    self.emit(Op::SetSuperProp(i));
+                    return Ok(());
+                }
+                self.expr(&m.object)?;
+                self.expr(&a.right)?;
+                self.emit(Op::SetProp(i));
+            }
+            AssignmentTarget::ComputedMemberExpression(m) => {
+                if matches!(m.object, Expression::Super(_)) {
+                    self.load_this();
+                    self.load_special("%home");
+                    self.expr(&m.expression)?;
+                    self.emit(Op::ToPropertyKey);
+                    self.expr(&a.right)?;
+                    self.emit(Op::SetSuperElem);
+                    return Ok(());
+                }
+                self.expr(&m.object)?;
+                self.expr(&m.expression)?;
+                self.expr(&a.right)?;
+                self.emit(Op::SetElem);
+            }
+            AssignmentTarget::PrivateFieldExpression(m) => {
+                self.expr(&m.object)?;
+                self.load_name(&private_name_ident(&m.field));
+                self.expr(&a.right)?;
+                self.emit(Op::SetPrivate);
+            }
+            AssignmentTarget::ArrayAssignmentTarget(_) | AssignmentTarget::ObjectAssignmentTarget(_) => {
+                self.expr(&a.right)?;
+                self.emit(Op::Dup);
+                self.assign_pattern(&a.left)?;
+            }
+            _ => return fail("SyntaxError: Invalid left-hand side in assignment"),
+        }
+        Ok(())
+    }
+
+    fn static_member(&mut self, m: &StaticMemberExpression<'_>, sites: &mut Vec<usize>) -> CResult<()> {
+        let i = self.str_idx(&name_of(m.property.name.as_str()));
+        if matches!(m.object, Expression::Super(_)) {
+            self.load_this();
+            self.load_special("%home");
+            self.emit(Op::GetSuperProp(i));
+            return Ok(());
+        }
+        self.expr_chain(&m.object, sites)?;
+        if m.optional {
+            sites.push(self.emit(Op::OptJump(0)));
+        }
+        self.emit(Op::GetProp(i));
+        Ok(())
+    }
+
+    fn computed_member(&mut self, m: &ComputedMemberExpression<'_>, sites: &mut Vec<usize>) -> CResult<()> {
+        if matches!(m.object, Expression::Super(_)) {
+            self.load_this();
+            self.load_special("%home");
+            self.expr(&m.expression)?;
+            self.emit(Op::GetSuperElem);
+            return Ok(());
+        }
+        self.expr_chain(&m.object, sites)?;
+        if m.optional {
+            sites.push(self.emit(Op::OptJump(0)));
+        }
+        self.expr(&m.expression)?;
+        self.emit(Op::GetElem);
+        Ok(())
+    }
+
+    fn private_member(&mut self, m: &PrivateFieldExpression<'_>, sites: &mut Vec<usize>) -> CResult<()> {
+        self.expr_chain(&m.object, sites)?;
+        if m.optional {
+            sites.push(self.emit(Op::OptJump(0)));
+        }
+        self.load_name(&private_name_ident(&m.field));
+        self.emit(Op::GetPrivate);
+        Ok(())
+    }
+
+    pub fn member_get(&mut self, m: &MemberExpression<'_>, sites: &mut Vec<usize>) -> CResult<()> {
+        match m {
+            MemberExpression::StaticMemberExpression(x) => self.static_member(x, sites),
+            MemberExpression::ComputedMemberExpression(x) => self.computed_member(x, sites),
+            MemberExpression::PrivateFieldExpression(x) => self.private_member(x, sites),
+        }
+    }
+
+    pub fn callee_and_this(&mut self, callee: &Expression<'_>, sites: &mut Vec<usize>) -> CResult<()> {
+        match strip_parens(callee) {
+            Expression::StaticMemberExpression(m) => {
+                let i = self.str_idx(&name_of(m.property.name.as_str()));
+                if matches!(m.object, Expression::Super(_)) {
+                    self.load_this();
+                    self.emit(Op::Dup);
+                    self.load_special("%home");
+                    self.emit(Op::GetSuperProp(i));
+                    self.emit(Op::Swap);
+                    return Ok(());
+                }
+                self.expr_chain(&m.object, sites)?;
+                if m.optional {
+                    sites.push(self.emit(Op::OptJump(0)));
+                }
+                self.emit(Op::Dup);
+                self.emit(Op::GetProp(i));
+                self.emit(Op::Swap);
+            }
+            Expression::ComputedMemberExpression(m) => {
+                if matches!(m.object, Expression::Super(_)) {
+                    self.load_this();
+                    self.emit(Op::Dup);
+                    self.load_special("%home");
+                    self.expr(&m.expression)?;
+                    self.emit(Op::GetSuperElem);
+                    self.emit(Op::Swap);
+                    return Ok(());
+                }
+                self.expr_chain(&m.object, sites)?;
+                if m.optional {
+                    sites.push(self.emit(Op::OptJump(0)));
+                }
+                self.emit(Op::Dup);
+                self.expr(&m.expression)?;
+                self.emit(Op::GetElem);
+                self.emit(Op::Swap);
+            }
+            Expression::PrivateFieldExpression(m) => {
+                self.expr_chain(&m.object, sites)?;
+                if m.optional {
+                    sites.push(self.emit(Op::OptJump(0)));
+                }
+                self.emit(Op::Dup);
+                self.load_name(&private_name_ident(&m.field));
+                self.emit(Op::GetPrivate);
+                self.emit(Op::Swap);
+            }
+            other => {
+                self.expr_chain(other, sites)?;
+                self.emit(Op::Undefined);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn spread_args(&mut self, args: &[Argument<'_>]) -> CResult<()> {
+        self.emit(Op::NewArray);
+        for a in args {
+            match a {
+                Argument::SpreadElement(s) => {
+                    self.expr(&s.argument)?;
+                    self.emit(Op::ArraySpread);
+                }
+                other => {
+                    self.expr(other.to_expression())?;
+                    self.emit(Op::ArrayPush);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn call(&mut self, c: &CallExpression<'_>, sites: &mut Vec<usize>) -> CResult<()> {
+        if matches!(c.callee, Expression::Super(_)) {
+            return self.super_call(c);
+        }
+        self.callee_and_this(&c.callee, sites)?;
+        if c.optional {
+            sites.push(self.emit(Op::OptJumpCall(0)));
+        }
+        if has_spread(&c.arguments) {
+            self.spread_args(&c.arguments)?;
+            self.emit(Op::CallSpread);
+            return Ok(());
+        }
+        for a in c.arguments.iter() {
+            self.expr(a.to_expression())?;
+        }
+        let direct_eval = matches!(&c.callee, Expression::Identifier(id) if id.name.as_str() == "eval");
+        let argc = c.arguments.len() as u32;
+        self.emit(if direct_eval { Op::DirectEval(argc) } else { Op::Call(argc) });
+        Ok(())
+    }
+
+    fn super_call(&mut self, c: &CallExpression<'_>) -> CResult<()> {
+        self.load_special("%func");
+        self.load_special("%newtarget");
+        if has_spread(&c.arguments) {
+            self.spread_args(&c.arguments)?;
+            self.emit(Op::SuperCallSpread);
+        } else {
+            for a in c.arguments.iter() {
+                self.expr(a.to_expression())?;
+            }
+            self.emit(Op::SuperCall(c.arguments.len() as u32));
+        }
+        match self.resolve(&JsStr::from("%this")) {
+            Res::Local { hops, slot, .. } => {
+                self.emit(Op::BindThis(hops, slot));
+            }
+            _ => return fail("SyntaxError: 'super' keyword unexpected here"),
+        }
+        self.load_special("%func");
+        self.emit(Op::InitFields);
+        Ok(())
+    }
+}
+
+pub fn private_name_ident(id: &PrivateIdentifier<'_>) -> JsStr {
+    private_name(id)
+}
