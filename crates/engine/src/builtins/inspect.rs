@@ -312,6 +312,7 @@ fn format_object(vm: &mut Vm, ctx: &mut Ctx, o: &Obj, level: usize) -> String {
             Class::Boolean(b) => base = format!("[Boolean: {b}]"),
             Class::Number(n) => base = format!("[Number: {}]", format_number(*n)),
             Class::String(s) => base = format!("[String: {}]", quote(&s.to_rust())),
+            Class::Date(t) => base = super::date::inspect_text(*t),
             Class::Arguments => {
                 prefix_name = "[Arguments]".into();
                 special = Special::Array;

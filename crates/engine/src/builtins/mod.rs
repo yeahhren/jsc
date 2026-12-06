@@ -2,6 +2,7 @@ mod array;
 mod boolean;
 mod collections;
 mod console;
+mod date;
 mod error;
 mod function;
 mod generator;
@@ -94,6 +95,7 @@ pub fn init(vm: &mut Vm) {
     number::init(vm);
     math::init(vm);
     json::init(vm);
+    date::init(vm);
     collections::init(vm);
     string::init(vm);
     regexp::init(vm);

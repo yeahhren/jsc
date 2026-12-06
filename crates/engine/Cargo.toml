@@ -20,3 +20,4 @@ oxc_syntax = "0.161.0"
 unicode-normalization = "0.1.26"
 oxc_regular_expression = "0.161.0"
 regex-syntax = "0.8.12"
+chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
