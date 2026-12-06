@@ -138,6 +138,7 @@ impl<'s> Compiler<'s> {
         st.span = spec.span;
         st.derived = spec.derived;
         st.has_fields = spec.has_fields;
+        st.field_init = spec.params.is_none() && spec.kind == ClosureKind::Method && matches!(spec.body, FnBody::Expr(_));
         self.fns.push(st);
         self.f().scopes.push(Scope::new(ScopeKind::Function));
         let placeholder = self.emit(Op::Nop);

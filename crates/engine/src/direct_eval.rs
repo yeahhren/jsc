@@ -15,15 +15,17 @@ enum VarHome {
 
 impl Vm {
     pub fn eval_code(&mut self, source: &JsStr, env: Option<Env>, flags: u32) -> JsResult<Value> {
-        let code = match self.compile_eval_source(source, flags) {
-            Ok(c) => c,
-            Err(e) => return Err(e),
-        };
+        let privates = private_names_in(&env);
+        let code = self.compile_eval_with(source, flags, &privates)?;
         self.run_eval_code(code, env)
     }
 
     pub fn compile_eval_source(&mut self, source: &JsStr, flags: u32) -> JsResult<Rc<FuncCode>> {
-        match compile_eval(&source.to_rust(), self.script_origin.clone(), flags) {
+        self.compile_eval_with(source, flags, &[])
+    }
+
+    fn compile_eval_with(&mut self, source: &JsStr, flags: u32, privates: &[String]) -> JsResult<Rc<FuncCode>> {
+        match compile_eval(&source.to_rust(), self.script_origin.clone(), flags, privates) {
             Ok(c) => Ok(c),
             Err(e) => {
                 let msg = e.0.strip_prefix("SyntaxError: ").unwrap_or(&e.0).to_string();
@@ -187,4 +189,24 @@ pub fn is_direct_eval(vm: &Vm, func: &Value) -> bool {
         (Value::Obj(o), Some(e)) => o.ptr_eq(e),
         _ => false,
     }
+}
+
+fn private_names_in(env: &Option<Env>) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    let mut cursor = env.clone();
+    while let Some(e) = cursor {
+        {
+            let d = e.borrow();
+            for n in d.layout.names.iter() {
+                if n.units().first() == Some(&(b'#' as u16)) {
+                    let s = n.to_rust();
+                    if !names.contains(&s) {
+                        names.push(s);
+                    }
+                }
+            }
+        }
+        cursor = e.parent();
+    }
+    names
 }

@@ -16,6 +16,7 @@ pub const SUPER_PROPERTY: u32 = 2;
 pub const SUPER_CALL: u32 = 4;
 pub const STRICT: u32 = 8;
 pub const PARAMETERS: u32 = 16;
+pub const FIELD_INIT: u32 = 32;
 
 impl<'s> Compiler<'s> {
     pub fn eval_flags(&self) -> u32 {
@@ -35,6 +36,9 @@ impl<'s> Compiler<'s> {
                 break;
             }
             flags |= NEW_TARGET;
+            if f.field_init {
+                flags |= FIELD_INIT | SUPER_PROPERTY;
+            }
             match f.kind {
                 ClosureKind::DerivedConstructor => flags |= SUPER_PROPERTY | SUPER_CALL,
                 ClosureKind::Normal | ClosureKind::Arrow | ClosureKind::AsyncArrow => {}
@@ -46,35 +50,58 @@ impl<'s> Compiler<'s> {
     }
 }
 
-fn wrapper(flags: u32) -> Option<(&'static str, &'static str)> {
+fn wrapper(flags: u32, privates: &[String]) -> Option<(String, &'static str)> {
+    let decl: String = privates.iter().map(|p| format!("{p};")).collect();
+    let classed = !privates.is_empty();
     if flags & SUPER_CALL != 0 {
-        Some(("(class extends Object{constructor(){", "\n}})"))
+        Some((format!("(class extends Object{{{decl}constructor(){{"), "\n}})"))
+    } else if flags & FIELD_INIT != 0 {
+        Some((format!("(class{{{decl}m=()=>{{"), "\n}})"))
     } else if flags & SUPER_PROPERTY != 0 {
-        Some(("({m(){", "\n}})"))
+        if classed {
+            Some((format!("(class{{{decl}m(){{"), "\n}})"))
+        } else {
+            Some(("({m(){".to_string(), "\n}})"))
+        }
     } else if flags & NEW_TARGET != 0 {
-        Some(("(function(){", "\n})"))
+        if classed {
+            Some((format!("(class{{{decl}m(){{"), "\n}})"))
+        } else {
+            Some(("(function(){".to_string(), "\n})"))
+        }
+    } else if classed {
+        Some((format!("(class{{{decl}static{{"), "\n}})"))
     } else {
         None
     }
 }
 
-fn body_of<'a, 'b>(program: &'b Program<'a>) -> Option<&'b FunctionBody<'a>> {
+fn body_of<'a, 'b>(program: &'b Program<'a>) -> Option<(&'b [Directive<'a>], &'b [Statement<'a>])> {
     let Some(Statement::ExpressionStatement(e)) = program.body.first() else {
         return None;
     };
     let Expression::ParenthesizedExpression(p) = &e.expression else {
         return None;
     };
+    let of_body = |b: Option<&'b FunctionBody<'a>>| b.map(|b| (&b.directives[..], &b.statements[..]));
     match &p.expression {
-        Expression::FunctionExpression(f) => f.body.as_deref(),
+        Expression::FunctionExpression(f) => of_body(f.body.as_deref()),
         Expression::ObjectExpression(o) => match o.properties.first() {
-            Some(ObjectPropertyKind::MethodProperty(m)) => m.value.body.as_deref(),
+            Some(ObjectPropertyKind::MethodProperty(m)) => of_body(m.value.body.as_deref()),
             _ => None,
         },
-        Expression::ClassExpression(c) => match c.body.body.first() {
-            Some(ClassElement::MethodDefinition(m)) => m.value.body.as_deref(),
+        Expression::ClassExpression(c) => c.body.body.iter().find_map(|el| match el {
+            ClassElement::MethodDefinition(m) => Some(of_body(m.value.body.as_deref())),
+            ClassElement::StaticBlock(b) => Some(Some((&[][..], &b.body[..]))),
+            ClassElement::PropertyDefinition(d) => match &d.value {
+                Some(Expression::ArrowFunctionExpression(a)) => match &a.body {
+                    ArrowFunctionBody::FunctionBody(b) => Some(of_body(Some(&**b))),
+                    _ => None,
+                },
+                _ => None,
+            },
             _ => None,
-        },
+        })?,
         _ => None,
     }
 }
@@ -105,18 +132,19 @@ fn stmt_returns(s: &Statement<'_>) -> bool {
     }
 }
 
-pub fn compile_eval(source: &str, origin: Rc<str>, flags: u32) -> CResult<Rc<FuncCode>> {
+pub fn compile_eval(source: &str, origin: Rc<str>, flags: u32, privates: &[String]) -> CResult<Rc<FuncCode>> {
     let strict_context = flags & STRICT != 0;
-    let wrap = wrapper(flags);
-    let text = match wrap {
+    let wrap = wrapper(flags, privates);
+    let class_wrapped = !privates.is_empty() && wrap.is_some();
+    let text = match &wrap {
         Some((open, close)) => {
-            let directive = if strict_context { "\"use strict\";" } else { "" };
+            let directive = if strict_context && !class_wrapped { "\"use strict\";" } else { "" };
             format!("{open}{directive}{source}{close}")
         }
         None if strict_context => format!("\"use strict\";{source}"),
         None => source.to_string(),
     };
-    let injected = strict_context;
+    let injected = strict_context && !class_wrapped;
     let allocator = Allocator::default();
     let options = ParseOptions { parse_regular_expression: true, ..ParseOptions::default() };
     let ret = Parser::new(&allocator, &text, SourceType::default().with_script(true)).with_options(options).parse();
@@ -130,7 +158,7 @@ pub fn compile_eval(source: &str, origin: Rc<str>, flags: u32) -> CResult<Rc<Fun
     }
     let (directives, statements): (&[Directive<'_>], &[Statement<'_>]) = if wrap.is_some() {
         match body_of(&ret.program) {
-            Some(b) => (&b.directives, &b.statements),
+            Some(b) => b,
             None => return fail("SyntaxError: invalid eval wrapper"),
         }
     } else {

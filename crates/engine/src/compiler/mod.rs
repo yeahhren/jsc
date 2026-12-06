@@ -131,6 +131,7 @@ pub struct FnState {
     pub sloppy_eval: bool,
     pub eval_flags: u32,
     pub in_params: bool,
+    pub field_init: bool,
     pub param_slots: Vec<u32>,
     pub simple_params: bool,
 }
@@ -164,6 +165,7 @@ impl FnState {
             sloppy_eval: false,
             eval_flags: 0,
             in_params: false,
+            field_init: false,
             param_slots: Vec::new(),
             simple_params: true,
         }
