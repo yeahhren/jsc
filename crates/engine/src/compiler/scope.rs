@@ -609,6 +609,7 @@ impl<'s> Compiler<'s> {
             lines: Vec::new(),
             origin: self.origin.clone(),
             native: std::cell::Cell::new(None),
+            fast: std::cell::Cell::new(None),
         })
     }
 }

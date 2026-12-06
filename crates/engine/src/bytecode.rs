@@ -260,6 +260,7 @@ pub struct FuncCode {
     pub lines: Vec<(u32, u32)>,
     pub origin: Rc<str>,
     pub native: Cell<Option<NativeFn>>,
+    pub fast: Cell<Option<crate::fast::FastFn>>,
 }
 
 #[derive(Debug, Clone)]

@@ -18,7 +18,7 @@ fn name_of(f: &Frame, i: u32) -> JsStr {
     f.code.strs[i as usize].clone()
 }
 
-fn describe(v: &Value) -> String {
+pub(crate) fn describe(v: &Value) -> String {
     match v {
         Value::Undefined => "undefined".into(),
         Value::Null => "null".into(),
@@ -29,7 +29,7 @@ fn describe(v: &Value) -> String {
     }
 }
 
-fn put_value(vm: &mut Vm, base: &Value, key: &PropKey, v: Value, strict: bool) -> JsResult<()> {
+pub(crate) fn put_value(vm: &mut Vm, base: &Value, key: &PropKey, v: Value, strict: bool) -> JsResult<()> {
     let ok = match base {
         Value::Obj(o) => vm.set(o, key, v, base)?,
         Value::Undefined | Value::Null | Value::Empty => {
@@ -49,7 +49,7 @@ fn put_value(vm: &mut Vm, base: &Value, key: &PropKey, v: Value, strict: bool) -
     Ok(())
 }
 
-fn require_object_coercible(vm: &mut Vm, v: &Value) -> JsResult<()> {
+pub(crate) fn require_object_coercible(vm: &mut Vm, v: &Value) -> JsResult<()> {
     if v.is_nullish() {
         let what = if v.is_null() { "null" } else { "undefined" };
         return vm.type_error(&format!("Cannot convert {what} to object"));

@@ -1,0 +1,382 @@
+use crate::arith::Arith;
+use crate::bytecode::FuncCode;
+use crate::convert::strict_equals;
+use crate::env::Env;
+use crate::object::Obj;
+use crate::property::PropKey;
+use crate::value::{JsResult, Value};
+use crate::vm::Vm;
+use std::rc::Rc;
+
+#[repr(C)]
+pub struct FastCtx {
+    pub code: *const FuncCode,
+    pub env: *const Option<Env>,
+    pub this: *const Value,
+    pub func: *const Obj,
+    pub nt: *const Obj,
+}
+
+pub type FastFn = unsafe extern "C" fn(*mut Vm, *const FastCtx, *const Value, u32, *mut Value) -> u32;
+
+pub const VALUE_SIZE: usize = std::mem::size_of::<Value>();
+pub const TAG_UNDEFINED: u8 = 0;
+pub const TAG_NULL: u8 = 1;
+pub const TAG_BOOL: u8 = 2;
+pub const TAG_NUM: u8 = 3;
+pub const TAG_EMPTY: u8 = 8;
+
+pub fn layout_ok() -> bool {
+    let n = Value::Num(1.5);
+    let b = Value::Bool(true);
+    let e = Value::Empty;
+    unsafe {
+        let pn = &n as *const Value as *const u8;
+        let pb = &b as *const Value as *const u8;
+        let pe = &e as *const Value as *const u8;
+        VALUE_SIZE == 24
+            && *pn == TAG_NUM
+            && *(pn.add(8) as *const f64) == 1.5
+            && *pb == TAG_BOOL
+            && *pb.add(1) == 1
+            && *pe == TAG_EMPTY
+            && *(&Value::Undefined as *const Value as *const u8) == TAG_UNDEFINED
+            && *(&Value::Null as *const Value as *const u8) == TAG_NULL
+    }
+}
+
+#[inline]
+unsafe fn take(p: *mut Value) -> Value {
+    std::mem::replace(&mut *p, Value::Undefined)
+}
+
+#[inline]
+unsafe fn done(r: JsResult<Value>, dst: *mut Value, exc: *mut Value) -> u32 {
+    match r {
+        Ok(v) => {
+            std::ptr::write(dst, v);
+            0
+        }
+        Err(e) => {
+            std::ptr::write(exc, e);
+            1
+        }
+    }
+}
+
+#[inline]
+unsafe fn done_unit(r: JsResult<()>, exc: *mut Value) -> u32 {
+    match r {
+        Ok(()) => 0,
+        Err(e) => {
+            std::ptr::write(exc, e);
+            1
+        }
+    }
+}
+
+fn code<'a>(ctx: *const FastCtx) -> &'a FuncCode {
+    unsafe { &*(*ctx).code }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn jsc_f_clone(dst: *mut Value, src: *const Value) {
+    std::ptr::write(dst, (*src).clone());
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn jsc_f_drop(p: *mut Value) {
+    std::ptr::drop_in_place(p);
+    std::ptr::write(p, Value::Undefined);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn jsc_f_str(ctx: *const FastCtx, idx: u32, dst: *mut Value) {
+    std::ptr::write(dst, Value::Str(code(ctx).strs[idx as usize].clone()));
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn jsc_f_binop(vm: *mut Vm, op: u32, a: *mut Value, b: *mut Value, dst: *mut Value, exc: *mut Value) -> u32 {
+    let vm = &mut *vm;
+    let (x, y) = (take(a), take(b));
+    let r = match op {
+        0 => vm.op_add(x, y),
+        1 => vm.op_arith(Arith::Sub, x, y),
+        2 => vm.op_arith(Arith::Mul, x, y),
+        3 => vm.op_arith(Arith::Div, x, y),
+        4 => vm.op_arith(Arith::Mod, x, y),
+        5 => vm.op_arith(Arith::Exp, x, y),
+        6 => vm.op_arith(Arith::BitAnd, x, y),
+        7 => vm.op_arith(Arith::BitOr, x, y),
+        8 => vm.op_arith(Arith::BitXor, x, y),
+        9 => vm.op_arith(Arith::Shl, x, y),
+        10 => vm.op_arith(Arith::Shr, x, y),
+        _ => vm.op_arith(Arith::UShr, x, y),
+    };
+    done(r, dst, exc)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn jsc_f_cmp(vm: *mut Vm, op: u32, a: *mut Value, b: *mut Value, exc: *mut Value) -> u32 {
+    let vm = &mut *vm;
+    let (x, y) = (take(a), take(b));
+    let r = match op {
+        0 => vm.loose_equals(&x, &y),
+        1 => vm.loose_equals(&x, &y).map(|r| !r),
+        2 => Ok(strict_equals(&x, &y)),
+        3 => Ok(!strict_equals(&x, &y)),
+        4 => vm.op_lt(&x, &y),
+        5 => vm.op_le(&x, &y),
+        6 => vm.op_gt(&x, &y),
+        _ => vm.op_ge(&x, &y),
+    };
+    match r {
+        Ok(v) => v as u32,
+        Err(e) => {
+            std::ptr::write(exc, e);
+            2
+        }
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn jsc_f_unop(vm: *mut Vm, op: u32, a: *mut Value, exc: *mut Value) -> u32 {
+    let vm = &mut *vm;
+    let v = take(a);
+    let r = match op {
+        0 => vm.op_neg(v),
+        1 => vm.to_number(&v).map(Value::Num),
+        2 => Ok(Value::Bool(!v.to_boolean())),
+        3 => vm.op_bitnot(v),
+        4 => Ok(Value::str(vm.typeof_value(&v))),
+        5 => vm.op_inc(v, 1.0),
+        6 => vm.op_inc(v, -1.0),
+        _ => vm.to_numeric(&v),
+    };
+    done(r, a, exc)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn jsc_f_truthy(a: *mut Value) -> u32 {
+    take(a).to_boolean() as u32
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn jsc_f_getglobal(vm: *mut Vm, ctx: *const FastCtx, idx: u32, dst: *mut Value, exc: *mut Value) -> u32 {
+    let name = code(ctx).strs[idx as usize].clone();
+    done((*vm).get_global(&name, false), dst, exc)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn jsc_f_setglobal(vm: *mut Vm, ctx: *const FastCtx, idx: u32, src: *mut Value, exc: *mut Value) -> u32 {
+    let c = code(ctx);
+    let name = c.strs[idx as usize].clone();
+    done_unit((*vm).set_global(&name, take(src), c.strict), exc)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn jsc_f_getprop(vm: *mut Vm, ctx: *const FastCtx, idx: u32, slot: *mut Value, exc: *mut Value) -> u32 {
+    let key = PropKey::from_jsstr(code(ctx).strs[idx as usize].clone());
+    let o = take(slot);
+    done((*vm).get_v(&o, &key), slot, exc)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn jsc_f_setprop(vm: *mut Vm, ctx: *const FastCtx, idx: u32, base: *mut Value, exc: *mut Value) -> u32 {
+    let c = code(ctx);
+    let key = PropKey::from_jsstr(c.strs[idx as usize].clone());
+    let o = take(base);
+    let v = take(base.add(1));
+    let r = crate::exec::put_value(&mut *vm, &o, &key, v.clone(), c.strict).map(|_| v);
+    done(r, base, exc)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn jsc_f_getelem(vm: *mut Vm, base: *mut Value, exc: *mut Value) -> u32 {
+    let vm = &mut *vm;
+    let o = take(base);
+    let k = take(base.add(1));
+    let r = (|| {
+        crate::exec::require_object_coercible(vm, &o)?;
+        let key = vm.to_property_key(&k)?;
+        vm.get_v(&o, &key)
+    })();
+    done(r, base, exc)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn jsc_f_setelem(vm: *mut Vm, ctx: *const FastCtx, base: *mut Value, exc: *mut Value) -> u32 {
+    let vm = &mut *vm;
+    let strict = code(ctx).strict;
+    let o = take(base);
+    let k = take(base.add(1));
+    let v = take(base.add(2));
+    let r = (|| {
+        if o.is_nullish() {
+            return vm.type_error("Cannot set properties of undefined or null");
+        }
+        let key = vm.to_property_key(&k)?;
+        crate::exec::put_value(vm, &o, &key, v.clone(), strict)?;
+        Ok(v)
+    })();
+    done(r, base, exc)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn jsc_f_call(vm: *mut Vm, base: *mut Value, argc: u32, exc: *mut Value) -> u32 {
+    let vm = &mut *vm;
+    let func = take(base);
+    let this = take(base.add(1));
+    let n = argc as usize;
+    let args: Vec<Value> = (0..n).map(|i| take(base.add(2 + i))).collect();
+    let r = if func.is_callable() {
+        vm.call(&func, &this, &args)
+    } else {
+        vm.type_error(&format!("{} is not a function", crate::exec::describe(&func)))
+    };
+    done(r, base, exc)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn jsc_f_new(vm: *mut Vm, base: *mut Value, argc: u32, exc: *mut Value) -> u32 {
+    let vm = &mut *vm;
+    let ctor = take(base);
+    let n = argc as usize;
+    let args: Vec<Value> = (0..n).map(|i| take(base.add(1 + i))).collect();
+    let r = if matches!(&ctor, Value::Obj(o) if o.is_constructor()) {
+        vm.construct(&ctor, &args, None)
+    } else {
+        vm.type_error(&format!("{} is not a constructor", crate::exec::describe(&ctor)))
+    };
+    done(r, base, exc)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn jsc_f_tdz(vm: *mut Vm, ctx: *const FastCtx, layout: u32, slot: u32, exc: *mut Value) -> u32 {
+    let c = code(ctx);
+    let name = if layout == u32::MAX { c.fn_layout.names[slot as usize].clone() } else { c.layouts[layout as usize].names[slot as usize].clone() };
+    let r: JsResult<()> = if name.to_rust() == "%this" {
+        (*vm).reference_error(
+            "Must call super constructor in derived class before accessing 'this' or returning from derived constructor",
+        )
+    } else {
+        (*vm).tdz_error(&name)
+    };
+    done_unit(r, exc)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn jsc_f_getouter(vm: *mut Vm, ctx: *const FastCtx, hops: u32, slot: u32, dst: *mut Value, exc: *mut Value) -> u32 {
+    let env = (*(*ctx).env).as_ref().expect("scope chain").ancestor(hops as usize);
+    let v = env.get(slot as usize);
+    if v.is_empty() {
+        let name = env.borrow().layout.names[slot as usize].clone();
+        let r: JsResult<()> = (*vm).tdz_error(&name);
+        return done_unit(r, exc);
+    }
+    std::ptr::write(dst, v);
+    0
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn jsc_f_setouter(vm: *mut Vm, ctx: *const FastCtx, hops: u32, slot: u32, src: *mut Value, exc: *mut Value) -> u32 {
+    let v = take(src);
+    let env = (*(*ctx).env).as_ref().expect("scope chain");
+    if !env.write_at(hops as usize, slot as usize, v) {
+        let name = env.ancestor(hops as usize).borrow().layout.names[slot as usize].clone();
+        let r: JsResult<()> = (*vm).tdz_error(&name);
+        return done_unit(r, exc);
+    }
+    0
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn jsc_f_special(vm: *mut Vm, ctx: *const FastCtx, kind: u32, dst: *mut Value, exc: *mut Value) -> u32 {
+    let c = &*ctx;
+    let r: JsResult<Value> = match kind {
+        0 => {
+            let this = &*c.this;
+            if code(ctx).strict {
+                Ok(this.clone())
+            } else {
+                match this {
+                    Value::Undefined | Value::Null | Value::Empty => Ok(Value::Obj((*vm).global.clone())),
+                    Value::Obj(_) => Ok(this.clone()),
+                    other => (*vm).to_object(other).map(Value::Obj),
+                }
+            }
+        }
+        1 => Ok(if c.nt.is_null() { Value::Undefined } else { Value::Obj((*c.nt).clone()) }),
+        _ => Ok(Value::Obj((*c.func).clone())),
+    };
+    done(r, dst, exc)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn jsc_f_loadthis(vm: *mut Vm, dst: *mut Value) {
+    std::ptr::write(dst, Value::Obj((*vm).global.clone()));
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn jsc_f_tick(vm: *mut Vm, exc: *mut Value) -> u32 {
+    let vm = &mut *vm;
+    vm.ticks = vm.ticks.wrapping_add(1024);
+    if vm.deadline_exceeded() {
+        let r: JsResult<()> = vm.range_error("Execution time limit exceeded");
+        return done_unit(r, exc);
+    }
+    if crate::heap::collection_due() {
+        crate::heap::collect();
+    }
+    0
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn jsc_f_cleanup(slots: *mut Value, n: u32) {
+    for i in 0..n as usize {
+        std::ptr::drop_in_place(slots.add(i));
+        std::ptr::write(slots.add(i), Value::Undefined);
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn jsc_f_unwind(slots: *mut Value, n: u32, exc: *mut Value, out: *mut Value) {
+    std::ptr::write(out, take(exc));
+    jsc_f_cleanup(slots, n);
+}
+
+pub fn symbols() -> Vec<(&'static str, usize)> {
+    vec![
+        ("jsc_f_clone", jsc_f_clone as usize),
+        ("jsc_f_drop", jsc_f_drop as usize),
+        ("jsc_f_str", jsc_f_str as usize),
+        ("jsc_f_binop", jsc_f_binop as usize),
+        ("jsc_f_cmp", jsc_f_cmp as usize),
+        ("jsc_f_unop", jsc_f_unop as usize),
+        ("jsc_f_truthy", jsc_f_truthy as usize),
+        ("jsc_f_getglobal", jsc_f_getglobal as usize),
+        ("jsc_f_setglobal", jsc_f_setglobal as usize),
+        ("jsc_f_getprop", jsc_f_getprop as usize),
+        ("jsc_f_setprop", jsc_f_setprop as usize),
+        ("jsc_f_getelem", jsc_f_getelem as usize),
+        ("jsc_f_setelem", jsc_f_setelem as usize),
+        ("jsc_f_call", jsc_f_call as usize),
+        ("jsc_f_new", jsc_f_new as usize),
+        ("jsc_f_tdz", jsc_f_tdz as usize),
+        ("jsc_f_getouter", jsc_f_getouter as usize),
+        ("jsc_f_setouter", jsc_f_setouter as usize),
+        ("jsc_f_special", jsc_f_special as usize),
+        ("jsc_f_loadthis", jsc_f_loadthis as usize),
+        ("jsc_f_tick", jsc_f_tick as usize),
+        ("jsc_f_cleanup", jsc_f_cleanup as usize),
+        ("jsc_f_unwind", jsc_f_unwind as usize),
+    ]
+}
+
+pub fn attach_fast(root: &Rc<FuncCode>, fns: &[Option<FastFn>]) {
+    for (code, f) in crate::aot::flatten(root).iter().zip(fns) {
+        if f.is_some() {
+            code.fast.set(*f);
+        }
+    }
+}

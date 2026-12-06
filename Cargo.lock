@@ -923,6 +923,7 @@ dependencies = [
  "cranelift-module",
  "cranelift-native",
  "cranelift-object",
+ "jsc-engine",
  "jsrt",
  "oxc_allocator",
  "oxc_ast",

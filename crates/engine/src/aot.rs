@@ -76,5 +76,7 @@ pub unsafe extern "C" fn jsc_step(vm: *mut Vm, f: *mut Frame, i: u32) -> u32 {
 }
 
 pub fn helper_symbols() -> Vec<(&'static str, usize)> {
-    vec![("jsc_step", jsc_step as usize)]
+    let mut v = vec![("jsc_step", jsc_step as usize)];
+    v.extend(crate::fast::symbols());
+    v
 }

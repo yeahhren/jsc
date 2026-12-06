@@ -394,6 +394,21 @@ pub fn call_closure(vm: &mut Vm, f: &Obj, this: &Value, args: &[Value], nt: Opti
         let name = code.name.to_rust();
         return vm.type_error(&format!("Class constructor {name} cannot be invoked without 'new'"));
     }
+    if nt.is_none() {
+        if let Some(ff) = code.fast.get() {
+            let ctx = crate::fast::FastCtx {
+                code: &*code,
+                env: &cenv,
+                this,
+                func: f,
+                nt: std::ptr::null(),
+            };
+            let mut out = std::mem::MaybeUninit::<Value>::uninit();
+            let st = unsafe { ff(vm, &ctx, args.as_ptr(), args.len() as u32, out.as_mut_ptr()) };
+            let v = unsafe { out.assume_init() };
+            return if st == 0 { Ok(v) } else { Err(v) };
+        }
+    }
     let frame = vm.new_frame(&code, f, cenv, home, this, nt, args)?;
     match code.kind {
         ClosureKind::Generator => crate::generator::start_generator(vm, f, frame),

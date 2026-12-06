@@ -6,6 +6,7 @@ use std::rc::Rc;
 pub type JsResult<T> = Result<T, Value>;
 
 #[derive(Clone)]
+#[repr(u8)]
 pub enum Value {
     Undefined,
     Null,
