@@ -55,6 +55,8 @@ pub fn init(vm: &mut Vm) {
         ("replace", vm.sym.replace.clone()),
         ("search", vm.sym.search.clone()),
         ("split", vm.sym.split.clone()),
+        ("dispose", vm.sym.dispose.clone()),
+        ("asyncDispose", vm.sym.async_dispose.clone()),
     ];
     for (name, sym) in well_known {
         ctor.set_raw(name, Value::Sym(sym), 0);

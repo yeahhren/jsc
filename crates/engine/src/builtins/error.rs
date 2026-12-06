@@ -97,6 +97,7 @@ pub fn init(vm: &mut Vm) {
             Ok(Value::Bool(matches!(args.first(), Some(Value::Obj(o)) if matches!(o.borrow().class, Class::Error))))
         });
         init_aggregate(vm, &base_proto, &base);
+        init_suppressed(vm, &base_proto, &base);
     }
 }
 
@@ -114,6 +115,23 @@ fn init_aggregate(vm: &mut Vm, base_proto: &Obj, base_ctor: &Obj) {
     });
     link_constructor(vm, "AggregateError", "AggregateError.prototype", &ctor, &proto);
     proto.set_raw("name", Value::str("AggregateError"), HIDDEN);
+    proto.set_raw("message", Value::str(""), HIDDEN);
+    ctor.borrow_mut().proto = Some(base_ctor.clone());
+}
+
+fn init_suppressed(vm: &mut Vm, base_proto: &Obj, base_ctor: &Obj) {
+    let proto = Obj::new(Some(base_proto.clone()), Class::Ordinary);
+    let captured = proto.clone();
+    let ctor = vm.native_ctor("SuppressedError", 3, move |vm, _, args, nt| {
+        let e = construct_error(vm, &captured, nt, &arg(args, 2), &Value::Undefined)?;
+        if let Value::Obj(o) = &e {
+            o.set_raw("error", arg(args, 0), HIDDEN);
+            o.set_raw("suppressed", arg(args, 1), HIDDEN);
+        }
+        Ok(e)
+    });
+    link_constructor(vm, "SuppressedError", "SuppressedError.prototype", &ctor, &proto);
+    proto.set_raw("name", Value::str("SuppressedError"), HIDDEN);
     proto.set_raw("message", Value::str(""), HIDDEN);
     ctor.borrow_mut().proto = Some(base_ctor.clone());
 }

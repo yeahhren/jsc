@@ -45,6 +45,8 @@ pub struct WellKnown {
     pub replace: Symbol,
     pub search: Symbol,
     pub split: Symbol,
+    pub dispose: Symbol,
+    pub async_dispose: Symbol,
 }
 
 impl WellKnown {
@@ -64,6 +66,8 @@ impl WellKnown {
             replace: s("replace"),
             search: s("search"),
             split: s("split"),
+            dispose: s("dispose"),
+            async_dispose: s("asyncDispose"),
         }
     }
 }
