@@ -18,6 +18,7 @@ pub mod ops;
 pub mod promise;
 pub mod property;
 pub mod proxy;
+pub mod regexp;
 pub mod string;
 pub mod symbol;
 pub mod value;

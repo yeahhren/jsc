@@ -82,6 +82,7 @@ pub enum Class {
     Arguments,
     Function(Box<FuncKind>),
     Proxy(ProxyData),
+    RegExp(Box<crate::regexp::RegExpData>),
     Host(Box<dyn std::any::Any>),
 }
 
@@ -151,6 +152,10 @@ impl Obj {
 
     pub fn is_proxy(&self) -> bool {
         matches!(self.borrow().class, Class::Proxy(_))
+    }
+
+    pub fn is_regexp(&self) -> bool {
+        matches!(self.borrow().class, Class::RegExp(_))
     }
 
     pub fn get_own(&self, key: &PropKey) -> Option<Prop> {

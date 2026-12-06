@@ -1,0 +1,337 @@
+use super::charset::{self, CharSet};
+use super::program::{Flags, Inst, Mode, Program};
+use oxc_allocator::Allocator;
+use oxc_regular_expression::ast::*;
+use oxc_regular_expression::{LiteralParser, Options};
+
+struct Compiler {
+    insts: Vec<Inst>,
+    sets: Vec<CharSet>,
+    mode: Mode,
+    unicode: bool,
+    next_group: usize,
+    names: Vec<(String, usize)>,
+    registers: usize,
+}
+
+pub fn compile(pattern: &str, flags: &Flags) -> Result<Program, String> {
+    let allocator = Allocator::default();
+    let flag_text = if flags.unicode_sets {
+        "v"
+    } else if flags.unicode {
+        "u"
+    } else {
+        ""
+    };
+    let ast = LiteralParser::new(&allocator, pattern, Some(flag_text), Options::default())
+        .parse()
+        .map_err(|e| e.to_string())?;
+    let mut c = Compiler {
+        insts: Vec::new(),
+        sets: Vec::new(),
+        mode: Mode { ignore_case: flags.ignore_case, multiline: flags.multiline, dot_all: flags.dot_all },
+        unicode: flags.is_unicode(),
+        next_group: 1,
+        names: Vec::new(),
+        registers: 0,
+    };
+    collect_names(&ast.body, &mut c.names, &mut 1);
+    c.emit(Inst::Save(0));
+    c.disjunction(&ast.body, false)?;
+    c.emit(Inst::Save(1));
+    c.emit(Inst::Match);
+    Ok(Program {
+        insts: c.insts,
+        sets: c.sets,
+        group_count: c.next_group,
+        names: c.names,
+        registers: c.registers,
+        unicode: flags.is_unicode(),
+    })
+}
+
+fn collect_names(d: &Disjunction<'_>, names: &mut Vec<(String, usize)>, counter: &mut usize) {
+    for alt in d.body.iter() {
+        for term in alt.body.iter() {
+            collect_term_names(term, names, counter);
+        }
+    }
+}
+
+fn collect_term_names(t: &Term<'_>, names: &mut Vec<(String, usize)>, counter: &mut usize) {
+    match t {
+        Term::CapturingGroup(g) => {
+            let index = *counter;
+            *counter += 1;
+            if let Some(n) = &g.name {
+                names.push((n.as_str().to_string(), index));
+            }
+            collect_names(&g.body, names, counter);
+        }
+        Term::IgnoreGroup(g) => collect_names(&g.body, names, counter),
+        Term::LookAroundAssertion(l) => collect_names(&l.body, names, counter),
+        Term::Quantifier(q) => collect_term_names(&q.body, names, counter),
+        _ => {}
+    }
+}
+
+impl Compiler {
+    fn emit(&mut self, i: Inst) -> usize {
+        self.insts.push(i);
+        self.insts.len() - 1
+    }
+
+    fn here(&self) -> usize {
+        self.insts.len()
+    }
+
+    fn register(&mut self) -> usize {
+        self.registers += 1;
+        self.registers - 1
+    }
+
+    fn disjunction(&mut self, d: &Disjunction<'_>, back: bool) -> Result<(), String> {
+        let count = d.body.len();
+        let mut jumps = Vec::new();
+        for (i, alt) in d.body.iter().enumerate() {
+            if i + 1 < count {
+                let split = self.emit(Inst::Split { first: 0, second: 0 });
+                self.alternative(alt, back)?;
+                jumps.push(self.emit(Inst::Jmp(0)));
+                let next = self.here();
+                self.insts[split] = Inst::Split { first: split + 1, second: next };
+            } else {
+                self.alternative(alt, back)?;
+            }
+        }
+        let end = self.here();
+        for j in jumps {
+            self.insts[j] = Inst::Jmp(end);
+        }
+        Ok(())
+    }
+
+    fn alternative(&mut self, alt: &Alternative<'_>, back: bool) -> Result<(), String> {
+        if back {
+            for t in alt.body.iter().rev() {
+                self.term(t, back)?;
+            }
+        } else {
+            for t in alt.body.iter() {
+                self.term(t, back)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn add_set(&mut self, set: CharSet) -> usize {
+        self.sets.push(set);
+        self.sets.len() - 1
+    }
+
+    fn class_inst(&mut self, set: CharSet, negate: bool, back: bool) {
+        let id = self.add_set(set);
+        let ic = self.mode.ignore_case;
+        self.emit(Inst::Class { id, negate, ic, back });
+    }
+
+    fn term(&mut self, t: &Term<'_>, back: bool) -> Result<(), String> {
+        match t {
+            Term::BoundaryAssertion(b) => {
+                let multiline = self.mode.multiline;
+                let ic = self.mode.ignore_case && self.unicode;
+                match b.kind {
+                    BoundaryAssertionKind::Start => self.emit(Inst::Bol { multiline }),
+                    BoundaryAssertionKind::End => self.emit(Inst::Eol { multiline }),
+                    BoundaryAssertionKind::Boundary => self.emit(Inst::WordBoundary { negate: false, ic }),
+                    BoundaryAssertionKind::NegativeBoundary => self.emit(Inst::WordBoundary { negate: true, ic }),
+                    BoundaryAssertionKind::StartBuffer => self.emit(Inst::Bol { multiline: false }),
+                    BoundaryAssertionKind::EndBuffer | BoundaryAssertionKind::EndBufferOptionalNewline => {
+                        self.emit(Inst::Eol { multiline: false })
+                    }
+                };
+            }
+            Term::LookAroundAssertion(l) => {
+                let ahead =
+                    matches!(l.kind, LookAroundAssertionKind::Lookahead | LookAroundAssertionKind::NegativeLookahead);
+                let negate = matches!(
+                    l.kind,
+                    LookAroundAssertionKind::NegativeLookahead | LookAroundAssertionKind::NegativeLookbehind
+                );
+                let at = self.emit(Inst::Look { ahead, negate, end: 0 });
+                self.disjunction(&l.body, !ahead)?;
+                self.emit(Inst::LookEnd);
+                let end = self.here();
+                self.insts[at] = Inst::Look { ahead, negate, end };
+            }
+            Term::Quantifier(q) => self.quantifier(q, back)?,
+            Term::Character(c) => self.character(c.value, back),
+            Term::Dot(_) => {
+                let dot_all = self.mode.dot_all;
+                self.emit(Inst::Any { dot_all, back });
+            }
+            Term::CharacterClassEscape(e) => {
+                let (set, negate) = escape_set(e.kind);
+                self.class_inst(set, negate, back);
+            }
+            Term::UnicodePropertyEscape(p) => {
+                let set = charset::property(p.name.as_str(), p.value.as_ref().map(|v| v.as_str()))?;
+                self.class_inst(set, p.negative, back);
+            }
+            Term::CharacterClass(c) => {
+                let set = self.class_set(c)?;
+                self.class_inst(set, c.negative, back);
+            }
+            Term::CapturingGroup(g) => {
+                let index = self.next_group;
+                self.next_group += 1;
+                let (open, close) = if back { (2 * index + 1, 2 * index) } else { (2 * index, 2 * index + 1) };
+                self.emit(Inst::Save(open));
+                self.disjunction(&g.body, back)?;
+                self.emit(Inst::Save(close));
+            }
+            Term::IgnoreGroup(g) => {
+                let saved = self.mode;
+                if let Some(m) = &g.modifiers {
+                    apply_modifiers(&mut self.mode, m.enabling, true);
+                    apply_modifiers(&mut self.mode, m.disabling, false);
+                }
+                self.disjunction(&g.body, back)?;
+                self.mode = saved;
+            }
+            Term::IndexedReference(r) => {
+                let ic = self.mode.ignore_case;
+                self.emit(Inst::BackRef { groups: vec![r.index as usize], ic, back });
+            }
+            Term::NamedReference(r) => {
+                let groups: Vec<usize> =
+                    self.names.iter().filter(|(n, _)| n == r.name.as_str()).map(|(_, i)| *i).collect();
+                if groups.is_empty() {
+                    return Err(format!("Invalid named reference: {}", r.name.as_str()));
+                }
+                let ic = self.mode.ignore_case;
+                self.emit(Inst::BackRef { groups, ic, back });
+            }
+        }
+        Ok(())
+    }
+
+    fn character(&mut self, value: u32, back: bool) {
+        let ic = self.mode.ignore_case;
+        self.emit(Inst::Char { c: value, ic, back });
+    }
+
+    fn quantifier(&mut self, q: &Quantifier<'_>, back: bool) -> Result<(), String> {
+        let first_group = self.next_group;
+        if q.max == Some(0) {
+            let mut scratch = Compiler {
+                insts: Vec::new(),
+                sets: Vec::new(),
+                mode: self.mode,
+                unicode: self.unicode,
+                next_group: self.next_group,
+                names: self.names.clone(),
+                registers: 0,
+            };
+            scratch.term(&q.body, back)?;
+            self.next_group = scratch.next_group;
+            return Ok(());
+        }
+        let counter = self.register();
+        let pos_reg = self.register();
+        self.emit(Inst::SetCounter { reg: counter });
+        let head = self.emit(Inst::Loop { counter, min: q.min, max: q.max, greedy: q.greedy, exit: 0 });
+        self.emit(Inst::SetPos { reg: pos_reg });
+        let reset_at = self.emit(Inst::ResetCaps { from: 0, to: 0 });
+        self.term(&q.body, back)?;
+        self.insts[reset_at] = Inst::ResetCaps { from: first_group, to: self.next_group };
+        self.emit(Inst::LoopEnd { counter, pos_reg, min: q.min, head });
+        let exit = self.here();
+        self.insts[head] = Inst::Loop { counter, min: q.min, max: q.max, greedy: q.greedy, exit };
+        Ok(())
+    }
+
+    fn class_set(&mut self, c: &CharacterClass<'_>) -> Result<CharSet, String> {
+        let mut result: Option<CharSet> = None;
+        for item in c.body.iter() {
+            let set = self.class_item(item)?;
+            result = Some(match (result, c.kind) {
+                (None, _) => set,
+                (Some(acc), CharacterClassContentsKind::Union) => acc.union(&set),
+                (Some(acc), CharacterClassContentsKind::Intersection) => acc.intersect(&set),
+                (Some(acc), CharacterClassContentsKind::Subtraction) => acc.subtract(&set),
+            });
+        }
+        Ok(result.unwrap_or_default())
+    }
+
+    fn class_item(&mut self, item: &CharacterClassContents<'_>) -> Result<CharSet, String> {
+        Ok(match item {
+            CharacterClassContents::CharacterClassRange(r) => {
+                if r.min.value > r.max.value {
+                    return Err("Range out of order in character class".into());
+                }
+                CharSet::from_ranges(&[(r.min.value, r.max.value)])
+            }
+            CharacterClassContents::CharacterClassEscape(e) => {
+                let (set, negate) = escape_set(e.kind);
+                if negate {
+                    set.negate()
+                } else {
+                    set
+                }
+            }
+            CharacterClassContents::UnicodePropertyEscape(p) => {
+                let set = charset::property(p.name.as_str(), p.value.as_ref().map(|v| v.as_str()))?;
+                if p.negative {
+                    set.negate()
+                } else {
+                    set
+                }
+            }
+            CharacterClassContents::Character(c) => CharSet::from_ranges(&[(c.value, c.value)]),
+            CharacterClassContents::NestedCharacterClass(n) => {
+                let set = self.class_set(n)?;
+                if n.negative {
+                    set.negate()
+                } else {
+                    set
+                }
+            }
+            CharacterClassContents::ClassStringDisjunction(d) => {
+                let mut set = CharSet::new();
+                for s in d.body.iter() {
+                    if s.body.len() == 1 {
+                        set.add(s.body[0].value, s.body[0].value);
+                    } else {
+                        return Err("Class string disjunctions with multiple characters are not supported".into());
+                    }
+                }
+                set
+            }
+        })
+    }
+}
+
+fn apply_modifiers(mode: &mut Mode, m: Modifier, on: bool) {
+    if m.contains(Modifier::I) {
+        mode.ignore_case = on;
+    }
+    if m.contains(Modifier::M) {
+        mode.multiline = on;
+    }
+    if m.contains(Modifier::S) {
+        mode.dot_all = on;
+    }
+}
+
+fn escape_set(kind: CharacterClassEscapeKind) -> (CharSet, bool) {
+    match kind {
+        CharacterClassEscapeKind::D => (charset::digits(), false),
+        CharacterClassEscapeKind::NegativeD => (charset::digits(), true),
+        CharacterClassEscapeKind::S => (charset::space(), false),
+        CharacterClassEscapeKind::NegativeS => (charset::space(), true),
+        CharacterClassEscapeKind::W => (charset::word(), false),
+        CharacterClassEscapeKind::NegativeW => (charset::word(), true),
+    }
+}
