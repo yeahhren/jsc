@@ -70,7 +70,7 @@ fn describe_function(f: &Obj) -> String {
     }
 }
 
-fn dynamic_function(vm: &mut Vm, args: &[Value]) -> crate::value::JsResult<Value> {
+pub fn dynamic_function(vm: &mut Vm, args: &[Value], prefix: &str) -> crate::value::JsResult<Value> {
     let mut params = Vec::new();
     for a in args.iter().take(args.len().saturating_sub(1)) {
         params.push(vm.to_string(a)?.to_rust());
@@ -80,7 +80,7 @@ fn dynamic_function(vm: &mut Vm, args: &[Value]) -> crate::value::JsResult<Value
         None => String::new(),
     };
     let source = format!(
-        "(function anonymous({}
+        "({prefix} anonymous({}
 ) {{
 {body}
 }})",
@@ -89,9 +89,21 @@ fn dynamic_function(vm: &mut Vm, args: &[Value]) -> crate::value::JsResult<Value
     vm.run_script(&source)
 }
 
+pub fn function_kind_ctor(vm: &mut Vm, name: &'static str, proto_key: &'static str, prefix: &'static str) {
+    let ctor = vm.native_ctor(name, 1, move |vm, _, args, _| dynamic_function(vm, args, prefix));
+    if let Some(function_ctor) = vm.intr.ctors.get("Function").cloned() {
+        ctor.borrow_mut().proto = Some(function_ctor);
+    }
+    if let Some(proto) = vm.intr.protos.get(proto_key).cloned() {
+        ctor.set_raw("prototype", Value::Obj(proto.clone()), 0);
+        proto.set_raw("constructor", Value::Obj(ctor.clone()), CONFIGURABLE);
+    }
+    vm.intr.ctors.insert(name, ctor);
+}
+
 pub fn init(vm: &mut Vm) {
     let proto = vm.intr.function_proto.clone();
-    let ctor = vm.native_ctor("Function", 1, |vm, _, args, _| dynamic_function(vm, args));
+    let ctor = vm.native_ctor("Function", 1, |vm, _, args, _| dynamic_function(vm, args, "function"));
     link_constructor(vm, "Function", "Function.prototype", &ctor, &proto);
     proto.set_raw("length", Value::Num(0.0), CONFIGURABLE);
     proto.set_raw("name", Value::str(""), CONFIGURABLE);

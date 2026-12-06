@@ -17,6 +17,7 @@ mod json;
 mod math;
 mod number;
 pub(crate) mod object;
+mod prelude;
 mod promise;
 mod proxy;
 mod reflect;
@@ -97,6 +98,9 @@ pub fn init(vm: &mut Vm) {
     iterator_helpers::init(vm);
     generator::init(vm);
     async_generator::init(vm);
+    function::function_kind_ctor(vm, "GeneratorFunction", "GeneratorFunction.prototype", "function*");
+    function::function_kind_ctor(vm, "AsyncFunction", "AsyncFunction.prototype", "async function");
+    function::function_kind_ctor(vm, "AsyncGeneratorFunction", "AsyncGeneratorFunction.prototype", "async function*");
     array::init(vm);
     symbol::init(vm);
     boolean::init(vm);
@@ -114,4 +118,5 @@ pub fn init(vm: &mut Vm) {
     timers::init(vm);
     uri::init(vm);
     console::init(vm);
+    prelude::init(vm);
 }

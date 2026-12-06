@@ -414,8 +414,10 @@ pub fn construct_closure(vm: &mut Vm, f: &Obj, args: &[Value], nt: &Obj) -> JsRe
         if !result.is_undefined() {
             return vm.type_error("Derived constructors may only return object or undefined");
         }
-        let slot = code.this_slot.expect("derived constructor this slot") as usize;
-        let bound = frame.fn_env.as_ref().map(|e| e.get(slot)).unwrap_or(Value::Empty);
+        let bound = match code.this_slot {
+            Some(slot) => frame.fn_env.as_ref().map(|e| e.get(slot as usize)).unwrap_or(Value::Empty),
+            None => Value::Empty,
+        };
         if bound.is_empty() {
             return vm.reference_error("Must call super constructor in derived class before accessing 'this' or returning from derived constructor");
         }
