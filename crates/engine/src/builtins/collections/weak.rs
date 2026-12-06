@@ -105,7 +105,9 @@ enum WeakRefData {
     Obj(Weak<ObjCell>),
     Sym(Symbol),
 }
-struct RegistryData;
+struct RegistryData {
+    tokens: std::cell::RefCell<Vec<Value>>,
+}
 
 fn with_weak<R>(
     vm: &mut Vm,
@@ -300,7 +302,7 @@ fn init_registry(vm: &mut Vm) {
         if !cleanup.is_callable() {
             return vm.type_error("FinalizationRegistry: cleanup must be callable");
         }
-        Ok(Value::Obj(Obj::new(Some(proto), Class::Host(Box::new(RegistryData)))))
+        Ok(Value::Obj(Obj::new(Some(proto), Class::Host(Box::new(RegistryData { tokens: std::cell::RefCell::new(Vec::new()) })))))
     });
     link_constructor(vm, "FinalizationRegistry", "FinalizationRegistry.prototype", &ctor, &proto);
     vm.def_fn(&proto, "register", 2, |vm, this, args, _| {
@@ -309,14 +311,39 @@ fn init_registry(vm: &mut Vm) {
         if crate::convert::same_value(&arg(args, 1), &target) {
             return vm.type_error("FinalizationRegistry.prototype.register: target and holdings must not be same");
         }
+        let token = arg(args, 2);
+        if !token.is_undefined() && !holdable(&token) {
+            return vm.type_error("Invalid value used as unregister token");
+        }
+        with_registry(this, |r| r.tokens.borrow_mut().push(token));
         Ok(Value::Undefined)
     });
     vm.def_fn(&proto, "unregister", 1, |vm, this, args, _| {
         check_registry(vm, this, "unregister")?;
-        weak_key(vm, &arg(args, 0), "as unregister token")?;
-        Ok(Value::Bool(false))
+        let token = arg(args, 0);
+        if !holdable(&token) {
+            return vm.type_error("Invalid value used as unregister token");
+        }
+        let removed = with_registry(this, |r| {
+            let mut tokens = r.tokens.borrow_mut();
+            let before = tokens.len();
+            tokens.retain(|t| !crate::convert::same_value(t, &token));
+            before != tokens.len()
+        });
+        Ok(Value::Bool(removed))
     });
     tag(vm, &proto, "FinalizationRegistry");
+}
+
+fn with_registry<R>(this: &Value, f: impl FnOnce(&RegistryData) -> R) -> R {
+    let Value::Obj(o) = this else {
+        unreachable!("registry receiver checked")
+    };
+    let d = o.borrow();
+    let Class::Host(h) = &d.class else {
+        unreachable!("registry receiver checked")
+    };
+    f(h.downcast_ref::<RegistryData>().expect("registry receiver checked"))
 }
 
 fn check_registry(vm: &mut Vm, this: &Value, method: &str) -> JsResult<()> {
