@@ -1,5 +1,5 @@
 use super::dispose::{using_kind, DISPOSABLES};
-use super::scope::{bound_names, collect_annexb, collect_lexicals, collect_vars, function_decls, name_of};
+use super::scope::{bound_names, collect_annexb, AnnexB, collect_lexicals, collect_vars, function_decls, name_of};
 use super::stmt::BindKind;
 use super::{CResult, Compiler, FnState, Scope, ScopeKind};
 use crate::bytecode::Op;
@@ -208,10 +208,13 @@ impl<'s> Compiler<'s> {
             collect_vars(s, &mut vars);
         }
         if !strict {
-            let mut annexb = Vec::new();
-            collect_annexb(statements, &simple_names, &mut annexb);
-            vars.extend(annexb.iter().cloned());
-            self.f().annexb = annexb;
+            let mut annexb = AnnexB::default();
+            let mut reserved = simple_names.clone();
+            reserved.push(JsStr::from("arguments"));
+            collect_annexb(statements, &reserved, &mut annexb);
+            vars.extend(annexb.names.iter().cloned());
+            self.f().annexb = annexb.names;
+            self.f().annexb_spans = annexb.spans;
         }
         let using = using_kind(statements);
         let funcs = function_decls(statements);

@@ -1,5 +1,5 @@
 use super::func::has_use_strict;
-use super::scope::{collect_annexb, collect_lexicals, collect_vars, function_decls, name_of};
+use super::scope::{collect_annexb, AnnexB, collect_lexicals, collect_vars, function_decls, name_of};
 use super::{fail, CResult, Compiler, FnState};
 use crate::bytecode::{FuncCode, Op};
 use crate::object::ClosureKind;
@@ -201,10 +201,11 @@ impl<'s> Compiler<'s> {
         vars.retain(|v| seen.insert(v.clone()));
         let mut hoisted = Vec::new();
         if !strict {
-            let mut annexb = Vec::new();
+            let mut annexb = AnnexB::default();
             collect_annexb(body, &[], &mut annexb);
-            hoisted = annexb.iter().filter(|n| !vars.contains(*n)).cloned().collect();
-            self.f().annexb = annexb;
+            hoisted = annexb.names.iter().filter(|n| !vars.contains(*n)).cloned().collect();
+            self.f().annexb = annexb.names;
+            self.f().annexb_spans = annexb.spans;
         }
         let funcs = function_decls(body);
         let func_names: Vec<JsStr> = funcs.iter().filter_map(|f| f.id.as_ref().map(|i| name_of(i.name.as_str()))).collect();

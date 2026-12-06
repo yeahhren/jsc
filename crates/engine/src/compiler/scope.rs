@@ -164,7 +164,22 @@ pub fn collect_lexicals(stmts: &[Statement<'_>], include_functions: bool, out: &
     }
 }
 
-pub fn collect_annexb(stmts: &[Statement<'_>], params: &[JsStr], out: &mut Vec<JsStr>) {
+#[derive(Default)]
+pub struct AnnexB {
+    pub names: Vec<JsStr>,
+    pub spans: Vec<u32>,
+}
+
+impl AnnexB {
+    fn add(&mut self, name: JsStr, span: u32) {
+        if !self.names.contains(&name) {
+            self.names.push(name);
+        }
+        self.spans.push(span);
+    }
+}
+
+pub fn collect_annexb(stmts: &[Statement<'_>], params: &[JsStr], out: &mut AnnexB) {
     let mut top = Vec::new();
     collect_lexicals(stmts, false, &mut top);
     let mut ancestors: Vec<JsStr> = top.into_iter().map(|(n, _)| n).collect();
@@ -174,15 +189,15 @@ pub fn collect_annexb(stmts: &[Statement<'_>], params: &[JsStr], out: &mut Vec<J
     }
 }
 
-fn annexb_block(stmts: &[Statement<'_>], ancestors: &mut Vec<JsStr>, out: &mut Vec<JsStr>) {
+fn annexb_block(stmts: &[Statement<'_>], ancestors: &mut Vec<JsStr>, out: &mut AnnexB) {
     for f in function_decls(stmts) {
         if f.generator || f.r#async {
             continue;
         }
         if let Some(id) = &f.id {
             let n = name_of(id.name.as_str());
-            if !ancestors.contains(&n) && !out.contains(&n) {
-                out.push(n);
+            if !ancestors.contains(&n) {
+                out.add(n, f.span.start);
             }
         }
     }
@@ -204,14 +219,14 @@ fn lexical_head(d: &VariableDeclaration<'_>, out: &mut Vec<JsStr>) {
     }
 }
 
-fn annexb_scoped(body: &Statement<'_>, names: Vec<JsStr>, ancestors: &mut Vec<JsStr>, out: &mut Vec<JsStr>) {
+fn annexb_scoped(body: &Statement<'_>, names: Vec<JsStr>, ancestors: &mut Vec<JsStr>, out: &mut AnnexB) {
     let mark = ancestors.len();
     ancestors.extend(names);
     annexb_stmt(body, ancestors, out);
     ancestors.truncate(mark);
 }
 
-fn annexb_branch(s: &Statement<'_>, ancestors: &mut Vec<JsStr>, out: &mut Vec<JsStr>) {
+fn annexb_branch(s: &Statement<'_>, ancestors: &mut Vec<JsStr>, out: &mut AnnexB) {
     if matches!(s, Statement::FunctionDeclaration(_)) {
         annexb_block(std::slice::from_ref(s), ancestors, out);
     } else {
@@ -219,7 +234,7 @@ fn annexb_branch(s: &Statement<'_>, ancestors: &mut Vec<JsStr>, out: &mut Vec<Js
     }
 }
 
-fn annexb_stmt(s: &Statement<'_>, ancestors: &mut Vec<JsStr>, out: &mut Vec<JsStr>) {
+fn annexb_stmt(s: &Statement<'_>, ancestors: &mut Vec<JsStr>, out: &mut AnnexB) {
     match s {
         Statement::BlockStatement(b) => annexb_block(&b.body, ancestors, out),
         Statement::IfStatement(i) => {
@@ -289,8 +304,8 @@ fn annexb_stmt(s: &Statement<'_>, ancestors: &mut Vec<JsStr>, out: &mut Vec<JsSt
                     }
                     if let Some(id) = &f.id {
                         let n = name_of(id.name.as_str());
-                        if !ancestors[..mark].contains(&n) && !out.contains(&n) {
-                            out.push(n);
+                        if !ancestors[..mark].contains(&n) {
+                            out.add(n, f.span.start);
                         }
                     }
                 }
@@ -511,10 +526,11 @@ impl<'s> Compiler<'s> {
             collect_vars(s, &mut vars);
         }
         if !self.f().strict {
-            let mut annexb = Vec::new();
+            let mut annexb = AnnexB::default();
             collect_annexb(body, &[], &mut annexb);
-            vars.extend(annexb.iter().cloned());
-            self.f().annexb = annexb;
+            vars.extend(annexb.names.iter().cloned());
+            self.f().annexb = annexb.names;
+            self.f().annexb_spans = annexb.spans;
         }
         let mut lex = Vec::new();
         collect_lexicals(body, false, &mut lex);
