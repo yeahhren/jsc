@@ -8,6 +8,7 @@ use crate::value::JsResult;
 use crate::vm::Vm;
 
 fn surpasses(sign: i128, y: i64, m: u8, d: u8, two: IsoDate) -> bool {
+    let d = d.min(super::iso::days_in_month(y, m));
     let cmp = (y, m, d).cmp(&(two.year as i64, two.month, two.day));
     sign_of(cmp as i128) as i128 * sign > 0
 }

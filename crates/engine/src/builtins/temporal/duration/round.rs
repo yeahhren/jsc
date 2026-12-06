@@ -52,6 +52,9 @@ fn round(vm: &mut Vm, d: Dur, round_to: &Value) -> JsResult<Value> {
     if let Some(max) = smallest.max_increment() {
         validate_increment(vm, inc, max, false)?;
     }
+    if inc > 1 && largest != smallest && (smallest.is_calendar() || smallest == Unit::Day) {
+        return vm.range_error("cannot balance to a larger unit while rounding to an increment of a date unit");
+    }
     let internal = match rel {
         Relative::Zoned(z) => {
             let target = add_zoned(vm, z.ns, &z.tz, &d.to_internal(), Overflow::Constrain)?;
