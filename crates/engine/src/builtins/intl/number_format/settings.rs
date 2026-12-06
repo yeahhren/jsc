@@ -172,3 +172,11 @@ impl Settings {
         }
     }
 }
+
+impl Settings {
+    pub fn plain(locale: Locale, data_locale: Locale, numbering_system: String, digits: Digits) -> Settings {
+        let mut s = Settings::for_plural(locale, data_locale, Notation::Standard, "short".into(), digits);
+        s.numbering_system = numbering_system;
+        s
+    }
+}

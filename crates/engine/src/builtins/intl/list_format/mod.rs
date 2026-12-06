@@ -1,6 +1,6 @@
-mod format;
+pub mod format;
 mod proto;
-mod resolve;
+pub mod resolve;
 
 use super::host::{new_instance, proto_for};
 use super::service::define_service;

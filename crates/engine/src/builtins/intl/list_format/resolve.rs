@@ -9,7 +9,7 @@ use icu_list::options::{ListFormatterOptions, ListLength};
 use icu_list::ListFormatter;
 use icu_locale::Locale;
 
-fn build(locale: &Locale, kind: &str, style: &str) -> ListFormatter {
+pub fn build(locale: &Locale, kind: &str, style: &str) -> ListFormatter {
     let length = match style {
         "short" => ListLength::Short,
         "narrow" => ListLength::Narrow,
