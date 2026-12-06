@@ -3,9 +3,9 @@ use crate::value::{JsResult, Value};
 use crate::vm::Vm;
 
 enum Plan {
-    Native(NativeFn),
+    Native(NativeFn, u32),
     Bound(Obj, Value, Vec<Value>),
-    Closure,
+    Closure(u32),
     Missing,
 }
 
@@ -13,9 +13,9 @@ impl Vm {
     fn plan(&self, f: &Obj) -> Plan {
         match &f.borrow().class {
             Class::Function(k) => match &**k {
-                FuncKind::Native(n) => Plan::Native(n.call.clone()),
+                FuncKind::Native(n) => Plan::Native(n.call.clone(), n.realm),
                 FuncKind::Bound(b) => Plan::Bound(b.target.clone(), b.this.clone(), b.args.clone()),
-                FuncKind::Closure(_) => Plan::Closure,
+                FuncKind::Closure(c) => Plan::Closure(c.realm),
             },
             _ => Plan::Missing,
         }
@@ -33,13 +33,20 @@ impl Vm {
             return self.range_error("Maximum call stack size exceeded");
         }
         self.depth += 1;
+        let previous = self.realm;
         let r = match self.plan(f) {
-            Plan::Native(n) => n(self, this, args, None),
+            Plan::Native(n, realm) => {
+                self.realm_switch(realm);
+                n(self, this, args, None)
+            }
             Plan::Bound(t, bound_this, mut bound_args) => {
                 bound_args.extend_from_slice(args);
                 self.call_obj(&t, &bound_this, &bound_args)
             }
-            Plan::Closure => crate::interp::call_closure(self, f, this, args, None),
+            Plan::Closure(realm) => {
+                self.realm_switch(realm);
+                crate::interp::call_closure(self, f, this, args, None)
+            }
             Plan::Missing => {
                 if f.is_proxy() {
                     crate::proxy::call(self, f, this, args)
@@ -48,6 +55,7 @@ impl Vm {
                 }
             }
         };
+        self.realm_switch(previous);
         self.depth -= 1;
         r
     }
@@ -64,16 +72,24 @@ impl Vm {
             return self.range_error("Maximum call stack size exceeded");
         }
         self.depth += 1;
+        let previous = self.realm;
         let r = match self.plan(fo) {
-            Plan::Native(n) => n(self, &Value::Undefined, args, Some(&nt)),
+            Plan::Native(n, realm) => {
+                self.realm_switch(realm);
+                n(self, &Value::Undefined, args, Some(&nt))
+            }
             Plan::Bound(t, _, mut bound_args) => {
                 bound_args.extend_from_slice(args);
                 let nt = if nt.ptr_eq(fo) { t.clone() } else { nt };
                 self.construct(&Value::Obj(t), &bound_args, Some(&nt))
             }
-            Plan::Closure => crate::interp::construct_closure(self, fo, args, &nt),
+            Plan::Closure(realm) => {
+                self.realm_switch(realm);
+                crate::interp::construct_closure(self, fo, args, &nt)
+            }
             Plan::Missing => crate::proxy::construct(self, fo, args, &nt),
         };
+        self.realm_switch(previous);
         self.depth -= 1;
         r
     }

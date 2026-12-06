@@ -16,7 +16,7 @@ impl Vm {
         constructor: bool,
         f: impl Fn(&mut Vm, &Value, &[Value], Option<&Obj>) -> JsResult<Value> + 'static,
     ) -> Obj {
-        let kind = FuncKind::Native(NativeFunc { call: Rc::new(f), constructor });
+        let kind = FuncKind::Native(NativeFunc { call: Rc::new(f), constructor, realm: self.realm });
         let o = Obj::new(Some(self.intr.function_proto.clone()), Class::Function(Box::new(kind)));
         o.set_raw("length", Value::Num(length as f64), CONFIGURABLE);
         o.set_raw("name", Value::str(name), CONFIGURABLE);

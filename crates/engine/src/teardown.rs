@@ -28,6 +28,14 @@ fn drain_env(env: Env, seen: &mut FxHashSet<usize>, out: &mut Vec<Obj>) {
     }
 }
 
+fn push_intrinsics(i: &crate::vm::Intrinsics, pending: &mut Vec<Obj>) {
+    pending.extend([&i.object_proto, &i.function_proto, &i.array_proto, &i.string_proto].map(Obj::clone));
+    pending.extend([&i.number_proto, &i.boolean_proto, &i.symbol_proto].map(Obj::clone));
+    pending.extend(i.error_protos.values().cloned());
+    pending.extend(i.protos.values().cloned());
+    pending.extend(i.ctors.values().cloned());
+}
+
 fn detach(o: &Obj, out: &mut Vec<Obj>, envs: &mut FxHashSet<usize>) {
     let (proto, props, class_children) = {
         let mut d = o.borrow_mut();
@@ -79,12 +87,15 @@ impl Vm {
             Value::Obj(o) => Some(o),
             _ => None,
         }));
-        let i = &self.intr;
-        pending.extend([&i.object_proto, &i.function_proto, &i.array_proto, &i.string_proto].map(Obj::clone));
-        pending.extend([&i.number_proto, &i.boolean_proto, &i.symbol_proto].map(Obj::clone));
-        pending.extend(i.error_protos.values().cloned());
-        pending.extend(i.protos.values().cloned());
-        pending.extend(i.ctors.values().cloned());
+        push_intrinsics(&self.intr, &mut pending);
+        for state in std::mem::take(&mut self.realms).into_iter().flatten() {
+            pending.push(state.global);
+            pending.extend(state.global_lex.into_values().filter_map(|b| match b.value {
+                Value::Obj(o) => Some(o),
+                _ => None,
+            }));
+            push_intrinsics(&state.intr, &mut pending);
+        }
         for (_, m) in self.modules.drain() {
             if let Some(env) = m.env.borrow_mut().take() {
                 let vars = std::mem::take(&mut env.borrow_mut().vars);

@@ -14,6 +14,7 @@ pub type NativeFn = Rc<dyn Fn(&mut Vm, &Value, &[Value], Option<&Obj>) -> JsResu
 pub struct NativeFunc {
     pub call: NativeFn,
     pub constructor: bool,
+    pub realm: u32,
 }
 
 pub struct BoundFunc {
@@ -41,6 +42,7 @@ pub struct Closure {
     pub home: Option<Obj>,
     pub kind: ClosureKind,
     pub fields: Vec<ClassField>,
+    pub realm: u32,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

@@ -163,7 +163,7 @@ impl Vm {
         .unwrap_or_else(|| self.intr.function_proto.clone());
         let name = code.name.clone();
         let length = code.param_count;
-        let closure = Closure { code, env, home: None, kind, fields: Vec::new() };
+        let closure = Closure { code, env, home: None, kind, fields: Vec::new(), realm: self.realm };
         let f = Obj::new(Some(proto), Class::Function(Box::new(FuncKind::Closure(closure))));
         f.set_raw("length", Value::Num(length as f64), CONFIGURABLE);
         f.set_raw("name", Value::Str(name), CONFIGURABLE);
@@ -188,7 +188,10 @@ impl Vm {
     pub fn proto_from_constructor(&mut self, nt: &Obj, default: &Obj) -> JsResult<Obj> {
         match self.get_str(nt, "prototype")? {
             Value::Obj(p) => Ok(p),
-            _ => Ok(default.clone()),
+            _ => {
+                let realm = self.function_realm(nt);
+                Ok(self.proto_in_realm(realm, default))
+            }
         }
     }
 

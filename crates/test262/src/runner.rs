@@ -62,7 +62,7 @@ fn describe(vm: &mut Vm, e: &Value) -> String {
     format!("{name}: {message}")
 }
 
-fn install_host(vm: &mut Vm, output: &Rc<RefCell<String>>) {
+fn install_host(vm: &mut Vm, output: &Rc<RefCell<String>>) -> jsc_engine::object::Obj {
     let sink = output.clone();
     let print = vm.native_fn("print", 1, move |vm, _, args, _| {
         let line: Vec<String> = args
@@ -88,7 +88,14 @@ fn install_host(vm: &mut Vm, output: &Rc<RefCell<String>>) {
         let src = vm.to_string(&args.first().cloned().unwrap_or(Value::Undefined))?;
         vm.run_script(&src.to_rust())
     });
-    vm.global.set_raw("$262", Value::Obj(host), jsc_engine::property::HIDDEN);
+    let realm_output = output.clone();
+    vm.def_fn(&host, "createRealm", 0, move |vm, _, _, _| {
+        let id = vm.new_realm();
+        let created = vm.in_realm(id, |vm| install_host(vm, &realm_output));
+        Ok(Value::Obj(created))
+    });
+    vm.global.set_raw("$262", Value::Obj(host.clone()), jsc_engine::property::HIDDEN);
+    host
 }
 
 fn canonical(path: &Path) -> String {

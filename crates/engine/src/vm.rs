@@ -1,4 +1,5 @@
 use crate::object::{Class, FuncKind, NativeFunc, Obj};
+use crate::realm::RealmState;
 use crate::property::{PropKey, HIDDEN};
 use crate::string::JsStr;
 use crate::symbol::Symbol;
@@ -84,6 +85,8 @@ pub struct Vm {
     pub intr: Intrinsics,
     pub sym: WellKnown,
     pub global_lex: FxHashMap<JsStr, LexBinding>,
+    pub realm: u32,
+    pub realms: Vec<Option<RealmState>>,
     pub symbol_registry: FxHashMap<JsStr, Symbol>,
     pub jobs: VecDeque<Job>,
     pub depth: usize,
@@ -98,35 +101,43 @@ pub struct Vm {
     pub script_origin: Rc<str>,
 }
 
+pub fn blank_realm() -> RealmState {
+    let object_proto = Obj::new(None, Class::Ordinary);
+    let function_proto = Obj::new(
+        Some(object_proto.clone()),
+        Class::Function(Box::new(FuncKind::Native(NativeFunc {
+            call: Rc::new(|_, _, _, _| Ok(Value::Undefined)),
+            constructor: false,
+            realm: 0,
+        }))),
+    );
+    let make = |class: Class| Obj::new(Some(object_proto.clone()), class);
+    let intr = Intrinsics {
+        array_proto: make(Class::Array),
+        string_proto: make(Class::String(JsStr::empty())),
+        number_proto: make(Class::Number(0.0)),
+        boolean_proto: make(Class::Boolean(false)),
+        symbol_proto: make(Class::Ordinary),
+        error_protos: FxHashMap::default(),
+        protos: FxHashMap::default(),
+        ctors: FxHashMap::default(),
+        object_proto: object_proto.clone(),
+        function_proto,
+    };
+    let global = Obj::new(Some(object_proto), Class::Ordinary);
+    RealmState { global, intr, global_lex: FxHashMap::default() }
+}
+
 impl Vm {
     pub fn new() -> Vm {
-        let object_proto = Obj::new(None, Class::Ordinary);
-        let function_proto = Obj::new(
-            Some(object_proto.clone()),
-            Class::Function(Box::new(FuncKind::Native(NativeFunc {
-                call: Rc::new(|_, _, _, _| Ok(Value::Undefined)),
-                constructor: false,
-            }))),
-        );
-        let make = |class: Class| Obj::new(Some(object_proto.clone()), class);
-        let intr = Intrinsics {
-            array_proto: make(Class::Array),
-            string_proto: make(Class::String(JsStr::empty())),
-            number_proto: make(Class::Number(0.0)),
-            boolean_proto: make(Class::Boolean(false)),
-            symbol_proto: make(Class::Ordinary),
-            error_protos: FxHashMap::default(),
-            protos: FxHashMap::default(),
-            ctors: FxHashMap::default(),
-            object_proto: object_proto.clone(),
-            function_proto,
-        };
-        let global = Obj::new(Some(object_proto), Class::Ordinary);
+        let RealmState { global, intr, global_lex } = blank_realm();
         let mut vm = Vm {
             global,
             intr,
+            realm: 0,
+            realms: vec![None],
             sym: WellKnown::new(),
-            global_lex: FxHashMap::default(),
+            global_lex,
             symbol_registry: FxHashMap::default(),
             jobs: VecDeque::new(),
             depth: 0,

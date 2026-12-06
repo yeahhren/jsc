@@ -25,6 +25,7 @@ pub mod ops;
 pub mod promise;
 pub mod property;
 pub mod proxy;
+pub mod realm;
 pub mod regexp;
 pub mod string;
 pub mod symbol;
