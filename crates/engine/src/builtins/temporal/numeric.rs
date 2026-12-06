@@ -35,10 +35,6 @@ pub fn num(n: i128) -> Value {
     Value::Num(n as f64)
 }
 
-pub fn clamp_i64(n: i128) -> i64 {
-    n.clamp(i64::MIN as i128, i64::MAX as i128) as i64
-}
-
 pub fn ratio_f64(num: i128, den: i128) -> f64 {
     if num == 0 || den == 0 {
         return 0.0;

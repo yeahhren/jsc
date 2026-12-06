@@ -1,6 +1,6 @@
 use super::{new_plain_year_month, to_plain_year_month, YEAR_MONTH_FIELDS};
 use crate::builtins::temporal::arith::add_date_unbounded;
-use crate::builtins::temporal::calendar::{regulate_date, regulate_date_unbounded};
+use crate::builtins::temporal::calendar::regulate_date;
 use crate::builtins::temporal::convert::reject_calendar_or_zone;
 use crate::builtins::temporal::diff::{compare_dates, difference_date};
 use crate::builtins::temporal::dur::Dur;

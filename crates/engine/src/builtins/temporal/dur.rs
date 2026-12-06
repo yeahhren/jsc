@@ -102,10 +102,6 @@ impl Dur {
         Dur::from_fields(self.fields().map(|f| f.abs()))
     }
 
-    pub fn is_zero(&self) -> bool {
-        self.sign() == 0
-    }
-
     pub fn has_calendar_units(&self) -> bool {
         self.years != 0 || self.months != 0 || self.weeks != 0
     }

@@ -45,21 +45,6 @@ impl Unit {
         })
     }
 
-    pub fn name(self) -> &'static str {
-        match self {
-            Unit::Year => "year",
-            Unit::Month => "month",
-            Unit::Week => "week",
-            Unit::Day => "day",
-            Unit::Hour => "hour",
-            Unit::Minute => "minute",
-            Unit::Second => "second",
-            Unit::Millisecond => "millisecond",
-            Unit::Microsecond => "microsecond",
-            Unit::Nanosecond => "nanosecond",
-        }
-    }
-
     pub fn ns(self) -> i128 {
         match self {
             Unit::Nanosecond => 1,

@@ -1,4 +1,4 @@
-use super::iso::{constrain_date, date_within_limits, days_in_month, is_valid_date, IsoDate, IsoTime};
+use super::iso::{constrain_date, date_within_limits, is_valid_date, IsoDate, IsoTime};
 use super::options::Overflow;
 use crate::value::JsResult;
 use crate::vm::Vm;
@@ -93,8 +93,4 @@ pub fn regulate_time(
             Ok(IsoTime::constrain(c(h), c(mi), c(s), c(ms), c(us), c(ns)))
         }
     }
-}
-
-pub fn month_length(year: i32, month: u8) -> u8 {
-    days_in_month(year as i64, month)
 }

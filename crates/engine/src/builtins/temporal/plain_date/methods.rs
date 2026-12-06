@@ -3,7 +3,7 @@ use crate::builtins::temporal::arith::add_date;
 use crate::builtins::temporal::calendar::REFERENCE_YEAR;
 use crate::builtins::temporal::convert::{calendar_from_value, reject_calendar_or_zone, time_zone_from_value};
 use crate::builtins::temporal::diff::{compare_dates, difference_date};
-use crate::builtins::temporal::dur::{Dur, Internal};
+use crate::builtins::temporal::dur::Dur;
 use crate::builtins::temporal::duration::convert::{create_duration, to_duration};
 use crate::builtins::temporal::fields::{read_fields, Fields, DATE_FIELDS};
 use crate::builtins::temporal::format::{calendar_suffix, format_date};

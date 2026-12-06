@@ -1,7 +1,5 @@
 use super::dur::Internal;
-use super::iso::{
-    add_days, date_epoch_days, date_from_epoch_days, date_within_limits, days_in_month, IsoDate, IsoTime, NS_PER_DAY,
-};
+use super::iso::{date_from_epoch_days, date_within_limits, days_in_month, IsoDate, IsoTime};
 use super::options::Overflow;
 use super::timezone::{epoch_ns_for, is_valid_epoch_ns, Disambiguation, TimeZone};
 use crate::value::JsResult;
@@ -87,13 +85,3 @@ pub fn add_zoned(vm: &mut Vm, ns: i128, tz: &TimeZone, dur: &Internal, overflow:
     let mid = epoch_ns_for(vm, tz, &intermediate, Disambiguation::Compatible)?;
     add_instant(vm, mid, dur.time)
 }
-
-pub fn shift_days(d: IsoDate, n: i64) -> IsoDate {
-    add_days(d, n)
-}
-
-pub fn days_between(a: IsoDate, b: IsoDate) -> i64 {
-    date_epoch_days(b) - date_epoch_days(a)
-}
-
-pub const DAY_NS: i128 = NS_PER_DAY;

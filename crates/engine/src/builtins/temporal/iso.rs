@@ -208,10 +208,6 @@ impl IsoTime {
 }
 
 impl IsoDateTime {
-    pub fn new(date: IsoDate, time: IsoTime) -> IsoDateTime {
-        IsoDateTime { date, time }
-    }
-
     pub fn midnight(date: IsoDate) -> IsoDateTime {
         IsoDateTime { date, time: IsoTime::MIDNIGHT }
     }
