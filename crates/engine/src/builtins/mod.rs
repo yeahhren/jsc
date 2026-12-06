@@ -11,8 +11,10 @@ mod iterator;
 mod json;
 mod math;
 mod number;
-mod object;
+pub(crate) mod object;
 mod promise;
+mod proxy;
+mod reflect;
 mod regexp;
 mod string;
 mod symbol;
@@ -96,5 +98,7 @@ pub fn init(vm: &mut Vm) {
     string::init(vm);
     regexp::init(vm);
     promise::init(vm);
+    proxy::init(vm);
+    reflect::init(vm);
     console::init(vm);
 }
