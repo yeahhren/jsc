@@ -120,6 +120,10 @@ fn f64_to_f16_bits(x: f64) -> u16 {
     sign | (((e + 15) as u16) << 10) | (r as u16 - 1024)
 }
 
+pub fn round_to_f16(x: f64) -> f64 {
+    f16_bits_to_f64(f64_to_f16_bits(x))
+}
+
 fn f16_bits_to_f64(h: u16) -> f64 {
     let sign = if h & 0x8000 != 0 { -1.0 } else { 1.0 };
     let e = ((h >> 10) & 0x1f) as i32;

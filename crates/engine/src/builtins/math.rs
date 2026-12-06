@@ -135,6 +135,7 @@ pub fn init(vm: &mut Vm) {
         unary(vm, &math, name, f);
     }
     unary(vm, &math, "fround", |x| x as f32 as f64);
+    unary(vm, &math, "f16round", crate::builtins::typedarray::round_to_f16);
     unary(vm, &math, "clz32", |x| crate::convert::to_uint32_f64(x).leading_zeros() as f64);
     vm.def_fn(&math, "atan2", 2, |vm, _, args, _| {
         let y = num(vm, args, 0)?;

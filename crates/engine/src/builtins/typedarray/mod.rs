@@ -2,6 +2,7 @@ mod access;
 mod base64;
 mod ctor;
 mod element;
+pub use element::round_to_f16;
 pub mod exotic;
 mod hex;
 mod iteration;
