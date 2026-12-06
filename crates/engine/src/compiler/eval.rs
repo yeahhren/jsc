@@ -133,6 +133,13 @@ fn stmt_returns(s: &Statement<'_>) -> bool {
 }
 
 pub fn compile_eval(source: &str, origin: Rc<str>, flags: u32, privates: &[String]) -> CResult<Rc<FuncCode>> {
+    let masked;
+    let source = if source.starts_with("#!") {
+        masked = format!("//{}", &source[2..]);
+        masked.as_str()
+    } else {
+        source
+    };
     let strict_context = flags & STRICT != 0;
     let wrap = wrapper(flags, privates);
     let class_wrapped = !privates.is_empty() && wrap.is_some();

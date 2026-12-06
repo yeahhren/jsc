@@ -154,6 +154,10 @@ impl<'s> Compiler<'s> {
                 _ => {}
             }
         }
+        if let Some(n) = &class_name {
+            self.emit(Op::Pick(1));
+            self.store_name(n, true);
+        }
         for (flags, first) in statics {
             if flags == 255 {
                 self.load_name(&slots.names[first]);
@@ -165,10 +169,6 @@ impl<'s> Compiler<'s> {
             }
         }
         self.emit(Op::Pop);
-        if let Some(n) = &class_name {
-            self.emit(Op::Dup);
-            self.store_name(n, true);
-        }
         self.close_scope(pushed);
         Ok(())
     }

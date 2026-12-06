@@ -121,6 +121,9 @@ impl<'s> Compiler<'s> {
 
     fn declare_body_names(&mut self, vars: &[JsStr], using: bool, funcs: &[&Function<'_>], lex: &[(JsStr, bool)]) {
         for v in vars {
+            if v.to_rust() == "arguments" && !self.f().is_arrow() && self.f().scopes[0].find(v).is_none() {
+                self.resolve(v);
+            }
             if self.f().scopes[0].find(v).is_none() {
                 self.f().scopes[0].add(v.clone(), false, false);
             }
