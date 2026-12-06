@@ -26,6 +26,8 @@ pub enum Op {
     Swap,
     Rot3,
     Rot4,
+    Bury(u32),
+    SuperBase,
     GetVar(u32, u32),
     SetVar(u32, u32),
     InitVar(u32, u32),

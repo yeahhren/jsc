@@ -132,6 +132,19 @@ pub fn step_slow(vm: &mut Vm, f: &mut Frame, code: &crate::bytecode::FuncCode) -
             let n = f.stack.len();
             f.stack.insert(n - 3, v);
         }
+        Op::Bury(n) => {
+            let v = f.pop();
+            let at = f.stack.len() - *n as usize;
+            f.stack.insert(at, v);
+        }
+        Op::SuperBase => {
+            let home = f.pop();
+            let base = match super_base(vm, &home)? {
+                Some(b) => Value::Obj(b),
+                None => Value::Null,
+            };
+            f.push(base);
+        }
         Op::Pick(n) => {
             let v = f.stack[f.stack.len() - 1 - *n as usize].clone();
             f.push(v);
@@ -1132,17 +1145,18 @@ fn super_base(vm: &mut Vm, home: &Value) -> JsResult<Option<Obj>> {
     }
 }
 
-fn super_get(vm: &mut Vm, home: &Value, key: &PropKey, this: &Value) -> JsResult<Value> {
-    match super_base(vm, home)? {
-        Some(b) => vm.get_with_receiver(&b, key, this),
-        None => Ok(Value::Undefined),
+fn super_get(vm: &mut Vm, base: &Value, key: &PropKey, this: &Value) -> JsResult<Value> {
+    match base {
+        Value::Obj(b) => vm.get_with_receiver(b, key, this),
+        _ => vm.type_error("Cannot read properties of null (super)"),
     }
 }
 
-fn super_set(vm: &mut Vm, home: &Value, key: &PropKey, v: Value, this: &Value, strict: bool) -> JsResult<()> {
-    let Some(b) = super_base(vm, home)? else {
+fn super_set(vm: &mut Vm, base: &Value, key: &PropKey, v: Value, this: &Value, strict: bool) -> JsResult<()> {
+    let Value::Obj(b) = base else {
         return vm.type_error("Cannot set property on null prototype");
     };
+    let b = b.clone();
     let ok = vm.set(&b, key, v, this)?;
     if !ok && strict {
         return vm.type_error("Cannot assign to read only property");

@@ -539,6 +539,43 @@ impl<'s> Compiler<'s> {
     fn update(&mut self, u: &UpdateExpression<'_>) -> CResult<()> {
         let op = if u.operator == UpdateOperator::Increment { Op::Inc } else { Op::Dec };
         match &u.argument {
+            SimpleAssignmentTarget::StaticMemberExpression(m) if matches!(m.object, Expression::Super(_)) => {
+                let i = self.str_idx(&name_of(m.property.name.as_str()));
+                self.load_this();
+                self.load_super_base();
+                self.emit(Op::Dup2);
+                self.emit(Op::GetSuperProp(i));
+                self.emit(Op::ToNumeric);
+                if u.prefix {
+                    self.emit(op);
+                } else {
+                    self.emit(Op::Dup);
+                    self.emit(Op::Bury(3));
+                    self.emit(op);
+                }
+                self.emit(Op::SetSuperProp(i));
+                if !u.prefix {
+                    self.emit(Op::Pop);
+                }
+            }
+            SimpleAssignmentTarget::ComputedMemberExpression(m) if matches!(m.object, Expression::Super(_)) => {
+                self.super_key(&m.expression)?;
+                self.emit(Op::ToPropertyKeyOf);
+                self.pick_super_ref();
+                self.emit(Op::GetSuperElem);
+                self.emit(Op::ToNumeric);
+                if u.prefix {
+                    self.emit(op);
+                } else {
+                    self.emit(Op::Dup);
+                    self.emit(Op::Bury(4));
+                    self.emit(op);
+                }
+                self.emit(Op::SetSuperElem);
+                if !u.prefix {
+                    self.emit(Op::Pop);
+                }
+            }
             SimpleAssignmentTarget::AssignmentTargetIdentifier(id) => {
                 let name = name_of(id.name.as_str());
                 if matches!(self.resolve(&name), Res::Dynamic) {
@@ -660,7 +697,7 @@ impl<'s> Compiler<'s> {
                 let i = self.str_idx(&name_of(m.property.name.as_str()));
                 if matches!(m.object, Expression::Super(_)) {
                     self.load_this();
-                    self.load_special("%home");
+                    self.load_super_base();
                     self.emit(Op::Dup2);
                     self.emit(Op::GetSuperProp(i));
                     self.expr(&a.right)?;
@@ -676,6 +713,16 @@ impl<'s> Compiler<'s> {
                 self.emit(Op::SetProp(i));
             }
             AssignmentTarget::ComputedMemberExpression(m) => {
+                if matches!(m.object, Expression::Super(_)) {
+                    self.super_key(&m.expression)?;
+                    self.emit(Op::ToPropertyKeyOf);
+                    self.pick_super_ref();
+                    self.emit(Op::GetSuperElem);
+                    self.expr(&a.right)?;
+                    self.emit(op);
+                    self.emit(Op::SetSuperElem);
+                    return Ok(());
+                }
                 self.expr(&m.object)?;
                 self.expr(&m.expression)?;
                 self.emit(Op::ToPropertyKeyOf);
@@ -736,7 +783,7 @@ impl<'s> Compiler<'s> {
                 let i = self.str_idx(&name_of(m.property.name.as_str()));
                 if matches!(m.object, Expression::Super(_)) {
                     self.load_this();
-                    self.load_special("%home");
+                    self.load_super_base();
                     self.emit(Op::Dup2);
                     self.emit(Op::GetSuperProp(i));
                     let j = jump(self);
@@ -763,6 +810,23 @@ impl<'s> Compiler<'s> {
                 self.patch(end);
             }
             AssignmentTarget::ComputedMemberExpression(m) => {
+                if matches!(m.object, Expression::Super(_)) {
+                    self.super_key(&m.expression)?;
+                    self.emit(Op::ToPropertyKeyOf);
+                    self.pick_super_ref();
+                    self.emit(Op::GetSuperElem);
+                    let j = jump(self);
+                    self.expr(&a.right)?;
+                    self.emit(Op::SetSuperElem);
+                    let end = self.emit(Op::Jump(0));
+                    self.patch(j);
+                    self.emit(Op::Bury(3));
+                    self.emit(Op::Pop);
+                    self.emit(Op::Pop);
+                    self.emit(Op::Pop);
+                    self.patch(end);
+                    return Ok(());
+                }
                 self.expr(&m.object)?;
                 self.expr(&m.expression)?;
                 self.emit(Op::ToPropertyKeyOf);
@@ -817,7 +881,7 @@ impl<'s> Compiler<'s> {
                 let i = self.str_idx(&name_of(m.property.name.as_str()));
                 if matches!(m.object, Expression::Super(_)) {
                     self.load_this();
-                    self.load_special("%home");
+                    self.load_super_base();
                     self.expr(&a.right)?;
                     self.emit(Op::SetSuperProp(i));
                     return Ok(());
@@ -828,10 +892,7 @@ impl<'s> Compiler<'s> {
             }
             AssignmentTarget::ComputedMemberExpression(m) => {
                 if matches!(m.object, Expression::Super(_)) {
-                    self.load_this();
-                    self.load_special("%home");
-                    self.expr(&m.expression)?;
-                    self.emit(Op::ToPropertyKey);
+                    self.super_key(&m.expression)?;
                     self.expr(&a.right)?;
                     self.emit(Op::SetSuperElem);
                     return Ok(());
@@ -861,7 +922,7 @@ impl<'s> Compiler<'s> {
         let i = self.str_idx(&name_of(m.property.name.as_str()));
         if matches!(m.object, Expression::Super(_)) {
             self.load_this();
-            self.load_special("%home");
+            self.load_super_base();
             self.emit(Op::GetSuperProp(i));
             return Ok(());
         }
@@ -875,9 +936,7 @@ impl<'s> Compiler<'s> {
 
     fn computed_member(&mut self, m: &ComputedMemberExpression<'_>, sites: &mut Vec<usize>) -> CResult<()> {
         if matches!(m.object, Expression::Super(_)) {
-            self.load_this();
-            self.load_special("%home");
-            self.expr(&m.expression)?;
+            self.super_key(&m.expression)?;
             self.emit(Op::GetSuperElem);
             return Ok(());
         }
@@ -908,6 +967,25 @@ impl<'s> Compiler<'s> {
         }
     }
 
+    fn load_super_base(&mut self) {
+        self.load_special("%home");
+        self.emit(Op::SuperBase);
+    }
+
+    fn super_key(&mut self, key: &Expression<'_>) -> CResult<()> {
+        self.load_this();
+        self.expr(key)?;
+        self.load_super_base();
+        self.emit(Op::Swap);
+        Ok(())
+    }
+
+    fn pick_super_ref(&mut self) {
+        self.emit(Op::Pick(2));
+        self.emit(Op::Pick(2));
+        self.emit(Op::Pick(2));
+    }
+
     pub fn callee_and_this(&mut self, callee: &Expression<'_>, sites: &mut Vec<usize>) -> CResult<()> {
         match strip_parens(callee) {
             Expression::StaticMemberExpression(m) => {
@@ -915,7 +993,7 @@ impl<'s> Compiler<'s> {
                 if matches!(m.object, Expression::Super(_)) {
                     self.load_this();
                     self.emit(Op::Dup);
-                    self.load_special("%home");
+                    self.load_super_base();
                     self.emit(Op::GetSuperProp(i));
                     self.emit(Op::Swap);
                     return Ok(());
@@ -932,8 +1010,9 @@ impl<'s> Compiler<'s> {
                 if matches!(m.object, Expression::Super(_)) {
                     self.load_this();
                     self.emit(Op::Dup);
-                    self.load_special("%home");
                     self.expr(&m.expression)?;
+                    self.load_super_base();
+                    self.emit(Op::Swap);
                     self.emit(Op::GetSuperElem);
                     self.emit(Op::Swap);
                     return Ok(());
