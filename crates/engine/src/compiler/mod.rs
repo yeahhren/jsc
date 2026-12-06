@@ -117,6 +117,7 @@ pub struct FnState {
     pub derived: bool,
     pub args_placeholder: Option<usize>,
     pub self_slot: Option<u32>,
+    pub annexb: Vec<JsStr>,
 }
 
 impl FnState {
@@ -141,6 +142,7 @@ impl FnState {
             derived: false,
             args_placeholder: None,
             self_slot: None,
+            annexb: Vec::new(),
         }
     }
 

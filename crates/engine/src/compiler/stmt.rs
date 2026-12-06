@@ -62,6 +62,18 @@ impl<'s> Compiler<'s> {
         Ok(())
     }
 
+    fn annexb_function(&mut self, f: &Function<'_>) {
+        let Some(id) = &f.id else { return };
+        let name = name_of(id.name.as_str());
+        let depth = self.f().scopes.len();
+        let nested = if self.f().is_script { depth >= 1 } else { depth >= 2 };
+        if !nested || !self.f().annexb.contains(&name) || f.generator || f.r#async {
+            return;
+        }
+        self.load_name(&name);
+        self.store_function_scope_var(&name);
+    }
+
     pub fn stmt(&mut self, s: &Statement<'_>) -> CResult<()> {
         let labels = std::mem::take(&mut self.f().pending_labels);
         match s {
@@ -74,7 +86,8 @@ impl<'s> Compiler<'s> {
                 }
             }
             Statement::VariableDeclaration(d) => self.var_decl(d)?,
-            Statement::FunctionDeclaration(_) | Statement::EmptyStatement(_) | Statement::DebuggerStatement(_) => {}
+            Statement::FunctionDeclaration(f) => self.annexb_function(f),
+            Statement::EmptyStatement(_) | Statement::DebuggerStatement(_) => {}
             Statement::ClassDeclaration(c) => {
                 self.class_expr(c, None)?;
                 if let Some(id) = &c.id {

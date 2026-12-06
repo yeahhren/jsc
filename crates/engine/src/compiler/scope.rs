@@ -131,6 +131,71 @@ pub fn collect_lexicals(stmts: &[Statement<'_>], include_functions: bool, out: &
     }
 }
 
+pub fn collect_annexb(stmts: &[Statement<'_>], out: &mut Vec<JsStr>) {
+    let mut top = Vec::new();
+    collect_lexicals(stmts, false, &mut top);
+    let mut ancestors: Vec<JsStr> = top.into_iter().map(|(n, _)| n).collect();
+    for s in stmts {
+        annexb_stmt(s, &mut ancestors, out);
+    }
+}
+
+fn annexb_block(stmts: &[Statement<'_>], ancestors: &mut Vec<JsStr>, out: &mut Vec<JsStr>) {
+    for f in function_decls(stmts) {
+        if f.generator || f.r#async {
+            continue;
+        }
+        if let Some(id) = &f.id {
+            let n = name_of(id.name.as_str());
+            if !ancestors.contains(&n) && !out.contains(&n) {
+                out.push(n);
+            }
+        }
+    }
+    let mut lex = Vec::new();
+    collect_lexicals(stmts, true, &mut lex);
+    let mark = ancestors.len();
+    ancestors.extend(lex.into_iter().map(|(n, _)| n));
+    for s in stmts {
+        annexb_stmt(s, ancestors, out);
+    }
+    ancestors.truncate(mark);
+}
+
+fn annexb_stmt(s: &Statement<'_>, ancestors: &mut Vec<JsStr>, out: &mut Vec<JsStr>) {
+    match s {
+        Statement::BlockStatement(b) => annexb_block(&b.body, ancestors, out),
+        Statement::IfStatement(i) => {
+            annexb_stmt(&i.consequent, ancestors, out);
+            if let Some(a) = &i.alternate {
+                annexb_stmt(a, ancestors, out);
+            }
+        }
+        Statement::ForStatement(f) => annexb_stmt(&f.body, ancestors, out),
+        Statement::ForInStatement(f) => annexb_stmt(&f.body, ancestors, out),
+        Statement::ForOfStatement(f) => annexb_stmt(&f.body, ancestors, out),
+        Statement::WhileStatement(w) => annexb_stmt(&w.body, ancestors, out),
+        Statement::DoWhileStatement(w) => annexb_stmt(&w.body, ancestors, out),
+        Statement::LabeledStatement(l) => annexb_stmt(&l.body, ancestors, out),
+        Statement::WithStatement(w) => annexb_stmt(&w.body, ancestors, out),
+        Statement::TryStatement(t) => {
+            annexb_block(&t.block.body, ancestors, out);
+            if let Some(h) = &t.handler {
+                annexb_block(&h.body.body, ancestors, out);
+            }
+            if let Some(f) = &t.finalizer {
+                annexb_block(&f.body, ancestors, out);
+            }
+        }
+        Statement::SwitchStatement(sw) => {
+            for c in sw.cases.iter() {
+                annexb_block(&c.consequent, ancestors, out);
+            }
+        }
+        _ => {}
+    }
+}
+
 pub fn function_decls<'a, 'b>(stmts: &'b [Statement<'a>]) -> Vec<&'b Function<'a>> {
     stmts
         .iter()
@@ -267,10 +332,31 @@ impl<'s> Compiler<'s> {
         self.emit(Op::PopScope);
     }
 
+    pub fn store_function_scope_var(&mut self, name: &JsStr) {
+        let script = self.f().is_script;
+        let found = self.f().scopes.first().and_then(|s| s.find(name));
+        match (script, found) {
+            (false, Some(slot)) => {
+                let hops = (self.f().scopes.len() - 1) as u32;
+                self.emit(Op::SetVar(hops, slot as u32));
+            }
+            _ => {
+                let i = self.str_idx(name);
+                self.emit(Op::SetGlobal(i));
+            }
+        }
+    }
+
     pub fn script_prologue(&mut self, body: &[Statement<'_>]) -> CResult<()> {
         let mut vars = Vec::new();
         for s in body {
             collect_vars(s, &mut vars);
+        }
+        if !self.f().strict {
+            let mut annexb = Vec::new();
+            collect_annexb(body, &mut annexb);
+            vars.extend(annexb.iter().cloned());
+            self.f().annexb = annexb;
         }
         let mut seen = rustc_hash::FxHashSet::default();
         for v in vars {

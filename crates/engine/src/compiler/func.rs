@@ -1,4 +1,4 @@
-use super::scope::{bound_names, collect_lexicals, collect_vars, function_decls, name_of};
+use super::scope::{bound_names, collect_annexb, collect_lexicals, collect_vars, function_decls, name_of};
 use super::stmt::BindKind;
 use super::{CResult, Compiler, FnState, Scope, ScopeKind};
 use crate::bytecode::Op;
@@ -173,8 +173,16 @@ impl<'s> Compiler<'s> {
         for s in statements {
             collect_vars(s, &mut vars);
         }
+        if !strict {
+            let mut annexb = Vec::new();
+            collect_annexb(statements, &mut annexb);
+            vars.extend(annexb.iter().cloned());
+            self.f().annexb = annexb;
+        }
         for v in vars {
-            self.f().scopes[0].add(v, false, false);
+            if self.f().scopes[0].find(&v).is_none() {
+                self.f().scopes[0].add(v, false, false);
+            }
         }
         let funcs = function_decls(statements);
         for f in funcs.iter() {
