@@ -58,6 +58,23 @@ impl<'s> Compiler<'s> {
             AssignmentTarget::AssignmentTargetIdentifier(id) => {
                 self.store_name(&name_of(id.name.as_str()), false);
             }
+            AssignmentTarget::StaticMemberExpression(m) if matches!(m.object, Expression::Super(_)) => {
+                let i = self.str_idx(&name_of(m.property.name.as_str()));
+                self.load_this();
+                self.load_super_base();
+                self.emit(Op::Rot3);
+                self.emit(Op::Rot3);
+                self.emit(Op::SetSuperProp(i));
+                self.emit(Op::Pop);
+            }
+            AssignmentTarget::ComputedMemberExpression(m) if matches!(m.object, Expression::Super(_)) => {
+                self.super_key(&m.expression)?;
+                self.emit(Op::Rot4);
+                self.emit(Op::Rot4);
+                self.emit(Op::Rot4);
+                self.emit(Op::SetSuperElem);
+                self.emit(Op::Pop);
+            }
             AssignmentTarget::StaticMemberExpression(m) => {
                 let i = self.str_idx(&name_of(m.property.name.as_str()));
                 self.expr(&m.object)?;

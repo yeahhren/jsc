@@ -984,12 +984,12 @@ impl<'s> Compiler<'s> {
         }
     }
 
-    fn load_super_base(&mut self) {
+    pub(super) fn load_super_base(&mut self) {
         self.load_special("%home");
         self.emit(Op::SuperBase);
     }
 
-    fn super_key(&mut self, key: &Expression<'_>) -> CResult<()> {
+    pub(super) fn super_key(&mut self, key: &Expression<'_>) -> CResult<()> {
         self.load_this();
         self.expr(key)?;
         self.load_super_base();
