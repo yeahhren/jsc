@@ -97,6 +97,7 @@ pub fn define_function<M: Module>(
 pub struct NativeJit {
     module: JITModule,
     step: FuncId,
+    helpers: std::collections::HashMap<&'static str, FuncId>,
     cc: CallConv,
     frontend: cranelift_codegen::isa::TargetFrontendConfig,
     counter: usize,
@@ -121,19 +122,30 @@ impl NativeJit {
         let cc = isa.default_call_conv();
         let frontend = isa.frontend_config();
         let step = declare_helpers(&mut module, cc)?;
-        Ok(NativeJit { module, step, cc, frontend, counter: 0, _isa: isa })
+        let helpers = crate::fast::declare_helpers(&mut module, cc)?;
+        Ok(NativeJit { module, step, helpers, cc, frontend, counter: 0, _isa: isa })
     }
 
     pub fn compile_tree(&mut self, root: &Rc<FuncCode>) -> Result<()> {
         let all = aot::flatten(root);
         let mut ids = Vec::with_capacity(all.len());
+        let mut fast_ids: Vec<Option<FuncId>> = Vec::with_capacity(all.len());
         let mut ctx = self.module.make_context();
         let mut fbc = FunctionBuilderContext::new();
+        let use_fast = std::env::var("JSC_NO_FAST").is_err();
         for code in &all {
             self.counter += 1;
             let id = self.module.declare_function(&format!("jsc_native_{}", self.counter), Linkage::Local, &native_sig(self.cc))?;
             define_function(&mut self.module, &mut ctx, &mut fbc, id, self.step, code, self.cc, self.frontend)?;
             ids.push(id);
+            let mut fid = None;
+            if use_fast && crate::fast::eligible(code) {
+                let f = self.module.declare_function(&format!("jsc_fast_{}", self.counter), Linkage::Local, &crate::fast::emit::fast_sig(self.cc))?;
+                if crate::fast::define(&mut self.module, &mut ctx, &mut fbc, f, &self.helpers, code, self.cc, self.frontend)? {
+                    fid = Some(f);
+                }
+            }
+            fast_ids.push(fid);
         }
         self.module.finalize_definitions()?;
         let natives: Vec<Option<NativeFn>> = ids
@@ -143,7 +155,17 @@ impl NativeJit {
                 Some(unsafe { std::mem::transmute::<*const u8, NativeFn>(p) })
             })
             .collect();
+        let fasts: Vec<Option<jsc_engine::fast::FastFn>> = fast_ids
+            .iter()
+            .map(|id| {
+                id.map(|id| {
+                    let p = self.module.get_finalized_function(id);
+                    unsafe { std::mem::transmute::<*const u8, jsc_engine::fast::FastFn>(p) }
+                })
+            })
+            .collect();
         aot::attach(root, &natives);
+        jsc_engine::fast::attach_fast(root, &fasts);
         Ok(())
     }
 }

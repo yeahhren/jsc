@@ -1,5 +1,6 @@
 pub mod bc;
 pub mod codegen;
+pub mod fast;
 pub mod jit;
 pub mod link;
 pub mod lower;

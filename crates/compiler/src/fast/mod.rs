@@ -1,0 +1,87 @@
+pub mod emit;
+pub mod plan;
+
+use anyhow::{anyhow, Result};
+use cranelift_codegen::ir::{types, AbiParam, Signature};
+use cranelift_codegen::isa::{CallConv, TargetFrontendConfig};
+use cranelift_codegen::Context;
+use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
+use cranelift_module::{FuncId, Linkage, Module};
+use jsc_engine::bytecode::FuncCode;
+use std::collections::HashMap;
+
+pub const HELPERS: &[(&str, &str, bool)] = &[
+    ("jsc_f_clone", "pp", false),
+    ("jsc_f_drop", "p", false),
+    ("jsc_f_str", "pip", false),
+    ("jsc_f_binop", "pipppp", true),
+    ("jsc_f_cmp", "pippp", true),
+    ("jsc_f_unop", "pipp", true),
+    ("jsc_f_truthy", "p", true),
+    ("jsc_f_truthy_ref", "p", true),
+    ("jsc_f_getglobal", "ppipp", true),
+    ("jsc_f_setglobal", "ppipp", true),
+    ("jsc_f_getprop", "ppipp", true),
+    ("jsc_f_setprop", "ppipp", true),
+    ("jsc_f_getelem", "ppp", true),
+    ("jsc_f_setelem", "pppp", true),
+    ("jsc_f_call", "pipp", true),
+    ("jsc_f_new", "pipp", true),
+    ("jsc_f_tdz", "ppiip", true),
+    ("jsc_f_getouter", "ppiipp", true),
+    ("jsc_f_setouter", "ppiipp", true),
+    ("jsc_f_special", "ppipp", true),
+    ("jsc_f_loadthis", "pp", false),
+    ("jsc_f_tick", "pp", true),
+    ("jsc_f_cleanup", "pi", false),
+    ("jsc_f_unwind", "pipp", false),
+];
+
+fn helper_sig(cc: CallConv, params: &str, ret: bool) -> Signature {
+    let mut s = Signature::new(cc);
+    for c in params.chars() {
+        s.params.push(AbiParam::new(if c == 'p' { types::I64 } else { types::I32 }));
+    }
+    if ret {
+        s.returns.push(AbiParam::new(types::I32));
+    }
+    s
+}
+
+pub fn declare_helpers<M: Module>(module: &mut M, cc: CallConv) -> Result<HashMap<&'static str, FuncId>> {
+    let mut m = HashMap::new();
+    for (name, params, ret) in HELPERS {
+        m.insert(*name, module.declare_function(name, Linkage::Import, &helper_sig(cc, params, *ret))?);
+    }
+    Ok(m)
+}
+
+pub fn eligible(code: &FuncCode) -> bool {
+    plan::build(code).is_some()
+}
+
+pub fn define<M: Module>(
+    module: &mut M,
+    ctx: &mut Context,
+    fbc: &mut FunctionBuilderContext,
+    id: FuncId,
+    helpers: &HashMap<&'static str, FuncId>,
+    code: &FuncCode,
+    cc: CallConv,
+    frontend: TargetFrontendConfig,
+) -> Result<bool> {
+    let Some(plan) = plan::build(code) else { return Ok(false) };
+    ctx.clear();
+    ctx.func.signature = emit::fast_sig(cc);
+    {
+        let mut b = FunctionBuilder::new(&mut ctx.func, fbc);
+        let mut hrefs = HashMap::new();
+        for (name, fid) in helpers {
+            hrefs.insert(*name, module.declare_func_in_func(*fid, b.func));
+        }
+        emit::Emitter::new(b, code, &plan, hrefs).run(frontend);
+    }
+    module.define_function(id, ctx).map_err(|e| anyhow!("fast codegen failed: {e:?}"))?;
+    module.clear_context(ctx);
+    Ok(true)
+}

@@ -1,0 +1,448 @@
+use jsc_engine::bytecode::{FuncCode, Op};
+use jsc_engine::object::ClosureKind;
+use std::collections::HashMap;
+
+pub const FN_SID: usize = usize::MAX;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Ty {
+    Num,
+    Bool,
+    Any,
+}
+
+pub struct LocalInfo {
+    pub sid: usize,
+    pub layout: u32,
+    pub slot: u32,
+    pub tdz: bool,
+    pub special: bool,
+}
+
+pub struct Plan {
+    pub depth: Vec<i32>,
+    pub scopes: Vec<Vec<usize>>,
+    pub max_depth: usize,
+    pub locals: Vec<LocalInfo>,
+    pub base: HashMap<usize, usize>,
+    pub leaders: Vec<bool>,
+    pub num_class: Vec<bool>,
+}
+
+pub fn effect(op: &Op) -> Option<(usize, usize)> {
+    use Op::*;
+    Some(match op {
+        Undefined | Null | True | False | Num(_) | Str(_) => (0, 1),
+        Pop => (1, 0),
+        Dup => (1, 2),
+        Dup2 => (2, 4),
+        Swap => (2, 2),
+        GetVar(..) => (0, 1),
+        SetVar(..) | InitVar(..) => (1, 0),
+        GetGlobal(_) => (0, 1),
+        SetGlobal(_) => (1, 0),
+        GetProp(_) => (1, 1),
+        SetProp(_) => (2, 1),
+        GetElem => (2, 1),
+        SetElem => (3, 1),
+        Add | Sub | Mul | Div | Mod | Exp | BitAnd | BitOr | BitXor | Shl | Shr | UShr | Eq | Ne | StrictEq
+        | StrictNe | Lt | Le | Gt | Ge => (2, 1),
+        Neg | Plus | Not | BitNot | Typeof | Inc | Dec | ToNumeric => (1, 1),
+        Jump(_) => (0, 0),
+        JumpIfFalse(_) | JumpIfTrue(_) => (1, 0),
+        JumpIfFalseKeep(_) | JumpIfTrueKeep(_) | JumpIfNotNullishKeep(_) | JumpIfNotUndefinedKeep(_) => (1, 1),
+        Call(n) => (*n as usize + 2, 1),
+        New(n) => (*n as usize + 1, 1),
+        Return => (1, 0),
+        GetArg(_) => (0, 1),
+        LoadThis => (0, 1),
+        PushScope(_) | PopScope | CopyScope | Nop => (0, 0),
+        _ => return None,
+    })
+}
+
+pub fn ty_of(op: &Op, a: Ty, b: Ty) -> Ty {
+    use Op::*;
+    match op {
+        Add | Sub | Mul | Div | Mod | BitAnd | BitOr | BitXor | Shl | Shr | UShr => {
+            if a == Ty::Num && b == Ty::Num {
+                Ty::Num
+            } else {
+                Ty::Any
+            }
+        }
+        Eq | Ne | StrictEq | StrictNe | Lt | Le | Gt | Ge | Not => Ty::Bool,
+        Neg | Inc | Dec | ToNumeric | Plus => {
+            if a == Ty::Num {
+                Ty::Num
+            } else {
+                Ty::Any
+            }
+        }
+        Num(_) => Ty::Num,
+        True | False => Ty::Bool,
+        _ => Ty::Any,
+    }
+}
+
+pub fn is_leader_boundary(op: &Op) -> bool {
+    matches!(
+        op,
+        Op::Jump(_)
+            | Op::JumpIfFalse(_)
+            | Op::JumpIfTrue(_)
+            | Op::JumpIfFalseKeep(_)
+            | Op::JumpIfTrueKeep(_)
+            | Op::JumpIfNotNullishKeep(_)
+            | Op::JumpIfNotUndefinedKeep(_)
+            | Op::Return
+    )
+}
+
+pub fn target_of(op: &Op) -> Option<u32> {
+    match op {
+        Op::Jump(t)
+        | Op::JumpIfFalse(t)
+        | Op::JumpIfTrue(t)
+        | Op::JumpIfFalseKeep(t)
+        | Op::JumpIfTrueKeep(t)
+        | Op::JumpIfNotNullishKeep(t)
+        | Op::JumpIfNotUndefinedKeep(t) => Some(*t),
+        _ => None,
+    }
+}
+
+pub fn resolve(plan_scopes: &[usize], hops: u32) -> Result<usize, u32> {
+    let l = plan_scopes.len();
+    if (hops as usize) < l {
+        Ok(plan_scopes[l - 1 - hops as usize])
+    } else {
+        Err(hops - l as u32)
+    }
+}
+
+pub fn build(code: &FuncCode) -> Option<Plan> {
+    match code.kind {
+        ClosureKind::Normal | ClosureKind::Arrow | ClosureKind::Method => {}
+        _ => return None,
+    }
+    if code.home_slot.is_some() || code.args_slot.is_some() || code.has_fields {
+        return None;
+    }
+    let n = code.ops.len();
+    if n == 0 {
+        return None;
+    }
+    let mut depth = vec![-1i32; n];
+    let mut scopes: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let mut base: HashMap<usize, usize> = HashMap::new();
+    let mut locals: Vec<LocalInfo> = Vec::new();
+    let mut leaders = vec![false; n + 1];
+    leaders[0] = true;
+
+    let fn_slots = code.fn_layout.names.len();
+    base.insert(FN_SID, 0);
+    for s in 0..fn_slots {
+        let special = [code.this_slot, code.new_target_slot, code.func_slot, code.self_slot].contains(&Some(s as u32));
+        locals.push(LocalInfo { sid: FN_SID, layout: u32::MAX, slot: s as u32, tdz: code.fn_layout.tdz[s], special });
+    }
+
+    let mut work: Vec<usize> = vec![0];
+    depth[0] = 0;
+    scopes[0] = vec![FN_SID];
+    let mut max_depth = 0usize;
+    while let Some(pc) = work.pop() {
+        let op = &code.ops[pc];
+        let (pops, pushes) = effect(op)?;
+        let d = depth[pc] as usize;
+        if d < pops {
+            return None;
+        }
+        let nd = d - pops + pushes;
+        max_depth = max_depth.max(nd).max(d);
+        let mut sc = scopes[pc].clone();
+        match op {
+            Op::PushScope(l) => {
+                let layout = code.layouts.get(*l as usize)?;
+                if !base.contains_key(&pc) {
+                    base.insert(pc, locals.len());
+                    for s in 0..layout.names.len() {
+                        locals.push(LocalInfo { sid: pc, layout: *l, slot: s as u32, tdz: layout.tdz[s], special: false });
+                    }
+                }
+                sc.push(pc);
+            }
+            Op::PopScope => {
+                if sc.len() <= 1 {
+                    return None;
+                }
+                sc.pop();
+            }
+            Op::GetVar(h, s) | Op::SetVar(h, s) | Op::InitVar(h, s) => {
+                if let Ok(sid) = resolve(&sc, *h) {
+                    let b = *base.get(&sid)?;
+                    let total = if sid == FN_SID { fn_slots } else { code.layouts[match &code.ops[sid] { Op::PushScope(l) => *l as usize, _ => return None }].names.len() };
+                    let _ = b;
+                    if *s as usize >= total {
+                        return None;
+                    }
+                }
+            }
+            Op::Str(i) | Op::GetGlobal(i) | Op::SetGlobal(i) | Op::GetProp(i) | Op::SetProp(i) => {
+                if *i as usize >= code.strs.len() {
+                    return None;
+                }
+            }
+            _ => {}
+        }
+        let fall = pc + 1;
+        let mut succs: Vec<(usize, i32)> = Vec::new();
+        match op {
+            Op::Return => {}
+            Op::Jump(t) => succs.push((*t as usize, nd as i32)),
+            Op::JumpIfFalse(t) | Op::JumpIfTrue(t) => {
+                succs.push((*t as usize, nd as i32));
+                succs.push((fall, nd as i32));
+            }
+            Op::JumpIfFalseKeep(t) | Op::JumpIfTrueKeep(t) | Op::JumpIfNotNullishKeep(t) | Op::JumpIfNotUndefinedKeep(t) => {
+                succs.push((*t as usize, nd as i32));
+                succs.push((fall, nd as i32 - 1));
+            }
+            _ => succs.push((fall, nd as i32)),
+        }
+        if let Some(t) = target_of(op) {
+            if t as usize >= n {
+                return None;
+            }
+            leaders[t as usize] = true;
+        }
+        if is_leader_boundary(op) && fall < n {
+            leaders[fall] = true;
+        }
+        for (s, sd) in succs {
+            if s >= n {
+                return None;
+            }
+            if depth[s] == -1 {
+                depth[s] = sd;
+                scopes[s] = sc.clone();
+                work.push(s);
+            } else if depth[s] != sd || scopes[s] != sc {
+                return None;
+            }
+        }
+    }
+
+    let mut num_class = vec![true; locals.len()];
+    for (i, l) in locals.iter().enumerate() {
+        if l.special {
+            num_class[i] = false;
+        }
+    }
+    let mut plan = Plan { depth, scopes, max_depth, locals, base, leaders, num_class };
+    classify(code, &mut plan);
+    Some(plan)
+}
+
+fn block_starts(code: &FuncCode, plan: &Plan) -> Vec<usize> {
+    (0..code.ops.len()).filter(|pc| plan.leaders[*pc] && plan.depth[*pc] >= 0).collect()
+}
+
+fn local_of(plan: &Plan, pc: usize, h: u32, s: u32) -> Option<usize> {
+    match resolve(&plan.scopes[pc], h) {
+        Ok(sid) => Some(plan.base[&sid] + s as usize),
+        Err(_) => None,
+    }
+}
+
+fn successors(code: &FuncCode, pc: usize) -> Vec<usize> {
+    let op = &code.ops[pc];
+    let mut v = Vec::new();
+    if let Some(t) = target_of(op) {
+        v.push(t as usize);
+    }
+    if !matches!(op, Op::Return | Op::Jump(_)) {
+        v.push(pc + 1);
+    }
+    v
+}
+
+fn classify(code: &FuncCode, plan: &mut Plan) {
+    let n = code.ops.len();
+    let nl = plan.locals.len();
+    let starts = block_starts(code, plan);
+    let words = nl.div_ceil(64).max(1);
+    let full = vec![u64::MAX; words];
+    let mut entry_da: HashMap<usize, Vec<u64>> = HashMap::new();
+    for s in &starts {
+        entry_da.insert(*s, if *s == 0 { vec![0; words] } else { full.clone() });
+    }
+    let set = |v: &mut Vec<u64>, i: usize| v[i / 64] |= 1 << (i % 64);
+    let clear = |v: &mut Vec<u64>, i: usize| v[i / 64] &= !(1 << (i % 64));
+    let get = |v: &Vec<u64>, i: usize| v[i / 64] >> (i % 64) & 1 == 1;
+
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for &s in &starts {
+            let mut st = entry_da[&s].clone();
+            let mut pc = s;
+            loop {
+                let op = &code.ops[pc];
+                match op {
+                    Op::InitVar(h, sl) | Op::SetVar(h, sl) => {
+                        if let Some(l) = local_of(plan, pc, *h, *sl) {
+                            set(&mut st, l);
+                        }
+                    }
+                    Op::PushScope(_) => {
+                        if let Some(b) = plan.base.get(&pc) {
+                            let cnt = plan.locals.iter().filter(|l| l.sid == pc).count();
+                            for i in 0..cnt {
+                                clear(&mut st, b + i);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                let last = is_leader_boundary(op) || pc + 1 >= n || plan.leaders[pc + 1];
+                if last {
+                    for succ in successors(code, pc) {
+                        if let Some(e) = entry_da.get_mut(&succ) {
+                            for w in 0..words {
+                                let nv = e[w] & st[w];
+                                if nv != e[w] {
+                                    e[w] = nv;
+                                    changed = true;
+                                }
+                            }
+                        }
+                    }
+                    break;
+                }
+                pc += 1;
+            }
+        }
+    }
+
+    for &s in &starts {
+        let mut st = entry_da[&s].clone();
+        let mut pc = s;
+        loop {
+            let op = &code.ops[pc];
+            match op {
+                Op::GetVar(h, sl) => {
+                    if let Some(l) = local_of(plan, pc, *h, *sl) {
+                        if !get(&st, l) {
+                            plan.num_class[l] = false;
+                        }
+                    }
+                }
+                Op::SetVar(h, sl) => {
+                    if let Some(l) = local_of(plan, pc, *h, *sl) {
+                        if !get(&st, l) {
+                            plan.num_class[l] = false;
+                        }
+                        set(&mut st, l);
+                    }
+                }
+                Op::InitVar(h, sl) => {
+                    if let Some(l) = local_of(plan, pc, *h, *sl) {
+                        set(&mut st, l);
+                    }
+                }
+                Op::PushScope(_) => {
+                    if let Some(b) = plan.base.get(&pc) {
+                        let cnt = plan.locals.iter().filter(|l| l.sid == pc).count();
+                        for i in 0..cnt {
+                            clear(&mut st, b + i);
+                        }
+                    }
+                }
+                _ => {}
+            }
+            if is_leader_boundary(op) || pc + 1 >= n || plan.leaders[pc + 1] {
+                break;
+            }
+            pc += 1;
+        }
+    }
+
+    loop {
+        let mut demoted = false;
+        for &s in &starts {
+            let mut tys: Vec<Ty> = vec![Ty::Any; plan.depth[s] as usize];
+            let mut pc = s;
+            loop {
+                let op = &code.ops[pc];
+                if !step_types(code, plan, pc, op, &mut tys, &mut demoted) {
+                    break;
+                }
+                if is_leader_boundary(op) || pc + 1 >= n || plan.leaders[pc + 1] {
+                    break;
+                }
+                pc += 1;
+            }
+        }
+        if !demoted {
+            break;
+        }
+    }
+}
+
+fn step_types(code: &FuncCode, plan: &mut Plan, pc: usize, op: &Op, tys: &mut Vec<Ty>, demoted: &mut bool) -> bool {
+    let _ = code;
+    match op {
+        Op::Pop => {
+            tys.pop();
+        }
+        Op::Dup => {
+            let t = *tys.last().unwrap();
+            tys.push(t);
+        }
+        Op::Dup2 => {
+            let n = tys.len();
+            let (a, b) = (tys[n - 2], tys[n - 1]);
+            tys.push(a);
+            tys.push(b);
+        }
+        Op::Swap => {
+            let n = tys.len();
+            tys.swap(n - 1, n - 2);
+        }
+        Op::GetVar(h, s) => {
+            let t = match local_of(plan, pc, *h, *s) {
+                Some(l) if plan.num_class[l] => Ty::Num,
+                _ => Ty::Any,
+            };
+            tys.push(t);
+        }
+        Op::SetVar(h, s) | Op::InitVar(h, s) => {
+            let t = tys.pop().unwrap();
+            if let Some(l) = local_of(plan, pc, *h, *s) {
+                if plan.num_class[l] && t != Ty::Num {
+                    plan.num_class[l] = false;
+                    *demoted = true;
+                }
+            }
+        }
+        Op::JumpIfFalseKeep(_) | Op::JumpIfTrueKeep(_) | Op::JumpIfNotNullishKeep(_) | Op::JumpIfNotUndefinedKeep(_) => {
+            return false;
+        }
+        _ => {
+            let (pops, pushes) = effect(op).unwrap_or((0, 0));
+            let n = tys.len();
+            let a = if pops >= 2 { tys[n - 2] } else if pops == 1 { tys[n - 1] } else { Ty::Any };
+            let b = if pops >= 2 { tys[n - 1] } else { Ty::Any };
+            tys.truncate(n - pops);
+            if pushes == 1 {
+                let t = if pops == 2 { ty_of(op, a, b) } else if pops == 1 { ty_of(op, a, Ty::Any) } else { ty_of(op, Ty::Any, Ty::Any) };
+                tys.push(t);
+            }
+            if matches!(op, Op::Jump(_) | Op::JumpIfFalse(_) | Op::JumpIfTrue(_) | Op::Return) {
+                return false;
+            }
+        }
+    }
+    true
+}

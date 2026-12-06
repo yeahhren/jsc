@@ -162,6 +162,11 @@ pub unsafe extern "C" fn jsc_f_truthy(a: *mut Value) -> u32 {
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn jsc_f_truthy_ref(a: *const Value) -> u32 {
+    (*a).to_boolean() as u32
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn jsc_f_getglobal(vm: *mut Vm, ctx: *const FastCtx, idx: u32, dst: *mut Value, exc: *mut Value) -> u32 {
     let name = code(ctx).strs[idx as usize].clone();
     done((*vm).get_global(&name, false), dst, exc)
@@ -223,7 +228,7 @@ pub unsafe extern "C" fn jsc_f_setelem(vm: *mut Vm, ctx: *const FastCtx, base: *
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn jsc_f_call(vm: *mut Vm, base: *mut Value, argc: u32, exc: *mut Value) -> u32 {
+pub unsafe extern "C" fn jsc_f_call(vm: *mut Vm, argc: u32, base: *mut Value, exc: *mut Value) -> u32 {
     let vm = &mut *vm;
     let func = take(base);
     let this = take(base.add(1));
@@ -238,7 +243,7 @@ pub unsafe extern "C" fn jsc_f_call(vm: *mut Vm, base: *mut Value, argc: u32, ex
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn jsc_f_new(vm: *mut Vm, base: *mut Value, argc: u32, exc: *mut Value) -> u32 {
+pub unsafe extern "C" fn jsc_f_new(vm: *mut Vm, argc: u32, base: *mut Value, exc: *mut Value) -> u32 {
     let vm = &mut *vm;
     let ctor = take(base);
     let n = argc as usize;
@@ -354,6 +359,7 @@ pub fn symbols() -> Vec<(&'static str, usize)> {
         ("jsc_f_cmp", jsc_f_cmp as usize),
         ("jsc_f_unop", jsc_f_unop as usize),
         ("jsc_f_truthy", jsc_f_truthy as usize),
+        ("jsc_f_truthy_ref", jsc_f_truthy_ref as usize),
         ("jsc_f_getglobal", jsc_f_getglobal as usize),
         ("jsc_f_setglobal", jsc_f_setglobal as usize),
         ("jsc_f_getprop", jsc_f_getprop as usize),
