@@ -10,6 +10,12 @@ use super::units::{round_to_increment, round_up_decision, RoundingMode, Unit};
 use crate::value::JsResult;
 use crate::vm::Vm;
 
+#[derive(Clone, Copy)]
+pub struct Origin<'a> {
+    pub tz: &'a TimeZone,
+    pub ns: i128,
+}
+
 pub struct Nudged {
     pub dur: Internal,
     pub ns: i128,
@@ -36,10 +42,11 @@ fn trunc_to(x: i128, inc: i128) -> i128 {
     x / inc * inc
 }
 
-fn local_or_zoned(vm: &mut Vm, tz: Option<&TimeZone>, date: IsoDate, dt: &IsoDateTime) -> JsResult<i128> {
+fn local_or_zoned(vm: &mut Vm, origin: Option<Origin>, date: IsoDate, dt: &IsoDateTime) -> JsResult<i128> {
     let combined = IsoDateTime { date, time: dt.time };
-    match tz {
-        Some(tz) => epoch_ns_for(vm, tz, &combined, Disambiguation::Compatible),
+    match origin {
+        Some(o) if date == dt.date => Ok(o.ns),
+        Some(o) => epoch_ns_for(vm, o.tz, &combined, Disambiguation::Compatible),
         None => Ok(local_epoch_ns(&combined)),
     }
 }
@@ -51,7 +58,7 @@ pub fn nudge_to_calendar_unit(
     dest: i128,
     dt: &IsoDateTime,
     cal: Cal,
-    tz: Option<&TimeZone>,
+    tz: Option<Origin>,
     inc: i128,
     unit: Unit,
     mode: RoundingMode,
@@ -120,7 +127,7 @@ fn nudge_to_zoned_time(
     d: &Internal,
     dt: &IsoDateTime,
     cal: Cal,
-    tz: &TimeZone,
+    tz: Origin,
     inc: i128,
     unit: Unit,
     mode: RoundingMode,
@@ -167,7 +174,7 @@ fn bubble(
     smallest: Unit,
     dt: &IsoDateTime,
     cal: Cal,
-    tz: Option<&TimeZone>,
+    tz: Option<Origin>,
     sign: i128,
 ) -> JsResult<Internal> {
     let start = smallest.max(Unit::Day);
@@ -196,7 +203,7 @@ pub fn round_relative(
     dest: i128,
     dt: &IsoDateTime,
     cal: Cal,
-    tz: Option<&TimeZone>,
+    tz: Option<Origin>,
     largest: Unit,
     inc: i128,
     smallest: Unit,
@@ -223,7 +230,7 @@ pub fn total_relative(
     dest: i128,
     dt: &IsoDateTime,
     cal: Cal,
-    tz: Option<&TimeZone>,
+    tz: Option<Origin>,
     unit: Unit,
 ) -> JsResult<f64> {
     if unit.is_calendar() || (tz.is_some() && unit == Unit::Day) {

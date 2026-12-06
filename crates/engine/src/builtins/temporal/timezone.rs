@@ -1,4 +1,6 @@
-use super::iso::{date_time_from_local_ns, local_epoch_ns, IsoDateTime, NS_MAX_INSTANT, NS_MIN_INSTANT, NS_PER_DAY, NS_PER_MIN};
+use super::iso::{
+    date_time_from_local_ns, local_epoch_ns, IsoDateTime, NS_MAX_INSTANT, NS_MIN_INSTANT, NS_PER_DAY, NS_PER_MIN,
+};
 use super::tzdata;
 use crate::value::JsResult;
 use crate::vm::Vm;
@@ -103,7 +105,13 @@ pub fn epoch_ns_for(vm: &mut Vm, tz: &TimeZone, dt: &IsoDateTime, d: Disambiguat
     disambiguate(vm, tz, dt, possible, d)
 }
 
-pub fn disambiguate(vm: &mut Vm, tz: &TimeZone, dt: &IsoDateTime, possible: Vec<i128>, d: Disambiguation) -> JsResult<i128> {
+pub fn disambiguate(
+    vm: &mut Vm,
+    tz: &TimeZone,
+    dt: &IsoDateTime,
+    possible: Vec<i128>,
+    d: Disambiguation,
+) -> JsResult<i128> {
     match possible.len() {
         1 => return Ok(possible[0]),
         0 => {}

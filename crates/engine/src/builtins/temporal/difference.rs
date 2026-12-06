@@ -3,7 +3,7 @@ use super::diff::{difference_date_time, difference_zoned};
 use super::dur::Internal;
 use super::iso::{date_time_within_limits, local_epoch_ns, IsoDateTime};
 use super::numeric::ratio_f64;
-use super::round::round_relative;
+use super::round::{round_relative, Origin};
 use super::timezone::TimeZone;
 use super::units::{round_to_increment, RoundingMode, Unit};
 use crate::value::JsResult;
@@ -29,7 +29,7 @@ pub fn difference_zoned_rounded(
         return Ok(diff);
     }
     let dt = tz.iso_date_time_for(ns1);
-    round_relative(vm, diff, ns2, &dt, cal, Some(tz), largest, inc, smallest, mode)
+    round_relative(vm, diff, ns2, &dt, cal, Some(Origin { tz, ns: ns1 }), largest, inc, smallest, mode)
 }
 
 pub fn difference_plain_rounded(

@@ -13,7 +13,7 @@ use crate::builtins::temporal::options::{
     get_rounding_increment, get_rounding_mode, get_unit_option, options_object, round_to_options, validate_increment,
     validate_unit, Opts, Overflow,
 };
-use crate::builtins::temporal::round::total_relative;
+use crate::builtins::temporal::round::{total_relative, Origin};
 use crate::builtins::temporal::units::{round_to_increment, RoundingMode, Unit, UnitGroup, UnitOpt};
 use crate::native::arg;
 use crate::object::Obj;
@@ -63,6 +63,7 @@ fn round(vm: &mut Vm, d: Dur, round_to: &Value) -> JsResult<Value> {
     if inc > 1 && largest != smallest && (smallest.is_calendar() || smallest == Unit::Day) {
         return vm.range_error("cannot balance to a larger unit while rounding to an increment of a date unit");
     }
+    let zoned = matches!(rel, Relative::Zoned(_));
     let internal = match rel {
         Relative::Zoned(z) => {
             let target = add_zoned(vm, z.ns, &z.tz, z.cal, &d.to_internal(), Overflow::Constrain)?;
@@ -81,7 +82,7 @@ fn round(vm: &mut Vm, d: Dur, round_to: &Value) -> JsResult<Value> {
             Internal { time: round_to_increment(i.time, step, mode), ..Internal::default() }
         }
     };
-    create_duration(vm, internal.to_dur(largest))
+    create_duration(vm, if zoned { internal.to_dur_exact(largest) } else { internal.to_dur(largest) })
 }
 
 fn total(vm: &mut Vm, d: Dur, total_of: &Value) -> JsResult<Value> {
@@ -104,7 +105,7 @@ fn total(vm: &mut Vm, d: Dur, total_of: &Value) -> JsResult<Value> {
             } else {
                 let diff = difference_zoned(vm, z.cal, z.ns, target, &z.tz, unit)?;
                 let dt = z.tz.iso_date_time_for(z.ns);
-                total_relative(vm, diff, target, &dt, z.cal, Some(&z.tz), unit)?
+                total_relative(vm, diff, target, &dt, z.cal, Some(Origin { tz: &z.tz, ns: z.ns }), unit)?
             }
         }
         Relative::Plain(date, cal) => {

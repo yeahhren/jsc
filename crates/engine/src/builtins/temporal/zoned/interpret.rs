@@ -1,4 +1,6 @@
-use crate::builtins::temporal::iso::{date_epoch_days, local_epoch_ns, IsoDate, IsoDateTime, IsoTime, NS_PER_MIN};
+use crate::builtins::temporal::iso::{
+    date_epoch_days, local_epoch_ns, IsoDate, IsoDateTime, IsoTime, NS_PER_DAY, NS_PER_MIN,
+};
 use crate::builtins::temporal::options::OffsetOpt;
 use crate::builtins::temporal::timezone::{disambiguate, epoch_ns_for, is_valid_epoch_ns, Disambiguation, TimeZone};
 use crate::builtins::temporal::units::{round_to_increment, RoundingMode};
@@ -27,7 +29,11 @@ pub fn start_of_day(vm: &mut Vm, tz: &TimeZone, date: IsoDate) -> JsResult<i128>
         }
         return Ok(*first);
     }
-    epoch_ns_for(vm, tz, &dt, Disambiguation::Later)
+    let day_before = local_epoch_ns(&dt) - NS_PER_DAY;
+    match tz.next_transition(day_before) {
+        Some(ns) => Ok(ns),
+        None => epoch_ns_for(vm, tz, &dt, Disambiguation::Later),
+    }
 }
 
 pub struct Interpret {
@@ -39,7 +45,8 @@ pub struct Interpret {
 }
 
 pub fn interpret_offset(vm: &mut Vm, dt: &IsoDateTime, tz: &TimeZone, i: &Interpret) -> JsResult<i128> {
-    let wall = i.behaviour == Behaviour::Wall || (i.behaviour == Behaviour::Option && i.offset_opt == OffsetOpt::Ignore);
+    let wall =
+        i.behaviour == Behaviour::Wall || (i.behaviour == Behaviour::Option && i.offset_opt == OffsetOpt::Ignore);
     if wall {
         return epoch_ns_for(vm, tz, dt, i.disambiguation);
     }

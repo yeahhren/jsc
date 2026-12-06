@@ -96,7 +96,7 @@ fn difference(vm: &mut Vm, z: ZonedData, other: &Value, options: &Value, since: 
     } else {
         difference_zoned_rounded(vm, z.cal, z.ns, other.ns, &z.tz, s.largest, s.inc, s.smallest, s.mode)?
     };
-    let mut d = internal.to_dur(s.largest);
+    let mut d = internal.to_dur_exact(s.largest);
     if since {
         d = d.negated();
     }
@@ -117,7 +117,9 @@ fn round(vm: &mut Vm, z: ZonedData, round_to: &Value) -> JsResult<Value> {
         if span <= 0 {
             return vm.range_error("day length must be positive");
         }
-        start + round_to_increment_as_if_positive(z.ns - start, span, r.mode)
+        let elapsed = z.ns - start;
+        let progress = if (0..span).contains(&elapsed) { elapsed } else { dt.time.to_ns() as i128 };
+        start + round_to_increment_as_if_positive(progress, span, r.mode)
     } else {
         let rounded = round_to_increment(dt.time.to_ns() as i128, r.smallest.ns() * r.inc, r.mode);
         let (days, time) = IsoTime::balance_ns(rounded);

@@ -48,6 +48,10 @@ fn timestamp(epoch_ns: i128) -> Timestamp {
     Timestamp::from_second(seconds as i64).unwrap_or(Timestamp::UNIX_EPOCH)
 }
 
+fn timestamp_ceil(epoch_ns: i128) -> Timestamp {
+    timestamp(epoch_ns + NS_PER_SEC - 1)
+}
+
 pub fn canonical_name(name: &str) -> Option<String> {
     with_registry(|r| r.names.get(&name.to_ascii_lowercase()).cloned())
 }
@@ -113,7 +117,7 @@ pub fn next_transition(name: &str, epoch_ns: i128) -> Option<i128> {
 
 pub fn previous_transition(name: &str, epoch_ns: i128) -> Option<i128> {
     let z = zone(name)?;
-    z.preceding(timestamp(epoch_ns))
+    z.preceding(timestamp_ceil(epoch_ns))
         .take(64)
         .find(|t| offset_changes(&z, t.timestamp(), t.offset().seconds()))
         .map(|t| t.timestamp().as_second() as i128 * NS_PER_SEC)

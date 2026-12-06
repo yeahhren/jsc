@@ -163,9 +163,17 @@ pub fn time_fields_from_ns(ns: i128, largest: Unit) -> [i128; 6] {
 
 impl Internal {
     pub fn to_dur(&self, largest: Unit) -> Dur {
+        self.to_dur_balanced(largest, true)
+    }
+
+    pub fn to_dur_exact(&self, largest: Unit) -> Dur {
+        self.to_dur_balanced(largest, false)
+    }
+
+    fn to_dur_balanced(&self, largest: Unit, balance_days: bool) -> Dur {
         let mut days = self.days;
         let mut time = self.time;
-        if largest >= Unit::Day {
+        if balance_days && largest >= Unit::Day {
             let whole = time / NS_PER_DAY;
             days += whole;
             time -= whole * NS_PER_DAY;

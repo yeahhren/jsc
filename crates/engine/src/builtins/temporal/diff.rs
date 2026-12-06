@@ -95,6 +95,9 @@ pub fn difference_zoned(
     }
     let start = tz.iso_date_time_for(ns1);
     let end = tz.iso_date_time_for(ns2);
+    if start.date == end.date {
+        return Ok(Internal { time: ns2 - ns1, ..Internal::default() });
+    }
     let sign: i128 = if ns2 < ns1 { -1 } else { 1 };
     let max_correction = if sign == 1 { 2 } else { 1 };
     let mut time = time_difference(&start.time, &end.time);
