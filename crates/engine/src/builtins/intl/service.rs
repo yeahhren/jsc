@@ -24,7 +24,7 @@ pub fn define_service(
     ns: &Obj,
     name: &'static str,
     length: u32,
-    construct: impl Fn(&mut Vm, &[Value], Option<&Obj>) -> JsResult<Value> + 'static,
+    construct: impl Fn(&mut Vm, &Value, &[Value], Option<&Obj>) -> JsResult<Value> + 'static,
 ) -> (Obj, Obj) {
     let (ctor, proto) = define_class(vm, ns, name, length, construct);
     vm.def_fn(&ctor, "supportedLocalesOf", 1, |vm, _, args, _| {
@@ -39,10 +39,10 @@ pub fn define_class(
     ns: &Obj,
     name: &'static str,
     length: u32,
-    construct: impl Fn(&mut Vm, &[Value], Option<&Obj>) -> JsResult<Value> + 'static,
+    construct: impl Fn(&mut Vm, &Value, &[Value], Option<&Obj>) -> JsResult<Value> + 'static,
 ) -> (Obj, Obj) {
     let proto = vm.new_object();
-    let ctor = vm.native_ctor(name, length, move |vm, _, args, nt| construct(vm, args, nt));
+    let ctor = vm.native_ctor(name, length, move |vm, this, args, nt| construct(vm, this, args, nt));
     ctor.set_raw("prototype", Value::Obj(proto.clone()), 0);
     proto.set_raw("constructor", Value::Obj(ctor.clone()), HIDDEN);
     vm.intr.ctors.insert(leak(ctor_key(name)), ctor.clone());
