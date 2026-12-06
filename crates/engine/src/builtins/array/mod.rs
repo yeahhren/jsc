@@ -1,0 +1,254 @@
+mod access;
+mod iter;
+mod search;
+mod sort;
+
+use super::link_constructor;
+use crate::native::arg;
+use crate::object::Obj;
+use crate::property::{PropKey, ALL, CONFIGURABLE};
+use crate::value::{JsResult, Value};
+use crate::vm::Vm;
+
+pub const MAX_SAFE: f64 = 9007199254740991.0;
+
+pub fn index_key(i: f64) -> PropKey {
+    if i >= 0.0 && i < 4294967295.0 {
+        PropKey::Index(i as u32)
+    } else {
+        PropKey::from_jsstr(crate::convert::number_to_jsstr(i))
+    }
+}
+
+pub fn length_of(vm: &mut Vm, o: &Obj) -> JsResult<f64> {
+    let v = vm.get_str(o, "length")?;
+    vm.to_length(&v)
+}
+
+pub fn set_length(vm: &mut Vm, o: &Obj, len: f64) -> JsResult<()> {
+    vm.put(o, "length", Value::Num(len))
+}
+
+pub fn relative_index(vm: &mut Vm, v: &Value, len: f64, default: f64) -> JsResult<f64> {
+    if v.is_undefined() {
+        return Ok(default);
+    }
+    let n = vm.to_integer_or_infinity(v)?;
+    Ok(if n < 0.0 { (len + n).max(0.0) } else { n.min(len) })
+}
+
+pub fn callback(vm: &mut Vm, args: &[Value]) -> JsResult<Value> {
+    let f = arg(args, 0);
+    if !f.is_callable() {
+        return vm.type_error("callback is not a function");
+    }
+    Ok(f)
+}
+
+pub fn this_object(vm: &mut Vm, this: &Value) -> JsResult<Obj> {
+    vm.to_object(this)
+}
+
+pub fn has_index(vm: &mut Vm, o: &Obj, i: f64) -> JsResult<bool> {
+    vm.has_property(o, &index_key(i))
+}
+
+pub fn get_index(vm: &mut Vm, o: &Obj, i: f64) -> JsResult<Value> {
+    vm.get(o, &index_key(i))
+}
+
+pub fn put_index(vm: &mut Vm, o: &Obj, i: f64, v: Value) -> JsResult<()> {
+    vm.put(o, index_key(i), v)
+}
+
+pub fn define_index(vm: &mut Vm, o: &Obj, i: f64, v: Value) -> JsResult<()> {
+    if !vm.create_data_property(o, &index_key(i), v)? {
+        return vm.type_error("Cannot add property to array");
+    }
+    Ok(())
+}
+
+pub fn delete_index(vm: &mut Vm, o: &Obj, i: f64) -> JsResult<()> {
+    if !vm.delete(o, &index_key(i))? {
+        return vm.type_error("Cannot delete array element");
+    }
+    Ok(())
+}
+
+pub fn array_with_length(vm: &mut Vm, len: f64) -> JsResult<Obj> {
+    if len > 4294967295.0 {
+        return vm.range_error("Invalid array length");
+    }
+    let a = vm.new_array(Vec::new());
+    a.set_raw("length", Value::Num(len), crate::property::WRITABLE);
+    Ok(a)
+}
+
+pub fn species_create(vm: &mut Vm, original: &Obj, len: f64) -> JsResult<Obj> {
+    if !original.is_array() {
+        return array_with_length(vm, len);
+    }
+    let mut c = vm.get_str(original, "constructor")?;
+    if let Value::Obj(co) = &c {
+        if vm.intr.ctors.get("Array").is_some_and(|a| a.ptr_eq(co)) {
+            return array_with_length(vm, len);
+        }
+        let species = PropKey::Sym(vm.sym.species.clone());
+        c = vm.get(co, &species)?;
+        if c.is_null() {
+            c = Value::Undefined;
+        }
+    }
+    if c.is_undefined() {
+        return array_with_length(vm, len);
+    }
+    if !matches!(&c, Value::Obj(o) if o.is_constructor()) {
+        return vm.type_error("object.constructor[Symbol.species] is not a constructor");
+    }
+    match vm.construct(&c, &[Value::Num(len)], None)? {
+        Value::Obj(o) => Ok(o),
+        _ => vm.type_error("species constructor did not return an object"),
+    }
+}
+
+pub fn is_array(vm: &mut Vm, v: &Value) -> JsResult<bool> {
+    match v {
+        Value::Obj(o) if o.is_array() => Ok(true),
+        Value::Obj(o) if o.is_proxy() => crate::proxy::is_array(vm, o),
+        _ => Ok(false),
+    }
+}
+
+fn construct_array(vm: &mut Vm, args: &[Value], nt: Option<&Obj>) -> JsResult<Value> {
+    let a = match args {
+        [Value::Num(n)] => {
+            if *n < 0.0 || n.fract() != 0.0 || *n > 4294967295.0 {
+                return vm.range_error("Invalid array length");
+            }
+            array_with_length(vm, *n)?
+        }
+        _ => vm.new_array(args.to_vec()),
+    };
+    if let Some(nt) = nt {
+        let default = vm.intr.array_proto.clone();
+        let proto = vm.proto_from_constructor(nt, &default)?;
+        a.borrow_mut().proto = Some(proto);
+    }
+    Ok(Value::Obj(a))
+}
+
+fn array_from(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
+    let items = arg(args, 0);
+    let map_fn = arg(args, 1);
+    let this_arg = arg(args, 2);
+    if !map_fn.is_undefined() && !map_fn.is_callable() {
+        return vm.type_error("Array.from: when provided, the second argument must be a function");
+    }
+    let is_ctor = matches!(this, Value::Obj(o) if o.is_constructor());
+    let iter_key = PropKey::Sym(vm.sym.iterator.clone());
+    let using_iterator = if items.is_nullish() { None } else { vm.get_method(&items, &iter_key)? };
+    let map_value = |vm: &mut Vm, v: Value, i: f64| -> JsResult<Value> {
+        if map_fn.is_undefined() {
+            Ok(v)
+        } else {
+            vm.call(&map_fn, &this_arg, &[v, Value::Num(i)])
+        }
+    };
+    if let Some(method) = using_iterator {
+        let target = if is_ctor { vm.construct(this, &[], None)? } else { Value::Obj(vm.new_array(Vec::new())) };
+        let Value::Obj(target) = target else {
+            return vm.type_error("constructor did not return an object");
+        };
+        let rec = vm.iterator_from_method(&items, &method)?;
+        let mut k = 0.0;
+        while let Some(v) = vm.iterator_step(&rec)? {
+            let mapped = match map_value(vm, v, k) {
+                Ok(m) => m,
+                Err(e) => {
+                    vm.iterator_close_silent(&rec.iter);
+                    return Err(e);
+                }
+            };
+            if let Err(e) = define_index(vm, &target, k, mapped) {
+                vm.iterator_close_silent(&rec.iter);
+                return Err(e);
+            }
+            k += 1.0;
+        }
+        set_length(vm, &target, k)?;
+        return Ok(Value::Obj(target));
+    }
+    let src = vm.to_object(&items)?;
+    let len = length_of(vm, &src)?;
+    let target =
+        if is_ctor { vm.construct(this, &[Value::Num(len)], None)? } else { Value::Obj(array_with_length(vm, len)?) };
+    let Value::Obj(target) = target else {
+        return vm.type_error("constructor did not return an object");
+    };
+    let mut k = 0.0;
+    while k < len {
+        let v = get_index(vm, &src, k)?;
+        let mapped = map_value(vm, v, k)?;
+        define_index(vm, &target, k, mapped)?;
+        k += 1.0;
+    }
+    set_length(vm, &target, len)?;
+    Ok(Value::Obj(target))
+}
+
+fn array_of(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
+    let len = args.len() as f64;
+    let target = if matches!(this, Value::Obj(o) if o.is_constructor()) {
+        vm.construct(this, &[Value::Num(len)], None)?
+    } else {
+        Value::Obj(array_with_length(vm, len)?)
+    };
+    let Value::Obj(target) = target else {
+        return vm.type_error("constructor did not return an object");
+    };
+    for (i, v) in args.iter().enumerate() {
+        define_index(vm, &target, i as f64, v.clone())?;
+    }
+    set_length(vm, &target, len)?;
+    Ok(Value::Obj(target))
+}
+
+pub fn init(vm: &mut Vm) {
+    let proto = vm.intr.array_proto.clone();
+    let ctor = vm.native_ctor("Array", 1, |vm, _, args, nt| construct_array(vm, args, nt));
+    link_constructor(vm, "Array", "Array.prototype", &ctor, &proto);
+    vm.def_fn(&ctor, "isArray", 1, |vm, _, args, _| Ok(Value::Bool(is_array(vm, &arg(args, 0))?)));
+    vm.def_fn(&ctor, "from", 1, |vm, this, args, _| array_from(vm, this, args));
+    vm.def_fn(&ctor, "of", 0, |vm, this, args, _| array_of(vm, this, args));
+    let species = vm.native_fn("get [Symbol.species]", 0, |_, this, _, _| Ok(this.clone()));
+    let key = PropKey::Sym(vm.sym.species.clone());
+    ctor.borrow_mut().props.insert(key, crate::property::Prop::accessor(Some(species), None, CONFIGURABLE));
+    access::init(vm, &proto);
+    search::init(vm, &proto);
+    sort::init(vm, &proto);
+    iter::init(vm, &proto);
+    let unscopables = vm.new_object();
+    for name in [
+        "at",
+        "copyWithin",
+        "entries",
+        "fill",
+        "find",
+        "findIndex",
+        "findLast",
+        "findLastIndex",
+        "flat",
+        "flatMap",
+        "includes",
+        "keys",
+        "toReversed",
+        "toSorted",
+        "toSpliced",
+        "values",
+    ] {
+        unscopables.set_raw(name, Value::Bool(true), ALL);
+    }
+    unscopables.borrow_mut().proto = None;
+    let key = PropKey::Sym(vm.sym.unscopables.clone());
+    proto.borrow_mut().props.insert(key, crate::property::Prop::data(Value::Obj(unscopables), CONFIGURABLE));
+}

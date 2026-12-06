@@ -50,6 +50,11 @@ pub fn delete(vm: &mut Vm, _o: &Obj, _k: &PropKey) -> JsResult<bool> {
 pub fn own_keys(vm: &mut Vm, _o: &Obj) -> JsResult<Vec<PropKey>> {
     unsupported(vm)
 }
+
+pub fn is_array(vm: &mut Vm, _o: &Obj) -> JsResult<bool> {
+    unsupported(vm)
+}
+
 pub fn call(vm: &mut Vm, _o: &Obj, _this: &Value, _args: &[Value]) -> JsResult<Value> {
     unsupported(vm)
 }
