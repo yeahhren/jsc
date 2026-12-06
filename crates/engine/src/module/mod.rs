@@ -7,7 +7,7 @@ mod meta;
 pub mod namespace;
 mod record;
 
-pub use dynamic::dynamic_import;
+pub use dynamic::{dynamic_import, Phase};
 pub use eval::{evaluate_promise, evaluate};
 pub use link::link;
 pub use loader::{load, resolve_path};

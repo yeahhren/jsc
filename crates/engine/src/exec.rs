@@ -988,11 +988,16 @@ pub fn step(vm: &mut Vm, f: &mut Frame) -> JsResult<Flow> {
             let meta = crate::module::import_meta(vm, &f.code.origin);
             f.push(meta);
         }
-        Op::DynamicImport => {
+        Op::DynamicImport | Op::DynamicImportDefer | Op::DynamicImportSource => {
+            let phase = match op {
+                Op::DynamicImportDefer => crate::module::Phase::Defer,
+                Op::DynamicImportSource => crate::module::Phase::Source,
+                _ => crate::module::Phase::Evaluation,
+            };
             let options = f.pop();
             let spec = f.pop();
             let origin = f.code.origin.clone();
-            let p = crate::module::dynamic_import(vm, spec, options, origin);
+            let p = crate::module::dynamic_import(vm, spec, options, origin, phase);
             f.push(p);
         }
         Op::Debugger | Op::Nop | Op::CheckThisInit => {}

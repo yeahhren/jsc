@@ -106,6 +106,7 @@ impl Vm {
             m.frame.borrow_mut().take();
             m.deps.borrow_mut().clear();
             pending.extend(m.namespace.borrow_mut().take());
+            pending.extend(m.deferred_namespace.borrow_mut().take());
             pending.extend(m.meta.borrow_mut().take());
         }
         self.template_cache.drain().for_each(|(_, o)| pending.push(o));

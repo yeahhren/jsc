@@ -20,6 +20,7 @@ pub struct Info {
 
 struct Analysis {
     requests: Vec<JsStr>,
+    request_defer: Vec<bool>,
     named_imports: Vec<NamedImport>,
     ns_imports: Vec<(usize, JsStr)>,
     local_exports: Vec<(JsStr, JsStr)>,
@@ -36,11 +37,13 @@ fn export_name(n: &ModuleExportName<'_>) -> JsStr {
 }
 
 impl Analysis {
-    fn request(&mut self, spec: JsStr) -> usize {
-        match self.requests.iter().position(|r| *r == spec) {
+    fn request(&mut self, spec: JsStr, defer: bool) -> usize {
+        let found = (0..self.requests.len()).find(|&i| self.requests[i] == spec && self.request_defer[i] == defer);
+        match found {
             Some(i) => i,
             None => {
                 self.requests.push(spec);
+                self.request_defer.push(defer);
                 self.requests.len() - 1
             }
         }
@@ -49,7 +52,7 @@ impl Analysis {
     fn statement(&mut self, s: &Statement<'_>) {
         match s {
             Statement::ImportDeclaration(d) => {
-                let req = self.request(jsstr(d.source.value));
+                let req = self.request(jsstr(d.source.value), matches!(d.phase, Some(ImportPhase::Defer)));
                 let Some(specs) = &d.specifiers else { return };
                 for spec in specs.iter() {
                     match spec {
@@ -72,7 +75,7 @@ impl Analysis {
                 }
             }
             Statement::ExportFromDeclaration(e) => {
-                let req = self.request(jsstr(e.source.value));
+                let req = self.request(jsstr(e.source.value), false);
                 for sp in e.specifiers.iter() {
                     self.indirect_exports.push(IndirectExport {
                         export: export_name(&sp.exported),
@@ -120,7 +123,7 @@ impl Analysis {
                 self.local_exports.push((name_of("default"), local));
             }
             Statement::ExportAllDeclaration(e) => {
-                let req = self.request(jsstr(e.source.value));
+                let req = self.request(jsstr(e.source.value), false);
                 match &e.exported {
                     Some(n) => {
                         self.indirect_exports.push(IndirectExport { export: export_name(n), request: req, name: None })
@@ -164,6 +167,7 @@ pub fn compile_module(source: &str, origin: Rc<str>) -> CResult<ModuleCode> {
     }
     let mut a = Analysis {
         requests: Vec::new(),
+        request_defer: Vec::new(),
         named_imports: Vec::new(),
         ns_imports: Vec::new(),
         local_exports: Vec::new(),
@@ -195,6 +199,7 @@ pub fn compile_module(source: &str, origin: Rc<str>) -> CResult<ModuleCode> {
     Ok(ModuleCode {
         code,
         requests: a.requests,
+        request_defer: a.request_defer,
         named_imports: a.named_imports,
         ns_imports: a.ns_imports,
         local_exports: a.local_exports,

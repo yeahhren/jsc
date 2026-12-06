@@ -37,7 +37,14 @@ fn validate_options(vm: &mut Vm, options: &Value) -> JsResult<()> {
     Ok(())
 }
 
-pub fn dynamic_import(vm: &mut Vm, spec: Value, options: Value, origin: Rc<str>) -> Value {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Phase {
+    Evaluation,
+    Defer,
+    Source,
+}
+
+pub fn dynamic_import(vm: &mut Vm, spec: Value, options: Value, origin: Rc<str>, phase: Phase) -> Value {
     let p = vm.new_promise();
     let origin = referrer_or_script(vm, &origin);
     let prepared = vm.to_string(&spec).and_then(|s| validate_options(vm, &options).map(|_| s));
@@ -52,7 +59,7 @@ pub fn dynamic_import(vm: &mut Vm, spec: Value, options: Value, origin: Rc<str>)
     let realm = vm.realm;
     vm.enqueue(Box::new(move |vm| {
         vm.in_realm(realm, |vm| {
-            if let Err(e) = import_job(vm, &target, &specifier, &origin) {
+            if let Err(e) = import_job(vm, &target, &specifier, &origin, phase) {
                 vm.reject_promise(&target, e);
             }
         });
@@ -61,17 +68,26 @@ pub fn dynamic_import(vm: &mut Vm, spec: Value, options: Value, origin: Rc<str>)
     Value::Obj(p)
 }
 
-fn import_job(vm: &mut Vm, p: &crate::object::Obj, specifier: &str, origin: &str) -> JsResult<()> {
+fn import_job(vm: &mut Vm, p: &crate::object::Obj, specifier: &str, origin: &str, phase: Phase) -> JsResult<()> {
     let key = match resolve_path(origin, specifier) {
         Ok(k) => k,
         Err(msg) => return vm.throw(ErrorKind::Error, &msg),
     };
     let m = load(vm, &key)?;
+    if phase == Phase::Source {
+        return vm.syntax_error("Source phase imports are not available for source text modules");
+    }
     link(vm, &m)?;
-    let ev = evaluate_promise(vm, &m);
+    let ev = match phase {
+        Phase::Defer => super::eval::evaluate_deferred(vm, &m),
+        _ => evaluate_promise(vm, &m),
+    };
     let (ok_p, err_p, m2) = (p.clone(), p.clone(), m.clone());
     let ok: NativeHandler = Rc::new(move |vm, _| {
-        let ns = namespace::get(vm, &m2);
+        let ns = match phase {
+            Phase::Defer => namespace::get_deferred(vm, &m2),
+            _ => namespace::get(vm, &m2),
+        };
         vm.resolve_promise(&ok_p, Value::Obj(ns));
         Ok(Value::Undefined)
     });

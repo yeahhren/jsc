@@ -135,7 +135,11 @@ fn bind_imports(vm: &mut Vm, m: &Rc<Module>) -> JsResult<()> {
     }
     for (req, local) in m.code.ns_imports.iter() {
         let dep = m.dep(*req);
-        let ns = super::namespace::get(vm, &dep);
+        let ns = if m.code.request_defer[*req] {
+            super::namespace::get_deferred(vm, &dep)
+        } else {
+            super::namespace::get(vm, &dep)
+        };
         if let Some(slot) = m.slot_of(local) {
             env.set(slot, Value::Obj(ns));
         }

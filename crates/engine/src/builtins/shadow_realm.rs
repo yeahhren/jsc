@@ -111,7 +111,7 @@ fn import_value(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
     let caller = vm.realm;
     let origin = vm.script_origin.clone();
     let result = vm.new_promise();
-    let inner = vm.in_realm(realm, |vm| crate::module::dynamic_import(vm, Value::Str(specifier), Value::Undefined, origin));
+    let inner = vm.in_realm(realm, |vm| crate::module::dynamic_import(vm, Value::Str(specifier), Value::Undefined, origin, crate::module::Phase::Evaluation));
     let Value::Obj(inner) = inner else {
         return Ok(Value::Obj(result));
     };

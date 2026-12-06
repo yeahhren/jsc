@@ -180,6 +180,8 @@ pub enum Op {
     GetImport(u32),
     ImportMeta,
     DynamicImport,
+    DynamicImportDefer,
+    DynamicImportSource,
     Debugger,
     Nop,
 }

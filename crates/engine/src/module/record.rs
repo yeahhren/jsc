@@ -32,6 +32,7 @@ pub struct Module {
     pub frame: RefCell<Option<Frame>>,
     pub deps: RefCell<Vec<Rc<Module>>>,
     pub namespace: RefCell<Option<Obj>>,
+    pub deferred_namespace: RefCell<Option<Obj>>,
     pub meta: RefCell<Option<Obj>>,
     pub outcome: RefCell<Option<Outcome>>,
 }
@@ -40,6 +41,7 @@ pub struct Module {
 pub enum Target {
     Slot(Env, usize),
     Namespace(Rc<Module>),
+    DeferredNamespace(Rc<Module>),
 }
 
 pub struct ImportHost(pub Vec<Target>);
@@ -62,6 +64,7 @@ impl Module {
             frame: RefCell::new(None),
             deps: RefCell::new(Vec::new()),
             namespace: RefCell::new(None),
+            deferred_namespace: RefCell::new(None),
             meta: RefCell::new(None),
             outcome: RefCell::new(None),
         })
@@ -112,6 +115,7 @@ pub fn read_target(vm: &mut Vm, t: &Target) -> JsResult<Value> {
             Ok(v)
         }
         Target::Namespace(m) => Ok(Value::Obj(super::namespace::get(vm, m))),
+        Target::DeferredNamespace(m) => Ok(Value::Obj(super::namespace::get_deferred(vm, m))),
     }
 }
 

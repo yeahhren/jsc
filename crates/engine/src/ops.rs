@@ -307,7 +307,7 @@ impl Vm {
         let mut cur = o.clone();
         loop {
             if cur.is_namespace() {
-                return Ok(crate::module::namespace::has(self, &cur, key));
+                return crate::module::namespace::has(self, &cur, key);
             }
             if cur.is_proxy() {
                 return crate::proxy::has(self, &cur, key);
@@ -492,7 +492,7 @@ impl Vm {
 
     pub fn delete(&mut self, o: &Obj, key: &PropKey) -> JsResult<bool> {
         if o.is_namespace() {
-            return Ok(crate::module::namespace::delete(self, o, key));
+            return crate::module::namespace::delete(self, o, key);
         }
         if o.is_proxy() {
             return crate::proxy::delete(self, o, key);
@@ -512,7 +512,7 @@ impl Vm {
 
     pub fn own_keys(&mut self, o: &Obj) -> JsResult<Vec<PropKey>> {
         if o.is_namespace() {
-            return Ok(crate::module::namespace::own_keys(o));
+            return crate::module::namespace::own_keys(self, o);
         }
         if o.is_proxy() {
             return crate::proxy::own_keys(self, o);

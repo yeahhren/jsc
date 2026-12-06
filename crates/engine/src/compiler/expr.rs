@@ -270,7 +270,12 @@ impl<'s> Compiler<'s> {
                         self.emit(Op::Undefined);
                     }
                 }
-                self.emit(Op::DynamicImport);
+                let op = match i.phase {
+                    Some(ImportPhase::Defer) => Op::DynamicImportDefer,
+                    Some(ImportPhase::Source) => Op::DynamicImportSource,
+                    None => Op::DynamicImport,
+                };
+                self.emit(op);
             }
             Expression::ImportMeta(_) => {
                 self.emit(Op::ImportMeta);
