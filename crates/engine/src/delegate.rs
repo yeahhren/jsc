@@ -75,12 +75,12 @@ pub fn yield_delegate(vm: &mut Vm, f: &mut Frame) -> JsResult<Flow> {
         f.push(value);
         return Ok(Flow::Next);
     }
+    let yielded = if is_async { Some(vm.get_str(ro, "value")?) } else { None };
     f.delegate = Delegate::Yielded;
     f.pc -= 1;
-    if is_async {
-        Ok(Flow::Yield(vm.get_str(ro, "value")?))
-    } else {
-        Ok(Flow::YieldResult(result))
+    match yielded {
+        Some(v) => Ok(Flow::Yield(v)),
+        None => Ok(Flow::YieldResult(result)),
     }
 }
 
