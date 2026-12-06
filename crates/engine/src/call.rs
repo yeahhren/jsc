@@ -1,0 +1,97 @@
+use crate::object::{Class, FuncKind, NativeFn, Obj};
+use crate::value::{JsResult, Value};
+use crate::vm::Vm;
+
+enum Plan {
+    Native(NativeFn),
+    Bound(Obj, Value, Vec<Value>),
+    Closure,
+    Missing,
+}
+
+impl Vm {
+    fn plan(&self, f: &Obj) -> Plan {
+        match &f.borrow().class {
+            Class::Function(k) => match &**k {
+                FuncKind::Native(n) => Plan::Native(n.call.clone()),
+                FuncKind::Bound(b) => Plan::Bound(b.target.clone(), b.this.clone(), b.args.clone()),
+                FuncKind::Closure(_) => Plan::Closure,
+            },
+            _ => Plan::Missing,
+        }
+    }
+
+    pub fn call(&mut self, f: &Value, this: &Value, args: &[Value]) -> JsResult<Value> {
+        match f {
+            Value::Obj(o) => self.call_obj(o, this, args),
+            _ => self.type_error("value is not a function"),
+        }
+    }
+
+    pub fn call_obj(&mut self, f: &Obj, this: &Value, args: &[Value]) -> JsResult<Value> {
+        if self.depth >= self.max_depth {
+            return self.range_error("Maximum call stack size exceeded");
+        }
+        self.depth += 1;
+        let r = match self.plan(f) {
+            Plan::Native(n) => n(self, this, args, None),
+            Plan::Bound(t, bound_this, mut bound_args) => {
+                bound_args.extend_from_slice(args);
+                self.call_obj(&t, &bound_this, &bound_args)
+            }
+            Plan::Closure => crate::interp::call_closure(self, f, this, args, None),
+            Plan::Missing => {
+                if f.is_proxy() {
+                    crate::proxy::call(self, f, this, args)
+                } else {
+                    self.type_error("value is not a function")
+                }
+            }
+        };
+        self.depth -= 1;
+        r
+    }
+
+    pub fn construct(&mut self, f: &Value, args: &[Value], new_target: Option<&Obj>) -> JsResult<Value> {
+        let Value::Obj(fo) = f else {
+            return self.type_error("value is not a constructor");
+        };
+        if !fo.is_constructor() {
+            return self.type_error("value is not a constructor");
+        }
+        let nt = new_target.cloned().unwrap_or_else(|| fo.clone());
+        if self.depth >= self.max_depth {
+            return self.range_error("Maximum call stack size exceeded");
+        }
+        self.depth += 1;
+        let r = match self.plan(fo) {
+            Plan::Native(n) => n(self, &Value::Undefined, args, Some(&nt)),
+            Plan::Bound(t, _, mut bound_args) => {
+                bound_args.extend_from_slice(args);
+                let nt = if nt.ptr_eq(fo) { t.clone() } else { nt };
+                self.construct(&Value::Obj(t), &bound_args, Some(&nt))
+            }
+            Plan::Closure => crate::interp::construct_closure(self, fo, args, &nt),
+            Plan::Missing => crate::proxy::construct(self, fo, args, &nt),
+        };
+        self.depth -= 1;
+        r
+    }
+
+    pub fn invoke(&mut self, v: &Value, name: &str, args: &[Value]) -> JsResult<Value> {
+        let key = crate::property::PropKey::name(name);
+        let f = self.get_v(v, &key)?;
+        self.call(&f, v, args)
+    }
+
+    pub fn get_method(&mut self, v: &Value, key: &crate::property::PropKey) -> JsResult<Option<Value>> {
+        let f = self.get_v(v, key)?;
+        if f.is_nullish() {
+            return Ok(None);
+        }
+        if !f.is_callable() {
+            return self.type_error("property is not a function");
+        }
+        Ok(Some(f))
+    }
+}
