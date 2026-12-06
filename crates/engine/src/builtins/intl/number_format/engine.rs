@@ -9,7 +9,7 @@ use icu_decimal::preferences::{CompactDecimalFormatterPreferences, DecimalFormat
 use icu_decimal::{CompactDecimalFormatter, DecimalFormatter};
 use icu_locale::Locale;
 
-fn transliterate(parts: &mut [Part], system: &str) {
+pub fn transliterate(parts: &mut [Part], system: &str) {
     let Some(digits) = digits_of(system) else {
         return;
     };

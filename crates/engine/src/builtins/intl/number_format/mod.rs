@@ -1,19 +1,19 @@
 mod affix;
 mod currency;
 pub mod digits;
-mod engine;
+pub mod engine;
 mod format;
 mod localized;
 pub mod notation;
-mod numbering;
-mod part;
+pub mod numbering;
+pub mod part;
 pub mod plural;
 pub mod proto;
 mod range;
 mod resolve;
 mod rounding;
 pub mod settings;
-mod spans;
+pub mod spans;
 mod units;
 mod value;
 
