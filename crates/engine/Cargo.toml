@@ -20,9 +20,21 @@ oxc_str = "0.161.0"
 oxc_syntax = "0.161.0"
 unicode-normalization = "0.1.26"
 oxc_regular_expression = "0.161.0"
-icu_properties = { version = "=2.1.2", features = ["alloc"] }
+icu_properties = { version = "2.1", features = ["alloc"] }
 icu_collections = { version = "2.1", features = ["alloc"] }
 num-bigint = "0.4.8"
 num-traits = "0.2.19"
 num-integer = "0.1.47"
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
+icu_locale = "2.4.0"
+icu_collator = "2.4.0"
+icu_segmenter = "2.4.0"
+icu_decimal = "2.4.0"
+icu_plurals = "2.4.0"
+icu_list = "2.4.0"
+icu_calendar = "2.4.0"
+icu_datetime = "2.4.0"
+icu_time = "2.4.0"
+icu_experimental = "0.7.0"
+fixed_decimal = "0.7.3"
+jiff = { version = "0.2.5", default-features = false, features = ["std", "tzdb-bundle-always"] }

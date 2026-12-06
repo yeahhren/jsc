@@ -24,7 +24,7 @@ mod resolve;
 mod round;
 mod settings;
 mod timezone;
-mod tzdata;
+pub(crate) mod tzdata;
 mod units;
 mod zoned;
 
