@@ -93,6 +93,9 @@ pub fn init(vm: &mut Vm) {
     vm.def_fn(&base_proto, "toString", 0, |vm, this, _, _| error_to_string(vm, this));
     if let Some(base) = base_ctor {
         vm.def_fn(&base, "captureStackTrace", 1, |_, _, _, _| Ok(Value::Undefined));
+        vm.def_fn(&base, "isError", 1, |_, _, args, _| {
+            Ok(Value::Bool(matches!(args.first(), Some(Value::Obj(o)) if matches!(o.borrow().class, Class::Error))))
+        });
         init_aggregate(vm, &base_proto, &base);
     }
 }

@@ -2,6 +2,7 @@ use crate::builtins::link_constructor;
 use crate::native::arg;
 use crate::object::{Class, Obj, ObjCell};
 use crate::property::{Prop, PropKey, CONFIGURABLE};
+use crate::symbol::Symbol;
 use crate::value::{JsResult, Value};
 use crate::vm::Vm;
 use rustc_hash::FxHashMap;
@@ -15,6 +16,7 @@ struct WeakEntry {
 #[derive(Default)]
 struct WeakTable {
     entries: FxHashMap<usize, WeakEntry>,
+    symbols: FxHashMap<Symbol, Value>,
 }
 
 impl WeakTable {
@@ -53,11 +55,56 @@ impl WeakTable {
         }
         self.entries.remove(&o.id()).is_some()
     }
+
+    fn set_value(&mut self, key: &Value, value: Value) {
+        match key {
+            Value::Obj(o) => self.set(o, value),
+            Value::Sym(s) => {
+                self.symbols.insert(s.clone(), value);
+            }
+            _ => {}
+        }
+    }
+
+    fn get_value(&mut self, key: &Value) -> Option<Value> {
+        match key {
+            Value::Obj(o) => self.get(o),
+            Value::Sym(s) => self.symbols.get(s).cloned(),
+            _ => None,
+        }
+    }
+
+    fn has_value(&mut self, key: &Value) -> bool {
+        match key {
+            Value::Obj(o) => self.has(o),
+            Value::Sym(s) => self.symbols.contains_key(s),
+            _ => false,
+        }
+    }
+
+    fn delete_value(&mut self, key: &Value) -> bool {
+        match key {
+            Value::Obj(o) => self.delete(o),
+            Value::Sym(s) => self.symbols.remove(s).is_some(),
+            _ => false,
+        }
+    }
+}
+
+fn holdable(v: &Value) -> bool {
+    match v {
+        Value::Obj(_) => true,
+        Value::Sym(s) => !s.0.registered,
+        _ => false,
+    }
 }
 
 struct WeakMapData(WeakTable);
 struct WeakSetData(WeakTable);
-struct WeakRefData(Weak<ObjCell>);
+enum WeakRefData {
+    Obj(Weak<ObjCell>),
+    Sym(Symbol),
+}
 struct RegistryData;
 
 fn with_weak<R>(
@@ -83,10 +130,11 @@ fn with_weak<R>(
     vm.type_error(&format!("Method {what}.prototype.{method} called on incompatible receiver"))
 }
 
-fn weak_key(vm: &mut Vm, v: &Value, what: &str) -> JsResult<Obj> {
-    match v {
-        Value::Obj(o) => Ok(o.clone()),
-        _ => vm.type_error(&format!("Invalid value used {what}")),
+fn weak_key(vm: &mut Vm, v: &Value, what: &str) -> JsResult<Value> {
+    if holdable(v) {
+        Ok(v.clone())
+    } else {
+        vm.type_error(&format!("Invalid value used {what}"))
     }
 }
 
@@ -144,32 +192,47 @@ fn init_weak_map(vm: &mut Vm) {
     });
     link_constructor(vm, "WeakMap", "WeakMap.prototype", &ctor, &proto);
     vm.def_fn(&proto, "get", 1, |vm, this, args, _| {
-        let Value::Obj(k) = arg(args, 0) else {
-            with_weak(vm, this, true, "get", |_| ())?;
-            return Ok(Value::Undefined);
-        };
-        Ok(with_weak(vm, this, true, "get", |t| t.get(&k))?.unwrap_or(Value::Undefined))
+        let k = arg(args, 0);
+        Ok(with_weak(vm, this, true, "get", |t| t.get_value(&k))?.unwrap_or(Value::Undefined))
     });
     vm.def_fn(&proto, "set", 2, |vm, this, args, _| {
         with_weak(vm, this, true, "set", |_| ())?;
         let k = weak_key(vm, &arg(args, 0), "as weak map key")?;
         let v = arg(args, 1);
-        with_weak(vm, this, true, "set", |t| t.set(&k, v))?;
+        with_weak(vm, this, true, "set", |t| t.set_value(&k, v))?;
         Ok(this.clone())
     });
+    vm.def_fn(&proto, "getOrInsert", 2, |vm, this, args, _| {
+        with_weak(vm, this, true, "getOrInsert", |_| ())?;
+        let k = weak_key(vm, &arg(args, 0), "as weak map key")?;
+        if let Some(v) = with_weak(vm, this, true, "getOrInsert", |t| t.get_value(&k))? {
+            return Ok(v);
+        }
+        let v = arg(args, 1);
+        with_weak(vm, this, true, "getOrInsert", |t| t.set_value(&k, v.clone()))?;
+        Ok(v)
+    });
+    vm.def_fn(&proto, "getOrInsertComputed", 2, |vm, this, args, _| {
+        with_weak(vm, this, true, "getOrInsertComputed", |_| ())?;
+        let k = weak_key(vm, &arg(args, 0), "as weak map key")?;
+        let callback = arg(args, 1);
+        if !callback.is_callable() {
+            return vm.type_error("getOrInsertComputed: callback is not a function");
+        }
+        if let Some(v) = with_weak(vm, this, true, "getOrInsertComputed", |t| t.get_value(&k))? {
+            return Ok(v);
+        }
+        let v = vm.call(&callback, &Value::Undefined, &[k.clone()])?;
+        with_weak(vm, this, true, "getOrInsertComputed", |t| t.set_value(&k, v.clone()))?;
+        Ok(v)
+    });
     vm.def_fn(&proto, "has", 1, |vm, this, args, _| {
-        let Value::Obj(k) = arg(args, 0) else {
-            with_weak(vm, this, true, "has", |_| ())?;
-            return Ok(Value::Bool(false));
-        };
-        Ok(Value::Bool(with_weak(vm, this, true, "has", |t| t.has(&k))?))
+        let k = arg(args, 0);
+        Ok(Value::Bool(with_weak(vm, this, true, "has", |t| t.has_value(&k))?))
     });
     vm.def_fn(&proto, "delete", 1, |vm, this, args, _| {
-        let Value::Obj(k) = arg(args, 0) else {
-            with_weak(vm, this, true, "delete", |_| ())?;
-            return Ok(Value::Bool(false));
-        };
-        Ok(Value::Bool(with_weak(vm, this, true, "delete", |t| t.delete(&k))?))
+        let k = arg(args, 0);
+        Ok(Value::Bool(with_weak(vm, this, true, "delete", |t| t.delete_value(&k))?))
     });
     tag(vm, &proto, "WeakMap");
 }
@@ -186,22 +249,16 @@ fn init_weak_set(vm: &mut Vm) {
     vm.def_fn(&proto, "add", 1, |vm, this, args, _| {
         with_weak(vm, this, false, "add", |_| ())?;
         let k = weak_key(vm, &arg(args, 0), "in weak set")?;
-        with_weak(vm, this, false, "add", |t| t.set(&k, Value::Undefined))?;
+        with_weak(vm, this, false, "add", |t| t.set_value(&k, Value::Undefined))?;
         Ok(this.clone())
     });
     vm.def_fn(&proto, "has", 1, |vm, this, args, _| {
-        let Value::Obj(k) = arg(args, 0) else {
-            with_weak(vm, this, false, "has", |_| ())?;
-            return Ok(Value::Bool(false));
-        };
-        Ok(Value::Bool(with_weak(vm, this, false, "has", |t| t.has(&k))?))
+        let k = arg(args, 0);
+        Ok(Value::Bool(with_weak(vm, this, false, "has", |t| t.has_value(&k))?))
     });
     vm.def_fn(&proto, "delete", 1, |vm, this, args, _| {
-        let Value::Obj(k) = arg(args, 0) else {
-            with_weak(vm, this, false, "delete", |_| ())?;
-            return Ok(Value::Bool(false));
-        };
-        Ok(Value::Bool(with_weak(vm, this, false, "delete", |t| t.delete(&k))?))
+        let k = arg(args, 0);
+        Ok(Value::Bool(with_weak(vm, this, false, "delete", |t| t.delete_value(&k))?))
     });
     tag(vm, &proto, "WeakSet");
 }
@@ -211,7 +268,11 @@ fn init_weak_ref(vm: &mut Vm) {
     let ctor = vm.native_ctor("WeakRef", 1, |vm, _, args, nt| {
         let proto = proto_for(vm, nt, "WeakRef", "WeakRef.prototype")?;
         let target = weak_key(vm, &arg(args, 0), "as WeakRef target")?;
-        let data = WeakRefData(Rc::downgrade(&target.0));
+        let data = match &target {
+            Value::Obj(o) => WeakRefData::Obj(Rc::downgrade(&o.0)),
+            Value::Sym(s) => WeakRefData::Sym(s.clone()),
+            _ => unreachable!("weak_key admits objects and symbols"),
+        };
         Ok(Value::Obj(Obj::new(Some(proto), Class::Host(Box::new(data)))))
     });
     link_constructor(vm, "WeakRef", "WeakRef.prototype", &ctor, &proto);
@@ -219,7 +280,10 @@ fn init_weak_ref(vm: &mut Vm) {
         if let Value::Obj(o) = this {
             if let Class::Host(h) = &o.borrow().class {
                 if let Some(r) = h.downcast_ref::<WeakRefData>() {
-                    return Ok(r.0.upgrade().map_or(Value::Undefined, |rc| Value::Obj(Obj(rc))));
+                    return Ok(match r {
+                        WeakRefData::Obj(w) => w.upgrade().map_or(Value::Undefined, |rc| Value::Obj(Obj(rc))),
+                        WeakRefData::Sym(s) => Value::Sym(s.clone()),
+                    });
                 }
             }
         }
@@ -242,10 +306,8 @@ fn init_registry(vm: &mut Vm) {
     vm.def_fn(&proto, "register", 2, |vm, this, args, _| {
         check_registry(vm, this, "register")?;
         let target = weak_key(vm, &arg(args, 0), "as FinalizationRegistry target")?;
-        if let Value::Obj(held) = arg(args, 1) {
-            if held.ptr_eq(&target) {
-                return vm.type_error("FinalizationRegistry.prototype.register: target and holdings must not be same");
-            }
+        if crate::convert::same_value(&arg(args, 1), &target) {
+            return vm.type_error("FinalizationRegistry.prototype.register: target and holdings must not be same");
         }
         Ok(Value::Undefined)
     });

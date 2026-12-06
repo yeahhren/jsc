@@ -112,6 +112,29 @@ pub fn init(vm: &mut Vm) {
         with_table(&m, true, |t| t.set(arg(args, 0), arg(args, 1)));
         Ok(this.clone())
     });
+    vm.def_fn(&proto, "getOrInsert", 2, |vm, this, args, _| {
+        let m = this_collection(vm, this, true, "getOrInsert")?;
+        if let Some(v) = with_table(&m, true, |t| t.get(&arg(args, 0)).cloned()).flatten() {
+            return Ok(v);
+        }
+        let v = arg(args, 1);
+        with_table(&m, true, |t| t.set(arg(args, 0), v.clone()));
+        Ok(v)
+    });
+    vm.def_fn(&proto, "getOrInsertComputed", 2, |vm, this, args, _| {
+        let m = this_collection(vm, this, true, "getOrInsertComputed")?;
+        let callback = arg(args, 1);
+        if !callback.is_callable() {
+            return vm.type_error("getOrInsertComputed: callback is not a function");
+        }
+        if let Some(v) = with_table(&m, true, |t| t.get(&arg(args, 0)).cloned()).flatten() {
+            return Ok(v);
+        }
+        let key = super::table::normalize_key(&arg(args, 0));
+        let v = vm.call(&callback, &Value::Undefined, &[key.clone()])?;
+        with_table(&m, true, |t| t.set(key, v.clone()));
+        Ok(v)
+    });
     vm.def_fn(&proto, "has", 1, |vm, this, args, _| {
         let m = this_collection(vm, this, true, "has")?;
         Ok(Value::Bool(with_table(&m, true, |t| t.has(&arg(args, 0))).unwrap_or(false)))
