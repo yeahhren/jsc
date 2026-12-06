@@ -5,6 +5,7 @@ use std::rc::Rc;
 pub struct SymbolData {
     pub description: Option<JsStr>,
     pub registered: bool,
+    pub private: bool,
 }
 
 #[derive(Clone)]
@@ -12,11 +13,19 @@ pub struct Symbol(pub Rc<SymbolData>);
 
 impl Symbol {
     pub fn new(description: Option<JsStr>) -> Self {
-        Self(Rc::new(SymbolData { description, registered: false }))
+        Self(Rc::new(SymbolData { description, registered: false, private: false }))
+    }
+
+    pub fn private(description: JsStr) -> Self {
+        Self(Rc::new(SymbolData { description: Some(description), registered: false, private: true }))
+    }
+
+    pub fn is_private(&self) -> bool {
+        self.0.private
     }
 
     pub fn registered(description: JsStr) -> Self {
-        Self(Rc::new(SymbolData { description: Some(description), registered: true }))
+        Self(Rc::new(SymbolData { description: Some(description), registered: true, private: false }))
     }
 
     pub fn description(&self) -> Option<&JsStr> {

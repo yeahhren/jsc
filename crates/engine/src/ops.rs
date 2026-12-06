@@ -486,7 +486,7 @@ impl Vm {
         indices.extend(extra);
         let mut keys: Vec<PropKey> = indices.into_iter().map(PropKey::Index).collect();
         keys.extend(d.props.keys().filter(|k| matches!(k, PropKey::Str(_))).cloned());
-        keys.extend(d.props.keys().filter(|k| k.is_symbol()).cloned());
+        keys.extend(d.props.keys().filter(|k| matches!(k, PropKey::Sym(s) if !s.is_private())).cloned());
         Ok(keys)
     }
 

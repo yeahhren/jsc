@@ -37,12 +37,18 @@ pub enum ClosureKind {
 
 pub struct Closure {
     pub code: Rc<FuncCode>,
-    pub env: Env,
-    pub this: Value,
-    pub new_target: Value,
+    pub env: Option<Env>,
     pub home: Option<Obj>,
     pub kind: ClosureKind,
     pub fields: Vec<ClassField>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum FieldKind {
+    Field,
+    Method,
+    Getter,
+    Setter,
 }
 
 #[derive(Clone)]
@@ -50,6 +56,7 @@ pub struct ClassField {
     pub key: PropKey,
     pub init: Option<Obj>,
     pub private: bool,
+    pub kind: FieldKind,
 }
 
 pub enum FuncKind {

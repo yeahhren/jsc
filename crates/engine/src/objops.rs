@@ -1,0 +1,194 @@
+use crate::object::{Class, Obj};
+use crate::property::{Desc, Prop, PropKey, ALL, CONFIGURABLE, HIDDEN, WRITABLE};
+use crate::string::JsStr;
+use crate::value::{JsResult, Value};
+use crate::vm::Vm;
+
+pub struct ForInState {
+    pub obj: Obj,
+    pub keys: Vec<JsStr>,
+    pub index: usize,
+}
+
+impl Vm {
+    pub fn key_to_value(&self, k: &PropKey) -> Value {
+        k.to_value()
+    }
+
+    pub fn array_len(&self, arr: &Obj) -> u32 {
+        match arr.borrow().props.get(&PropKey::name("length")) {
+            Some(Prop { slot: crate::property::Slot::Data(Value::Num(n)), .. }) => *n as u32,
+            _ => 0,
+        }
+    }
+
+    pub fn array_append(&mut self, arr: &Obj, v: Value) {
+        let len = self.array_len(arr);
+        let mut d = arr.borrow_mut();
+        d.props.insert(PropKey::Index(len), Prop::data(v, ALL));
+        d.props.insert(PropKey::name("length"), Prop::data(Value::Num(len as f64 + 1.0), WRITABLE));
+    }
+
+    pub fn array_append_hole(&mut self, arr: &Obj) {
+        let len = self.array_len(arr);
+        arr.borrow_mut().props.insert(PropKey::name("length"), Prop::data(Value::Num(len as f64 + 1.0), WRITABLE));
+    }
+
+    pub fn copy_data_properties(&mut self, target: &Obj, src: &Value, excluded: &[PropKey]) -> JsResult<()> {
+        if src.is_nullish() {
+            return Ok(());
+        }
+        let from = self.to_object(src)?;
+        for key in self.own_keys(&from)? {
+            if excluded.contains(&key) {
+                continue;
+            }
+            if let Some(p) = self.get_own_property(&from, &key)? {
+                if p.enumerable() {
+                    let v = self.get(&from, &key)?;
+                    self.create_data_property(target, &key, v)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn freeze_object(&mut self, o: &Obj) {
+        let mut d = o.borrow_mut();
+        d.extensible = false;
+        for p in d.props.values_mut() {
+            p.flags &= !(CONFIGURABLE | if p.is_accessor() { 0 } else { WRITABLE });
+        }
+    }
+
+    pub fn template_object(&mut self, code: &crate::bytecode::FuncCode, idx: u32) -> Obj {
+        let key = (code as *const _ as usize, idx);
+        if let Some(o) = self.template_cache.get(&key) {
+            return o.clone();
+        }
+        let t = &code.templates[idx as usize];
+        let cooked: Vec<Value> = t.cooked.iter().map(|c| c.clone().map_or(Value::Undefined, Value::Str)).collect();
+        let raw: Vec<Value> = t.raw.iter().map(|c| Value::Str(c.clone())).collect();
+        let arr = self.new_array(cooked);
+        let raw_arr = self.new_array(raw);
+        self.freeze_object(&raw_arr);
+        arr.set_raw("raw", Value::Obj(raw_arr), 0);
+        self.freeze_object(&arr);
+        self.template_cache.insert(key, arr.clone());
+        arr
+    }
+
+    pub fn for_in_start(&mut self, v: &Value) -> JsResult<Value> {
+        let mut keys: Vec<JsStr> = Vec::new();
+        let obj = if v.is_nullish() { self.new_object() } else { self.to_object(v)? };
+        if !v.is_nullish() {
+            let mut seen: rustc_hash::FxHashSet<PropKey> = rustc_hash::FxHashSet::default();
+            let mut cur = Some(obj.clone());
+            while let Some(o) = cur {
+                for k in self.own_keys(&o)? {
+                    if k.is_symbol() || !seen.insert(k.clone()) {
+                        continue;
+                    }
+                    if let Some(p) = self.get_own_property(&o, &k)? {
+                        if p.enumerable() {
+                            if let Some(s) = k.as_jsstr() {
+                                keys.push(s);
+                            }
+                        }
+                    }
+                }
+                cur = self.get_prototype_of(&o)?;
+            }
+        }
+        let state = ForInState { obj, keys, index: 0 };
+        Ok(Value::Obj(Obj::new(None, Class::Host(Box::new(state)))))
+    }
+
+    pub fn for_in_next(&mut self, it: &Value) -> JsResult<Option<Value>> {
+        let Value::Obj(o) = it else {
+            return Ok(None);
+        };
+        loop {
+            let next = {
+                let mut d = o.borrow_mut();
+                let Class::Host(h) = &mut d.class else {
+                    return Ok(None);
+                };
+                let Some(st) = h.downcast_mut::<ForInState>() else {
+                    return Ok(None);
+                };
+                if st.index >= st.keys.len() {
+                    None
+                } else {
+                    let k = st.keys[st.index].clone();
+                    st.index += 1;
+                    Some((st.obj.clone(), k))
+                }
+            };
+            let Some((obj, k)) = next else {
+                return Ok(None);
+            };
+            if self.has_property(&obj, &PropKey::from_jsstr(k.clone()))? {
+                return Ok(Some(Value::Str(k)));
+            }
+        }
+    }
+
+    pub fn set_function_name(&mut self, f: &Obj, key: &PropKey, prefix: &str) {
+        let base = match key {
+            PropKey::Sym(s) => match s.description() {
+                Some(d) => format!("[{d}]"),
+                None => String::new(),
+            },
+            other => other.as_jsstr().map(|s| s.to_rust()).unwrap_or_default(),
+        };
+        let name = if prefix.is_empty() { base } else { format!("{prefix} {base}") };
+        let has_name = matches!(f.get_own(&PropKey::name("name")), Some(Prop { slot: crate::property::Slot::Data(Value::Str(s)), .. }) if !s.is_empty());
+        if !has_name {
+            f.borrow_mut().props.insert(PropKey::name("name"), Prop::data(Value::str(&name), CONFIGURABLE));
+        }
+    }
+
+    pub fn define_value_prop(&mut self, o: &Obj, key: &PropKey, v: Value) -> JsResult<()> {
+        if !self.create_data_property(o, key, v)? {
+            return self.type_error("Cannot define property");
+        }
+        Ok(())
+    }
+
+    pub fn define_getter_setter(&mut self, o: &Obj, key: &PropKey, f: Obj, getter: bool) -> JsResult<()> {
+        let mut d = Desc { enumerable: Some(true), configurable: Some(true), ..Desc::default() };
+        if getter {
+            d.get = Some(Value::Obj(f));
+        } else {
+            d.set = Some(Value::Obj(f));
+        }
+        if !self.define_own_property(o, key, &d)? {
+            return self.type_error("Cannot define accessor property");
+        }
+        Ok(())
+    }
+
+    pub fn create_arguments(&mut self, args: &[Value], callee: Option<Obj>, strict: bool) -> Obj {
+        let o = Obj::new(Some(self.intr.object_proto.clone()), Class::Arguments);
+        for (i, v) in args.iter().enumerate() {
+            o.set_raw(PropKey::Index(i as u32), v.clone(), ALL);
+        }
+        o.set_raw("length", Value::Num(args.len() as f64), HIDDEN);
+        let iter_key = PropKey::Sym(self.sym.iterator.clone());
+        if let Some(p) = self.intr.array_proto.get_own(&PropKey::name("values")) {
+            o.borrow_mut().props.insert(iter_key, p);
+        }
+        match (strict, callee) {
+            (false, Some(f)) => o.set_raw("callee", Value::Obj(f), HIDDEN),
+            _ => {
+                if let Some(Value::Obj(thrower)) = self.intr.protos.get("ThrowTypeError").map(|t| Value::Obj(t.clone()))
+                {
+                    let d = Prop::accessor(Some(thrower.clone()), Some(thrower), 0);
+                    o.borrow_mut().props.insert(PropKey::name("callee"), d);
+                }
+            }
+        }
+        o
+    }
+}
