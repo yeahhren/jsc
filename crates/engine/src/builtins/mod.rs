@@ -22,6 +22,7 @@ mod regexp;
 mod string;
 mod symbol;
 mod timers;
+mod uri;
 
 use crate::object::{Class, FuncKind, Obj};
 use crate::property::HIDDEN;
@@ -107,5 +108,6 @@ pub fn init(vm: &mut Vm) {
     proxy::init(vm);
     reflect::init(vm);
     timers::init(vm);
+    uri::init(vm);
     console::init(vm);
 }
