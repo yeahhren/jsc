@@ -87,14 +87,14 @@ pub fn array_with_length(vm: &mut Vm, len: f64) -> JsResult<Obj> {
 }
 
 pub fn species_create(vm: &mut Vm, original: &Obj, len: f64) -> JsResult<Obj> {
-    if !original.is_array() {
+    if !is_array(vm, &Value::Obj(original.clone()))? {
         return array_with_length(vm, len);
     }
     let mut c = vm.get_str(original, "constructor")?;
+    if matches!(&c, Value::Obj(co) if vm.is_foreign_array_ctor(co)) {
+        c = Value::Undefined;
+    }
     if let Value::Obj(co) = &c {
-        if vm.intr.ctors.get("Array").is_some_and(|a| a.ptr_eq(co)) {
-            return array_with_length(vm, len);
-        }
         let species = PropKey::Sym(vm.sym.species.clone());
         c = vm.get(co, &species)?;
         if c.is_null() {

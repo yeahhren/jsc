@@ -115,6 +115,20 @@ impl Vm {
         self.function_realm(&next)
     }
 
+    pub fn is_foreign_array_ctor(&self, c: &Obj) -> bool {
+        if !c.is_constructor() {
+            return false;
+        }
+        let realm = self.function_realm(c);
+        realm != self.realm
+            && self
+                .realms
+                .get(realm as usize)
+                .and_then(|r| r.as_ref())
+                .and_then(|r| r.intr.ctors.get("Array"))
+                .is_some_and(|a| a.ptr_eq(c))
+    }
+
     pub fn proto_in_realm(&self, realm: u32, default: &Obj) -> Obj {
         if realm == self.realm {
             return default.clone();
