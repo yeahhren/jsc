@@ -2,7 +2,7 @@ use super::*;
 use std::rc::Rc;
 
 enum Item<'r, 'a> {
-    Class(&'r Class<'a>, bool),
+    Class(&'r Class<'a>),
     Interface(&'r TSInterfaceDeclaration<'a>),
     Alias(&'r TSTypeAliasDeclaration<'a>),
     Func(&'r Function<'a>, bool),
@@ -11,12 +11,12 @@ enum Item<'r, 'a> {
 
 fn classify<'r, 'a>(s: &'r Statement<'a>) -> Item<'r, 'a> {
     match s {
-        Statement::ClassDeclaration(c) => Item::Class(c, false),
+        Statement::ClassDeclaration(c) => Item::Class(c),
         Statement::FunctionDeclaration(f) => Item::Func(f, false),
         Statement::TSInterfaceDeclaration(i) => Item::Interface(i),
         Statement::TSTypeAliasDeclaration(t) => Item::Alias(t),
         Statement::ExportDeclaration(e) => match &e.declaration {
-            Declaration::ClassDeclaration(c) => Item::Class(c, true),
+            Declaration::ClassDeclaration(c) => Item::Class(c),
             Declaration::FunctionDeclaration(f) => Item::Func(f, true),
             Declaration::TSInterfaceDeclaration(i) => Item::Interface(i),
             Declaration::TSTypeAliasDeclaration(t) => Item::Alias(t),
@@ -46,7 +46,7 @@ impl<'r, 'a> Lowerer<'r, 'a> {
 
         for it in &items {
             match it {
-                Item::Class(c, _) => {
+                Item::Class(c) => {
                     let name = c.id.as_ref().map(|i| i.name.as_str().to_string()).unwrap_or_default();
                     self.declare_class(&name, false, Some(*c));
                 }
@@ -84,7 +84,7 @@ impl<'r, 'a> Lowerer<'r, 'a> {
                         self.classes[id].fields = fields;
                     }
                 }
-                Item::Class(c, _) => self.declare_class_members(c)?,
+                Item::Class(c) => self.declare_class_members(c)?,
                 _ => {}
             }
         }

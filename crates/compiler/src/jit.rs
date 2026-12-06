@@ -3,7 +3,7 @@ use crate::mir::{self, Inst};
 use crate::{CompileOptions, Timings};
 use anyhow::{anyhow, Result};
 use cranelift_jit::{JITBuilder, JITModule};
-use cranelift_module::{default_libcall_names, Module};
+use cranelift_module::default_libcall_names;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::time::Instant;

@@ -111,7 +111,6 @@ fn line_col(src: &str, pos: u32) -> (usize, usize) {
 }
 
 pub fn compile_object(m: &mir::Module, opts: &CompileOptions) -> Result<Vec<u8>> {
-    use cranelift_module::Module;
     let isa = codegen::make_isa(&codegen::IsaOptions {
         triple: opts.target.clone(),
         opt_speed: opts.optimize,

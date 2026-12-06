@@ -173,7 +173,7 @@ impl<'a, 'b> Tr<'a, 'b> {
             self.b.switch_to_block(nb);
         }
         let rc = self.b.ins().load(types::I32, TRUSTED, ptr, 0);
-        let n = self.b.ins().iadd_imm(rc, 1);
+        let n = self.b.ins().iadd_imm_s(rc, 1);
         self.b.ins().store(TRUSTED, n, ptr, 0);
         self.b.ins().jump(cont, &[]);
         self.b.switch_to_block(cont);
@@ -187,7 +187,7 @@ impl<'a, 'b> Tr<'a, 'b> {
             self.b.switch_to_block(nb);
         }
         let rc = self.b.ins().load(types::I32, TRUSTED, ptr, 0);
-        let n = self.b.ins().iadd_imm(rc, -1);
+        let n = self.b.ins().iadd_imm_s(rc, -1);
         self.b.ins().store(TRUSTED, n, ptr, 0);
         let free = self.cold_block();
         self.b.ins().brif(n, cont, &[], free, &[]);
@@ -209,7 +209,7 @@ impl<'a, 'b> Tr<'a, 'b> {
         self.b.ins().trap(TrapCode::unwrap_user(1));
         self.b.switch_to_block(ok);
         let data = self.b.ins().load(types::I64, TRUSTED, arr, 32);
-        let off = self.b.ins().ishl_imm(i, 3);
+        let off = self.b.ins().ishl_imm_u(i, 3);
         self.b.ins().iadd(data, off)
     }
 
@@ -302,7 +302,7 @@ impl<'a, 'b> Tr<'a, 'b> {
                 let x = self.val(*a);
                 let r = match op {
                     UnOp::Neg => self.b.ins().fneg(x),
-                    UnOp::Not => self.b.ins().bxor_imm(x, 1),
+                    UnOp::Not => self.b.ins().bxor_imm_u(x, 1),
                     UnOp::BitNot => {
                         let i = self.to_i32(x);
                         let r = self.b.ins().bnot(i);
@@ -401,10 +401,10 @@ impl<'a, 'b> Tr<'a, 'b> {
                 self.b.ins().jump(cont, &[]);
                 self.b.switch_to_block(fast);
                 let data = self.b.ins().load(types::I64, TRUSTED, arr, 32);
-                let off = self.b.ins().ishl_imm(len, 3);
+                let off = self.b.ins().ishl_imm_u(len, 3);
                 let addr = self.b.ins().iadd(data, off);
                 self.b.ins().store(TRUSTED, slot, addr, 0);
-                let nl = self.b.ins().iadd_imm(len, 1);
+                let nl = self.b.ins().iadd_imm_s(len, 1);
                 self.b.ins().store(TRUSTED, nl, arr, 16);
                 self.b.ins().jump(cont, &[]);
                 self.b.switch_to_block(cont);

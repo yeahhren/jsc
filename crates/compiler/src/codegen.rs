@@ -217,7 +217,7 @@ pub fn translate(env: &Env, fid: Fid, fbctx: &mut FunctionBuilderContext) -> ir:
     let reach = reachable(f);
     {
         let b = FunctionBuilder::new(&mut func, fbctx);
-        let mut tr = Tr {
+        let tr = Tr {
             env,
             b,
             f,

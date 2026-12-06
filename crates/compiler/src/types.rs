@@ -59,8 +59,8 @@ impl Ty {
         }
         match (self, to) {
             (Ty::Null, Ty::Nullable(_)) => true,
-            (t, Ty::Nullable(inner)) => t == &**inner,
             (Ty::Nullable(a), Ty::Nullable(b)) => a == b,
+            (t, Ty::Nullable(inner)) => t == &**inner,
             _ => false,
         }
     }
