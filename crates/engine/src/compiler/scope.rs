@@ -164,10 +164,11 @@ pub fn collect_lexicals(stmts: &[Statement<'_>], include_functions: bool, out: &
     }
 }
 
-pub fn collect_annexb(stmts: &[Statement<'_>], out: &mut Vec<JsStr>) {
+pub fn collect_annexb(stmts: &[Statement<'_>], params: &[JsStr], out: &mut Vec<JsStr>) {
     let mut top = Vec::new();
     collect_lexicals(stmts, false, &mut top);
     let mut ancestors: Vec<JsStr> = top.into_iter().map(|(n, _)| n).collect();
+    ancestors.extend(params.iter().cloned());
     for s in stmts {
         annexb_stmt(s, &mut ancestors, out);
     }
@@ -195,18 +196,59 @@ fn annexb_block(stmts: &[Statement<'_>], ancestors: &mut Vec<JsStr>, out: &mut V
     ancestors.truncate(mark);
 }
 
+fn lexical_head(d: &VariableDeclaration<'_>, out: &mut Vec<JsStr>) {
+    if d.kind != VariableDeclarationKind::Var {
+        for decl in d.declarations.iter() {
+            bound_names(&decl.id, out);
+        }
+    }
+}
+
+fn annexb_scoped(body: &Statement<'_>, names: Vec<JsStr>, ancestors: &mut Vec<JsStr>, out: &mut Vec<JsStr>) {
+    let mark = ancestors.len();
+    ancestors.extend(names);
+    annexb_stmt(body, ancestors, out);
+    ancestors.truncate(mark);
+}
+
+fn annexb_branch(s: &Statement<'_>, ancestors: &mut Vec<JsStr>, out: &mut Vec<JsStr>) {
+    if matches!(s, Statement::FunctionDeclaration(_)) {
+        annexb_block(std::slice::from_ref(s), ancestors, out);
+    } else {
+        annexb_stmt(s, ancestors, out);
+    }
+}
+
 fn annexb_stmt(s: &Statement<'_>, ancestors: &mut Vec<JsStr>, out: &mut Vec<JsStr>) {
     match s {
         Statement::BlockStatement(b) => annexb_block(&b.body, ancestors, out),
         Statement::IfStatement(i) => {
-            annexb_stmt(&i.consequent, ancestors, out);
+            annexb_branch(&i.consequent, ancestors, out);
             if let Some(a) = &i.alternate {
-                annexb_stmt(a, ancestors, out);
+                annexb_branch(a, ancestors, out);
             }
         }
-        Statement::ForStatement(f) => annexb_stmt(&f.body, ancestors, out),
-        Statement::ForInStatement(f) => annexb_stmt(&f.body, ancestors, out),
-        Statement::ForOfStatement(f) => annexb_stmt(&f.body, ancestors, out),
+        Statement::ForStatement(f) => {
+            let mut names = Vec::new();
+            if let Some(ForStatementInit::VariableDeclaration(d)) = &f.init {
+                lexical_head(d, &mut names);
+            }
+            annexb_scoped(&f.body, names, ancestors, out);
+        }
+        Statement::ForInStatement(f) => {
+            let mut names = Vec::new();
+            if let ForStatementLeft::VariableDeclaration(d) = &f.left {
+                lexical_head(d, &mut names);
+            }
+            annexb_scoped(&f.body, names, ancestors, out);
+        }
+        Statement::ForOfStatement(f) => {
+            let mut names = Vec::new();
+            if let ForStatementLeft::VariableDeclaration(d) = &f.left {
+                lexical_head(d, &mut names);
+            }
+            annexb_scoped(&f.body, names, ancestors, out);
+        }
         Statement::WhileStatement(w) => annexb_stmt(&w.body, ancestors, out),
         Statement::DoWhileStatement(w) => annexb_stmt(&w.body, ancestors, out),
         Statement::LabeledStatement(l) => annexb_stmt(&l.body, ancestors, out),
@@ -214,16 +256,46 @@ fn annexb_stmt(s: &Statement<'_>, ancestors: &mut Vec<JsStr>, out: &mut Vec<JsSt
         Statement::TryStatement(t) => {
             annexb_block(&t.block.body, ancestors, out);
             if let Some(h) = &t.handler {
+                let mut names = Vec::new();
+                if let Some(p) = &h.param {
+                    if !matches!(p.pattern, BindingPattern::BindingIdentifier(_)) {
+                        bound_names(&p.pattern, &mut names);
+                    }
+                }
+                let mark = ancestors.len();
+                ancestors.extend(names);
                 annexb_block(&h.body.body, ancestors, out);
+                ancestors.truncate(mark);
             }
             if let Some(f) = &t.finalizer {
                 annexb_block(&f.body, ancestors, out);
             }
         }
         Statement::SwitchStatement(sw) => {
+            let mut lex = Vec::new();
             for c in sw.cases.iter() {
-                annexb_block(&c.consequent, ancestors, out);
+                collect_lexicals(&c.consequent, true, &mut lex);
             }
+            let mark = ancestors.len();
+            ancestors.extend(lex.into_iter().map(|(n, _)| n));
+            for c in sw.cases.iter() {
+                for s in c.consequent.iter() {
+                    annexb_stmt(s, ancestors, out);
+                }
+                let funcs = function_decls(&c.consequent);
+                for f in funcs {
+                    if f.generator || f.r#async {
+                        continue;
+                    }
+                    if let Some(id) = &f.id {
+                        let n = name_of(id.name.as_str());
+                        if !ancestors[..mark].contains(&n) && !out.contains(&n) {
+                            out.push(n);
+                        }
+                    }
+                }
+            }
+            ancestors.truncate(mark);
         }
         _ => {}
     }
@@ -291,8 +363,14 @@ impl<'s> Compiler<'s> {
                     let slot = self.fns[fi].scopes[0].add(name.clone(), tdz, false);
                     return Res::Local { hops, slot: slot as u32, konst: false };
                 }
+                if si == 0 && kind == ScopeKind::Function && self.fns[fi].sloppy_eval && !self.fns[fi].is_script {
+                    return Res::Dynamic;
+                }
                 hops += 1;
             }
+        }
+        if self.fns.first().is_some_and(|f| f.is_eval) {
+            return Res::Dynamic;
         }
         Res::Global
     }
@@ -394,6 +472,11 @@ impl<'s> Compiler<'s> {
     }
 
     pub fn store_function_scope_var(&mut self, name: &JsStr) {
+        if self.f().is_eval {
+            let i = self.str_idx(name);
+            self.emit(Op::SetEvalVar(i));
+            return;
+        }
         let script = self.f().is_script;
         let found = self.f().scopes.first().and_then(|s| s.find(name));
         match (script, found) {
@@ -415,7 +498,7 @@ impl<'s> Compiler<'s> {
         }
         if !self.f().strict {
             let mut annexb = Vec::new();
-            collect_annexb(body, &mut annexb);
+            collect_annexb(body, &[], &mut annexb);
             vars.extend(annexb.iter().cloned());
             self.f().annexb = annexb;
         }

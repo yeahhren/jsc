@@ -1,5 +1,6 @@
 mod class;
 mod dispose;
+mod eval;
 mod expr;
 mod func;
 mod module;
@@ -73,7 +74,10 @@ impl Scope {
     }
 
     pub fn layout(&self) -> Rc<ScopeLayout> {
-        ScopeLayout::new(self.names.clone(), self.tdz.clone())
+        match self.kind {
+            ScopeKind::Function => ScopeLayout::function(self.names.clone(), self.tdz.clone()),
+            _ => ScopeLayout::new(self.names.clone(), self.tdz.clone()),
+        }
     }
 }
 
@@ -122,6 +126,10 @@ pub struct FnState {
     pub annexb: Vec<JsStr>,
     pub is_module: bool,
     pub imports: FxHashMap<JsStr, u32>,
+    pub is_eval: bool,
+    pub sloppy_eval: bool,
+    pub eval_flags: u32,
+    pub in_params: bool,
 }
 
 impl FnState {
@@ -149,6 +157,10 @@ impl FnState {
             annexb: Vec::new(),
             is_module: false,
             imports: FxHashMap::default(),
+            is_eval: false,
+            sloppy_eval: false,
+            eval_flags: 0,
+            in_params: false,
         }
     }
 
@@ -241,6 +253,7 @@ pub fn compile_script(source: &str) -> CResult<Rc<FuncCode>> {
     compile_script_in(source, Rc::from(""))
 }
 
+pub use eval::compile_eval;
 pub use module::compile_module;
 
 pub fn compile_script_in(source: &str, origin: Rc<str>) -> CResult<Rc<FuncCode>> {

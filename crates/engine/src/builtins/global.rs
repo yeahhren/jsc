@@ -10,8 +10,9 @@ pub fn init(vm: &mut Vm) {
     g.set_raw("NaN", Value::Num(f64::NAN), 0);
     g.set_raw("Infinity", Value::Num(f64::INFINITY), 0);
     let eval = vm.native_fn("eval", 1, |vm, _, args, _| match arg(args, 0) {
-        Value::Str(s) => vm.run_script(&s.to_rust()),
+        Value::Str(s) => vm.eval_code(&s, None, 0),
         other => Ok(other),
     });
+    vm.intr.protos.insert("eval", eval.clone());
     install_global(vm, "eval", Value::Obj(eval));
 }

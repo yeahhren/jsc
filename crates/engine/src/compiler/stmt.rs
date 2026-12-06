@@ -44,6 +44,13 @@ impl<'s> Compiler<'s> {
         }
     }
 
+    fn branch(&mut self, s: &Statement<'_>) -> CResult<()> {
+        if matches!(s, Statement::FunctionDeclaration(_)) {
+            return self.block_body(std::slice::from_ref(s));
+        }
+        self.stmt(s)
+    }
+
     pub fn block_body(&mut self, stmts: &[Statement<'_>]) -> CResult<()> {
         let mut lex = Vec::new();
         collect_lexicals(stmts, false, &mut lex);
@@ -144,12 +151,12 @@ impl<'s> Compiler<'s> {
                 let body = |c: &mut Self| -> CResult<()> {
                     c.expr(&i.test)?;
                     let jf = c.emit(Op::JumpIfFalse(0));
-                    c.stmt(&i.consequent)?;
+                    c.branch(&i.consequent)?;
                     match &i.alternate {
                         Some(a) => {
                             let je = c.emit(Op::Jump(0));
                             c.patch(jf);
-                            c.stmt(a)?;
+                            c.branch(a)?;
                             c.patch(je);
                         }
                         None => c.patch(jf),

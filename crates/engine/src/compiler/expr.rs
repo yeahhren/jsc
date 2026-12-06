@@ -290,6 +290,10 @@ impl<'s> Compiler<'s> {
             Res::Local { hops, slot, .. } => {
                 self.emit(Op::GetVar(hops, slot));
             }
+            Res::Dynamic => {
+                let i = self.name_idx("%this");
+                self.emit(Op::GetName(i));
+            }
             _ => {
                 self.emit(Op::LoadThis);
             }
@@ -300,6 +304,10 @@ impl<'s> Compiler<'s> {
         match self.resolve(&JsStr::from(name)) {
             Res::Local { hops, slot, .. } => {
                 self.emit(Op::GetVar(hops, slot));
+            }
+            Res::Dynamic => {
+                let i = self.name_idx(name);
+                self.emit(Op::GetName(i));
             }
             _ => {
                 self.emit(Op::Undefined);
@@ -956,7 +964,8 @@ impl<'s> Compiler<'s> {
         }
         let direct_eval = matches!(&c.callee, Expression::Identifier(id) if id.name.as_str() == "eval");
         let argc = c.arguments.len() as u32;
-        self.emit(if direct_eval { Op::DirectEval(argc) } else { Op::Call(argc) });
+        let op = if direct_eval { Op::DirectEval(argc, self.eval_flags()) } else { Op::Call(argc) };
+        self.emit(op);
         Ok(())
     }
 

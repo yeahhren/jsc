@@ -34,6 +34,10 @@ pub enum Op {
     InitGlobalLex(u32),
     DeclareGlobalVar(u32),
     DeclareGlobalFunc(u32),
+    DeclareEvalVar(u32),
+    DeclareEvalFunc(u32),
+    DeclareEvalHoist(u32),
+    SetEvalVar(u32),
     GetName(u32),
     SetName(u32),
     TypeofName(u32),
@@ -110,7 +114,7 @@ pub enum Op {
     NewSpread,
     SuperCall(u32),
     SuperCallSpread,
-    DirectEval(u32),
+    DirectEval(u32, u32),
     Return,
     StashRet,
     UnstashRet,
@@ -189,17 +193,22 @@ pub struct Handler {
 pub struct ScopeLayout {
     pub names: Vec<JsStr>,
     pub tdz: Vec<bool>,
+    pub var_scope: bool,
 }
 
 impl ScopeLayout {
     pub fn new(names: Vec<JsStr>, tdz: Vec<bool>) -> Rc<ScopeLayout> {
-        Rc::new(ScopeLayout { names, tdz })
+        Rc::new(ScopeLayout { names, tdz, var_scope: false })
+    }
+
+    pub fn function(names: Vec<JsStr>, tdz: Vec<bool>) -> Rc<ScopeLayout> {
+        Rc::new(ScopeLayout { names, tdz, var_scope: true })
     }
 }
 
 impl ScopeLayout {
     pub fn empty() -> Rc<ScopeLayout> {
-        Rc::new(ScopeLayout { names: Vec::new(), tdz: Vec::new() })
+        Rc::new(ScopeLayout { names: Vec::new(), tdz: Vec::new(), var_scope: false })
     }
 }
 

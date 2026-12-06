@@ -142,6 +142,16 @@ impl<'s> Compiler<'s> {
         self.f().scopes.push(Scope::new(ScopeKind::Function));
         let placeholder = self.emit(Op::Nop);
         self.f().args_placeholder = Some(placeholder);
+        let mentions_eval = spec.span.1 == 0
+            || self.src.get(spec.span.0 as usize..spec.span.1 as usize).is_none_or(|t| t.contains("eval"));
+        if mentions_eval {
+            self.f().sloppy_eval = !strict && !is_module;
+            if !matches!(spec.kind, ClosureKind::Arrow | ClosureKind::AsyncArrow) && !is_module {
+                for special in ["%this", "%newtarget", "%home", "%func", "arguments"] {
+                    self.resolve(&JsStr::from(special));
+                }
+            }
+        }
 
         if let Some(n) = &spec.self_name {
             let slot = self.f().scopes[0].add(n.clone(), false, false);
@@ -188,7 +198,7 @@ impl<'s> Compiler<'s> {
         }
         if !strict {
             let mut annexb = Vec::new();
-            collect_annexb(statements, &mut annexb);
+            collect_annexb(statements, &simple_names, &mut annexb);
             vars.extend(annexb.iter().cloned());
             self.f().annexb = annexb;
         }
@@ -222,6 +232,7 @@ impl<'s> Compiler<'s> {
             }
         }
 
+        self.f().in_params = true;
         for (i, p) in items.iter().enumerate() {
             self.emit(Op::GetArg(i as u32));
             if let Some(init) = &p.initializer {
@@ -237,6 +248,7 @@ impl<'s> Compiler<'s> {
             self.emit(Op::GetRestArgs(items.len() as u32));
             self.bind_pattern(&r.rest.argument, BindKind::Init)?;
         }
+        self.f().in_params = false;
         for n in spec.param_props.iter() {
             let i = self.str_idx(n);
             self.load_this();

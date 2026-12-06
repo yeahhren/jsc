@@ -139,7 +139,13 @@ impl Vm {
                 Ok(v)
             }
             Some(Binding::Object(o)) => self.get(&o, &PropKey::from_jsstr(name.clone())),
-            None => self.get_global(name, or_undefined),
+            None => {
+                let special = name.units().first() == Some(&(b'%' as u16));
+                if special {
+                    return Ok(if name.to_rust() == "%this" { Value::Obj(self.global.clone()) } else { Value::Undefined });
+                }
+                self.get_global(name, or_undefined)
+            }
         }
     }
 

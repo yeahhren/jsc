@@ -189,6 +189,16 @@ pub fn step(vm: &mut Vm, f: &mut Frame) -> JsResult<Flow> {
             let v = f.pop();
             vm.declare_global_func(&name_of(f, *i), v)?;
         }
+        Op::DeclareEvalVar(i) => vm.declare_eval_var(&f.env.clone(), &name_of(f, *i))?,
+        Op::DeclareEvalFunc(i) => {
+            let v = f.pop();
+            vm.declare_eval_func(&f.env.clone(), &name_of(f, *i), v)?;
+        }
+        Op::DeclareEvalHoist(i) => vm.declare_eval_hoist(&f.env.clone(), &name_of(f, *i)),
+        Op::SetEvalVar(i) => {
+            let v = f.pop();
+            vm.assign_eval_var(&f.env.clone(), &name_of(f, *i), v)?;
+        }
         Op::GetName(i) => {
             let v = vm.get_name(&f.env.clone(), &name_of(f, *i), false)?;
             f.push(v);
@@ -569,7 +579,25 @@ pub fn step(vm: &mut Vm, f: &mut Frame) -> JsResult<Flow> {
                 f.pc = *t as usize;
             }
         }
-        Op::Call(n) | Op::DirectEval(n) => {
+        Op::DirectEval(n, flags) => {
+            let args = pop_args(f, *n as usize);
+            let this = f.pop();
+            let func = f.pop();
+            if !func.is_callable() {
+                return vm.type_error(&format!("{} is not a function", describe(&func)));
+            }
+            let r = if crate::direct_eval::is_direct_eval(vm, &func) {
+                match args.first() {
+                    Some(Value::Str(s)) => vm.eval_code(&s.clone(), f.env.clone(), *flags)?,
+                    Some(other) => other.clone(),
+                    None => Value::Undefined,
+                }
+            } else {
+                vm.call(&func, &this, &args)?
+            };
+            f.push(r);
+        }
+        Op::Call(n) => {
             let args = pop_args(f, *n as usize);
             let this = f.pop();
             let func = f.pop();
