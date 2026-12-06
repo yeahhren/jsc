@@ -245,8 +245,8 @@ pub fn init(vm: &mut Vm, proto: &Obj) {
     {
         proto.set_raw(name, Value::Obj(f.clone()), crate::property::HIDDEN);
     }
-    vm.def_fn(proto, "padStart", 2, |vm, this, args, _| pad(vm, this, args, true));
-    vm.def_fn(proto, "padEnd", 2, |vm, this, args, _| pad(vm, this, args, false));
+    vm.def_fn(proto, "padStart", 1, |vm, this, args, _| pad(vm, this, args, true));
+    vm.def_fn(proto, "padEnd", 1, |vm, this, args, _| pad(vm, this, args, false));
     vm.def_fn(proto, "repeat", 1, |vm, this, args, _| repeat(vm, this, args));
     vm.def_fn(proto, "concat", 1, |vm, this, args, _| concat(vm, this, args));
     vm.def_fn(proto, "indexOf", 1, |vm, this, args, _| index_of(vm, this, args));

@@ -68,6 +68,47 @@ fn error_to_string(vm: &mut Vm, this: &Value) -> JsResult<Value> {
     Ok(Value::Str(JsStr::from(format!("{name}: {msg}"))))
 }
 
+fn init_stack(vm: &mut Vm, base_proto: &Obj) {
+    let getter = vm.native_fn("get stack", 0, |vm, this, _, _| {
+        let Value::Obj(o) = this else {
+            return vm.type_error("Error.prototype.stack getter called on non-object");
+        };
+        if !matches!(o.borrow().class, Class::Error) {
+            return Ok(Value::Undefined);
+        }
+        let header = match error_to_string(vm, this) {
+            Ok(Value::Str(s)) => s.to_rust(),
+            _ => String::from("Error"),
+        };
+        Ok(Value::str(&format!("{header}
+    at <anonymous>")))
+    });
+    let home = base_proto.clone();
+    let setter = vm.native_fn("set stack", 1, move |vm, this, args, _| {
+        let Value::Obj(o) = this else {
+            return vm.type_error("Error.prototype.stack setter called on non-object");
+        };
+        if o.ptr_eq(&home) {
+            return vm.type_error("Cannot set stack on Error.prototype");
+        }
+        let key = PropKey::name("stack");
+        let value = arg(args, 0);
+        if !matches!(value, Value::Str(_)) {
+            return vm.type_error("Error.prototype.stack must be set to a string");
+        }
+        if vm.get_own_property(o, &key)?.is_none() {
+            if !vm.create_data_property(o, &key, value)? {
+                return vm.type_error("Cannot define property 'stack'");
+            }
+        } else if !vm.set(o, &key, value, &Value::Obj(o.clone()))? {
+            return vm.type_error("Cannot assign to read only property 'stack'");
+        }
+        Ok(Value::Undefined)
+    });
+    let accessor = crate::property::Prop::accessor(Some(getter), Some(setter), crate::property::CONFIGURABLE);
+    base_proto.borrow_mut().props.insert(PropKey::name("stack"), accessor);
+}
+
 pub fn init(vm: &mut Vm) {
     let base_proto = vm.new_object();
     let mut base_ctor: Option<Obj> = None;
@@ -90,6 +131,7 @@ pub fn init(vm: &mut Vm) {
             Some(b) => ctor.borrow_mut().proto = Some(b.clone()),
         }
     }
+    init_stack(vm, &base_proto);
     vm.def_fn(&base_proto, "toString", 0, |vm, this, _, _| error_to_string(vm, this));
     if let Some(base) = base_ctor {
         vm.def_fn(&base, "captureStackTrace", 1, |_, _, _, _| Ok(Value::Undefined));

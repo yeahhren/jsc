@@ -100,7 +100,7 @@ pub fn get_substitution(
 }
 
 fn dispatch(vm: &mut Vm, target: &Value, key: PropKey, args: &[Value]) -> JsResult<Option<Value>> {
-    if target.is_nullish() {
+    if !matches!(target, Value::Obj(_)) {
         return Ok(None);
     }
     match vm.get_method(target, &key)? {
