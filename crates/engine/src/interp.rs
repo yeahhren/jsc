@@ -191,7 +191,9 @@ impl Vm {
         match self.get_str(nt, "prototype")? {
             Value::Obj(p) => Ok(p),
             _ => {
-                let realm = self.function_realm(nt);
+                let Some(realm) = self.checked_function_realm(nt) else {
+                    return self.type_error("Cannot get the realm of a revoked proxy");
+                };
                 Ok(self.proto_in_realm(realm, default))
             }
         }
@@ -391,7 +393,7 @@ pub fn call_closure(vm: &mut Vm, f: &Obj, this: &Value, args: &[Value], nt: Opti
     }
 }
 
-pub fn construct_closure(vm: &mut Vm, f: &Obj, args: &[Value], nt: &Obj) -> JsResult<Value> {
+pub fn construct_closure(vm: &mut Vm, f: &Obj, args: &[Value], nt: &Obj, caller: u32) -> JsResult<Value> {
     let (code, cenv, home) = match &f.borrow().class {
         Class::Function(k) => match &**k {
             FuncKind::Closure(c) => (c.code.clone(), c.env.clone(), c.home.clone()),
@@ -420,6 +422,7 @@ pub fn construct_closure(vm: &mut Vm, f: &Obj, args: &[Value], nt: &Obj) -> JsRe
     }
     if derived {
         if !result.is_undefined() {
+            vm.realm_switch(caller);
             return vm.type_error("Derived constructors may only return object or undefined");
         }
         let bound = match code.this_slot {
@@ -427,6 +430,7 @@ pub fn construct_closure(vm: &mut Vm, f: &Obj, args: &[Value], nt: &Obj) -> JsRe
             None => Value::Empty,
         };
         if bound.is_empty() {
+            vm.realm_switch(caller);
             return vm.reference_error("Must call super constructor in derived class before accessing 'this' or returning from derived constructor");
         }
         return Ok(bound);

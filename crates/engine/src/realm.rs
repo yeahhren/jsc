@@ -100,19 +100,20 @@ impl Vm {
     }
 
     pub fn function_realm(&self, f: &Obj) -> u32 {
+        self.checked_function_realm(f).unwrap_or(self.realm)
+    }
+
+    pub fn checked_function_realm(&self, f: &Obj) -> Option<u32> {
         let next = match &f.borrow().class {
             Class::Function(k) => match &**k {
-                FuncKind::Closure(c) => return c.realm,
-                FuncKind::Native(n) => return n.realm,
+                FuncKind::Closure(c) => return Some(c.realm),
+                FuncKind::Native(n) => return Some(n.realm),
                 FuncKind::Bound(b) => b.target.clone(),
             },
-            Class::Proxy(p) => match &p.target {
-                Some(t) => t.clone(),
-                None => return self.realm,
-            },
-            _ => return self.realm,
+            Class::Proxy(p) => p.target.clone()?,
+            _ => return Some(self.realm),
         };
-        self.function_realm(&next)
+        self.checked_function_realm(&next)
     }
 
     pub fn is_foreign_array_ctor(&self, c: &Obj) -> bool {

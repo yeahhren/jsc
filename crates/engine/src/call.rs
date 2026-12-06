@@ -85,7 +85,7 @@ impl Vm {
             }
             Plan::Closure(realm) => {
                 self.realm_switch(realm);
-                crate::interp::construct_closure(self, fo, args, &nt)
+                crate::interp::construct_closure(self, fo, args, &nt, previous)
             }
             Plan::Missing => crate::proxy::construct(self, fo, args, &nt),
         };
