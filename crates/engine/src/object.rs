@@ -15,6 +15,7 @@ pub struct NativeFunc {
     pub call: NativeFn,
     pub constructor: bool,
     pub realm: u32,
+    pub html_dda: bool,
 }
 
 pub struct BoundFunc {
@@ -151,6 +152,13 @@ impl Obj {
                 FuncKind::Bound(b) => b.target.is_constructor(),
             },
             Class::Proxy(p) => p.target.as_ref().is_some_and(|t| t.is_constructor()),
+            _ => false,
+        }
+    }
+
+    pub fn is_html_dda(&self) -> bool {
+        match &self.borrow().class {
+            Class::Function(f) => matches!(&**f, FuncKind::Native(n) if n.html_dda),
             _ => false,
         }
     }

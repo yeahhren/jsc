@@ -88,6 +88,8 @@ fn install_host(vm: &mut Vm, output: &Rc<RefCell<String>>) -> jsc_engine::object
         let src = vm.to_string(&args.first().cloned().unwrap_or(Value::Undefined))?;
         vm.run_script(&src.to_rust())
     });
+    let dda = vm.native_html_dda(|_, _, _, _| Ok(Value::Null));
+    host.set_raw("IsHTMLDDA", Value::Obj(dda), jsc_engine::property::HIDDEN);
     let realm_output = output.clone();
     vm.def_fn(&host, "createRealm", 0, move |vm, _, _, _| {
         let id = vm.new_realm();

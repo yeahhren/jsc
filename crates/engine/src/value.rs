@@ -61,7 +61,8 @@ impl Value {
             Value::Num(n) => !(*n == 0.0 || n.is_nan()),
             Value::BigInt(b) => !num_traits::Zero::is_zero(&**b),
             Value::Str(s) => !s.is_empty(),
-            Value::Sym(_) | Value::Obj(_) => true,
+            Value::Obj(o) => !o.is_html_dda(),
+            Value::Sym(_) => true,
         }
     }
 }

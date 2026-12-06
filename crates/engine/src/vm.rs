@@ -110,6 +110,7 @@ pub fn blank_realm() -> RealmState {
             call: Rc::new(|_, _, _, _| Ok(Value::Undefined)),
             constructor: false,
             realm: 0,
+            html_dda: false,
         }))),
     );
     let make = |class: Class| Obj::new(Some(object_proto.clone()), class);

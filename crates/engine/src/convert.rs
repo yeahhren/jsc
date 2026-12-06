@@ -304,7 +304,9 @@ impl Vm {
             Value::Str(_) => "string",
             Value::Sym(_) => "symbol",
             Value::Obj(o) => {
-                if o.is_callable() {
+                if o.is_html_dda() {
+                    "undefined"
+                } else if o.is_callable() {
                     "function"
                 } else {
                     "object"
@@ -316,6 +318,9 @@ impl Vm {
     pub fn loose_equals(&mut self, a: &Value, b: &Value) -> JsResult<bool> {
         match (a, b) {
             (Value::Undefined | Value::Null, Value::Undefined | Value::Null) => Ok(true),
+            (Value::Undefined | Value::Null, Value::Obj(o)) | (Value::Obj(o), Value::Undefined | Value::Null) => {
+                Ok(o.is_html_dda())
+            }
             (Value::Undefined | Value::Null, _) | (_, Value::Undefined | Value::Null) => Ok(false),
             (Value::Num(_), Value::Str(s)) => Ok(strict_equals(a, &Value::Num(string_to_number(s)))),
             (Value::Str(s), Value::Num(_)) => Ok(strict_equals(&Value::Num(string_to_number(s)), b)),
