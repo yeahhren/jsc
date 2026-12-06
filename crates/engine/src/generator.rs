@@ -1,0 +1,109 @@
+use crate::interp::{resume, run, Flow, Frame, Resume};
+use crate::object::{Class, Obj};
+use crate::value::{JsResult, Value};
+use crate::vm::Vm;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum GenStatus {
+    Start,
+    Suspended,
+    Running,
+    Done,
+}
+
+pub struct GenState {
+    pub frame: Option<Frame>,
+    pub status: GenStatus,
+}
+
+pub fn start_generator(vm: &mut Vm, f: &Obj, mut frame: Frame) -> JsResult<Value> {
+    match run(vm, &mut frame)? {
+        Flow::Start => {}
+        _ => return vm.type_error("generator did not start"),
+    }
+    let fallback = vm.intr.protos.get("Generator.prototype").cloned().unwrap_or_else(|| vm.intr.object_proto.clone());
+    let proto = vm.proto_from_constructor(f, &fallback)?;
+    let proto = match vm.get_str(f, "prototype")? {
+        Value::Obj(p) => p,
+        _ => proto,
+    };
+    let state = GenState { frame: Some(frame), status: GenStatus::Start };
+    Ok(Value::Obj(Obj::new(Some(proto), Class::Host(Box::new(state)))))
+}
+
+pub fn start_async(vm: &mut Vm, frame: Frame) -> JsResult<Value> {
+    crate::asyncfn::start_async(vm, frame)
+}
+
+pub fn start_async_generator(vm: &mut Vm, f: &Obj, frame: Frame) -> JsResult<Value> {
+    crate::asyncfn::start_async_generator(vm, f, frame)
+}
+
+fn with_state<R>(o: &Obj, f: impl FnOnce(&mut GenState) -> R) -> Option<R> {
+    let mut d = o.borrow_mut();
+    match &mut d.class {
+        Class::Host(h) => h.downcast_mut::<GenState>().map(f),
+        _ => None,
+    }
+}
+
+pub fn is_generator(v: &Value) -> bool {
+    match v {
+        Value::Obj(o) => with_state(o, |_| ()).is_some(),
+        _ => false,
+    }
+}
+
+pub fn generator_resume(vm: &mut Vm, this: &Value, mode: Resume) -> JsResult<Value> {
+    let Value::Obj(o) = this else {
+        return vm.type_error("next method called on incompatible receiver");
+    };
+    let Some((status, frame)) = with_state(o, |s| (s.status, s.frame.take())) else {
+        return vm.type_error("next method called on incompatible receiver");
+    };
+    if status == GenStatus::Running {
+        return vm.type_error("Generator is already running");
+    }
+    let set = |st: GenStatus, fr: Option<Frame>| {
+        with_state(o, |s| {
+            s.status = st;
+            s.frame = fr;
+        });
+    };
+    match (status, mode) {
+        (GenStatus::Done, Resume::Next(_)) => Ok(vm.create_iter_result(Value::Undefined, true)),
+        (GenStatus::Done, Resume::Return(v)) => Ok(vm.create_iter_result(v, true)),
+        (GenStatus::Done, Resume::Throw(e)) => Err(e),
+        (GenStatus::Start, Resume::Return(v)) => {
+            set(GenStatus::Done, None);
+            Ok(vm.create_iter_result(v, true))
+        }
+        (GenStatus::Start, Resume::Throw(e)) => {
+            set(GenStatus::Done, None);
+            Err(e)
+        }
+        (st, mode) => {
+            let mut frame = frame.expect("suspended generator frame");
+            set(GenStatus::Running, None);
+            let started = st != GenStatus::Start;
+            match resume(vm, &mut frame, mode, started) {
+                Ok(Flow::Yield(v)) => {
+                    set(GenStatus::Suspended, Some(frame));
+                    Ok(vm.create_iter_result(v, false))
+                }
+                Ok(Flow::Return(v)) => {
+                    set(GenStatus::Done, None);
+                    Ok(vm.create_iter_result(v, true))
+                }
+                Ok(_) => {
+                    set(GenStatus::Done, None);
+                    vm.type_error("unexpected suspension in generator")
+                }
+                Err(e) => {
+                    set(GenStatus::Done, None);
+                    Err(e)
+                }
+            }
+        }
+    }
+}

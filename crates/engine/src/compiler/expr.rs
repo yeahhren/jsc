@@ -429,7 +429,7 @@ impl<'s> Compiler<'s> {
         match strip_parens(arg) {
             Expression::StaticMemberExpression(m) => {
                 if matches!(m.object, Expression::Super(_)) {
-                    self.emit(Op::ThrowError(1, 0));
+                    self.emit(Op::ThrowSuperReference);
                     return Ok(());
                 }
                 self.expr(&m.object)?;
@@ -438,7 +438,7 @@ impl<'s> Compiler<'s> {
             }
             Expression::ComputedMemberExpression(m) => {
                 if matches!(m.object, Expression::Super(_)) {
-                    self.emit(Op::ThrowError(1, 0));
+                    self.emit(Op::ThrowSuperReference);
                     return Ok(());
                 }
                 self.expr(&m.object)?;

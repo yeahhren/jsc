@@ -2,6 +2,11 @@ use crate::object::ClosureKind;
 use crate::string::JsStr;
 use std::rc::Rc;
 
+pub const MF_STATIC: u8 = 1;
+pub const MF_GETTER: u8 = 2;
+pub const MF_SETTER: u8 = 4;
+pub const MF_PRIVATE: u8 = 8;
+
 #[derive(Clone, Debug)]
 pub enum Op {
     Undefined,
@@ -105,7 +110,7 @@ pub enum Op {
     StashRet,
     UnstashRet,
     Throw,
-    ThrowError(u32, u32),
+    ThrowSuperReference,
     NewObject,
     NewArray,
     ArrayPush,
@@ -142,16 +147,12 @@ pub enum Op {
     IterCloseSilent,
     ForInStart,
     ForInNext(u32),
-    DestructureArrayNext,
-    IterDone,
     Yield,
     YieldDelegate,
     Await,
     GeneratorStart,
     AsyncGeneratorYield,
     LoadThis,
-    LoadNewTarget,
-    LoadFunction,
     CheckObjectCoercible,
     CheckThisInit,
     ClassCreate(u32),

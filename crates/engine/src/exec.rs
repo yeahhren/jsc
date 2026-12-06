@@ -1,0 +1,1067 @@
+use crate::arith::Arith;
+use crate::bytecode::{Op, MF_GETTER, MF_PRIVATE, MF_SETTER, MF_STATIC};
+use crate::convert::strict_equals;
+use crate::env::Env;
+use crate::interp::{Flow, Frame};
+use crate::object::{Class, ClassField, FieldKind, FuncKind, Obj};
+use crate::property::{Desc, Prop, PropKey, CONFIGURABLE, HIDDEN, WRITABLE};
+use crate::string::JsStr;
+use crate::symbol::Symbol;
+use crate::value::{JsResult, Value};
+use crate::vm::Vm;
+
+fn key_of(f: &Frame, i: u32) -> PropKey {
+    PropKey::from_jsstr(f.code.strs[i as usize].clone())
+}
+
+fn name_of(f: &Frame, i: u32) -> JsStr {
+    f.code.strs[i as usize].clone()
+}
+
+fn describe(v: &Value) -> String {
+    match v {
+        Value::Undefined => "undefined".into(),
+        Value::Null => "null".into(),
+        Value::Str(s) => format!("\"{s}\""),
+        Value::Num(n) => jsrt::js_num_to_string(*n),
+        Value::Bool(b) => b.to_string(),
+        _ => "value".into(),
+    }
+}
+
+fn put_value(vm: &mut Vm, base: &Value, key: &PropKey, v: Value, strict: bool) -> JsResult<()> {
+    let ok = match base {
+        Value::Obj(o) => vm.set(o, key, v, base)?,
+        Value::Undefined | Value::Null | Value::Empty => {
+            let name = key.as_jsstr().map(|s| s.to_rust()).unwrap_or_else(|| "symbol".into());
+            let what = if base.is_null() { "null" } else { "undefined" };
+            return vm.type_error(&format!("Cannot set properties of {what} (setting '{name}')"));
+        }
+        other => {
+            let proto = vm.proto_for_primitive(other);
+            vm.set(&proto, key, v, base)?
+        }
+    };
+    if !ok && strict {
+        let name = key.as_jsstr().map(|s| s.to_rust()).unwrap_or_else(|| "symbol".into());
+        return vm.type_error(&format!("Cannot assign to read only property '{name}' of object"));
+    }
+    Ok(())
+}
+
+fn require_object_coercible(vm: &mut Vm, v: &Value) -> JsResult<()> {
+    if v.is_nullish() {
+        let what = if v.is_null() { "null" } else { "undefined" };
+        return vm.type_error(&format!("Cannot convert {what} to object"));
+    }
+    Ok(())
+}
+
+fn pop_args(f: &mut Frame, n: usize) -> Vec<Value> {
+    let at = f.stack.len() - n;
+    f.stack.drain(at..).collect()
+}
+
+fn spread_array(vm: &mut Vm, arr: &Value) -> JsResult<Vec<Value>> {
+    match arr {
+        Value::Obj(o) => vm.array_like_to_vec(o),
+        _ => Ok(Vec::new()),
+    }
+}
+
+fn closure_fields_push(o: &Obj, field: ClassField) {
+    if let Class::Function(k) = &mut o.borrow_mut().class {
+        if let FuncKind::Closure(c) = &mut **k {
+            c.fields.push(field);
+        }
+    }
+}
+
+fn new_iter_pair(vm: &mut Vm, f: &mut Frame, v: &Value) -> JsResult<()> {
+    let rec = vm.get_iterator(v)?;
+    f.push(rec.iter);
+    f.push(rec.next);
+    Ok(())
+}
+
+pub fn step(vm: &mut Vm, f: &mut Frame) -> JsResult<Flow> {
+    let code = f.code.clone();
+    let op = &code.ops[f.pc];
+    f.pc += 1;
+    let strict = code.strict;
+    match op {
+        Op::Undefined => f.push(Value::Undefined),
+        Op::Null => f.push(Value::Null),
+        Op::True => f.push(Value::Bool(true)),
+        Op::False => f.push(Value::Bool(false)),
+        Op::Empty => f.push(Value::Empty),
+        Op::Num(n) => f.push(Value::Num(*n)),
+        Op::Str(i) => f.push(Value::Str(name_of(f, *i))),
+        Op::Pop => {
+            f.pop();
+        }
+        Op::Dup => {
+            let v = f.peek().clone();
+            f.push(v);
+        }
+        Op::Dup2 => {
+            let n = f.stack.len();
+            let a = f.stack[n - 2].clone();
+            let b = f.stack[n - 1].clone();
+            f.push(a);
+            f.push(b);
+        }
+        Op::Swap => {
+            let n = f.stack.len();
+            f.stack.swap(n - 1, n - 2);
+        }
+        Op::Rot3 => {
+            let v = f.pop();
+            let n = f.stack.len();
+            f.stack.insert(n - 2, v);
+        }
+        Op::Rot4 => {
+            let v = f.pop();
+            let n = f.stack.len();
+            f.stack.insert(n - 3, v);
+        }
+        Op::Pick(n) => {
+            let v = f.stack[f.stack.len() - 1 - *n as usize].clone();
+            f.push(v);
+        }
+        Op::GetVar(h, s) => {
+            let env = f.env.as_ref().expect("scope chain").ancestor(*h as usize);
+            let v = env.get(*s as usize);
+            if v.is_empty() {
+                let name = env.borrow().layout.names[*s as usize].clone();
+                if name.to_rust() == "%this" {
+                    return vm.reference_error(
+                        "Must call super constructor in derived class before accessing 'this' or returning from derived constructor",
+                    );
+                }
+                return vm.tdz_error(&name);
+            }
+            f.push(v);
+        }
+        Op::SetVar(h, s) => {
+            let v = f.pop();
+            let env = f.env.as_ref().expect("scope chain").ancestor(*h as usize);
+            if env.get(*s as usize).is_empty() {
+                let name = env.borrow().layout.names[*s as usize].clone();
+                return vm.tdz_error(&name);
+            }
+            env.set(*s as usize, v);
+        }
+        Op::InitVar(h, s) => {
+            let v = f.pop();
+            f.env.as_ref().expect("scope chain").ancestor(*h as usize).set(*s as usize, v);
+        }
+        Op::ThrowConstAssign(_) => return vm.type_error("Assignment to constant variable."),
+        Op::GetGlobal(i) => {
+            let v = vm.get_global(&name_of(f, *i), false)?;
+            f.push(v);
+        }
+        Op::TypeofGlobal(i) => {
+            let v = vm.get_global(&name_of(f, *i), true)?;
+            f.push(v);
+        }
+        Op::SetGlobal(i) => {
+            let v = f.pop();
+            vm.set_global(&name_of(f, *i), v, strict)?;
+        }
+        Op::DeclareGlobalLex(i, mutable) => vm.declare_global_lex(&name_of(f, *i), *mutable)?,
+        Op::InitGlobalLex(i) => {
+            let v = f.pop();
+            let name = name_of(f, *i);
+            if let Some(b) = vm.global_lex.get_mut(&name) {
+                b.value = v;
+            }
+        }
+        Op::DeclareGlobalVar(i) => vm.declare_global_var(&name_of(f, *i))?,
+        Op::DeclareGlobalFunc(i) => {
+            let v = f.pop();
+            vm.declare_global_func(&name_of(f, *i), v)?;
+        }
+        Op::GetName(i) => {
+            let v = vm.get_name(&f.env.clone(), &name_of(f, *i), false)?;
+            f.push(v);
+        }
+        Op::TypeofName(i) => {
+            let v = vm.get_name(&f.env.clone(), &name_of(f, *i), true)?;
+            f.push(v);
+        }
+        Op::SetName(i) => {
+            let v = f.pop();
+            vm.set_name(&f.env.clone(), &name_of(f, *i), v, strict)?;
+        }
+        Op::DeleteName(i) => {
+            let r = vm.delete_name(&f.env.clone(), &name_of(f, *i))?;
+            f.push(Value::Bool(r));
+        }
+        Op::PushScope(i) => {
+            let layout = code.layouts[*i as usize].clone();
+            f.env = Some(Env::new(layout, f.env.take()));
+        }
+        Op::PopScope => {
+            let parent = f.env.as_ref().and_then(|e| e.parent());
+            f.env = parent;
+        }
+        Op::CopyScope => {
+            f.env = f.env.as_ref().map(|e| e.copy());
+        }
+        Op::PushWith => {
+            let v = f.pop();
+            let o = vm.to_object(&v)?;
+            f.env = Some(Env::with_object(o, f.env.take()));
+        }
+        Op::GetProp(i) => {
+            let o = f.pop();
+            let v = vm.get_v(&o, &key_of(f, *i))?;
+            f.push(v);
+        }
+        Op::SetProp(i) => {
+            let v = f.pop();
+            let o = f.pop();
+            put_value(vm, &o, &key_of(f, *i), v.clone(), strict)?;
+            f.push(v);
+        }
+        Op::GetElem => {
+            let k = f.pop();
+            let o = f.pop();
+            require_object_coercible(vm, &o)?;
+            let key = vm.to_property_key(&k)?;
+            let v = vm.get_v(&o, &key)?;
+            f.push(v);
+        }
+        Op::SetElem => {
+            let v = f.pop();
+            let k = f.pop();
+            let o = f.pop();
+            if o.is_nullish() {
+                return vm.type_error("Cannot set properties of undefined or null");
+            }
+            let key = vm.to_property_key(&k)?;
+            put_value(vm, &o, &key, v.clone(), strict)?;
+            f.push(v);
+        }
+        Op::DeleteProp(i) => {
+            let o = f.pop();
+            let r = delete_value(vm, &o, &key_of(f, *i), strict)?;
+            f.push(Value::Bool(r));
+        }
+        Op::DeleteElem => {
+            let k = f.pop();
+            let o = f.pop();
+            require_object_coercible(vm, &o)?;
+            let key = vm.to_property_key(&k)?;
+            let r = delete_value(vm, &o, &key, strict)?;
+            f.push(Value::Bool(r));
+        }
+        Op::GetSuperProp(i) => {
+            let home = f.pop();
+            let this = f.pop();
+            let v = super_get(vm, &home, &key_of(f, *i), &this)?;
+            f.push(v);
+        }
+        Op::GetSuperElem => {
+            let k = f.pop();
+            let home = f.pop();
+            let this = f.pop();
+            let key = vm.to_property_key(&k)?;
+            let v = super_get(vm, &home, &key, &this)?;
+            f.push(v);
+        }
+        Op::SetSuperProp(i) => {
+            let v = f.pop();
+            let home = f.pop();
+            let this = f.pop();
+            super_set(vm, &home, &key_of(f, *i), v.clone(), &this, strict)?;
+            f.push(v);
+        }
+        Op::SetSuperElem => {
+            let v = f.pop();
+            let k = f.pop();
+            let home = f.pop();
+            let this = f.pop();
+            let key = vm.to_property_key(&k)?;
+            super_set(vm, &home, &key, v.clone(), &this, strict)?;
+            f.push(v);
+        }
+        Op::GetPrivate => {
+            let sym = f.pop();
+            let o = f.pop();
+            let v = private_get(vm, &o, &sym)?;
+            f.push(v);
+        }
+        Op::SetPrivate => {
+            let v = f.pop();
+            let sym = f.pop();
+            let o = f.pop();
+            private_set(vm, &o, &sym, v.clone())?;
+            f.push(v);
+        }
+        Op::HasPrivate => {
+            let o = f.pop();
+            let sym = f.pop();
+            let (Value::Obj(o), Value::Sym(s)) = (&o, &sym) else {
+                return vm.type_error("Cannot use 'in' operator to search for a private field in a non-object");
+            };
+            let has = o.borrow().props.contains_key(&PropKey::Sym(s.clone()));
+            f.push(Value::Bool(has));
+        }
+        Op::DefinePrivate => {
+            let v = f.pop();
+            let sym = f.pop();
+            let o = f.peek().clone();
+            if let (Value::Obj(o), Value::Sym(s)) = (&o, &sym) {
+                vm.private_add(o, &PropKey::Sym(s.clone()), Prop::data(v, WRITABLE))?;
+            }
+        }
+        Op::NewPrivateName(i) => {
+            let s = Symbol::private(name_of(f, *i));
+            f.push(Value::Sym(s));
+        }
+        Op::BindThis(h, s) => {
+            let env = f.env.as_ref().expect("scope chain").ancestor(*h as usize);
+            if !env.get(*s as usize).is_empty() {
+                return vm.reference_error("Super constructor may only be called once");
+            }
+            let v = f.peek().clone();
+            env.set(*s as usize, v);
+        }
+        Op::InitFields => {
+            let ctor = f.pop();
+            let this = f.peek().clone();
+            if let (Value::Obj(t), Value::Obj(c)) = (&this, &ctor) {
+                vm.initialize_fields(t, c)?;
+            }
+        }
+        Op::Add => {
+            let b = f.pop();
+            let a = f.pop();
+            let r = vm.op_add(a, b)?;
+            f.push(r);
+        }
+        Op::Sub => arith(vm, f, Arith::Sub)?,
+        Op::Mul => arith(vm, f, Arith::Mul)?,
+        Op::Div => arith(vm, f, Arith::Div)?,
+        Op::Mod => arith(vm, f, Arith::Mod)?,
+        Op::Exp => arith(vm, f, Arith::Exp)?,
+        Op::BitAnd => arith(vm, f, Arith::BitAnd)?,
+        Op::BitOr => arith(vm, f, Arith::BitOr)?,
+        Op::BitXor => arith(vm, f, Arith::BitXor)?,
+        Op::Shl => arith(vm, f, Arith::Shl)?,
+        Op::Shr => arith(vm, f, Arith::Shr)?,
+        Op::UShr => arith(vm, f, Arith::UShr)?,
+        Op::Eq => {
+            let b = f.pop();
+            let a = f.pop();
+            let r = vm.loose_equals(&a, &b)?;
+            f.push(Value::Bool(r));
+        }
+        Op::Ne => {
+            let b = f.pop();
+            let a = f.pop();
+            let r = vm.loose_equals(&a, &b)?;
+            f.push(Value::Bool(!r));
+        }
+        Op::StrictEq => {
+            let b = f.pop();
+            let a = f.pop();
+            f.push(Value::Bool(strict_equals(&a, &b)));
+        }
+        Op::StrictNe => {
+            let b = f.pop();
+            let a = f.pop();
+            f.push(Value::Bool(!strict_equals(&a, &b)));
+        }
+        Op::Lt => {
+            let b = f.pop();
+            let a = f.pop();
+            let r = vm.op_lt(&a, &b)?;
+            f.push(Value::Bool(r));
+        }
+        Op::Le => {
+            let b = f.pop();
+            let a = f.pop();
+            let r = vm.op_le(&a, &b)?;
+            f.push(Value::Bool(r));
+        }
+        Op::Gt => {
+            let b = f.pop();
+            let a = f.pop();
+            let r = vm.op_gt(&a, &b)?;
+            f.push(Value::Bool(r));
+        }
+        Op::Ge => {
+            let b = f.pop();
+            let a = f.pop();
+            let r = vm.op_ge(&a, &b)?;
+            f.push(Value::Bool(r));
+        }
+        Op::In => {
+            let o = f.pop();
+            let k = f.pop();
+            let r = vm.op_in(&k, &o)?;
+            f.push(Value::Bool(r));
+        }
+        Op::InstanceOf => {
+            let t = f.pop();
+            let v = f.pop();
+            let r = vm.instance_of(&v, &t)?;
+            f.push(Value::Bool(r));
+        }
+        Op::Neg => {
+            let v = f.pop();
+            let r = vm.op_neg(v)?;
+            f.push(r);
+        }
+        Op::Plus => {
+            let v = f.pop();
+            let n = vm.to_number(&v)?;
+            f.push(Value::Num(n));
+        }
+        Op::Not => {
+            let v = f.pop();
+            f.push(Value::Bool(!v.to_boolean()));
+        }
+        Op::BitNot => {
+            let v = f.pop();
+            let r = vm.op_bitnot(v)?;
+            f.push(r);
+        }
+        Op::Typeof => {
+            let v = f.pop();
+            let t = vm.typeof_value(&v);
+            f.push(Value::str(t));
+        }
+        Op::Inc => {
+            let v = f.pop();
+            let r = vm.op_inc(v, 1.0)?;
+            f.push(r);
+        }
+        Op::Dec => {
+            let v = f.pop();
+            let r = vm.op_inc(v, -1.0)?;
+            f.push(r);
+        }
+        Op::ToNumeric => {
+            let v = f.pop();
+            let r = vm.to_numeric(&v)?;
+            f.push(r);
+        }
+        Op::ToPropertyKey => {
+            let v = f.pop();
+            let r = match vm.to_property_key(&v)? {
+                PropKey::Sym(s) => Value::Sym(s),
+                other => other.to_value(),
+            };
+            f.push(r);
+        }
+        Op::ToStr => {
+            let v = f.pop();
+            let s = vm.to_string(&v)?;
+            f.push(Value::Str(s));
+        }
+        Op::Jump(t) => f.pc = *t as usize,
+        Op::JumpIfFalse(t) => {
+            if !f.pop().to_boolean() {
+                f.pc = *t as usize;
+            }
+        }
+        Op::JumpIfTrue(t) => {
+            if f.pop().to_boolean() {
+                f.pc = *t as usize;
+            }
+        }
+        Op::JumpIfFalseKeep(t) => {
+            if !f.peek().to_boolean() {
+                f.pc = *t as usize;
+            } else {
+                f.pop();
+            }
+        }
+        Op::JumpIfTrueKeep(t) => {
+            if f.peek().to_boolean() {
+                f.pc = *t as usize;
+            } else {
+                f.pop();
+            }
+        }
+        Op::JumpIfNotNullishKeep(t) => {
+            if !f.peek().is_nullish() {
+                f.pc = *t as usize;
+            } else {
+                f.pop();
+            }
+        }
+        Op::JumpIfNotUndefinedKeep(t) => {
+            if !f.peek().is_undefined() {
+                f.pc = *t as usize;
+            } else {
+                f.pop();
+            }
+        }
+        Op::OptJump(t) => {
+            if f.peek().is_nullish() {
+                f.pop();
+                f.push(Value::Undefined);
+                f.pc = *t as usize;
+            }
+        }
+        Op::OptJumpCall(t) => {
+            let n = f.stack.len();
+            if f.stack[n - 2].is_nullish() {
+                f.pop();
+                f.pop();
+                f.push(Value::Undefined);
+                f.pc = *t as usize;
+            }
+        }
+        Op::Call(n) | Op::DirectEval(n) => {
+            let args = pop_args(f, *n as usize);
+            let this = f.pop();
+            let func = f.pop();
+            if !func.is_callable() {
+                return vm.type_error(&format!("{} is not a function", describe(&func)));
+            }
+            let r = vm.call(&func, &this, &args)?;
+            f.push(r);
+        }
+        Op::CallSpread => {
+            let arr = f.pop();
+            let this = f.pop();
+            let func = f.pop();
+            let args = spread_array(vm, &arr)?;
+            if !func.is_callable() {
+                return vm.type_error(&format!("{} is not a function", describe(&func)));
+            }
+            let r = vm.call(&func, &this, &args)?;
+            f.push(r);
+        }
+        Op::New(n) => {
+            let args = pop_args(f, *n as usize);
+            let ctor = f.pop();
+            if !matches!(&ctor, Value::Obj(o) if o.is_constructor()) {
+                return vm.type_error(&format!("{} is not a constructor", describe(&ctor)));
+            }
+            let r = vm.construct(&ctor, &args, None)?;
+            f.push(r);
+        }
+        Op::NewSpread => {
+            let arr = f.pop();
+            let ctor = f.pop();
+            let args = spread_array(vm, &arr)?;
+            if !matches!(&ctor, Value::Obj(o) if o.is_constructor()) {
+                return vm.type_error(&format!("{} is not a constructor", describe(&ctor)));
+            }
+            let r = vm.construct(&ctor, &args, None)?;
+            f.push(r);
+        }
+        Op::SuperCall(n) => {
+            let args = pop_args(f, *n as usize);
+            let r = super_construct(vm, f, args)?;
+            f.push(r);
+        }
+        Op::SuperCallSpread => {
+            let arr = f.pop();
+            let args = spread_array(vm, &arr)?;
+            let r = super_construct(vm, f, args)?;
+            f.push(r);
+        }
+        Op::Return => return Ok(Flow::Return(f.pop())),
+        Op::StashRet => f.retval = f.pop(),
+        Op::UnstashRet => {
+            let v = std::mem::replace(&mut f.retval, Value::Undefined);
+            f.push(v);
+        }
+        Op::Throw => return Err(f.pop()),
+        Op::ThrowSuperReference => return vm.reference_error("Unsupported reference to 'super'"),
+        Op::NewObject => {
+            let o = vm.new_object();
+            f.push(Value::Obj(o));
+        }
+        Op::NewArray => {
+            let a = vm.new_array(Vec::new());
+            f.push(Value::Obj(a));
+        }
+        Op::ArrayPush => {
+            let v = f.pop();
+            if let Value::Obj(a) = f.peek().clone() {
+                vm.array_append(&a, v);
+            }
+        }
+        Op::ArrayHole => {
+            if let Value::Obj(a) = f.peek().clone() {
+                vm.array_append_hole(&a);
+            }
+        }
+        Op::ArraySpread => {
+            let src = f.pop();
+            let items = vm.iterate_to_vec(&src)?;
+            if let Value::Obj(a) = f.peek().clone() {
+                for v in items {
+                    vm.array_append(&a, v);
+                }
+            }
+        }
+        Op::InitProp(i) => {
+            let v = f.pop();
+            if let Value::Obj(o) = f.peek().clone() {
+                vm.define_value_prop(&o, &key_of(f, *i), v)?;
+            }
+        }
+        Op::InitElem => {
+            let v = f.pop();
+            let k = f.pop();
+            let key = vm.to_property_key(&k)?;
+            if let Value::Obj(o) = f.peek().clone() {
+                vm.define_value_prop(&o, &key, v)?;
+            }
+        }
+        Op::InitGetter(i) | Op::InitSetter(i) => {
+            let getter = matches!(op, Op::InitGetter(_));
+            let func = f.pop();
+            if let (Value::Obj(o), Value::Obj(fo)) = (f.peek().clone(), func) {
+                vm.define_getter_setter(&o, &key_of(f, *i), fo, getter)?;
+            }
+        }
+        Op::InitGetterElem | Op::InitSetterElem => {
+            let getter = matches!(op, Op::InitGetterElem);
+            let func = f.pop();
+            let k = f.pop();
+            let key = vm.to_property_key(&k)?;
+            if let (Value::Obj(o), Value::Obj(fo)) = (f.peek().clone(), func) {
+                vm.set_function_name(&fo, &key, if getter { "get" } else { "set" });
+                vm.define_getter_setter(&o, &key, fo, getter)?;
+            }
+        }
+        Op::InitProto => {
+            let v = f.pop();
+            if let Value::Obj(o) = f.peek().clone() {
+                match v {
+                    Value::Obj(p) => {
+                        o.borrow_mut().proto = Some(p);
+                    }
+                    Value::Null => {
+                        o.borrow_mut().proto = None;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Op::ObjectSpread => {
+            let src = f.pop();
+            if let Value::Obj(o) = f.peek().clone() {
+                vm.copy_data_properties(&o, &src, &[])?;
+            }
+        }
+        Op::CopyRest(n) => {
+            let mut keys = Vec::new();
+            for v in pop_args(f, *n as usize) {
+                keys.push(vm.to_property_key(&v)?);
+            }
+            let src = f.pop();
+            let dst = vm.new_object();
+            vm.copy_data_properties(&dst, &src, &keys)?;
+            f.push(Value::Obj(dst));
+        }
+        Op::Closure(i) => {
+            let c = code.funcs[*i as usize].clone();
+            let func = vm.make_function(c, f.env.clone());
+            f.push(Value::Obj(func));
+        }
+        Op::SetHome(d) => {
+            let n = f.stack.len();
+            if let (Value::Obj(func), Value::Obj(home)) = (f.stack[n - 1].clone(), f.stack[n - 1 - *d as usize].clone())
+            {
+                vm.set_closure_home(&func, &home);
+            }
+        }
+        Op::SetFunctionName(_) => {}
+        Op::SetFunctionNameElem => {
+            let n = f.stack.len();
+            if let Value::Obj(func) = f.stack[n - 1].clone() {
+                let key = vm.to_property_key(&f.stack[n - 2].clone())?;
+                vm.set_function_name(&func, &key, "");
+            }
+        }
+        Op::TemplateObject(i) => {
+            let t = vm.template_object(&code, *i);
+            f.push(Value::Obj(t));
+        }
+        Op::GetArg(i) => {
+            let v = f.args.get(*i as usize).cloned().unwrap_or(Value::Undefined);
+            f.push(v);
+        }
+        Op::GetRestArgs(i) => {
+            let rest: Vec<Value> = f.args.iter().skip(*i as usize).cloned().collect();
+            let a = vm.new_array(rest);
+            f.push(Value::Obj(a));
+        }
+        Op::CreateArguments => {
+            let a = vm.create_arguments(&f.args.clone(), f.func.clone(), strict);
+            if let (Some(s), Some(env)) = (code.args_slot, f.fn_env.as_ref()) {
+                env.set(s as usize, Value::Obj(a));
+            }
+        }
+        Op::TryStart(t) => {
+            let h = crate::interp::TryHandler { target: *t, sp: f.stack.len(), env: f.env.clone() };
+            f.handlers.push(h);
+        }
+        Op::TryEnd => {
+            f.handlers.pop();
+        }
+        Op::Gosub(t) => {
+            let ret = f.pc as f64;
+            f.push(Value::Num(ret));
+            f.pc = *t as usize;
+        }
+        Op::Ret => {
+            if let Value::Num(n) = f.pop() {
+                f.pc = n as usize;
+            }
+        }
+        Op::GetIterator => {
+            let v = f.pop();
+            new_iter_pair(vm, f, &v)?;
+        }
+        Op::GetAsyncIterator => {
+            let v = f.pop();
+            let rec = crate::asyncfn::get_async_iterator(vm, &v)?;
+            f.push(rec.iter);
+            f.push(rec.next);
+        }
+        Op::ForOfNext(t) => {
+            let n = f.stack.len();
+            let iter = f.stack[n - 2].clone();
+            let next = f.stack[n - 1].clone();
+            let rec = crate::iter::IterRecord { iter, next };
+            match vm.iterator_step(&rec)? {
+                Some(v) => f.push(v),
+                None => {
+                    f.pop();
+                    f.pop();
+                    f.pc = *t as usize;
+                }
+            }
+        }
+        Op::IterClose => {
+            f.pop();
+            let iter = f.pop();
+            if !matches!(iter, Value::Undefined) {
+                vm.iterator_close(&iter)?;
+            }
+        }
+        Op::IterCloseSilent => {
+            let exc = f.pop();
+            f.pop();
+            let iter = f.pop();
+            if !matches!(iter, Value::Undefined) {
+                vm.iterator_close_silent(&iter);
+            }
+            f.push(exc);
+        }
+        Op::IterNextValue => {
+            let n = f.stack.len();
+            let iter = f.stack[n - 2].clone();
+            let next = f.stack[n - 1].clone();
+            if matches!(iter, Value::Undefined) {
+                f.push(Value::Undefined);
+            } else {
+                let rec = crate::iter::IterRecord { iter, next };
+                f.stack[n - 2] = Value::Undefined;
+                match vm.iterator_step(&rec)? {
+                    Some(v) => {
+                        f.stack[n - 2] = rec.iter;
+                        f.push(v);
+                    }
+                    None => f.push(Value::Undefined),
+                }
+            }
+        }
+        Op::IterRest => {
+            let n = f.stack.len();
+            let iter = f.stack[n - 2].clone();
+            let next = f.stack[n - 1].clone();
+            let mut items = Vec::new();
+            if !matches!(iter, Value::Undefined) {
+                let rec = crate::iter::IterRecord { iter, next };
+                f.stack[n - 2] = Value::Undefined;
+                while let Some(v) = vm.iterator_step(&rec)? {
+                    items.push(v);
+                }
+            }
+            let a = vm.new_array(items);
+            f.push(Value::Obj(a));
+        }
+        Op::ForInStart => {
+            let v = f.pop();
+            let it = vm.for_in_start(&v)?;
+            f.push(it);
+        }
+        Op::ForInNext(t) => {
+            let it = f.peek().clone();
+            match vm.for_in_next(&it)? {
+                Some(k) => f.push(k),
+                None => {
+                    f.pop();
+                    f.pc = *t as usize;
+                }
+            }
+        }
+        Op::Yield => return Ok(Flow::Yield(f.pop())),
+        Op::GeneratorStart => return Ok(Flow::Start),
+        Op::Await => return Ok(Flow::Await(f.pop())),
+        Op::LoadThis => {
+            let g = vm.global.clone();
+            f.push(Value::Obj(g));
+        }
+        Op::CheckObjectCoercible => {
+            if f.peek().is_nullish() {
+                let what = if f.peek().is_null() { "null" } else { "undefined" };
+                return vm.type_error(&format!("Cannot destructure '{what}' as it is {what}."));
+            }
+        }
+        Op::ClassCreate(x) => class_create(vm, f, &code, *x)?,
+        Op::DefineMethod(i, flags) => {
+            let func = f.pop();
+            let key = key_of(f, *i);
+            define_method(vm, f, key, func, *flags)?;
+        }
+        Op::DefineMethodElem(flags) => {
+            let func = f.pop();
+            let k = f.pop();
+            let key = vm.to_property_key(&k)?;
+            if let Value::Obj(fo) = &func {
+                let prefix = if flags & MF_GETTER != 0 {
+                    "get"
+                } else if flags & MF_SETTER != 0 {
+                    "set"
+                } else {
+                    ""
+                };
+                vm.set_function_name(fo, &key, prefix);
+            }
+            define_method(vm, f, key, func, *flags)?;
+        }
+        Op::AddField(flags) => {
+            let init = f.pop();
+            let k = f.pop();
+            let key = vm.to_property_key(&k)?;
+            let n = f.stack.len();
+            if let Value::Obj(ctor) = &f.stack[n - 2] {
+                let init = init.as_object().cloned();
+                closure_fields_push(
+                    ctor,
+                    ClassField { key, init, private: flags & MF_PRIVATE != 0, kind: FieldKind::Field },
+                );
+            }
+        }
+        Op::DefinePrivateMethod(flags) => {
+            let func = f.pop();
+            let sym = f.pop();
+            let (Value::Sym(s), Value::Obj(fo)) = (sym, func) else {
+                return vm.type_error("invalid private method");
+            };
+            let n = f.stack.len();
+            let ctor = f.stack[n - 2].as_object().cloned().expect("class constructor");
+            let proto = f.stack[n - 1].as_object().cloned().expect("class prototype");
+            let is_static = flags & MF_STATIC != 0;
+            vm.set_closure_home(&fo, if is_static { &ctor } else { &proto });
+            let kind = if flags & MF_GETTER != 0 {
+                FieldKind::Getter
+            } else if flags & MF_SETTER != 0 {
+                FieldKind::Setter
+            } else {
+                FieldKind::Method
+            };
+            let field = ClassField { key: PropKey::Sym(s), init: Some(fo), private: true, kind };
+            if is_static {
+                vm.define_private_static(&ctor, &field)?;
+            } else {
+                closure_fields_push(&ctor, field);
+            }
+        }
+        Op::DefineStaticField(flags) => {
+            let init = f.pop();
+            let k = f.pop();
+            let key = vm.to_property_key(&k)?;
+            let n = f.stack.len();
+            let ctor = f.stack[n - 2].as_object().cloned().expect("class constructor");
+            let this = Value::Obj(ctor.clone());
+            let v = match &init {
+                Value::Obj(i) => vm.call_obj(i, &this, &[])?,
+                _ => Value::Undefined,
+            };
+            if flags & MF_PRIVATE != 0 {
+                vm.private_add(&ctor, &key, Prop::data(v, WRITABLE))?;
+            } else {
+                vm.define_value_prop(&ctor, &key, v)?;
+            }
+        }
+        Op::RunStaticBlock => {
+            let func = f.pop();
+            let n = f.stack.len();
+            let this = f.stack[n - 2].clone();
+            vm.call(&func, &this, &[])?;
+        }
+        Op::YieldDelegate | Op::AsyncGeneratorYield => {
+            return vm.syntax_error("yield* and async generators are not supported yet")
+        }
+        Op::ImportMeta | Op::DynamicImport => return vm.syntax_error("modules are not supported yet"),
+        Op::Debugger | Op::Nop | Op::CheckThisInit => {}
+    }
+    Ok(Flow::Next)
+}
+
+fn arith(vm: &mut Vm, f: &mut Frame, op: Arith) -> JsResult<()> {
+    let b = f.pop();
+    let a = f.pop();
+    let r = vm.op_arith(op, a, b)?;
+    f.push(r);
+    Ok(())
+}
+
+fn delete_value(vm: &mut Vm, base: &Value, key: &PropKey, strict: bool) -> JsResult<bool> {
+    let o = vm.to_object(base)?;
+    let ok = vm.delete(&o, key)?;
+    if !ok && strict {
+        return vm.type_error("Cannot delete property");
+    }
+    Ok(ok)
+}
+
+fn super_base(vm: &mut Vm, home: &Value) -> JsResult<Option<Obj>> {
+    match home {
+        Value::Obj(h) => vm.get_prototype_of(h),
+        _ => vm.syntax_error("'super' keyword unexpected here"),
+    }
+}
+
+fn super_get(vm: &mut Vm, home: &Value, key: &PropKey, this: &Value) -> JsResult<Value> {
+    match super_base(vm, home)? {
+        Some(b) => vm.get_with_receiver(&b, key, this),
+        None => Ok(Value::Undefined),
+    }
+}
+
+fn super_set(vm: &mut Vm, home: &Value, key: &PropKey, v: Value, this: &Value, strict: bool) -> JsResult<()> {
+    let Some(b) = super_base(vm, home)? else {
+        return vm.type_error("Cannot set property on null prototype");
+    };
+    let ok = vm.set(&b, key, v, this)?;
+    if !ok && strict {
+        return vm.type_error("Cannot assign to read only property");
+    }
+    Ok(())
+}
+
+fn private_key(vm: &mut Vm, sym: &Value) -> JsResult<PropKey> {
+    match sym {
+        Value::Sym(s) => Ok(PropKey::Sym(s.clone())),
+        _ => vm.type_error("invalid private name"),
+    }
+}
+
+fn private_get(vm: &mut Vm, o: &Value, sym: &Value) -> JsResult<Value> {
+    let key = private_key(vm, sym)?;
+    let Value::Obj(obj) = o else {
+        return vm.type_error("Cannot read private member from a non-object");
+    };
+    match obj.get_own(&key).map(|p| p.slot) {
+        Some(crate::property::Slot::Data(v)) => Ok(v),
+        Some(crate::property::Slot::Accessor { get: Some(g), .. }) => vm.call_obj(&g, o, &[]),
+        Some(_) => vm.type_error("'#x' was defined without a getter"),
+        None => vm.type_error("Cannot read private member from an object whose class did not declare it"),
+    }
+}
+
+fn private_set(vm: &mut Vm, o: &Value, sym: &Value, v: Value) -> JsResult<()> {
+    let key = private_key(vm, sym)?;
+    let Value::Obj(obj) = o else {
+        return vm.type_error("Cannot write private member to a non-object");
+    };
+    let Some(p) = obj.get_own(&key) else {
+        return vm.type_error("Cannot write private member to an object whose class did not declare it");
+    };
+    match p.slot {
+        crate::property::Slot::Data(_) => {
+            if !p.writable() {
+                return vm.type_error("Private method is not writable");
+            }
+            obj.borrow_mut().props.insert(key, Prop::data(v, WRITABLE));
+            Ok(())
+        }
+        crate::property::Slot::Accessor { set: Some(s), .. } => {
+            vm.call_obj(&s, o, &[v])?;
+            Ok(())
+        }
+        _ => vm.type_error("'#x' was defined without a setter"),
+    }
+}
+
+fn super_construct(vm: &mut Vm, f: &mut Frame, args: Vec<Value>) -> JsResult<Value> {
+    let nt = f.pop();
+    let func = f.pop();
+    let Value::Obj(fo) = &func else {
+        return vm.syntax_error("'super' keyword unexpected here");
+    };
+    let parent = vm.get_prototype_of(fo)?;
+    let Some(parent) = parent.filter(|p| p.is_constructor()) else {
+        return vm.type_error("Super constructor is not a constructor");
+    };
+    let nt = nt.as_object().cloned();
+    vm.construct(&Value::Obj(parent), &args, nt.as_ref())
+}
+
+fn class_create(vm: &mut Vm, f: &mut Frame, code: &crate::bytecode::FuncCode, x: u32) -> JsResult<()> {
+    let idx = (x / 2) as usize;
+    let has_heritage = x % 2 == 1;
+    let heritage = if has_heritage { Some(f.pop()) } else { None };
+    let (proto_parent, ctor_parent) = match heritage {
+        None => (Some(vm.intr.object_proto.clone()), vm.intr.function_proto.clone()),
+        Some(Value::Null) => (None, vm.intr.function_proto.clone()),
+        Some(Value::Obj(h)) if h.is_constructor() => {
+            let pp = vm.get_str(&h, "prototype")?;
+            let pp = match pp {
+                Value::Obj(o) => Some(o),
+                Value::Null => None,
+                _ => return vm.type_error("Class extends value does not have valid prototype property"),
+            };
+            (pp, h)
+        }
+        Some(other) => {
+            return vm.type_error(&format!("Class extends value {} is not a constructor or null", describe(&other)));
+        }
+    };
+    let proto = Obj::new(proto_parent, Class::Ordinary);
+    let ctor = vm.make_function(code.funcs[idx].clone(), f.env.clone());
+    ctor.borrow_mut().proto = Some(ctor_parent);
+    vm.set_closure_home(&ctor, &proto);
+    ctor.set_raw("prototype", Value::Obj(proto.clone()), 0);
+    proto.set_raw("constructor", Value::Obj(ctor.clone()), HIDDEN);
+    f.push(Value::Obj(ctor));
+    f.push(Value::Obj(proto));
+    Ok(())
+}
+
+fn define_method(vm: &mut Vm, f: &mut Frame, key: PropKey, func: Value, flags: u8) -> JsResult<()> {
+    let n = f.stack.len();
+    let ctor = f.stack[n - 2].as_object().cloned().expect("class constructor");
+    let proto = f.stack[n - 1].as_object().cloned().expect("class prototype");
+    let target = if flags & MF_STATIC != 0 { ctor } else { proto };
+    let Value::Obj(fo) = func else {
+        return vm.type_error("invalid method");
+    };
+    vm.set_closure_home(&fo, &target);
+    if flags & MF_GETTER != 0 {
+        vm.define_accessor_half(&target, &key, fo, true, 0)
+    } else if flags & MF_SETTER != 0 {
+        vm.define_accessor_half(&target, &key, fo, false, 0)
+    } else if vm.define_own_property(&target, &key, &Desc::data(Value::Obj(fo), WRITABLE | CONFIGURABLE))? {
+        Ok(())
+    } else {
+        vm.type_error("Cannot define class method")
+    }
+}

@@ -1,11 +1,380 @@
-use crate::object::Obj;
+use crate::bytecode::{FuncCode, Op};
+use crate::env::Env;
+use crate::object::{Class, ClassField, Closure, ClosureKind, FieldKind, FuncKind, Obj};
+use crate::property::{Desc, Prop, PropKey, CONFIGURABLE, HIDDEN, WRITABLE};
 use crate::value::{JsResult, Value};
-use crate::vm::Vm;
+use crate::vm::{ErrorKind, Vm};
+use std::rc::Rc;
 
-pub fn call_closure(vm: &mut Vm, _f: &Obj, _this: &Value, _args: &[Value], _nt: Option<&Obj>) -> JsResult<Value> {
-    vm.type_error("interpreter not implemented")
+pub struct TryHandler {
+    pub target: u32,
+    pub sp: usize,
+    pub env: Option<Env>,
 }
 
-pub fn construct_closure(vm: &mut Vm, _f: &Obj, _args: &[Value], _nt: &Obj) -> JsResult<Value> {
-    vm.type_error("interpreter not implemented")
+pub struct Frame {
+    pub code: Rc<FuncCode>,
+    pub pc: usize,
+    pub stack: Vec<Value>,
+    pub env: Option<Env>,
+    pub fn_env: Option<Env>,
+    pub handlers: Vec<TryHandler>,
+    pub args: Vec<Value>,
+    pub retval: Value,
+    pub func: Option<Obj>,
+}
+
+pub enum Flow {
+    Next,
+    Return(Value),
+    Yield(Value),
+    Await(Value),
+    Start,
+}
+
+pub enum Resume {
+    Next(Value),
+    Throw(Value),
+    Return(Value),
+}
+
+impl Frame {
+    pub fn push(&mut self, v: Value) {
+        self.stack.push(v);
+    }
+
+    pub fn pop(&mut self) -> Value {
+        self.stack.pop().expect("operand stack underflow")
+    }
+
+    pub fn peek(&self) -> &Value {
+        self.stack.last().expect("operand stack empty")
+    }
+
+    fn catches(&self, target: u32) -> bool {
+        !matches!(self.code.ops.get(target as usize), Some(Op::Gosub(_)) | Some(Op::IterCloseSilent))
+    }
+
+    pub fn handle_exception(&mut self, e: Value) -> Result<(), Value> {
+        let injected = e.is_empty();
+        while let Some(h) = self.handlers.pop() {
+            if injected && self.catches(h.target) {
+                continue;
+            }
+            self.stack.truncate(h.sp);
+            self.env = h.env;
+            self.stack.push(e);
+            self.pc = h.target as usize;
+            return Ok(());
+        }
+        Err(e)
+    }
+}
+
+pub fn run(vm: &mut Vm, f: &mut Frame) -> JsResult<Flow> {
+    loop {
+        match crate::exec::step(vm, f) {
+            Ok(Flow::Next) => {}
+            Ok(other) => return Ok(other),
+            Err(e) => f.handle_exception(e)?,
+        }
+    }
+}
+
+pub fn resume(vm: &mut Vm, f: &mut Frame, mode: Resume, started: bool) -> JsResult<Flow> {
+    match mode {
+        Resume::Next(v) => {
+            if started {
+                f.push(v);
+            }
+        }
+        Resume::Throw(e) => f.handle_exception(e)?,
+        Resume::Return(v) => {
+            f.retval = v.clone();
+            if f.handle_exception(Value::Empty).is_err() {
+                return Ok(Flow::Return(v));
+            }
+        }
+    }
+    match run(vm, f) {
+        Err(e) if e.is_empty() => Ok(Flow::Return(std::mem::replace(&mut f.retval, Value::Undefined))),
+        other => other,
+    }
+}
+
+impl Vm {
+    pub fn make_function(&mut self, code: Rc<FuncCode>, env: Option<Env>) -> Obj {
+        let kind = code.kind;
+        let proto = match kind {
+            ClosureKind::Generator => self.intr.protos.get("GeneratorFunction.prototype"),
+            ClosureKind::Async | ClosureKind::AsyncArrow => self.intr.protos.get("AsyncFunction.prototype"),
+            ClosureKind::AsyncGenerator => self.intr.protos.get("AsyncGeneratorFunction.prototype"),
+            _ => None,
+        }
+        .cloned()
+        .unwrap_or_else(|| self.intr.function_proto.clone());
+        let name = code.name.clone();
+        let length = code.param_count;
+        let closure = Closure { code, env, home: None, kind, fields: Vec::new() };
+        let f = Obj::new(Some(proto), Class::Function(Box::new(FuncKind::Closure(closure))));
+        f.set_raw("length", Value::Num(length as f64), CONFIGURABLE);
+        f.set_raw("name", Value::Str(name), CONFIGURABLE);
+        match kind {
+            ClosureKind::Normal => {
+                let p = self.new_object();
+                p.set_raw("constructor", Value::Obj(f.clone()), HIDDEN);
+                f.set_raw("prototype", Value::Obj(p), WRITABLE);
+            }
+            ClosureKind::Generator | ClosureKind::AsyncGenerator => {
+                let key =
+                    if kind == ClosureKind::Generator { "Generator.prototype" } else { "AsyncGenerator.prototype" };
+                let parent = self.intr.protos.get(key).cloned().unwrap_or_else(|| self.intr.object_proto.clone());
+                let p = Obj::new(Some(parent), Class::Ordinary);
+                f.set_raw("prototype", Value::Obj(p), WRITABLE);
+            }
+            _ => {}
+        }
+        f
+    }
+
+    pub fn proto_from_constructor(&mut self, nt: &Obj, default: &Obj) -> JsResult<Obj> {
+        match self.get_str(nt, "prototype")? {
+            Value::Obj(p) => Ok(p),
+            _ => Ok(default.clone()),
+        }
+    }
+
+    pub fn new_frame(
+        &mut self,
+        code: &Rc<FuncCode>,
+        f: &Obj,
+        cenv: Option<Env>,
+        home: Option<Obj>,
+        this: &Value,
+        nt: Option<&Obj>,
+        args: &[Value],
+    ) -> JsResult<Frame> {
+        let fn_env = Env::new(code.fn_layout.clone(), cenv);
+        if let Some(s) = code.this_slot {
+            if code.kind != ClosureKind::DerivedConstructor {
+                let t = if code.strict {
+                    this.clone()
+                } else {
+                    match this {
+                        Value::Undefined | Value::Null | Value::Empty => Value::Obj(self.global.clone()),
+                        Value::Obj(_) => this.clone(),
+                        other => Value::Obj(self.to_object(other)?),
+                    }
+                };
+                fn_env.set(s as usize, t);
+            }
+        }
+        if let Some(s) = code.new_target_slot {
+            fn_env.set(s as usize, nt.map_or(Value::Undefined, |o| Value::Obj(o.clone())));
+        }
+        if let Some(s) = code.home_slot {
+            fn_env.set(s as usize, home.map_or(Value::Undefined, Value::Obj));
+        }
+        if let Some(s) = code.func_slot {
+            fn_env.set(s as usize, Value::Obj(f.clone()));
+        }
+        if let Some(s) = code.self_slot {
+            fn_env.set(s as usize, Value::Obj(f.clone()));
+        }
+        Ok(Frame {
+            code: code.clone(),
+            pc: 0,
+            stack: Vec::new(),
+            env: Some(fn_env.clone()),
+            fn_env: Some(fn_env),
+            handlers: Vec::new(),
+            args: args.to_vec(),
+            retval: Value::Undefined,
+            func: Some(f.clone()),
+        })
+    }
+
+    pub fn run_script(&mut self, source: &str) -> JsResult<Value> {
+        let code = match crate::compiler::compile_script(source) {
+            Ok(c) => c,
+            Err(e) => {
+                let msg = e.0.strip_prefix("SyntaxError: ").unwrap_or(&e.0).to_string();
+                return self.throw(ErrorKind::Syntax, &msg);
+            }
+        };
+        let mut frame = Frame {
+            code,
+            pc: 0,
+            stack: Vec::new(),
+            env: None,
+            fn_env: None,
+            handlers: Vec::new(),
+            args: Vec::new(),
+            retval: Value::Undefined,
+            func: None,
+        };
+        match run(self, &mut frame)? {
+            Flow::Return(v) => Ok(v),
+            _ => Ok(Value::Undefined),
+        }
+    }
+
+    pub fn initialize_fields(&mut self, obj: &Obj, ctor: &Obj) -> JsResult<()> {
+        let fields: Vec<ClassField> = match &ctor.borrow().class {
+            Class::Function(k) => match &**k {
+                FuncKind::Closure(c) => c.fields.clone(),
+                _ => Vec::new(),
+            },
+            _ => Vec::new(),
+        };
+        let recv = Value::Obj(obj.clone());
+        for field in fields.iter().filter(|f| f.kind != FieldKind::Field) {
+            self.define_private_member(obj, field)?;
+        }
+        for field in fields.iter().filter(|f| f.kind == FieldKind::Field) {
+            let v = match &field.init {
+                Some(init) => self.call_obj(init, &recv, &[])?,
+                None => Value::Undefined,
+            };
+            if field.private {
+                self.private_add(obj, &field.key, Prop::data(v, WRITABLE))?;
+            } else if !self.create_data_property(obj, &field.key, v)? {
+                return self.type_error("Cannot define class field");
+            }
+        }
+        Ok(())
+    }
+
+    pub fn define_private_static(&mut self, ctor: &Obj, field: &ClassField) -> JsResult<()> {
+        self.define_private_member(ctor, field)
+    }
+
+    fn define_private_member(&mut self, obj: &Obj, field: &ClassField) -> JsResult<()> {
+        let f = field.init.clone();
+        match field.kind {
+            FieldKind::Method => {
+                self.private_add(obj, &field.key, Prop::data(f.map_or(Value::Undefined, Value::Obj), 0))
+            }
+            FieldKind::Getter | FieldKind::Setter => {
+                let existing = obj.get_own(&field.key);
+                let (mut g, mut s) = match existing.map(|p| p.slot) {
+                    Some(crate::property::Slot::Accessor { get, set }) => (get, set),
+                    _ => (None, None),
+                };
+                if field.kind == FieldKind::Getter {
+                    g = f;
+                } else {
+                    s = f;
+                }
+                obj.borrow_mut().props.insert(field.key.clone(), Prop::accessor(g, s, 0));
+                Ok(())
+            }
+            FieldKind::Field => Ok(()),
+        }
+    }
+
+    pub fn private_add(&mut self, obj: &Obj, key: &PropKey, p: Prop) -> JsResult<()> {
+        if obj.borrow().props.contains_key(key) {
+            return self.type_error("Cannot initialize private member twice on the same object");
+        }
+        obj.borrow_mut().props.insert(key.clone(), p);
+        Ok(())
+    }
+
+    pub fn define_accessor_half(
+        &mut self,
+        target: &Obj,
+        key: &PropKey,
+        f: Obj,
+        getter: bool,
+        flags: u8,
+    ) -> JsResult<()> {
+        let mut d = Desc {
+            enumerable: Some(flags & crate::property::ENUMERABLE != 0),
+            configurable: Some(true),
+            ..Desc::default()
+        };
+        if getter {
+            d.get = Some(Value::Obj(f));
+        } else {
+            d.set = Some(Value::Obj(f));
+        }
+        if !self.define_own_property(target, key, &d)? {
+            return self.type_error("Cannot redefine property");
+        }
+        Ok(())
+    }
+
+    pub fn set_closure_home(&mut self, f: &Obj, home: &Obj) {
+        if let Class::Function(k) = &mut f.borrow_mut().class {
+            if let FuncKind::Closure(c) = &mut **k {
+                c.home = Some(home.clone());
+            }
+        }
+    }
+}
+
+pub fn call_closure(vm: &mut Vm, f: &Obj, this: &Value, args: &[Value], nt: Option<&Obj>) -> JsResult<Value> {
+    let (code, cenv, home) = match &f.borrow().class {
+        Class::Function(k) => match &**k {
+            FuncKind::Closure(c) => (c.code.clone(), c.env.clone(), c.home.clone()),
+            _ => unreachable!("closure expected"),
+        },
+        _ => unreachable!("function expected"),
+    };
+    if code.is_class_constructor && nt.is_none() {
+        let name = code.name.to_rust();
+        return vm.type_error(&format!("Class constructor {name} cannot be invoked without 'new'"));
+    }
+    let mut frame = vm.new_frame(&code, f, cenv, home, this, nt, args)?;
+    match code.kind {
+        ClosureKind::Generator => crate::generator::start_generator(vm, f, frame),
+        ClosureKind::Async | ClosureKind::AsyncArrow => crate::generator::start_async(vm, frame),
+        ClosureKind::AsyncGenerator => crate::generator::start_async_generator(vm, f, frame),
+        _ => match run(vm, &mut frame)? {
+            Flow::Return(v) => Ok(v),
+            _ => Ok(Value::Undefined),
+        },
+    }
+}
+
+pub fn construct_closure(vm: &mut Vm, f: &Obj, args: &[Value], nt: &Obj) -> JsResult<Value> {
+    let (code, cenv, home) = match &f.borrow().class {
+        Class::Function(k) => match &**k {
+            FuncKind::Closure(c) => (c.code.clone(), c.env.clone(), c.home.clone()),
+            _ => unreachable!("closure expected"),
+        },
+        _ => unreachable!("function expected"),
+    };
+    let derived = code.kind == ClosureKind::DerivedConstructor;
+    let mut this = Value::Undefined;
+    if !derived {
+        let default = vm.intr.object_proto.clone();
+        let proto = vm.proto_from_constructor(nt, &default)?;
+        let obj = Obj::new(Some(proto), Class::Ordinary);
+        if code.has_fields {
+            vm.initialize_fields(&obj, f)?;
+        }
+        this = Value::Obj(obj);
+    }
+    let mut frame = vm.new_frame(&code, f, cenv, home, &this, Some(nt), args)?;
+    let result = match run(vm, &mut frame)? {
+        Flow::Return(v) => v,
+        _ => Value::Undefined,
+    };
+    if result.is_object() {
+        return Ok(result);
+    }
+    if derived {
+        if !result.is_undefined() {
+            return vm.type_error("Derived constructors may only return object or undefined");
+        }
+        let slot = code.this_slot.expect("derived constructor this slot") as usize;
+        let bound = frame.fn_env.as_ref().map(|e| e.get(slot)).unwrap_or(Value::Empty);
+        if bound.is_empty() {
+            return vm.reference_error("Must call super constructor in derived class before accessing 'this' or returning from derived constructor");
+        }
+        return Ok(bound);
+    }
+    Ok(this)
 }

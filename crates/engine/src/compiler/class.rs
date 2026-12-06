@@ -2,15 +2,10 @@ use super::expr::static_key;
 use super::func::{FnBody, FnSpec};
 use super::scope::name_of;
 use super::{CResult, Compiler, FnState, Scope, ScopeKind};
-use crate::bytecode::Op;
+use crate::bytecode::{Op, MF_GETTER as GETTER, MF_PRIVATE as PRIVATE, MF_SETTER as SETTER, MF_STATIC as STATIC};
 use crate::object::ClosureKind;
 use crate::string::JsStr;
 use oxc_ast::ast::*;
-
-pub const STATIC: u8 = 1;
-pub const GETTER: u8 = 2;
-pub const SETTER: u8 = 4;
-pub const PRIVATE: u8 = 8;
 
 fn private_ident(id: &PrivateIdentifier<'_>) -> JsStr {
     JsStr::from(format!("#{}", id.name.as_str()))
