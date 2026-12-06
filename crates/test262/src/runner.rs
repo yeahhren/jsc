@@ -109,7 +109,7 @@ impl JitGuard {
     fn new() -> JitGuard {
         let on = JIT.load(std::sync::atomic::Ordering::Relaxed);
         if on {
-            let _ = jsc_compiler::bc::enable_native_jit(false);
+            let _ = jsc_compiler::bc::enable_native_jit(true);
         }
         JitGuard(on)
     }
