@@ -1,3 +1,4 @@
+use crate::bytecode::FuncCode;
 use crate::compiler::compile_eval;
 use crate::env::{Env, EnvKind};
 use crate::interp::{run, Delegate, Frame};
@@ -5,6 +6,7 @@ use crate::property::{Prop, PropKey, CONFIGURABLE, ENUMERABLE, WRITABLE};
 use crate::string::JsStr;
 use crate::value::{JsResult, Value};
 use crate::vm::{ErrorKind, Vm};
+use std::rc::Rc;
 
 enum VarHome {
     Function(Env),
@@ -13,13 +15,24 @@ enum VarHome {
 
 impl Vm {
     pub fn eval_code(&mut self, source: &JsStr, env: Option<Env>, flags: u32) -> JsResult<Value> {
-        let code = match compile_eval(&source.to_rust(), self.script_origin.clone(), flags) {
+        let code = match self.compile_eval_source(source, flags) {
             Ok(c) => c,
+            Err(e) => return Err(e),
+        };
+        self.run_eval_code(code, env)
+    }
+
+    pub fn compile_eval_source(&mut self, source: &JsStr, flags: u32) -> JsResult<Rc<FuncCode>> {
+        match compile_eval(&source.to_rust(), self.script_origin.clone(), flags) {
+            Ok(c) => Ok(c),
             Err(e) => {
                 let msg = e.0.strip_prefix("SyntaxError: ").unwrap_or(&e.0).to_string();
-                return self.throw(ErrorKind::Syntax, &msg);
+                self.throw(ErrorKind::Syntax, &msg)
             }
-        };
+        }
+    }
+
+    pub fn run_eval_code(&mut self, code: Rc<FuncCode>, env: Option<Env>) -> JsResult<Value> {
         let mut frame = Frame {
             code,
             pc: 0,

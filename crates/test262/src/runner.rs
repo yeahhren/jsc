@@ -108,6 +108,7 @@ fn run_module_once(prelude: &str, source: &str, path: &Path, meta: &Meta) -> Out
     let output = Rc::new(RefCell::new(String::new()));
     let mut vm = Vm::new();
     vm.deadline = Some(Instant::now() + TIMEOUT);
+    vm.script_origin = Rc::from(canonical(path).as_str());
     install_host(&mut vm, &output);
     let result = vm.run_script(prelude).and_then(|_| {
         let promise = jsc_engine::module::run_main(&mut vm, &canonical(path), source)?;

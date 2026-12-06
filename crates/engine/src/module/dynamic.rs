@@ -49,10 +49,13 @@ pub fn dynamic_import(vm: &mut Vm, spec: Value, options: Value, origin: Rc<str>)
         }
     };
     let target = p.clone();
+    let realm = vm.realm;
     vm.enqueue(Box::new(move |vm| {
-        if let Err(e) = import_job(vm, &target, &specifier, &origin) {
-            vm.reject_promise(&target, e);
-        }
+        vm.in_realm(realm, |vm| {
+            if let Err(e) = import_job(vm, &target, &specifier, &origin) {
+                vm.reject_promise(&target, e);
+            }
+        });
         Ok(())
     }));
     Value::Obj(p)
