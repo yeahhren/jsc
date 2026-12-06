@@ -1,0 +1,9 @@
+﻿[package]
+name = "jsrt"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+crate-type = ["rlib", "staticlib"]
+
+[dependencies]
