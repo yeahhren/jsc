@@ -80,6 +80,10 @@ fn install_host(vm: &mut Vm, output: &Rc<RefCell<String>>) {
     let host = vm.new_object();
     host.set_raw("global", Value::Obj(vm.global.clone()), jsc_engine::property::HIDDEN);
     vm.def_fn(&host, "gc", 0, |_, _, _, _| Ok(Value::Undefined));
+    vm.def_fn(&host, "detachArrayBuffer", 1, |vm, _, args, _| {
+        jsc_engine::builtins::detach_array_buffer(vm, &args.first().cloned().unwrap_or(Value::Undefined))?;
+        Ok(Value::Null)
+    });
     vm.def_fn(&host, "evalScript", 1, |vm, _, args, _| {
         let src = vm.to_string(&args.first().cloned().unwrap_or(Value::Undefined))?;
         vm.run_script(&src.to_rust())
