@@ -554,6 +554,7 @@ impl<'s> Compiler<'s> {
             func_slot: slot("%func"),
             args_slot: slot("arguments"),
             param_slots: st.param_slots,
+            simple_params: st.simple_params,
             self_slot: st.self_slot,
             ops: st.ops,
             strs: st.strs,

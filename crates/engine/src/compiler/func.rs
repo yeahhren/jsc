@@ -175,6 +175,7 @@ impl<'s> Compiler<'s> {
         for n in simple_names.iter() {
             self.f().scopes[0].add(n.clone(), has_defaults, false);
         }
+        self.f().simple_params = rest.is_none() && !has_defaults;
         if !strict && rest.is_none() && !has_defaults && !matches!(spec.kind, ClosureKind::Arrow | ClosureKind::AsyncArrow) {
             let mut seen: Vec<JsStr> = Vec::new();
             let mut slots = vec![u32::MAX; items.len()];

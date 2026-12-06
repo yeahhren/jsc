@@ -160,15 +160,19 @@ pub fn init(vm: &mut Vm) {
     let key = PropKey::Sym(vm.sym.has_instance.clone());
     proto.borrow_mut().props.insert(key, crate::property::Prop::data(Value::Obj(has_instance), 0));
 
-    let thrower = vm.native_fn("", 0, |vm, _, _, _| {
-        vm.type_error("'caller', 'callee', and 'arguments' properties may not be accessed")
-    });
-    let legacy = vm.native_fn("", 0, |vm, this, args, _| match this {
+    let thrower = vm.native_fn("", 0, |vm, this, args, _| match this {
         Value::Obj(o) if args.is_empty() && is_sloppy_function(o) => Ok(Value::Undefined),
         _ => vm.type_error("'caller', 'callee', and 'arguments' properties may not be accessed"),
     });
+    {
+        let mut d = thrower.borrow_mut();
+        for p in d.props.values_mut() {
+            p.flags = 0;
+        }
+        d.extensible = false;
+    }
     for name in ["caller", "arguments"] {
-        let acc = crate::property::Prop::accessor(Some(legacy.clone()), Some(legacy.clone()), crate::property::CONFIGURABLE);
+        let acc = crate::property::Prop::accessor(Some(thrower.clone()), Some(thrower.clone()), crate::property::CONFIGURABLE);
         proto.borrow_mut().props.insert(PropKey::name(name), acc);
     }
     vm.intr.protos.insert("ThrowTypeError", thrower);

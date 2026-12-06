@@ -788,7 +788,7 @@ pub fn step_slow(vm: &mut Vm, f: &mut Frame, code: &crate::bytecode::FuncCode) -
             f.push(Value::Obj(a));
         }
         Op::CreateArguments => {
-            let a = vm.create_arguments(&f.args.clone(), f.func.clone(), strict);
+            let a = vm.create_arguments(&f.args.clone(), f.func.clone(), strict || !code.simple_params);
             if let (false, Some(env)) = (code.param_slots.is_empty(), f.fn_env.as_ref()) {
                 let count = f.args.len().min(code.param_slots.len());
                 let slots = code.param_slots[..count].iter().map(|s| (*s != u32::MAX).then_some(*s)).collect();

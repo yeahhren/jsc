@@ -236,6 +236,7 @@ pub struct FuncCode {
     pub func_slot: Option<u32>,
     pub args_slot: Option<u32>,
     pub param_slots: Vec<u32>,
+    pub simple_params: bool,
     pub self_slot: Option<u32>,
     pub lines: Vec<(u32, u32)>,
     pub origin: Rc<str>,

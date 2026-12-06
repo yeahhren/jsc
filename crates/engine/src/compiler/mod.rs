@@ -131,6 +131,7 @@ pub struct FnState {
     pub eval_flags: u32,
     pub in_params: bool,
     pub param_slots: Vec<u32>,
+    pub simple_params: bool,
 }
 
 impl FnState {
@@ -163,6 +164,7 @@ impl FnState {
             eval_flags: 0,
             in_params: false,
             param_slots: Vec::new(),
+            simple_params: true,
         }
     }
 
