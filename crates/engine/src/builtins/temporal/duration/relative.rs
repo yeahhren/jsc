@@ -4,7 +4,7 @@ use crate::builtins::temporal::host::{brand_of, PlainDateData, PlainDateTimeData
 use crate::builtins::temporal::iso::{date_time_within_limits, date_within_limits, IsoDate, IsoDateTime};
 use crate::builtins::temporal::options::{OffsetOpt, Opts, Overflow};
 use crate::builtins::temporal::parse::parse_date_time;
-use crate::builtins::temporal::resolve::date_time_from_fields;
+use crate::builtins::temporal::resolve::{date_from_fields, time_from_fields};
 use crate::builtins::temporal::timezone::Disambiguation;
 use crate::builtins::temporal::zoned::interpret::{interpret_offset, start_of_day, Behaviour, Interpret, MatchMode};
 use crate::value::{JsResult, Value};
@@ -33,7 +33,9 @@ pub fn get_relative_to(vm: &mut Vm, opts: &Opts) -> JsResult<Relative> {
             calendar_of_item(vm, o)?;
             let want = DATE_FIELDS | TIME_FIELDS | OFFSET | TIME_ZONE;
             let f = read_fields(vm, o, want, 0, false)?;
-            let dt = date_time_from_fields(vm, &f, Overflow::Constrain)?;
+            let date = date_from_fields(vm, &f, Overflow::Constrain)?;
+            let time = time_from_fields(vm, &f, Overflow::Constrain)?;
+            let dt = IsoDateTime { date, time };
             let Some(tz) = f.time_zone.clone() else {
                 return Ok(Relative::Plain(dt.date));
             };

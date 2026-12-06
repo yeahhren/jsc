@@ -1,6 +1,6 @@
 use super::diff::{difference_date_time, difference_zoned};
 use super::dur::Internal;
-use super::iso::{local_epoch_ns, IsoDateTime};
+use super::iso::{date_time_within_limits, local_epoch_ns, IsoDateTime};
 use super::numeric::ratio_f64;
 use super::round::round_relative;
 use super::timezone::TimeZone;
@@ -42,11 +42,19 @@ pub fn difference_plain_rounded(
     if a == b {
         return Ok(Internal::default());
     }
+    check_plain_limits(vm, a, b)?;
     let diff = difference_date_time(a, b, largest);
     if smallest == Unit::Nanosecond && inc == 1 {
         return Ok(diff);
     }
     round_relative(vm, diff, local_epoch_ns(b), a, None, largest, inc, smallest, mode)
+}
+
+pub fn check_plain_limits(vm: &mut Vm, a: &IsoDateTime, b: &IsoDateTime) -> JsResult<()> {
+    if !date_time_within_limits(a) || !date_time_within_limits(b) {
+        return vm.range_error("date-time is outside the supported range");
+    }
+    Ok(())
 }
 
 pub fn ratio(ns: i128, unit: Unit) -> f64 {

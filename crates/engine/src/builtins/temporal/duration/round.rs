@@ -2,7 +2,7 @@ use super::convert::create_duration;
 use super::relative::{get_relative_to, Relative};
 use crate::builtins::temporal::arith::{add_internal_date, add_time, add_zoned};
 use crate::builtins::temporal::diff::{difference_date_time, difference_zoned};
-use crate::builtins::temporal::difference::{difference_plain_rounded, difference_zoned_rounded, ratio};
+use crate::builtins::temporal::difference::{check_plain_limits, difference_plain_rounded, difference_zoned_rounded, ratio};
 use crate::builtins::temporal::dur::{Dur, Internal};
 use crate::builtins::temporal::host::{method, DurationData};
 use crate::builtins::temporal::iso::{local_epoch_ns, IsoDateTime, IsoTime, NS_PER_DAY};
@@ -101,6 +101,9 @@ fn total(vm: &mut Vm, d: Dur, total_of: &Value) -> JsResult<Value> {
         }
         Relative::Plain(date) => {
             let (a, b) = plain_target(vm, date, &d)?;
+            if a != b {
+                check_plain_limits(vm, &a, &b)?;
+            }
             let diff = difference_date_time(&a, &b, unit);
             total_relative(vm, diff, local_epoch_ns(&b), &a, None, unit)?
         }
