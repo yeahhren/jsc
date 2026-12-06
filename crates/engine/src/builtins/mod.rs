@@ -1,5 +1,6 @@
 mod array;
 mod boolean;
+mod collections;
 mod console;
 mod error;
 mod function;
@@ -91,6 +92,7 @@ pub fn init(vm: &mut Vm) {
     number::init(vm);
     math::init(vm);
     json::init(vm);
+    collections::init(vm);
     string::init(vm);
     regexp::init(vm);
     promise::init(vm);

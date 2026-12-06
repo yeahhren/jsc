@@ -337,6 +337,24 @@ fn format_object(vm: &mut Vm, ctx: &mut Ctx, o: &Obj, level: usize) -> String {
             }
         }
     }
+    let mut is_collection = false;
+    if let Some((is_map, entries)) = super::collections::snapshot_entries(o) {
+        is_collection = true;
+        prefix_name = format!("{}({})", if is_map { "Map" } else { "Set" }, entries.len());
+        if level <= MAX_DEPTH {
+            ctx.indentation += 2;
+            for (k, v) in entries {
+                let kt = format_value(vm, ctx, &k, level + 1, false);
+                extra_entries.push(if is_map {
+                    let vt = format_value(vm, ctx, &v, level + 1, false);
+                    format!("{kt} => {vt}")
+                } else {
+                    kt
+                });
+            }
+            ctx.indentation -= 2;
+        }
+    }
     if is_callable {
         base = function_text(o);
         keys.retain(
@@ -415,7 +433,7 @@ fn format_object(vm: &mut Vm, ctx: &mut Ctx, o: &Obj, level: usize) -> String {
     }
     ctx.seen.pop();
     let tag = match vm.get(o, &PropKey::Sym(vm.sym.to_string_tag.clone())) {
-        Ok(Value::Str(s)) if !s.is_empty() => Some(s.to_rust()),
+        Ok(Value::Str(s)) if !s.is_empty() && !is_collection => Some(s.to_rust()),
         _ => None,
     };
     let mut head = if matches!(special, Special::Error) || is_callable || !base.is_empty() {

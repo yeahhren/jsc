@@ -1,0 +1,151 @@
+use super::{create_iterator, this_collection, with_table, IterKind, MapData};
+use crate::builtins::link_constructor;
+use crate::native::arg;
+use crate::object::{Class, Obj};
+use crate::property::{Prop, PropKey, CONFIGURABLE, HIDDEN};
+use crate::value::{JsResult, Value};
+use crate::vm::Vm;
+
+fn construct(vm: &mut Vm, args: &[Value], nt: Option<&Obj>) -> JsResult<Value> {
+    let Some(nt) = nt else {
+        return vm.type_error("Constructor Map requires 'new'");
+    };
+    let default = vm.intr.protos.get("Map.prototype").cloned().unwrap_or_else(|| vm.intr.object_proto.clone());
+    let proto = vm.proto_from_constructor(nt, &default)?;
+    let map = Obj::new(Some(proto), Class::Host(Box::new(MapData(Default::default()))));
+    let iterable = arg(args, 0);
+    if iterable.is_nullish() {
+        return Ok(Value::Obj(map));
+    }
+    let adder = vm.get_str(&map, "set")?;
+    if !adder.is_callable() {
+        return vm.type_error("'set' returned for property 'set' of object '#<Map>' is not a function");
+    }
+    let rec = vm.get_iterator(&iterable)?;
+    while let Some(item) = vm.iterator_step(&rec)? {
+        let added = (|| -> JsResult<()> {
+            if !item.is_object() {
+                return vm.type_error("Iterator value is not an entry object");
+            }
+            let k = vm.get_v(&item, &PropKey::Index(0))?;
+            let v = vm.get_v(&item, &PropKey::Index(1))?;
+            vm.call(&adder, &Value::Obj(map.clone()), &[k, v])?;
+            Ok(())
+        })();
+        if let Err(e) = added {
+            vm.iterator_close_silent(&rec.iter);
+            return Err(e);
+        }
+    }
+    Ok(Value::Obj(map))
+}
+
+fn for_each(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
+    let m = this_collection(vm, this, true, "forEach")?;
+    let f = arg(args, 0);
+    if !f.is_callable() {
+        return vm.type_error("callback is not a function");
+    }
+    let this_arg = arg(args, 1);
+    let mut pos = 0;
+    loop {
+        match with_table(&m, true, |t| t.entry_at(pos)).flatten() {
+            None => return Ok(Value::Undefined),
+            Some(None) => {}
+            Some(Some((k, v))) => {
+                vm.call(&f, &this_arg, &[v, k, this.clone()])?;
+            }
+        }
+        pos += 1;
+    }
+}
+
+fn group_by(vm: &mut Vm, args: &[Value]) -> JsResult<Value> {
+    let items = arg(args, 0);
+    let callback = arg(args, 1);
+    if items.is_nullish() {
+        return vm.type_error("Map.groupBy called on null or undefined");
+    }
+    if !callback.is_callable() {
+        return vm.type_error("callback is not a function");
+    }
+    let proto = vm.intr.protos.get("Map.prototype").cloned().unwrap_or_else(|| vm.intr.object_proto.clone());
+    let map = Obj::new(Some(proto), Class::Host(Box::new(MapData(Default::default()))));
+    let rec = vm.get_iterator(&items)?;
+    let mut k = 0.0;
+    while let Some(v) = vm.iterator_step(&rec)? {
+        let key = match vm.call(&callback, &Value::Undefined, &[v.clone(), Value::Num(k)]) {
+            Ok(key) => key,
+            Err(e) => {
+                vm.iterator_close_silent(&rec.iter);
+                return Err(e);
+            }
+        };
+        let existing = with_table(&map, true, |t| t.get(&key).cloned()).flatten();
+        match existing {
+            Some(Value::Obj(group)) => vm.array_append(&group, v),
+            _ => {
+                let group = vm.new_array(vec![v]);
+                with_table(&map, true, |t| t.set(key, Value::Obj(group)));
+            }
+        }
+        k += 1.0;
+    }
+    Ok(Value::Obj(map))
+}
+
+pub fn init(vm: &mut Vm) {
+    let proto = vm.new_object();
+    let ctor = vm.native_ctor("Map", 0, |vm, _, args, nt| construct(vm, args, nt));
+    link_constructor(vm, "Map", "Map.prototype", &ctor, &proto);
+    let species = vm.native_fn("get [Symbol.species]", 0, |_, this, _, _| Ok(this.clone()));
+    let key = PropKey::Sym(vm.sym.species.clone());
+    ctor.borrow_mut().props.insert(key, Prop::accessor(Some(species), None, CONFIGURABLE));
+    vm.def_fn(&ctor, "groupBy", 2, |vm, _, args, _| group_by(vm, args));
+
+    vm.def_fn(&proto, "get", 1, |vm, this, args, _| {
+        let m = this_collection(vm, this, true, "get")?;
+        Ok(with_table(&m, true, |t| t.get(&arg(args, 0)).cloned()).flatten().unwrap_or(Value::Undefined))
+    });
+    vm.def_fn(&proto, "set", 2, |vm, this, args, _| {
+        let m = this_collection(vm, this, true, "set")?;
+        with_table(&m, true, |t| t.set(arg(args, 0), arg(args, 1)));
+        Ok(this.clone())
+    });
+    vm.def_fn(&proto, "has", 1, |vm, this, args, _| {
+        let m = this_collection(vm, this, true, "has")?;
+        Ok(Value::Bool(with_table(&m, true, |t| t.has(&arg(args, 0))).unwrap_or(false)))
+    });
+    vm.def_fn(&proto, "delete", 1, |vm, this, args, _| {
+        let m = this_collection(vm, this, true, "delete")?;
+        Ok(Value::Bool(with_table(&m, true, |t| t.delete(&arg(args, 0))).unwrap_or(false)))
+    });
+    vm.def_fn(&proto, "clear", 0, |vm, this, _, _| {
+        let m = this_collection(vm, this, true, "clear")?;
+        with_table(&m, true, |t| t.clear());
+        Ok(Value::Undefined)
+    });
+    let size = vm.native_fn("get size", 0, |vm, this, _, _| {
+        let m = this_collection(vm, this, true, "size")?;
+        Ok(Value::Num(with_table(&m, true, |t| t.len()).unwrap_or(0) as f64))
+    });
+    proto.borrow_mut().props.insert(PropKey::name("size"), Prop::accessor(Some(size), None, CONFIGURABLE));
+    vm.def_fn(&proto, "forEach", 1, |vm, this, args, _| for_each(vm, this, args));
+    vm.def_fn(&proto, "keys", 0, |vm, this, _, _| {
+        let m = this_collection(vm, this, true, "keys")?;
+        Ok(create_iterator(vm, m, IterKind::Keys, true))
+    });
+    vm.def_fn(&proto, "values", 0, |vm, this, _, _| {
+        let m = this_collection(vm, this, true, "values")?;
+        Ok(create_iterator(vm, m, IterKind::Values, true))
+    });
+    let entries = vm.native_fn("entries", 0, |vm, this, _, _| {
+        let m = this_collection(vm, this, true, "entries")?;
+        Ok(create_iterator(vm, m, IterKind::Entries, true))
+    });
+    proto.set_raw("entries", Value::Obj(entries.clone()), HIDDEN);
+    let iter_key = PropKey::Sym(vm.sym.iterator.clone());
+    proto.borrow_mut().props.insert(iter_key, Prop::data(Value::Obj(entries), HIDDEN));
+    let tag = PropKey::Sym(vm.sym.to_string_tag.clone());
+    proto.borrow_mut().props.insert(tag, Prop::data(Value::str("Map"), CONFIGURABLE));
+}
