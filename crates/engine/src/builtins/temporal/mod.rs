@@ -11,11 +11,14 @@ mod getters;
 mod host;
 mod instant;
 mod iso;
+mod now;
 mod numeric;
 mod options;
 mod parse;
 mod plain_date;
 mod plain_date_time;
+mod plain_month_day;
+mod plain_year_month;
 mod plain_time;
 mod resolve;
 mod round;
@@ -38,5 +41,9 @@ pub fn init(vm: &mut Vm) {
     plain_time::init(vm, &ns);
     plain_date::init(vm, &ns);
     plain_date_time::init(vm, &ns);
+    plain_year_month::init(vm, &ns);
+    plain_month_day::init(vm, &ns);
+    zoned::init(vm, &ns);
+    now::init(vm, &ns);
     install_global(vm, "Temporal", Value::Obj(ns));
 }

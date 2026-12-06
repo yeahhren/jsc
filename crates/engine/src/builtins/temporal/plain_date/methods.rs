@@ -23,11 +23,6 @@ use crate::property::PropKey;
 use crate::value::{JsResult, Value};
 use crate::vm::Vm;
 
-pub fn date_duration_without_time(d: &Dur) -> Internal {
-    let days = d.days + d.time_ns() / NS_PER_DAY;
-    Internal { years: d.years, months: d.months, weeks: d.weeks, days, time: 0 }
-}
-
 fn add_duration(vm: &mut Vm, date: IsoDate, like: &Value, options: &Value, negate: bool) -> JsResult<Value> {
     let mut dur = to_duration(vm, like)?;
     if negate {
@@ -35,7 +30,7 @@ fn add_duration(vm: &mut Vm, date: IsoDate, like: &Value, options: &Value, negat
     }
     let opts = options_object(vm, options)?;
     let overflow = get_overflow(vm, &opts)?;
-    let dd = date_duration_without_time(&dur);
+    let dd = dur.without_time();
     let r = add_date(vm, date, dd.years, dd.months, dd.weeks, dd.days, overflow)?;
     Ok(new_plain_date(vm, r))
 }

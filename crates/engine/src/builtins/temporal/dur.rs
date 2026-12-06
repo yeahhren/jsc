@@ -114,6 +114,11 @@ impl Dur {
         Internal { years: self.years, months: self.months, weeks: self.weeks, days: self.days, time: 0 }
     }
 
+    pub fn without_time(&self) -> Internal {
+        let days = self.days + self.time_ns() / NS_PER_DAY;
+        Internal { years: self.years, months: self.months, weeks: self.weeks, days, time: 0 }
+    }
+
     pub fn to_internal(&self) -> Internal {
         Internal { time: self.time_ns(), ..self.date_only() }
     }

@@ -132,6 +132,10 @@ pub fn parse_offset_only(s: &str) -> Option<ParsedOffset> {
     c.done().then_some(o)
 }
 
+pub fn is_time_zone_identifier(s: &str) -> bool {
+    annot::valid_tz_annotation(s)
+}
+
 pub fn parse_zone_identifier(s: &str) -> Option<String> {
     if annot::valid_tz_annotation(s) {
         return Some(s.to_string());
