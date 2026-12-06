@@ -197,7 +197,7 @@ impl<'a, 'b> Tr<'a, 'b> {
         self.b.switch_to_block(cont);
     }
 
-    fn elem_addr(&mut self, arr: Value, idx_f: Value) -> Value {
+    fn elem_addr(&mut self, arr: Value, idx_f: Value, byte: bool) -> Value {
         let i = self.b.ins().fcvt_to_sint_sat(types::I64, idx_f);
         let len = self.b.ins().load(types::I64, TRUSTED, arr, 16);
         let oob = self.b.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, i, len);
@@ -209,6 +209,9 @@ impl<'a, 'b> Tr<'a, 'b> {
         self.b.ins().trap(TrapCode::unwrap_user(1));
         self.b.switch_to_block(ok);
         let data = self.b.ins().load(types::I64, TRUSTED, arr, 32);
+        if byte {
+            return self.b.ins().iadd(data, i);
+        }
         let off = self.b.ins().ishl_imm_u(i, 3);
         self.b.ins().iadd(data, off)
     }
@@ -377,8 +380,13 @@ impl<'a, 'b> Tr<'a, 'b> {
                 let (ptr, val) = (self.val(*p), self.val(*v));
                 self.b.ins().store(TRUSTED, val, ptr, *off);
             }
-            Inst::ArrNew(d, ptr_elems, cap) => {
-                let kind = self.b.ins().iconst(types::I32, if *ptr_elems { 3 } else { 2 });
+            Inst::ArrNew(d, ek, cap) => {
+                let k = match ek {
+                    ElemKind::Num => 2,
+                    ElemKind::Ptr => 3,
+                    ElemKind::Byte => 4,
+                };
+                let kind = self.b.ins().iconst(types::I32, k);
                 let c = self.b.ins().iconst(types::I64, *cap as i64);
                 let r = self.call_rt("rt_array_new", &[kind, c]).unwrap();
                 self.set(*d, r);
@@ -387,7 +395,9 @@ impl<'a, 'b> Tr<'a, 'b> {
                 let arr = self.val(*a);
                 let m = self.mty(*v);
                 let val = self.val(*v);
-                let slot = self.to_slot(val, m);
+                let byte = m == MTy::I8;
+                let slot = if byte { val } else { self.to_slot(val, m) };
+                let rt_slot = if byte { self.b.ins().uextend(types::I64, val) } else { slot };
 
                 let len = self.b.ins().load(types::I64, TRUSTED, arr, 16);
                 let cap = self.b.ins().load(types::I64, TRUSTED, arr, 24);
@@ -397,12 +407,16 @@ impl<'a, 'b> Tr<'a, 'b> {
                 let cont = self.b.create_block();
                 self.b.ins().brif(full, slow, &[], fast, &[]);
                 self.b.switch_to_block(slow);
-                self.call_rt("rt_array_push", &[arr, slot]);
+                self.call_rt("rt_array_push", &[arr, rt_slot]);
                 self.b.ins().jump(cont, &[]);
                 self.b.switch_to_block(fast);
                 let data = self.b.ins().load(types::I64, TRUSTED, arr, 32);
-                let off = self.b.ins().ishl_imm_u(len, 3);
-                let addr = self.b.ins().iadd(data, off);
+                let addr = if byte {
+                    self.b.ins().iadd(data, len)
+                } else {
+                    let off = self.b.ins().ishl_imm_u(len, 3);
+                    self.b.ins().iadd(data, off)
+                };
                 self.b.ins().store(TRUSTED, slot, addr, 0);
                 let nl = self.b.ins().iadd_imm_s(len, 1);
                 self.b.ins().store(TRUSTED, nl, arr, 16);
@@ -424,14 +438,14 @@ impl<'a, 'b> Tr<'a, 'b> {
             }
             Inst::ArrGet(d, a, i) => {
                 let (arr, idx) = (self.val(*a), self.val(*i));
-                let addr = self.elem_addr(arr, idx);
+                let addr = self.elem_addr(arr, idx, self.mty(*d) == MTy::I8);
                 let ty = clif_ty(self.mty(*d));
                 let v = self.b.ins().load(ty, TRUSTED, addr, 0);
                 self.set(*d, v);
             }
             Inst::ArrSet(a, i, v) => {
                 let (arr, idx, val) = (self.val(*a), self.val(*i), self.val(*v));
-                let addr = self.elem_addr(arr, idx);
+                let addr = self.elem_addr(arr, idx, self.mty(*v) == MTy::I8);
                 if self.mty(*v) == MTy::Rc {
                     let old = self.b.ins().load(types::I64, TRUSTED, addr, 0);
                     self.b.ins().store(TRUSTED, val, addr, 0);

@@ -741,7 +741,14 @@ impl<'r, 'a> Lowerer<'r, 'a> {
             return err(pos, "cannot infer the type of an empty array literal; add a type annotation (e.g. `const xs: number[] = []`)");
         };
         let d = self.vreg(MTy::Rc);
-        self.emit(Inst::ArrNew(d, elem_ty.is_rc(), vals.len() as u32));
+        let kind = if elem_ty.is_rc() {
+            ElemKind::Ptr
+        } else if matches!(elem_ty, Ty::Bool) {
+            ElemKind::Byte
+        } else {
+            ElemKind::Num
+        };
+        self.emit(Inst::ArrNew(d, kind, vals.len() as u32));
         let res = self.owned_result(d, Ty::Array(Box::new(elem_ty)));
         for v in vals {
             let c = self.consume(&v);

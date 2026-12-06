@@ -18,6 +18,13 @@ pub enum MTy {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ElemKind {
+    Num,
+    Ptr,
+    Byte,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BinOp {
     Add,
     Sub,
@@ -87,7 +94,7 @@ pub enum Inst {
     Load(V, V, i32),
 
     Store(V, i32, V),
-    ArrNew(V, bool, u32),
+    ArrNew(V, ElemKind, u32),
 
     ArrPush(V, V),
     ArrLen(V, V),

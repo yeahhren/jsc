@@ -11,6 +11,7 @@ pub const KIND_STRUCT: u8 = 0;
 pub const KIND_STR: u8 = 1;
 pub const KIND_ARR_SCALAR: u8 = 2;
 pub const KIND_ARR_PTR: u8 = 3;
+pub const KIND_ARR_BYTE: u8 = 4;
 
 pub const FLAG_ASCII: u8 = 1;
 
@@ -218,7 +219,7 @@ pub unsafe extern "C" fn rt_free(o: *mut Hdr) {
                     }
                 }
                 if (*a).cap != 0 {
-                    raw_free((*a).data as *mut u8, (*a).cap as usize * 8);
+                    raw_free((*a).data as *mut u8, (*a).cap as usize * esize((*o).kind));
                 }
                 raw_free(o as *mut u8, ARR_SIZE);
             }
@@ -663,23 +664,42 @@ pub extern "C" fn rt_perf_now() -> f64 {
     START.get_or_init(Instant::now).elapsed().as_secs_f64() * 1000.0
 }
 
+#[inline]
+fn esize(kind: u8) -> usize {
+    if kind == KIND_ARR_BYTE {
+        1
+    } else {
+        8
+    }
+}
+
+#[inline]
+unsafe fn arr_get(a: *const ArrObj, i: usize) -> u64 {
+    if (*a).hdr.kind == KIND_ARR_BYTE {
+        *((*a).data as *const u8).add(i) as u64
+    } else {
+        *(*a).data.add(i)
+    }
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn rt_array_new(kind: u32, cap: u64) -> *mut Hdr {
     let o = new_obj(ARR_SIZE, kind as u8, 0, 0, 0);
     let a = o as *mut ArrObj;
     (*a).len = 0;
     (*a).cap = cap;
-    (*a).data = if cap > 0 { raw_alloc(cap as usize * 8) as *mut u64 } else { std::ptr::null_mut() };
+    (*a).data = if cap > 0 { raw_alloc(cap as usize * esize(kind as u8)) as *mut u64 } else { std::ptr::null_mut() };
     o
 }
 
 #[cold]
 unsafe fn array_grow(a: *mut ArrObj) {
     let ncap = if (*a).cap == 0 { 4 } else { (*a).cap * 2 };
-    let nd = raw_alloc(ncap as usize * 8) as *mut u64;
+    let sz = esize((*a).hdr.kind);
+    let nd = raw_alloc(ncap as usize * sz) as *mut u64;
     if (*a).cap != 0 {
-        std::ptr::copy_nonoverlapping((*a).data, nd, (*a).len as usize);
-        raw_free((*a).data as *mut u8, (*a).cap as usize * 8);
+        std::ptr::copy_nonoverlapping((*a).data as *const u8, nd as *mut u8, (*a).len as usize * sz);
+        raw_free((*a).data as *mut u8, (*a).cap as usize * sz);
     }
     (*a).data = nd;
     (*a).cap = ncap;
@@ -691,7 +711,11 @@ pub unsafe extern "C" fn rt_array_push(arr: *mut Hdr, v: u64) {
     if (*a).len == (*a).cap {
         array_grow(a);
     }
-    *(*a).data.add((*a).len as usize) = v;
+    if (*a).hdr.kind == KIND_ARR_BYTE {
+        *((*a).data as *mut u8).add((*a).len as usize) = v as u8;
+    } else {
+        *(*a).data.add((*a).len as usize) = v;
+    }
     (*a).len += 1;
 }
 
@@ -702,7 +726,7 @@ pub unsafe extern "C" fn rt_array_pop(arr: *mut Hdr) -> u64 {
         rt_panic_str("RangeError: pop() on empty array (strict subset: no `undefined`)");
     }
     (*a).len -= 1;
-    *(*a).data.add((*a).len as usize)
+    arr_get(a, (*a).len as usize)
 }
 
 #[no_mangle]
@@ -718,7 +742,7 @@ pub unsafe extern "C" fn rt_array_slice(arr: *const Hdr, a: f64, b: f64) -> *mut
     let (lo, hi) = (norm(sat(a)), norm(sat(b)));
     let out = rt_array_new((*arr).kind as u32, (hi - lo).max(0) as u64);
     for i in lo..hi {
-        let v = *(*src).data.add(i as usize);
+        let v = arr_get(src, i as usize);
         if (*arr).kind == KIND_ARR_PTR {
             rt_retain(v as *mut Hdr);
         }
@@ -735,7 +759,7 @@ pub unsafe extern "C" fn rt_array_join(arr: *const Hdr, sep: *const Hdr, elem: u
         if i > 0 {
             out.push_str(str_ref(sep));
         }
-        let v = *(*a).data.add(i);
+        let v = arr_get(a, i);
         match elem {
             0 => out.push_str(&js_num_to_string(f64::from_bits(v))),
             1 => out.push_str(if v != 0 { "true" } else { "false" }),
@@ -748,7 +772,11 @@ pub unsafe extern "C" fn rt_array_join(arr: *const Hdr, sep: *const Hdr, elem: u
 #[no_mangle]
 pub unsafe extern "C" fn rt_array_reverse(arr: *mut Hdr) {
     let a = arr as *mut ArrObj;
-    std::slice::from_raw_parts_mut((*a).data, (*a).len as usize).reverse();
+    if (*a).hdr.kind == KIND_ARR_BYTE {
+        std::slice::from_raw_parts_mut((*a).data as *mut u8, (*a).len as usize).reverse();
+    } else {
+        std::slice::from_raw_parts_mut((*a).data, (*a).len as usize).reverse();
+    }
 }
 
 #[no_mangle]
@@ -835,7 +863,7 @@ pub unsafe extern "C" fn rt_print_array(arr: *const Hdr, base: u32, levels: u32)
         if i > 0 {
             emit(b", ");
         }
-        let v = *(*a).data.add(i);
+        let v = arr_get(a, i);
         if levels > 1 {
             rt_print_array(v as *const Hdr, base, levels - 1);
         } else {
