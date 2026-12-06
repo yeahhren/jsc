@@ -20,6 +20,7 @@ mod segmenter;
 mod service;
 mod tag;
 mod values;
+mod wparts;
 
 use super::arraybuffer::def_tag;
 use super::install_global;
