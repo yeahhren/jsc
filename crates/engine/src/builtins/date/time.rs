@@ -1,4 +1,3 @@
-use chrono::{Local, Offset, TimeZone};
 
 pub const MS_PER_DAY: f64 = 86_400_000.0;
 pub const MS_PER_HOUR: f64 = 3_600_000.0;
@@ -106,14 +105,19 @@ pub fn time_clip(t: f64) -> f64 {
     t.trunc() + 0.0
 }
 
+thread_local! {
+    static LOCAL_ZONE: jiff::tz::TimeZone = jiff::tz::TimeZone::system();
+}
+
 pub fn offset_at_utc(t: f64) -> f64 {
-    if !t.is_finite() || t.abs() > 8.0e12 {
+    if !t.is_finite() {
         return 0.0;
     }
-    match Local.timestamp_millis_opt(t as i64) {
-        chrono::LocalResult::Single(d) => d.offset().fix().local_minus_utc() as f64 * MS_PER_SECOND,
-        _ => 0.0,
-    }
+    let t = if t.abs() > 8.0e12 { 0.0 } else { t };
+    let Ok(stamp) = jiff::Timestamp::from_millisecond(t as i64) else {
+        return 0.0;
+    };
+    LOCAL_ZONE.with(|zone| zone.to_offset(stamp).seconds() as f64 * MS_PER_SECOND)
 }
 
 pub fn local_time(t: f64) -> f64 {
