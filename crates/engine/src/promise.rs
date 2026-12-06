@@ -1,0 +1,246 @@
+use crate::convert::strict_equals;
+use crate::native::arg;
+use crate::object::{Class, Obj};
+use crate::value::{JsResult, Value};
+use crate::vm::{ErrorKind, Vm};
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+pub type NativeHandler = Rc<dyn Fn(&mut Vm, Value) -> JsResult<Value>>;
+
+#[derive(Clone)]
+pub enum Handler {
+    Js(Value),
+    Native(NativeHandler),
+    Pass,
+}
+
+#[derive(Clone)]
+pub struct Capability {
+    pub promise: Value,
+    pub resolve: Value,
+    pub reject: Value,
+}
+
+#[derive(Clone)]
+struct Reaction {
+    cap: Option<Capability>,
+    handler: Handler,
+}
+
+#[derive(Clone)]
+pub enum State {
+    Pending,
+    Fulfilled(Value),
+    Rejected(Value),
+}
+
+pub struct PromiseData {
+    pub state: State,
+    fulfill: Vec<Reaction>,
+    reject: Vec<Reaction>,
+    pub handled: bool,
+}
+
+fn with_data<R>(o: &Obj, f: impl FnOnce(&mut PromiseData) -> R) -> Option<R> {
+    let mut d = o.borrow_mut();
+    match &mut d.class {
+        Class::Host(h) => h.downcast_mut::<PromiseData>().map(f),
+        _ => None,
+    }
+}
+
+pub fn is_promise(v: &Value) -> bool {
+    matches!(v, Value::Obj(o) if with_data(o, |_| ()).is_some())
+}
+
+pub fn promise_state(o: &Obj) -> Option<State> {
+    with_data(o, |d| d.state.clone())
+}
+
+impl Vm {
+    pub fn new_promise_with_proto(&mut self, proto: Obj) -> Obj {
+        let data = PromiseData { state: State::Pending, fulfill: Vec::new(), reject: Vec::new(), handled: false };
+        Obj::new(Some(proto), Class::Host(Box::new(data)))
+    }
+
+    pub fn new_promise(&mut self) -> Obj {
+        let proto =
+            self.intr.protos.get("Promise.prototype").cloned().unwrap_or_else(|| self.intr.object_proto.clone());
+        self.new_promise_with_proto(proto)
+    }
+
+    fn settle(&mut self, p: &Obj, state: State) {
+        let value = match &state {
+            State::Fulfilled(v) | State::Rejected(v) => v.clone(),
+            State::Pending => return,
+        };
+        let rejected = matches!(state, State::Rejected(_));
+        let reactions = with_data(p, |d| {
+            if !matches!(d.state, State::Pending) {
+                return None;
+            }
+            let rs = if rejected { std::mem::take(&mut d.reject) } else { std::mem::take(&mut d.fulfill) };
+            d.fulfill.clear();
+            d.reject.clear();
+            d.state = state;
+            Some(rs)
+        })
+        .flatten();
+        for r in reactions.unwrap_or_default() {
+            self.enqueue_reaction(r, value.clone(), rejected);
+        }
+    }
+
+    fn enqueue_reaction(&mut self, r: Reaction, arg: Value, rejected: bool) {
+        self.enqueue(Box::new(move |vm| vm.run_reaction(r, arg, rejected)));
+    }
+
+    fn run_reaction(&mut self, r: Reaction, value: Value, rejected: bool) -> JsResult<()> {
+        let result = match &r.handler {
+            Handler::Pass => {
+                if rejected {
+                    Err(value)
+                } else {
+                    Ok(value)
+                }
+            }
+            Handler::Js(f) => self.call(f, &Value::Undefined, &[value]),
+            Handler::Native(f) => f(self, value),
+        };
+        let Some(cap) = r.cap else {
+            return Ok(());
+        };
+        match result {
+            Ok(v) => self.call(&cap.resolve, &Value::Undefined, &[v]).map(|_| ()),
+            Err(e) => self.call(&cap.reject, &Value::Undefined, &[e]).map(|_| ()),
+        }
+    }
+
+    pub fn fulfill_promise(&mut self, p: &Obj, v: Value) {
+        self.settle(p, State::Fulfilled(v));
+    }
+
+    pub fn reject_promise(&mut self, p: &Obj, e: Value) {
+        self.settle(p, State::Rejected(e));
+    }
+
+    pub fn resolve_promise(&mut self, p: &Obj, resolution: Value) {
+        let Value::Obj(r) = &resolution else {
+            return self.fulfill_promise(p, resolution);
+        };
+        if r.ptr_eq(p) {
+            let e = self.make_error(ErrorKind::Type, "Chaining cycle detected for promise");
+            return self.reject_promise(p, e);
+        }
+        match self.get_str(r, "then") {
+            Err(e) => self.reject_promise(p, e),
+            Ok(then) if then.is_callable() => {
+                let target = p.clone();
+                let thenable = resolution.clone();
+                self.enqueue(Box::new(move |vm| {
+                    let (resolve, reject) = vm.resolving_functions(&target);
+                    let args = [Value::Obj(resolve), Value::Obj(reject.clone())];
+                    if let Err(e) = vm.call(&then, &thenable, &args) {
+                        vm.call_obj(&reject, &Value::Undefined, &[e])?;
+                    }
+                    Ok(())
+                }));
+            }
+            Ok(_) => self.fulfill_promise(p, resolution),
+        }
+    }
+
+    pub fn resolving_functions(&mut self, p: &Obj) -> (Obj, Obj) {
+        let done = Rc::new(Cell::new(false));
+        let (p1, d1) = (p.clone(), done.clone());
+        let resolve = self.native_fn("", 1, move |vm, _, args, _| {
+            if !d1.replace(true) {
+                vm.resolve_promise(&p1, arg(args, 0));
+            }
+            Ok(Value::Undefined)
+        });
+        let (p2, d2) = (p.clone(), done);
+        let reject = self.native_fn("", 1, move |vm, _, args, _| {
+            if !d2.replace(true) {
+                vm.reject_promise(&p2, arg(args, 0));
+            }
+            Ok(Value::Undefined)
+        });
+        (resolve, reject)
+    }
+
+    pub fn perform_then(&mut self, p: &Obj, on_fulfilled: Handler, on_rejected: Handler, cap: Option<Capability>) {
+        let fr = Reaction { cap: cap.clone(), handler: on_fulfilled };
+        let rr = Reaction { cap, handler: on_rejected };
+        let ready = with_data(p, |d| {
+            d.handled = true;
+            match &d.state {
+                State::Pending => {
+                    d.fulfill.push(fr);
+                    d.reject.push(rr);
+                    None
+                }
+                State::Fulfilled(v) => Some((fr, v.clone(), false)),
+                State::Rejected(v) => Some((rr, v.clone(), true)),
+            }
+        })
+        .flatten();
+        if let Some((r, v, rejected)) = ready {
+            self.enqueue_reaction(r, v, rejected);
+        }
+    }
+
+    pub fn new_capability(&mut self, c: &Value) -> JsResult<Capability> {
+        let intrinsic = self.intr.ctors.get("Promise").cloned();
+        if let (Some(ic), Value::Obj(co)) = (&intrinsic, c) {
+            if ic.ptr_eq(co) {
+                let p = self.new_promise();
+                let (resolve, reject) = self.resolving_functions(&p);
+                return Ok(Capability {
+                    promise: Value::Obj(p),
+                    resolve: Value::Obj(resolve),
+                    reject: Value::Obj(reject),
+                });
+            }
+        }
+        if !matches!(c, Value::Obj(o) if o.is_constructor()) {
+            return self.type_error("Promise capability constructor is not a constructor");
+        }
+        let slots: Rc<RefCell<(Value, Value)>> = Rc::new(RefCell::new((Value::Undefined, Value::Undefined)));
+        let captured = slots.clone();
+        let executor = self.native_fn("", 2, move |vm, _, args, _| {
+            let mut s = captured.borrow_mut();
+            if !s.0.is_undefined() || !s.1.is_undefined() {
+                return vm.type_error("Promise executor has already been invoked");
+            }
+            s.0 = arg(args, 0);
+            s.1 = arg(args, 1);
+            Ok(Value::Undefined)
+        });
+        let promise = self.construct(c, &[Value::Obj(executor)], None)?;
+        let (resolve, reject) = slots.borrow().clone();
+        if !resolve.is_callable() || !reject.is_callable() {
+            return self.type_error("Promise resolve or reject function is not callable");
+        }
+        Ok(Capability { promise, resolve, reject })
+    }
+
+    pub fn promise_resolve(&mut self, c: &Value, x: Value) -> JsResult<Value> {
+        if let Value::Obj(o) = &x {
+            if is_promise(&x) {
+                let ctor = self.get_str(o, "constructor")?;
+                if strict_equals(&ctor, c) {
+                    return Ok(x);
+                }
+            }
+        }
+        let cap = self.new_capability(c)?;
+        self.call(&cap.resolve, &Value::Undefined, &[x])?;
+        Ok(cap.promise)
+    }
+
+    pub fn intrinsic_promise_ctor(&self) -> Option<Value> {
+        self.intr.ctors.get("Promise").map(|o| Value::Obj(o.clone()))
+    }
+}

@@ -1,0 +1,54 @@
+use crate::object::{Class, FuncKind, NativeFunc, Obj};
+use crate::property::{CONFIGURABLE, HIDDEN};
+use crate::value::{JsResult, Value};
+use crate::vm::Vm;
+use std::rc::Rc;
+
+pub fn arg(args: &[Value], i: usize) -> Value {
+    args.get(i).cloned().unwrap_or(Value::Undefined)
+}
+
+impl Vm {
+    fn make_native(
+        &mut self,
+        name: &str,
+        length: u32,
+        constructor: bool,
+        f: impl Fn(&mut Vm, &Value, &[Value], Option<&Obj>) -> JsResult<Value> + 'static,
+    ) -> Obj {
+        let kind = FuncKind::Native(NativeFunc { call: Rc::new(f), constructor });
+        let o = Obj::new(Some(self.intr.function_proto.clone()), Class::Function(Box::new(kind)));
+        o.set_raw("length", Value::Num(length as f64), CONFIGURABLE);
+        o.set_raw("name", Value::str(name), CONFIGURABLE);
+        o
+    }
+
+    pub fn native_fn(
+        &mut self,
+        name: &str,
+        length: u32,
+        f: impl Fn(&mut Vm, &Value, &[Value], Option<&Obj>) -> JsResult<Value> + 'static,
+    ) -> Obj {
+        self.make_native(name, length, false, f)
+    }
+
+    pub fn native_ctor(
+        &mut self,
+        name: &str,
+        length: u32,
+        f: impl Fn(&mut Vm, &Value, &[Value], Option<&Obj>) -> JsResult<Value> + 'static,
+    ) -> Obj {
+        self.make_native(name, length, true, f)
+    }
+
+    pub fn def_fn(
+        &mut self,
+        target: &Obj,
+        name: &str,
+        length: u32,
+        f: impl Fn(&mut Vm, &Value, &[Value], Option<&Obj>) -> JsResult<Value> + 'static,
+    ) {
+        let func = self.native_fn(name, length, f);
+        target.set_raw(name, Value::Obj(func), HIDDEN);
+    }
+}

@@ -27,6 +27,7 @@ pub struct Intrinsics {
     pub symbol_proto: Obj,
     pub error_protos: FxHashMap<u8, Obj>,
     pub protos: FxHashMap<&'static str, Obj>,
+    pub ctors: FxHashMap<&'static str, Obj>,
 }
 
 pub struct WellKnown {
@@ -82,7 +83,7 @@ pub struct Vm {
     pub jobs: VecDeque<Job>,
     pub depth: usize,
     pub max_depth: usize,
-    pub template_cache: FxHashMap<usize, Obj>,
+    pub template_cache: FxHashMap<(usize, u32), Obj>,
 }
 
 impl Vm {
@@ -98,6 +99,7 @@ impl Vm {
             symbol_proto: make(Class::Ordinary),
             error_protos: FxHashMap::default(),
             protos: FxHashMap::default(),
+            ctors: FxHashMap::default(),
             object_proto: object_proto.clone(),
             function_proto,
         };
