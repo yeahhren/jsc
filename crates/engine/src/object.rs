@@ -1,0 +1,174 @@
+use crate::bytecode::FuncCode;
+use crate::env::Env;
+use crate::property::{Prop, PropKey, PropMap};
+use crate::string::JsStr;
+use crate::symbol::Symbol;
+use crate::value::{JsResult, Value};
+use crate::vm::Vm;
+use std::cell::{Ref, RefCell, RefMut};
+use std::hash::{Hash, Hasher};
+use std::rc::Rc;
+
+pub type NativeFn = Rc<dyn Fn(&mut Vm, &Value, &[Value], Option<&Obj>) -> JsResult<Value>>;
+
+pub struct NativeFunc {
+    pub call: NativeFn,
+    pub constructor: bool,
+}
+
+pub struct BoundFunc {
+    pub target: Obj,
+    pub this: Value,
+    pub args: Vec<Value>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ClosureKind {
+    Normal,
+    Arrow,
+    Method,
+    ClassConstructor,
+    DerivedConstructor,
+    Generator,
+    Async,
+    AsyncGenerator,
+    AsyncArrow,
+}
+
+pub struct Closure {
+    pub code: Rc<FuncCode>,
+    pub env: Env,
+    pub this: Value,
+    pub new_target: Value,
+    pub home: Option<Obj>,
+    pub kind: ClosureKind,
+    pub fields: Vec<ClassField>,
+}
+
+#[derive(Clone)]
+pub struct ClassField {
+    pub key: PropKey,
+    pub init: Option<Obj>,
+    pub private: bool,
+}
+
+pub enum FuncKind {
+    Closure(Closure),
+    Native(NativeFunc),
+    Bound(BoundFunc),
+}
+
+pub struct ProxyData {
+    pub target: Option<Obj>,
+    pub handler: Option<Obj>,
+}
+
+pub enum Class {
+    Ordinary,
+    Array,
+    Error,
+    Boolean(bool),
+    Number(f64),
+    String(JsStr),
+    Symbol(Symbol),
+    Date(f64),
+    Arguments,
+    Function(Box<FuncKind>),
+    Proxy(ProxyData),
+    Host(Box<dyn std::any::Any>),
+}
+
+pub struct ObjData {
+    pub proto: Option<Obj>,
+    pub props: PropMap,
+    pub extensible: bool,
+    pub class: Class,
+}
+
+pub struct ObjCell {
+    pub data: RefCell<ObjData>,
+}
+
+#[derive(Clone)]
+pub struct Obj(pub Rc<ObjCell>);
+
+impl Obj {
+    pub fn new(proto: Option<Obj>, class: Class) -> Obj {
+        Obj(Rc::new(ObjCell {
+            data: RefCell::new(ObjData { proto, props: PropMap::default(), extensible: true, class }),
+        }))
+    }
+
+    pub fn borrow(&self) -> Ref<'_, ObjData> {
+        self.0.data.borrow()
+    }
+
+    pub fn borrow_mut(&self) -> RefMut<'_, ObjData> {
+        self.0.data.borrow_mut()
+    }
+
+    pub fn ptr_eq(&self, other: &Obj) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+
+    pub fn proto(&self) -> Option<Obj> {
+        self.borrow().proto.clone()
+    }
+
+    pub fn is_callable(&self) -> bool {
+        match &self.borrow().class {
+            Class::Function(_) => true,
+            Class::Proxy(p) => p.target.as_ref().is_some_and(|t| t.is_callable()),
+            _ => false,
+        }
+    }
+
+    pub fn is_constructor(&self) -> bool {
+        match &self.borrow().class {
+            Class::Function(f) => match &**f {
+                FuncKind::Closure(c) => matches!(
+                    c.kind,
+                    ClosureKind::Normal | ClosureKind::ClassConstructor | ClosureKind::DerivedConstructor
+                ),
+                FuncKind::Native(n) => n.constructor,
+                FuncKind::Bound(b) => b.target.is_constructor(),
+            },
+            Class::Proxy(p) => p.target.as_ref().is_some_and(|t| t.is_constructor()),
+            _ => false,
+        }
+    }
+
+    pub fn is_array(&self) -> bool {
+        matches!(self.borrow().class, Class::Array)
+    }
+
+    pub fn is_proxy(&self) -> bool {
+        matches!(self.borrow().class, Class::Proxy(_))
+    }
+
+    pub fn get_own(&self, key: &PropKey) -> Option<Prop> {
+        self.borrow().props.get(key).cloned()
+    }
+
+    pub fn set_raw(&self, key: impl Into<PropKey>, value: Value, flags: u8) {
+        self.borrow_mut().props.insert(key.into(), Prop::data(value, flags));
+    }
+
+    pub fn id(&self) -> usize {
+        Rc::as_ptr(&self.0) as usize
+    }
+}
+
+impl PartialEq for Obj {
+    fn eq(&self, other: &Self) -> bool {
+        self.ptr_eq(other)
+    }
+}
+
+impl Eq for Obj {}
+
+impl Hash for Obj {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.id().hash(state);
+    }
+}
