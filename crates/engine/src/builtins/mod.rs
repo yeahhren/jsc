@@ -7,6 +7,7 @@ mod generator;
 mod global;
 mod inspect;
 mod iterator;
+mod json;
 mod math;
 mod number;
 mod object;
@@ -89,6 +90,7 @@ pub fn init(vm: &mut Vm) {
     boolean::init(vm);
     number::init(vm);
     math::init(vm);
+    json::init(vm);
     string::init(vm);
     regexp::init(vm);
     promise::init(vm);

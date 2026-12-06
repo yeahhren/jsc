@@ -1,0 +1,16 @@
+mod parse;
+mod stringify;
+
+use super::install_global;
+use crate::property::{Prop, PropKey, CONFIGURABLE};
+use crate::value::Value;
+use crate::vm::Vm;
+
+pub fn init(vm: &mut Vm) {
+    let json = vm.new_object();
+    vm.def_fn(&json, "parse", 2, |vm, _, args, _| parse::parse(vm, args));
+    vm.def_fn(&json, "stringify", 3, |vm, _, args, _| stringify::stringify(vm, args));
+    let tag = PropKey::Sym(vm.sym.to_string_tag.clone());
+    json.borrow_mut().props.insert(tag, Prop::data(Value::str("JSON"), CONFIGURABLE));
+    install_global(vm, "JSON", Value::Obj(json));
+}
