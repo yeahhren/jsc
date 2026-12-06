@@ -1,0 +1,13 @@
+[package]
+name = "jsc"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "jsc"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1.0.105"
+jsc-compiler = { path = "../compiler" }
+jsrt = { path = "../rt" }
