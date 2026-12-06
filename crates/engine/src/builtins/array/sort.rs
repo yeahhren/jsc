@@ -82,9 +82,7 @@ fn sort(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
     }
     let mut k = count;
     while k < len {
-        if has_index(vm, &o, k)? {
-            delete_index(vm, &o, k)?;
-        }
+        delete_index(vm, &o, k)?;
         k += 1.0;
     }
     Ok(Value::Obj(o))

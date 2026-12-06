@@ -66,7 +66,8 @@
       }
       const arrayLike = ToObject(asyncItems);
       const len = arrayLike.length;
-      const length = len > 0 ? Math.min(Math.floor(len), 9007199254740991) || 0 : 0;
+      const numeric = +len;
+      const length = numeric > 0 ? Math.min(Math.floor(numeric), 9007199254740991) : 0;
       const A = isConstructor(C) ? new C(length) : new ArrayCtor(length);
       for (let k = 0; k < length; k++) {
         let value = await arrayLike[k];
