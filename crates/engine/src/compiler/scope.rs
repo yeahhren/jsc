@@ -539,7 +539,13 @@ impl<'s> Compiler<'s> {
     }
 
     pub fn finish_fn(&mut self) -> Rc<FuncCode> {
-        let st = self.fns.pop().expect("function state");
+        let mut st = self.fns.pop().expect("function state");
+        if st.strict
+            && !(st.is_script || st.is_eval || st.is_module)
+            && matches!(st.kind, ClosureKind::Normal | ClosureKind::Arrow | ClosureKind::Method)
+        {
+            super::tail::mark_tail_calls(&mut st.ops);
+        }
         let fn_scope = st.scopes.first();
         let slot = |n: &str| fn_scope.and_then(|s| s.find(&JsStr::from(n))).map(|i| i as u32);
         let fn_layout = match fn_scope {

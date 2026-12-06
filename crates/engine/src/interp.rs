@@ -51,6 +51,7 @@ pub enum Flow {
     YieldResult(Value),
     Await(Value),
     Start,
+    TailCall(Box<(Value, Value, Vec<Value>)>),
 }
 
 #[derive(Clone)]
@@ -384,15 +385,46 @@ pub fn call_closure(vm: &mut Vm, f: &Obj, this: &Value, args: &[Value], nt: Opti
         let name = code.name.to_rust();
         return vm.type_error(&format!("Class constructor {name} cannot be invoked without 'new'"));
     }
-    let mut frame = vm.new_frame(&code, f, cenv, home, this, nt, args)?;
+    let frame = vm.new_frame(&code, f, cenv, home, this, nt, args)?;
     match code.kind {
         ClosureKind::Generator => crate::generator::start_generator(vm, f, frame),
         ClosureKind::Async | ClosureKind::AsyncArrow => crate::generator::start_async(vm, frame),
         ClosureKind::AsyncGenerator => crate::generator::start_async_generator(vm, f, frame),
-        _ => match run(vm, &mut frame)? {
-            Flow::Return(v) => Ok(v),
-            _ => Ok(Value::Undefined),
+        _ => run_to_value(vm, frame),
+    }
+}
+
+fn plain_closure(f: &Value) -> Option<(Obj, Rc<FuncCode>, Option<Env>, Option<Obj>, u32)> {
+    let Value::Obj(o) = f else { return None };
+    match &o.borrow().class {
+        Class::Function(k) => match &**k {
+            FuncKind::Closure(c)
+                if matches!(c.code.kind, ClosureKind::Normal | ClosureKind::Arrow | ClosureKind::Method) =>
+            {
+                Some((o.clone(), c.code.clone(), c.env.clone(), c.home.clone(), c.realm))
+            }
+            _ => None,
         },
+        _ => None,
+    }
+}
+
+fn run_to_value(vm: &mut Vm, mut frame: Frame) -> JsResult<Value> {
+    loop {
+        match run(vm, &mut frame)? {
+            Flow::Return(v) => return Ok(v),
+            Flow::TailCall(call) => {
+                let (func, this, args) = *call;
+                match plain_closure(&func) {
+                    Some((fo, code, cenv, home, realm)) => {
+                        vm.realm_switch(realm);
+                        frame = vm.new_frame(&code, &fo, cenv, home, &this, None, &args)?;
+                    }
+                    None => return vm.call(&func, &this, &args),
+                }
+            }
+            _ => return Ok(Value::Undefined),
+        }
     }
 }
 
@@ -418,6 +450,10 @@ pub fn construct_closure(vm: &mut Vm, f: &Obj, args: &[Value], nt: &Obj, caller:
     let mut frame = vm.new_frame(&code, f, cenv, home, &this, Some(nt), args)?;
     let result = match run(vm, &mut frame)? {
         Flow::Return(v) => v,
+        Flow::TailCall(call) => {
+            let (func, this, args) = *call;
+            vm.call(&func, &this, &args)?
+        }
         _ => Value::Undefined,
     };
     if result.is_object() {

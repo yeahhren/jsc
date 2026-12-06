@@ -579,7 +579,8 @@ pub fn step_slow(vm: &mut Vm, f: &mut Frame, code: &crate::bytecode::FuncCode) -
                 f.pc = *t as usize;
             }
         }
-        Op::DirectEval(n, flags) => {
+        Op::DirectEval(n, flags) | Op::TailDirectEval(n, flags) => {
+            let tail = matches!(op, Op::TailDirectEval(..));
             let args = pop_args(f, *n as usize);
             let this = f.pop();
             let func = f.pop();
@@ -592,6 +593,8 @@ pub fn step_slow(vm: &mut Vm, f: &mut Frame, code: &crate::bytecode::FuncCode) -
                     Some(other) => other.clone(),
                     None => Value::Undefined,
                 }
+            } else if tail {
+                return Ok(Flow::TailCall(Box::new((func, this, args))));
             } else {
                 vm.call(&func, &this, &args)?
             };
@@ -609,6 +612,15 @@ pub fn step_slow(vm: &mut Vm, f: &mut Frame, code: &crate::bytecode::FuncCode) -
             let r = vm.call(&func, &this, &f.stack[base..]);
             f.stack.truncate(base - 2);
             f.push(r?);
+        }
+        Op::TailCall(n) => {
+            let args = pop_args(f, *n as usize);
+            let this = f.pop();
+            let func = f.pop();
+            if !func.is_callable() {
+                return vm.type_error(&format!("{} is not a function", describe(&func)));
+            }
+            return Ok(Flow::TailCall(Box::new((func, this, args))));
         }
         Op::CallSpread => {
             let arr = f.pop();

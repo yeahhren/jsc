@@ -7,6 +7,7 @@ mod module;
 mod pattern;
 mod scope;
 mod stmt;
+mod tail;
 
 use crate::bytecode::{FuncCode, Op, ScopeLayout, Template};
 use crate::object::ClosureKind;
