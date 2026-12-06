@@ -2,19 +2,39 @@ use anyhow::{anyhow, bail, Result};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-fn rt_lib_name() -> &'static str {
-    if cfg!(windows) {
-        "jsrt.lib"
-    } else {
-        "libjsrt.a"
+#[derive(Clone, Copy)]
+pub enum Runtime {
+    Typed,
+    Dynamic,
+}
+
+impl Runtime {
+    fn lib_name(self) -> &'static str {
+        match (self, cfg!(windows)) {
+            (Runtime::Typed, true) => "jsrt.lib",
+            (Runtime::Typed, false) => "libjsrt.a",
+            (Runtime::Dynamic, true) => "jsdynrt.lib",
+            (Runtime::Dynamic, false) => "libjsdynrt.a",
+        }
+    }
+
+    fn env_var(self) -> &'static str {
+        match self {
+            Runtime::Typed => "JSC_RT_LIB",
+            Runtime::Dynamic => "JSC_DYNRT_LIB",
+        }
     }
 }
 
 pub fn find_runtime_lib() -> Result<PathBuf> {
-    if let Ok(p) = std::env::var("JSC_RT_LIB") {
+    find_lib(Runtime::Typed)
+}
+
+pub fn find_lib(rt: Runtime) -> Result<PathBuf> {
+    if let Ok(p) = std::env::var(rt.env_var()) {
         return Ok(PathBuf::from(p));
     }
-    let name = rt_lib_name();
+    let name = rt.lib_name();
     if let Ok(exe) = std::env::current_exe() {
         let mut dir = exe.parent().map(|p| p.to_path_buf());
         for _ in 0..3 {
@@ -36,12 +56,16 @@ pub fn find_runtime_lib() -> Result<PathBuf> {
 }
 
 pub fn link_executable(obj: &[u8], out: &Path, target: Option<&str>) -> Result<PathBuf> {
+    link_with(obj, out, target, Runtime::Typed)
+}
+
+pub fn link_with(obj: &[u8], out: &Path, target: Option<&str>, runtime: Runtime) -> Result<PathBuf> {
     if let Some(t) = target {
         if t != target_lexicon::Triple::host().to_string() {
             bail!("cross-linking for `{t}` is not wired up: use `--emit obj` and link with your platform toolchain (Xcode / NDK)");
         }
     }
-    let rt = find_runtime_lib()?;
+    let rt = find_lib(runtime)?;
     let obj_path = out.with_extension(if cfg!(windows) { "obj" } else { "o" });
     std::fs::write(&obj_path, obj)?;
     let exe = if cfg!(windows) && out.extension().is_none() { out.with_extension("exe") } else { out.to_path_buf() };

@@ -141,7 +141,12 @@ fn real_main() -> Result<()> {
                 println!("wrote {} ({} bytes) in {}", path.display(), obj.len(), ms(fe.timings.total() + t.elapsed()));
                 return Ok(());
             }
-            let rep = jsc_compiler::build_executable(&file, &out, &a.opts)?;
+            let dynamic = matches!(file.extension().and_then(|e| e.to_str()), Some("js" | "cjs"));
+            let rep = if dynamic {
+                jsc_compiler::dynbuild::build_executable(&file, &out, &a.opts)?
+            } else {
+                jsc_compiler::build_executable(&file, &out, &a.opts)?
+            };
             println!("built {} in {}", rep.exe.display(), ms(rep.timings.total()));
             if a.time {
                 print_timings(&rep.timings);
