@@ -1,4 +1,4 @@
-use crate::object::{Class, Obj};
+use crate::object::{Class, FuncKind, NativeFunc, Obj};
 use crate::property::{PropKey, HIDDEN};
 use crate::string::JsStr;
 use crate::symbol::Symbol;
@@ -101,7 +101,13 @@ pub struct Vm {
 impl Vm {
     pub fn new() -> Vm {
         let object_proto = Obj::new(None, Class::Ordinary);
-        let function_proto = Obj::new(Some(object_proto.clone()), Class::Ordinary);
+        let function_proto = Obj::new(
+            Some(object_proto.clone()),
+            Class::Function(Box::new(FuncKind::Native(NativeFunc {
+                call: Rc::new(|_, _, _, _| Ok(Value::Undefined)),
+                constructor: false,
+            }))),
+        );
         let make = |class: Class| Obj::new(Some(object_proto.clone()), class);
         let intr = Intrinsics {
             array_proto: make(Class::Array),

@@ -1,6 +1,6 @@
 use super::{function_name, is_class_constructor, link_constructor};
 use crate::native::arg;
-use crate::object::{BoundFunc, Class, FuncKind, Obj};
+use crate::object::{BoundFunc, Class, ClosureKind, FuncKind, Obj};
 use crate::property::{PropKey, CONFIGURABLE};
 use crate::value::Value;
 use crate::vm::Vm;
@@ -42,6 +42,17 @@ fn bind(vm: &mut Vm, this: &Value, args: &[Value]) -> crate::value::JsResult<Val
     Ok(Value::Obj(f))
 }
 
+fn is_sloppy_function(f: &Obj) -> bool {
+    let d = f.borrow();
+    let Class::Function(k) = &d.class else {
+        return false;
+    };
+    match &**k {
+        FuncKind::Closure(c) => !c.code.strict && matches!(c.code.kind, ClosureKind::Normal) && !c.code.is_class_constructor,
+        _ => false,
+    }
+}
+
 fn source_text(f: &Obj) -> Option<String> {
     let d = f.borrow();
     let Class::Function(k) = &d.class else {
@@ -65,10 +76,13 @@ fn describe_function(f: &Obj) -> String {
     if is_class_constructor(f) {
         return format!("class {name} {{ }}");
     }
-    let is_native = matches!(&f.borrow().class, Class::Function(k) if match &**k {
-        FuncKind::Closure(c) => c.code.origin.starts_with("native:"),
+    let is_native = match &f.borrow().class {
+        Class::Function(k) => match &**k {
+            FuncKind::Closure(c) => c.code.origin.starts_with("native:"),
+            _ => true,
+        },
         _ => true,
-    });
+    };
     if is_native {
         format!("function {name}() {{ [native code] }}")
     } else {
@@ -144,8 +158,12 @@ pub fn init(vm: &mut Vm) {
     let thrower = vm.native_fn("", 0, |vm, _, _, _| {
         vm.type_error("'caller', 'callee', and 'arguments' properties may not be accessed")
     });
+    let legacy = vm.native_fn("", 0, |vm, this, args, _| match this {
+        Value::Obj(o) if args.is_empty() && is_sloppy_function(o) => Ok(Value::Null),
+        _ => vm.type_error("'caller', 'callee', and 'arguments' properties may not be accessed"),
+    });
     for name in ["caller", "arguments"] {
-        let acc = crate::property::Prop::accessor(Some(thrower.clone()), Some(thrower.clone()), crate::property::CONFIGURABLE);
+        let acc = crate::property::Prop::accessor(Some(legacy.clone()), Some(legacy.clone()), crate::property::CONFIGURABLE);
         proto.borrow_mut().props.insert(PropKey::name(name), acc);
     }
     vm.intr.protos.insert("ThrowTypeError", thrower);

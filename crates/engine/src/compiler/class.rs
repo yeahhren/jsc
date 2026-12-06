@@ -217,9 +217,8 @@ impl<'s> Compiler<'s> {
     fn method_span(&self, m: &MethodDefinition<'_>) -> (u32, u32) {
         let mut start = m.span.start as usize;
         if m.r#static {
-            let rest = &self.src[start..];
-            if let Some(after) = rest.strip_prefix("static") {
-                start += "static".len() + (after.len() - after.trim_start().len());
+            if let Some(after) = self.src[start..].strip_prefix("static") {
+                start += "static".len() + trivia_len(after);
             }
         }
         (start as u32, m.span.end)
@@ -341,4 +340,26 @@ impl<'s> Compiler<'s> {
         f.funcs.push(code);
         Ok((f.funcs.len() - 1) as u32)
     }
+}
+
+fn trivia_len(text: &str) -> usize {
+    let mut rest = text;
+    loop {
+        let trimmed = rest.trim_start();
+        if let Some(body) = trimmed.strip_prefix("/*") {
+            match body.find("*/") {
+                Some(end) => rest = &body[end + 2..],
+                None => break,
+            }
+        } else if let Some(body) = trimmed.strip_prefix("//") {
+            match body.find(['\n', '\r', '\u{2028}', '\u{2029}']) {
+                Some(end) => rest = &body[end..],
+                None => break,
+            }
+        } else {
+            rest = trimmed;
+            break;
+        }
+    }
+    text.len() - rest.len()
 }
