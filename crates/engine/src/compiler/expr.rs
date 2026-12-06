@@ -126,7 +126,11 @@ impl<'s> Compiler<'s> {
                 self.emit(Op::Str(i));
             }
             Expression::BigIntLiteral(_) => return fail("SyntaxError: BigInt is not supported yet"),
-            Expression::RegExpLiteral(_) => return fail("SyntaxError: RegExp literals are not supported yet"),
+            Expression::RegExpLiteral(r) => {
+                let pattern = self.str_idx(&JsStr::from(r.regex.pattern.text.as_str()));
+                let flags = self.str_idx(&JsStr::from(r.regex.flags.to_string()));
+                self.emit(Op::RegExp(pattern, flags));
+            }
             Expression::TemplateLiteral(t) => self.template_literal(t)?,
             Expression::Identifier(id) => {
                 let name = name_of(id.name.as_str());

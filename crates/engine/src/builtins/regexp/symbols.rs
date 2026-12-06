@@ -1,0 +1,269 @@
+use super::{advance_index, expand_replacement, regexp_exec};
+use crate::builtins::iterator::{define_iterator_proto, host_state};
+use crate::builtins::species_constructor;
+use crate::convert::same_value;
+use crate::native::arg;
+use crate::object::{Class, Obj};
+use crate::property::{Prop, PropKey, HIDDEN};
+use crate::string::JsStr;
+use crate::value::{JsResult, Value};
+use crate::vm::Vm;
+
+struct MatchIter {
+    matcher: Obj,
+    input: JsStr,
+    global: bool,
+    unicode: bool,
+    done: bool,
+}
+
+fn receiver(vm: &mut Vm, this: &Value) -> JsResult<Obj> {
+    match this {
+        Value::Obj(o) => Ok(o.clone()),
+        _ => vm.type_error("RegExp method called on incompatible receiver"),
+    }
+}
+
+fn flags_of(vm: &mut Vm, rx: &Obj) -> JsResult<String> {
+    let f = vm.get_str(rx, "flags")?;
+    Ok(vm.to_string(&f)?.to_rust())
+}
+
+fn last_index_of(vm: &mut Vm, rx: &Obj) -> JsResult<f64> {
+    let v = vm.get_str(rx, "lastIndex")?;
+    vm.to_length(&v)
+}
+
+fn match_string(vm: &mut Vm, result: &Value) -> JsResult<JsStr> {
+    let first = vm.get_v(result, &PropKey::Index(0))?;
+    vm.to_string(&first)
+}
+
+fn bump_last_index(vm: &mut Vm, rx: &Obj, input: &JsStr, unicode: bool) -> JsResult<()> {
+    let this_index = last_index_of(vm, rx)?;
+    vm.put(rx, "lastIndex", Value::Num(advance_index(input, this_index, unicode)))
+}
+
+fn symbol_match(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
+    let rx = receiver(vm, this)?;
+    let s = vm.to_string(&arg(args, 0))?;
+    let flags = flags_of(vm, &rx)?;
+    if !flags.contains('g') {
+        return regexp_exec(vm, &rx, &s);
+    }
+    let unicode = flags.contains('u') || flags.contains('v');
+    vm.put(&rx, "lastIndex", Value::Num(0.0))?;
+    let mut matches = Vec::new();
+    loop {
+        let result = regexp_exec(vm, &rx, &s)?;
+        if result.is_null() {
+            break;
+        }
+        let m = match_string(vm, &result)?;
+        let empty = m.is_empty();
+        matches.push(Value::Str(m));
+        if empty {
+            bump_last_index(vm, &rx, &s, unicode)?;
+        }
+    }
+    if matches.is_empty() {
+        return Ok(Value::Null);
+    }
+    Ok(Value::Obj(vm.new_array(matches)))
+}
+
+fn symbol_match_all(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
+    let rx = receiver(vm, this)?;
+    let s = vm.to_string(&arg(args, 0))?;
+    let default = vm.intr_ctor("RegExp");
+    let c = species_constructor(vm, &rx, &default)?;
+    let flags = flags_of(vm, &rx)?;
+    let matcher = vm.construct(&c, &[this.clone(), Value::str(&flags)], None)?;
+    let Value::Obj(matcher) = matcher else {
+        return vm.type_error("species constructor did not return an object");
+    };
+    let li = last_index_of(vm, &rx)?;
+    vm.put(&matcher, "lastIndex", Value::Num(li))?;
+    let state = MatchIter {
+        matcher,
+        input: s,
+        global: flags.contains('g'),
+        unicode: flags.contains('u') || flags.contains('v'),
+        done: false,
+    };
+    let proto =
+        vm.intr.protos.get("RegExpStringIterator.prototype").cloned().unwrap_or_else(|| vm.intr.object_proto.clone());
+    Ok(Value::Obj(Obj::new(Some(proto), Class::Host(Box::new(state)))))
+}
+
+fn match_iter_next(vm: &mut Vm, this: &Value) -> JsResult<Value> {
+    let Some((matcher, input, global, unicode, done)) =
+        host_state::<MatchIter, _>(this, |s| (s.matcher.clone(), s.input.clone(), s.global, s.unicode, s.done))
+    else {
+        return vm.type_error("next method called on incompatible receiver");
+    };
+    if done {
+        return Ok(vm.create_iter_result(Value::Undefined, true));
+    }
+    let finish = |this: &Value| {
+        host_state::<MatchIter, _>(this, |s| s.done = true);
+    };
+    let result = regexp_exec(vm, &matcher, &input)?;
+    if result.is_null() {
+        finish(this);
+        return Ok(vm.create_iter_result(Value::Undefined, true));
+    }
+    if !global {
+        finish(this);
+        return Ok(vm.create_iter_result(result, false));
+    }
+    if match_string(vm, &result)?.is_empty() {
+        bump_last_index(vm, &matcher, &input, unicode)?;
+    }
+    Ok(vm.create_iter_result(result, false))
+}
+
+fn symbol_replace(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
+    let rx = receiver(vm, this)?;
+    let s = vm.to_string(&arg(args, 0))?;
+    let replace = arg(args, 1);
+    let template = if replace.is_callable() { JsStr::empty() } else { vm.to_string(&replace)? };
+    let flags = flags_of(vm, &rx)?;
+    let global = flags.contains('g');
+    let unicode = flags.contains('u') || flags.contains('v');
+    if global {
+        vm.put(&rx, "lastIndex", Value::Num(0.0))?;
+    }
+    let mut results = Vec::new();
+    loop {
+        let result = regexp_exec(vm, &rx, &s)?;
+        if result.is_null() {
+            break;
+        }
+        results.push(result.clone());
+        if !global {
+            break;
+        }
+        if match_string(vm, &result)?.is_empty() {
+            bump_last_index(vm, &rx, &s, unicode)?;
+        }
+    }
+    let mut out: Vec<u16> = Vec::new();
+    let mut next = 0usize;
+    for result in results {
+        let Value::Obj(ro) = &result else { continue };
+        let len_v = vm.get_str(ro, "length")?;
+        let n_captures = (vm.to_length(&len_v)? as usize).saturating_sub(1);
+        let matched = match_string(vm, &result)?;
+        let idx_v = vm.get_str(ro, "index")?;
+        let position = vm.to_integer_or_infinity(&idx_v)?.clamp(0.0, s.len() as f64) as usize;
+        let mut captures = Vec::with_capacity(n_captures);
+        for n in 1..=n_captures {
+            let c = vm.get(ro, &PropKey::Index(n as u32))?;
+            captures.push(if c.is_undefined() { c } else { Value::Str(vm.to_string(&c)?) });
+        }
+        let named = vm.get_str(ro, "groups")?;
+        let replacement = expand_replacement(vm, &matched, &s, position, &captures, &named, &replace, &template)?;
+        if position >= next {
+            out.extend_from_slice(&s.units()[next..position]);
+            out.extend_from_slice(&replacement);
+            next = position + matched.len();
+        }
+    }
+    if next < s.len() {
+        out.extend_from_slice(&s.units()[next..]);
+    }
+    Ok(Value::Str(JsStr::new(out)))
+}
+
+fn symbol_search(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
+    let rx = receiver(vm, this)?;
+    let s = vm.to_string(&arg(args, 0))?;
+    let previous = vm.get_str(&rx, "lastIndex")?;
+    if !same_value(&previous, &Value::Num(0.0)) {
+        vm.put(&rx, "lastIndex", Value::Num(0.0))?;
+    }
+    let result = regexp_exec(vm, &rx, &s)?;
+    let current = vm.get_str(&rx, "lastIndex")?;
+    if !same_value(&current, &previous) {
+        vm.put(&rx, "lastIndex", previous)?;
+    }
+    match result {
+        Value::Obj(r) => vm.get_str(&r, "index"),
+        _ => Ok(Value::Num(-1.0)),
+    }
+}
+
+fn symbol_split(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
+    let rx = receiver(vm, this)?;
+    let s = vm.to_string(&arg(args, 0))?;
+    let default = vm.intr_ctor("RegExp");
+    let c = species_constructor(vm, &rx, &default)?;
+    let flags = flags_of(vm, &rx)?;
+    let unicode = flags.contains('u') || flags.contains('v');
+    let new_flags = if flags.contains('y') { flags } else { format!("{flags}y") };
+    let splitter = vm.construct(&c, &[this.clone(), Value::str(&new_flags)], None)?;
+    let Value::Obj(splitter) = splitter else {
+        return vm.type_error("species constructor did not return an object");
+    };
+    let lim = match arg(args, 1) {
+        Value::Undefined => u32::MAX,
+        v => vm.to_uint32(&v)?,
+    };
+    let mut parts: Vec<Value> = Vec::new();
+    if lim == 0 {
+        return Ok(Value::Obj(vm.new_array(parts)));
+    }
+    let size = s.len();
+    if size == 0 {
+        if regexp_exec(vm, &splitter, &s)?.is_null() {
+            parts.push(Value::Str(s));
+        }
+        return Ok(Value::Obj(vm.new_array(parts)));
+    }
+    let (mut p, mut q) = (0usize, 0usize);
+    while q < size {
+        vm.put(&splitter, "lastIndex", Value::Num(q as f64))?;
+        let z = regexp_exec(vm, &splitter, &s)?;
+        let Value::Obj(zo) = &z else {
+            q = advance_index(&s, q as f64, unicode) as usize;
+            continue;
+        };
+        let e = (last_index_of(vm, &splitter)? as usize).min(size);
+        if e == p {
+            q = advance_index(&s, q as f64, unicode) as usize;
+            continue;
+        }
+        parts.push(Value::Str(s.slice(p, q)));
+        if parts.len() as u32 == lim {
+            return Ok(Value::Obj(vm.new_array(parts)));
+        }
+        p = e;
+        let len_v = vm.get_str(zo, "length")?;
+        let captures = (vm.to_length(&len_v)? as usize).saturating_sub(1);
+        for i in 1..=captures {
+            parts.push(vm.get(zo, &PropKey::Index(i as u32))?);
+            if parts.len() as u32 == lim {
+                return Ok(Value::Obj(vm.new_array(parts)));
+            }
+        }
+        q = p;
+    }
+    parts.push(Value::Str(s.slice(p, size)));
+    Ok(Value::Obj(vm.new_array(parts)))
+}
+
+pub fn init(vm: &mut Vm, proto: &Obj) {
+    define_iterator_proto(vm, "RegExpStringIterator.prototype", "RegExp String Iterator", match_iter_next);
+    let methods: [(&str, PropKey, u32, fn(&mut Vm, &Value, &[Value]) -> JsResult<Value>); 5] = [
+        ("[Symbol.match]", PropKey::Sym(vm.sym.match_.clone()), 1, symbol_match),
+        ("[Symbol.matchAll]", PropKey::Sym(vm.sym.match_all.clone()), 1, symbol_match_all),
+        ("[Symbol.replace]", PropKey::Sym(vm.sym.replace.clone()), 2, symbol_replace),
+        ("[Symbol.search]", PropKey::Sym(vm.sym.search.clone()), 1, symbol_search),
+        ("[Symbol.split]", PropKey::Sym(vm.sym.split.clone()), 2, symbol_split),
+    ];
+    for (name, key, length, f) in methods {
+        let func = vm.native_fn(name, length, move |vm, this, args, _| f(vm, this, args));
+        proto.borrow_mut().props.insert(key, Prop::data(Value::Obj(func), HIDDEN));
+    }
+}

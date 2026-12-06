@@ -1,0 +1,94 @@
+use super::this_str;
+use crate::native::arg;
+use crate::object::Obj;
+use crate::string::JsStr;
+use crate::value::{JsResult, Value};
+use crate::vm::Vm;
+use unicode_normalization::UnicodeNormalization;
+
+fn map_runs(units: &[u16], f: impl Fn(&str) -> String) -> JsStr {
+    let mut out: Vec<u16> = Vec::with_capacity(units.len());
+    let mut run = String::new();
+    let flush = |run: &mut String, out: &mut Vec<u16>| {
+        if !run.is_empty() {
+            out.extend(f(run).encode_utf16());
+            run.clear();
+        }
+    };
+    for decoded in char::decode_utf16(units.iter().copied()) {
+        match decoded {
+            Ok(c) => run.push(c),
+            Err(e) => {
+                flush(&mut run, &mut out);
+                out.push(e.unpaired_surrogate());
+            }
+        }
+    }
+    flush(&mut run, &mut out);
+    JsStr::new(out)
+}
+
+fn upper(vm: &mut Vm, this: &Value) -> JsResult<Value> {
+    let s = this_str(vm, this)?;
+    Ok(Value::Str(map_runs(s.units(), |t| t.to_uppercase())))
+}
+
+fn lower(vm: &mut Vm, this: &Value) -> JsResult<Value> {
+    let s = this_str(vm, this)?;
+    Ok(Value::Str(map_runs(s.units(), |t| t.to_lowercase())))
+}
+
+fn normalize(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
+    let s = this_str(vm, this)?;
+    let form = match arg(args, 0) {
+        Value::Undefined => "NFC".to_string(),
+        v => vm.to_string(&v)?.to_rust(),
+    };
+    let apply: fn(&str) -> String = match form.as_str() {
+        "NFC" => |t| t.nfc().collect(),
+        "NFD" => |t| t.nfd().collect(),
+        "NFKC" => |t| t.nfkc().collect(),
+        "NFKD" => |t| t.nfkd().collect(),
+        _ => return vm.range_error("The normalization form should be one of NFC, NFD, NFKC, NFKD."),
+    };
+    Ok(Value::Str(map_runs(s.units(), apply)))
+}
+
+fn locale_compare(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
+    let a = this_str(vm, this)?;
+    let b = vm.to_string(&arg(args, 0))?;
+    let na = map_runs(a.units(), |t| t.nfc().collect());
+    let nb = map_runs(b.units(), |t| t.nfc().collect());
+    Ok(Value::Num(match na.units().cmp(nb.units()) {
+        std::cmp::Ordering::Less => -1.0,
+        std::cmp::Ordering::Equal => 0.0,
+        std::cmp::Ordering::Greater => 1.0,
+    }))
+}
+
+fn is_well_formed(vm: &mut Vm, this: &Value) -> JsResult<Value> {
+    let s = this_str(vm, this)?;
+    Ok(Value::Bool(char::decode_utf16(s.units().iter().copied()).all(|r| r.is_ok())))
+}
+
+fn to_well_formed(vm: &mut Vm, this: &Value) -> JsResult<Value> {
+    let s = this_str(vm, this)?;
+    let mut out = Vec::with_capacity(s.len());
+    for r in char::decode_utf16(s.units().iter().copied()) {
+        let c = r.unwrap_or('\u{FFFD}');
+        let mut buf = [0u16; 2];
+        out.extend_from_slice(c.encode_utf16(&mut buf));
+    }
+    Ok(Value::Str(JsStr::new(out)))
+}
+
+pub fn init(vm: &mut Vm, proto: &Obj) {
+    vm.def_fn(proto, "toUpperCase", 0, |vm, this, _, _| upper(vm, this));
+    vm.def_fn(proto, "toLowerCase", 0, |vm, this, _, _| lower(vm, this));
+    vm.def_fn(proto, "toLocaleUpperCase", 0, |vm, this, _, _| upper(vm, this));
+    vm.def_fn(proto, "toLocaleLowerCase", 0, |vm, this, _, _| lower(vm, this));
+    vm.def_fn(proto, "normalize", 0, |vm, this, args, _| normalize(vm, this, args));
+    vm.def_fn(proto, "localeCompare", 1, |vm, this, args, _| locale_compare(vm, this, args));
+    vm.def_fn(proto, "isWellFormed", 0, |vm, this, _, _| is_well_formed(vm, this));
+    vm.def_fn(proto, "toWellFormed", 0, |vm, this, _, _| to_well_formed(vm, this));
+}

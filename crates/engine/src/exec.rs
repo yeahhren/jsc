@@ -577,6 +577,12 @@ pub fn step(vm: &mut Vm, f: &mut Frame) -> JsResult<Flow> {
         }
         Op::Throw => return Err(f.pop()),
         Op::ThrowSuperReference => return vm.reference_error("Unsupported reference to 'super'"),
+        Op::RegExp(p, fl) => {
+            let ctor = vm.intr_ctor("RegExp");
+            let args = [Value::Str(name_of(f, *p)), Value::Str(name_of(f, *fl))];
+            let r = vm.construct(&ctor, &args, None)?;
+            f.push(r);
+        }
         Op::NewObject => {
             let o = vm.new_object();
             f.push(Value::Obj(o));

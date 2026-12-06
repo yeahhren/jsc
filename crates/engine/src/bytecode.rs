@@ -111,6 +111,7 @@ pub enum Op {
     UnstashRet,
     Throw,
     ThrowSuperReference,
+    RegExp(u32, u32),
     NewObject,
     NewArray,
     ArrayPush,
