@@ -124,7 +124,7 @@ impl Vm {
         if current == proto {
             return Ok(true);
         }
-        if !o.borrow().extensible {
+        if o.ptr_eq(&self.intr.object_proto) || !o.borrow().extensible {
             return Ok(false);
         }
         let mut p = proto.clone();

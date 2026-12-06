@@ -275,19 +275,6 @@ fn init_statics(vm: &mut Vm, ctor: &Obj) {
         }
         Ok(Value::Obj(target))
     });
-    vm.def_fn(ctor, "fromEntries", 1, |vm, _, args, _| {
-        let out = vm.new_object();
-        for entry in vm.iterate_to_vec(&arg(args, 0))? {
-            if !entry.is_object() {
-                return vm.type_error("Iterator value is not an entry object");
-            }
-            let k = vm.get_v(&entry, &PropKey::Index(0))?;
-            let v = vm.get_v(&entry, &PropKey::Index(1))?;
-            let key = vm.to_property_key(&k)?;
-            vm.create_data_property(&out, &key, v)?;
-        }
-        Ok(Value::Obj(out))
-    });
     vm.def_fn(ctor, "hasOwn", 2, |vm, _, args, _| {
         let o = vm.to_object(&arg(args, 0))?;
         let key = vm.to_property_key(&arg(args, 1))?;
@@ -332,19 +319,22 @@ fn init_statics(vm: &mut Vm, ctor: &Obj) {
     });
 }
 
-fn builtin_tag(o: &Obj) -> &'static str {
-    match &o.borrow().class {
-        Class::Array => "Array",
+fn builtin_tag(vm: &mut Vm, o: &Obj) -> JsResult<&'static str> {
+    let array = if o.is_proxy() { crate::proxy::is_array(vm, o)? } else { o.is_array() };
+    if array {
+        return Ok("Array");
+    }
+    Ok(match &o.borrow().class {
         Class::Error => "Error",
         Class::Boolean(_) => "Boolean",
         Class::Number(_) => "Number",
-        Class::BigInt(_) => "BigInt",
         Class::String(_) => "String",
         Class::Date(_) => "Date",
+        Class::RegExp(_) => "RegExp",
         Class::Arguments => "Arguments",
-        Class::Function(_) => "Function",
+        _ if o.is_callable() => "Function",
         _ => "Object",
-    }
+    })
 }
 
 fn object_to_string(vm: &mut Vm, this: &Value) -> JsResult<Value> {
@@ -353,7 +343,7 @@ fn object_to_string(vm: &mut Vm, this: &Value) -> JsResult<Value> {
         Value::Null => return Ok(Value::str("[object Null]")),
         other => {
             let o = vm.to_object(other)?;
-            let builtin = builtin_tag(&o);
+            let builtin = builtin_tag(vm, &o)?;
             match vm.get(&o, &PropKey::Sym(vm.sym.to_string_tag.clone()))? {
                 Value::Str(s) => s.to_rust(),
                 _ => builtin.to_string(),
