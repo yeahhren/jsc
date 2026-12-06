@@ -9,6 +9,7 @@ pub const SPECIAL: u32 = u32::MAX;
 
 thread_local! {
     static OUTCOME: RefCell<Option<JsResult<Flow>>> = const { RefCell::new(None) };
+    static PANIC: RefCell<Option<Box<dyn std::any::Any + Send>>> = const { RefCell::new(None) };
     static HOOK: Cell<Option<fn(&Rc<FuncCode>)>> = const { Cell::new(None) };
 }
 
@@ -43,6 +44,9 @@ pub fn attach(root: &Rc<FuncCode>, natives: &[Option<NativeFn>]) {
 pub unsafe fn run_native(vm: &mut Vm, f: &mut Frame, native: NativeFn) -> JsResult<Flow> {
     loop {
         native(vm as *mut Vm, f as *mut Frame, f.pc as u32);
+        if let Some(p) = PANIC.with(|p| p.borrow_mut().take()) {
+            std::panic::resume_unwind(p);
+        }
         match OUTCOME.with(|o| o.borrow_mut().take()).expect("native code returned without an outcome") {
             Ok(Flow::Next) => {}
             Ok(other) => return Ok(other),
@@ -53,6 +57,16 @@ pub unsafe fn run_native(vm: &mut Vm, f: &mut Frame, native: NativeFn) -> JsResu
 
 #[no_mangle]
 pub unsafe extern "C" fn jsc_step(vm: *mut Vm, f: *mut Frame, i: u32) -> u32 {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| step_guarded(vm, f, i))) {
+        Ok(r) => r,
+        Err(p) => {
+            PANIC.with(|slot| *slot.borrow_mut() = Some(p));
+            SPECIAL
+        }
+    }
+}
+
+unsafe fn step_guarded(vm: *mut Vm, f: *mut Frame, i: u32) -> u32 {
     let (vm, f) = (&mut *vm, &mut *f);
     f.pc = i as usize;
     vm.ticks = vm.ticks.wrapping_add(1);
