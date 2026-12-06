@@ -1,6 +1,6 @@
 use super::eval::evaluate_promise;
 use super::link::link;
-use super::loader::{load, referrer_or_script, resolve_path};
+use super::loader::{referrer_or_script, resolve_path};
 use super::namespace;
 use crate::promise::{Handler, NativeHandler};
 use crate::property::PropKey;

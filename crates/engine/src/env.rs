@@ -34,6 +34,7 @@ impl Env {
         })))
     }
 
+    #[inline(always)]
     pub fn borrow(&self) -> Ref<'_, EnvData> {
         self.0.borrow()
     }
@@ -55,8 +56,37 @@ impl Env {
         env
     }
 
+    #[inline(always)]
+    pub fn read_at(&self, hops: usize, slot: usize) -> Value {
+        if hops == 0 {
+            return self.get(slot);
+        }
+        self.ancestor(hops).get(slot)
+    }
+
+    pub fn write_at(&self, hops: usize, slot: usize, v: Value) -> bool {
+        if hops == 0 {
+            return self.write_initialized(slot, v);
+        }
+        self.ancestor(hops).write_initialized(slot, v)
+    }
+
+    fn write_initialized(&self, slot: usize, v: Value) -> bool {
+        let mut d = self.borrow_mut();
+        let cell = &mut d.vars[slot];
+        if cell.is_empty() {
+            return false;
+        }
+        *cell = v;
+        true
+    }
+
+    #[inline(always)]
     pub fn get(&self, slot: usize) -> Value {
-        self.borrow().vars[slot].clone()
+        match &self.borrow().vars[slot] {
+            Value::Num(n) => Value::Num(*n),
+            other => other.clone(),
+        }
     }
 
     pub fn set(&self, slot: usize, v: Value) {

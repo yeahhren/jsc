@@ -84,8 +84,8 @@ fn new_iter_pair(vm: &mut Vm, f: &mut Frame, v: &Value) -> JsResult<()> {
     Ok(())
 }
 
-pub fn step(vm: &mut Vm, f: &mut Frame) -> JsResult<Flow> {
-    let code = f.code.clone();
+#[inline(never)]
+pub fn step_slow(vm: &mut Vm, f: &mut Frame, code: &crate::bytecode::FuncCode) -> JsResult<Flow> {
     let op = &code.ops[f.pc];
     f.pc += 1;
     let strict = code.strict;
@@ -137,9 +137,10 @@ pub fn step(vm: &mut Vm, f: &mut Frame) -> JsResult<Flow> {
             f.push(v);
         }
         Op::GetVar(h, s) => {
-            let env = f.env.as_ref().expect("scope chain").ancestor(*h as usize);
-            let v = env.get(*s as usize);
+            let env = f.env.as_ref().expect("scope chain");
+            let v = env.read_at(*h as usize, *s as usize);
             if v.is_empty() {
+                let env = env.ancestor(*h as usize);
                 let name = env.borrow().layout.names[*s as usize].clone();
                 if name.to_rust() == "%this" {
                     return vm.reference_error(
@@ -152,12 +153,11 @@ pub fn step(vm: &mut Vm, f: &mut Frame) -> JsResult<Flow> {
         }
         Op::SetVar(h, s) => {
             let v = f.pop();
-            let env = f.env.as_ref().expect("scope chain").ancestor(*h as usize);
-            if env.get(*s as usize).is_empty() {
-                let name = env.borrow().layout.names[*s as usize].clone();
+            let env = f.env.as_ref().expect("scope chain");
+            if !env.write_at(*h as usize, *s as usize, v) {
+                let name = env.ancestor(*h as usize).borrow().layout.names[*s as usize].clone();
                 return vm.tdz_error(&name);
             }
-            env.set(*s as usize, v);
         }
         Op::InitVar(h, s) => {
             let v = f.pop();
@@ -598,14 +598,17 @@ pub fn step(vm: &mut Vm, f: &mut Frame) -> JsResult<Flow> {
             f.push(r);
         }
         Op::Call(n) => {
-            let args = pop_args(f, *n as usize);
-            let this = f.pop();
-            let func = f.pop();
+            let n = *n as usize;
+            let base = f.stack.len() - n;
+            let this = f.stack[base - 1].clone();
+            let func = f.stack[base - 2].clone();
             if !func.is_callable() {
+                f.stack.truncate(base - 2);
                 return vm.type_error(&format!("{} is not a function", describe(&func)));
             }
-            let r = vm.call(&func, &this, &args)?;
-            f.push(r);
+            let r = vm.call(&func, &this, &f.stack[base..]);
+            f.stack.truncate(base - 2);
+            f.push(r?);
         }
         Op::CallSpread => {
             let arr = f.pop();
@@ -772,7 +775,7 @@ pub fn step(vm: &mut Vm, f: &mut Frame) -> JsResult<Flow> {
             }
         }
         Op::TemplateObject(i) => {
-            let t = vm.template_object(&code, *i);
+            let t = vm.template_object(code, *i);
             f.push(Value::Obj(t));
         }
         Op::GetArg(i) => {
@@ -884,7 +887,7 @@ pub fn step(vm: &mut Vm, f: &mut Frame) -> JsResult<Flow> {
                 return vm.type_error(&format!("Cannot destructure '{what}' as it is {what}."));
             }
         }
-        Op::ClassCreate(x) => class_create(vm, f, &code, *x)?,
+        Op::ClassCreate(x) => class_create(vm, f, code, *x)?,
         Op::DefineMethod(i, flags) => {
             let func = f.pop();
             let key = key_of(f, *i);

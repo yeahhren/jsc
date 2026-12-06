@@ -12,6 +12,7 @@ pub mod direct_eval;
 pub mod dispose;
 pub mod env;
 pub mod exec;
+pub mod exec_fast;
 pub mod generator;
 pub mod heap;
 pub mod interp;

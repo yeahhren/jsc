@@ -94,6 +94,7 @@ impl Frame {
 }
 
 pub fn run(vm: &mut Vm, f: &mut Frame) -> JsResult<Flow> {
+    let code = f.code.clone();
     loop {
         vm.ticks = vm.ticks.wrapping_add(1);
         if (vm.ticks & 0xFFF == 0 || vm.aborted) && vm.deadline_exceeded() {
@@ -103,7 +104,8 @@ pub fn run(vm: &mut Vm, f: &mut Frame) -> JsResult<Flow> {
         if vm.ticks & 0x3FF == 0 && crate::heap::collection_due() {
             crate::heap::collect();
         }
-        match crate::exec::step(vm, f) {
+        crate::exec_fast::run_fast(f, &code);
+        match crate::exec::step_slow(vm, f, &code) {
             Ok(Flow::Next) => {}
             Ok(other) => return Ok(other),
             Err(e) => f.handle_exception(e)?,
@@ -235,7 +237,7 @@ impl Vm {
         Ok(Frame {
             code: code.clone(),
             pc: 0,
-            stack: Vec::new(),
+            stack: Vec::with_capacity(8),
             env: Some(fn_env.clone()),
             fn_env: Some(fn_env),
             handlers: Vec::new(),
