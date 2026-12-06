@@ -1,5 +1,6 @@
 use super::{new_plain_year_month, to_plain_year_month, YEAR_MONTH_FIELDS};
-use crate::builtins::temporal::arith::add_date;
+use crate::builtins::temporal::arith::add_date_unbounded;
+use crate::builtins::temporal::calendar::{regulate_date, regulate_date_unbounded};
 use crate::builtins::temporal::convert::reject_calendar_or_zone;
 use crate::builtins::temporal::diff::{compare_dates, difference_date};
 use crate::builtins::temporal::dur::Dur;
@@ -25,16 +26,18 @@ fn add_duration(vm: &mut Vm, ym: IsoDate, like: &Value, options: &Value, negate:
     }
     let opts = options_object(vm, options)?;
     let overflow = get_overflow(vm, &opts)?;
-    let f = Fields { year: Some(ym.year as i128), month: Some(ym.month as i128), day: Some(1), ..Fields::default() };
-    let start = date_from_fields(vm, &f, Overflow::Constrain)?;
+    if dur.weeks != 0 || dur.days != 0 || dur.time_ns() != 0 {
+        return vm.range_error("PlainYearMonth arithmetic only supports years and months");
+    }
+    let start = regulate_date(vm, ym.year as i128, ym.month as i128, 1, Overflow::Constrain)?;
     let base = if dur.sign() < 0 {
-        let next = add_date(vm, start, 0, 1, 0, 0, Overflow::Constrain)?;
+        let next = add_date_unbounded(vm, start, 0, 1, 0, 0, Overflow::Constrain)?;
         add_days(next, -1)
     } else {
         start
     };
     let dd = dur.without_time();
-    let added = add_date(vm, base, dd.years, dd.months, dd.weeks, dd.days, overflow)?;
+    let added = add_date_unbounded(vm, base, dd.years, dd.months, dd.weeks, dd.days, Overflow::Constrain)?;
     let af = Fields { year: Some(added.year as i128), month: Some(added.month as i128), ..Fields::default() };
     let r = year_month_from_fields(vm, &af, overflow)?;
     Ok(new_plain_year_month(vm, r))
@@ -60,8 +63,7 @@ fn with(vm: &mut Vm, ym: IsoDate, like: &Value, options: &Value) -> JsResult<Val
 }
 
 fn first_of_month(vm: &mut Vm, ym: IsoDate) -> JsResult<IsoDate> {
-    let f = Fields { year: Some(ym.year as i128), month: Some(ym.month as i128), day: Some(1), ..Fields::default() };
-    date_from_fields(vm, &f, Overflow::Constrain)
+    regulate_date(vm, ym.year as i128, ym.month as i128, 1, Overflow::Constrain)
 }
 
 fn difference(vm: &mut Vm, ym: IsoDate, other: &Value, options: &Value, since: bool) -> JsResult<Value> {

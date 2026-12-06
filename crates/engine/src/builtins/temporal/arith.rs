@@ -21,6 +21,22 @@ pub fn add_date(
     days: i128,
     overflow: Overflow,
 ) -> JsResult<IsoDate> {
+    let result = add_date_unbounded(vm, d, years, months, weeks, days, overflow)?;
+    if !date_within_limits(result) {
+        return vm.range_error("date is outside the supported range");
+    }
+    Ok(result)
+}
+
+pub fn add_date_unbounded(
+    vm: &mut Vm,
+    d: IsoDate,
+    years: i128,
+    months: i128,
+    weeks: i128,
+    days: i128,
+    overflow: Overflow,
+) -> JsResult<IsoDate> {
     let total_months = years * 12 + months;
     if total_months.abs() > 12_000_000_000 || days.abs() > 1_000_000_000_000_000 || weeks.abs() > 1_000_000_000_000 {
         return vm.range_error("duration is out of range");
@@ -38,11 +54,7 @@ pub fn add_date(
     if total_days.abs() > 200_000_000 {
         return vm.range_error("date is out of range");
     }
-    let result = date_from_epoch_days(total_days as i64);
-    if !date_within_limits(result) {
-        return vm.range_error("date is outside the supported range");
-    }
-    Ok(result)
+    Ok(date_from_epoch_days(total_days as i64))
 }
 
 pub fn add_internal_date(vm: &mut Vm, d: IsoDate, dur: &Internal, overflow: Overflow) -> JsResult<IsoDate> {

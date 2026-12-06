@@ -1,6 +1,6 @@
 mod methods;
 
-use super::calendar::{canonical_calendar, regulate_date};
+use super::calendar::{canonical_calendar, regulate_date_unbounded};
 use super::convert::{calendar_of_item, check_calendar_id};
 use super::fields::{read_fields, MONTH, MONTH_CODE, YEAR};
 use super::getters::{install_date_fields, YEAR_MONTH_NAMES};
@@ -77,7 +77,7 @@ pub fn init(vm: &mut Vm, ns: &Obj) {
             Value::Undefined => 1,
             v => to_integer_with_truncation(vm, &v)?,
         };
-        let date = regulate_date(vm, y, m, day, Overflow::Reject)?;
+        let date = regulate_date_unbounded(vm, y, m, day, Overflow::Reject)?;
         check_year_month(vm, date)?;
         create_from_new_target(vm, PlainYearMonthData(date), nt)
     });

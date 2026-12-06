@@ -46,6 +46,14 @@ pub fn resolve_month(vm: &mut Vm, month: Option<i128>, code: Option<(u8, bool)>)
 }
 
 pub fn regulate_date(vm: &mut Vm, year: i128, month: i128, day: i128, overflow: Overflow) -> JsResult<IsoDate> {
+    let date = regulate_date_unbounded(vm, year, month, day, overflow)?;
+    if !date_within_limits(date) {
+        return vm.range_error("date is outside the supported range");
+    }
+    Ok(date)
+}
+
+pub fn regulate_date_unbounded(vm: &mut Vm, year: i128, month: i128, day: i128, overflow: Overflow) -> JsResult<IsoDate> {
     if year.abs() > 1_000_000 {
         return vm.range_error("year is out of range");
     }
@@ -63,9 +71,6 @@ pub fn regulate_date(vm: &mut Vm, year: i128, month: i128, day: i128, overflow: 
             constrain_date(year as i32, month.min(100) as i64, day.min(100) as i64)
         }
     };
-    if !date_within_limits(date) {
-        return vm.range_error("date is outside the supported range");
-    }
     Ok(date)
 }
 

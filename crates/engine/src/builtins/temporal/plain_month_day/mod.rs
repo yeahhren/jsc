@@ -25,12 +25,6 @@ fn month_day_from_parsed(vm: &mut Vm, s: &str) -> JsResult<IsoDate> {
         check_calendar_id(vm, cal)?;
     }
     let date = IsoDate { year: REFERENCE_YEAR, month: p.month.unwrap_or(1), day: p.day.unwrap_or(1) };
-    if p.year.is_some() {
-        let probe = IsoDate { year: p.year.unwrap_or(0), ..date };
-        if !super::iso::date_within_limits(probe) {
-            return vm.range_error("date is outside the supported range");
-        }
-    }
     Ok(date)
 }
 
