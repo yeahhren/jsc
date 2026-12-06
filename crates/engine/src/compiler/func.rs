@@ -9,6 +9,7 @@ use oxc_ast::ast::*;
 pub enum FnBody<'a, 'b> {
     Block(&'b FunctionBody<'a>),
     Stmts(&'b [Statement<'a>]),
+    Module(&'b [Statement<'a>]),
     Expr(&'b Expression<'a>),
     Empty,
 }
@@ -124,7 +125,14 @@ impl<'s> Compiler<'s> {
             _ => false,
         };
         let strict = parent_strict || spec.strict || body_strict;
+        let is_module = matches!(spec.body, FnBody::Module(_));
         let mut st = FnState::new(spec.kind, strict, false);
+        st.is_module = is_module;
+        if let Some(info) = &self.module {
+            if is_module {
+                st.imports = info.import_index.clone();
+            }
+        }
         st.name = spec.name.clone();
         st.span = spec.span;
         st.derived = spec.derived;
@@ -166,9 +174,12 @@ impl<'s> Compiler<'s> {
 
         let statements: &[Statement<'_>] = match &spec.body {
             FnBody::Block(b) => &b.statements,
-            FnBody::Stmts(s) => s,
+            FnBody::Stmts(s) | FnBody::Module(s) => s,
             _ => &[],
         };
+        if is_module {
+            self.module_scope();
+        }
         let mut vars = Vec::new();
         for s in statements {
             collect_vars(s, &mut vars);
@@ -231,10 +242,19 @@ impl<'s> Compiler<'s> {
             self.emit(Op::GeneratorStart);
         }
         for f in funcs {
-            if let Some(id) = &f.id {
-                self.function_closure(f, None)?;
-                self.store_name(&name_of(id.name.as_str()), true);
+            match &f.id {
+                Some(id) => {
+                    self.function_closure(f, None)?;
+                    self.store_name(&name_of(id.name.as_str()), true);
+                }
+                None => {
+                    self.function_closure(f, Some(name_of("default")))?;
+                    self.store_name(&name_of("*default*"), true);
+                }
             }
+        }
+        if is_module {
+            self.emit(Op::GeneratorStart);
         }
         match &spec.body {
             FnBody::Block(b) => {
@@ -244,7 +264,7 @@ impl<'s> Compiler<'s> {
                 self.emit(Op::Undefined);
                 self.emit(Op::Return);
             }
-            FnBody::Stmts(stmts) => {
+            FnBody::Stmts(stmts) | FnBody::Module(stmts) => {
                 for s in stmts.iter() {
                     self.stmt(s)?;
                 }

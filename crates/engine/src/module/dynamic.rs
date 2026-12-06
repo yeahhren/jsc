@@ -1,0 +1,81 @@
+use super::eval::evaluate_promise;
+use super::link::link;
+use super::loader::{load, referrer_or_script, resolve_path};
+use super::namespace;
+use crate::promise::{Handler, NativeHandler};
+use crate::property::PropKey;
+use crate::value::{JsResult, Value};
+use crate::vm::{ErrorKind, Vm};
+use std::rc::Rc;
+
+fn validate_options(vm: &mut Vm, options: &Value) -> JsResult<()> {
+    if options.is_undefined() {
+        return Ok(());
+    }
+    let Value::Obj(o) = options else {
+        return vm.type_error("The second argument of import() must be an object");
+    };
+    let with = vm.get(o, &PropKey::name("with"))?;
+    if with.is_undefined() {
+        return Ok(());
+    }
+    let Value::Obj(w) = &with else {
+        return vm.type_error("The 'with' option must be an object");
+    };
+    for key in vm.own_keys(w)? {
+        if key.is_symbol() {
+            continue;
+        }
+        let Some(p) = vm.get_own_property(w, &key)? else { continue };
+        if !p.enumerable() {
+            continue;
+        }
+        if !matches!(vm.get(w, &key)?, Value::Str(_)) {
+            return vm.type_error("Import attribute values must be strings");
+        }
+    }
+    Ok(())
+}
+
+pub fn dynamic_import(vm: &mut Vm, spec: Value, options: Value, origin: Rc<str>) -> Value {
+    let p = vm.new_promise();
+    let origin = referrer_or_script(vm, &origin);
+    let prepared = vm.to_string(&spec).and_then(|s| validate_options(vm, &options).map(|_| s));
+    let specifier = match prepared {
+        Ok(s) => s.to_rust(),
+        Err(e) => {
+            vm.reject_promise(&p, e);
+            return Value::Obj(p);
+        }
+    };
+    let target = p.clone();
+    vm.enqueue(Box::new(move |vm| {
+        if let Err(e) = import_job(vm, &target, &specifier, &origin) {
+            vm.reject_promise(&target, e);
+        }
+        Ok(())
+    }));
+    Value::Obj(p)
+}
+
+fn import_job(vm: &mut Vm, p: &crate::object::Obj, specifier: &str, origin: &str) -> JsResult<()> {
+    let key = match resolve_path(origin, specifier) {
+        Ok(k) => k,
+        Err(msg) => return vm.throw(ErrorKind::Error, &msg),
+    };
+    let m = load(vm, &key)?;
+    link(vm, &m)?;
+    let ev = evaluate_promise(vm, &m);
+    let (ok_p, err_p, m2) = (p.clone(), p.clone(), m.clone());
+    let ok: NativeHandler = Rc::new(move |vm, _| {
+        let ns = namespace::get(vm, &m2);
+        vm.resolve_promise(&ok_p, Value::Obj(ns));
+        Ok(Value::Undefined)
+    });
+    let err: NativeHandler = Rc::new(move |vm, e| {
+        vm.reject_promise(&err_p, e);
+        Ok(Value::Undefined)
+    });
+    vm.perform_then(&ev, Handler::Native(ok), Handler::Native(err), None);
+    Ok(())
+}

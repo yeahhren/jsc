@@ -922,7 +922,22 @@ pub fn step(vm: &mut Vm, f: &mut Frame) -> JsResult<Flow> {
         Op::YieldDelegate => return crate::delegate::yield_delegate(vm, f),
         Op::ForAwaitNext => crate::delegate::for_await_next(vm, f)?,
         Op::ForAwaitResult(t) => crate::delegate::for_await_result(vm, f, *t)?,
-        Op::ImportMeta | Op::DynamicImport => return vm.syntax_error("modules are not supported yet"),
+        Op::GetImport(idx) => {
+            let host = f.pop();
+            let v = crate::module::read_import(vm, &host, *idx as usize)?;
+            f.push(v);
+        }
+        Op::ImportMeta => {
+            let meta = crate::module::import_meta(vm, &f.code.origin);
+            f.push(meta);
+        }
+        Op::DynamicImport => {
+            let options = f.pop();
+            let spec = f.pop();
+            let origin = f.code.origin.clone();
+            let p = crate::module::dynamic_import(vm, spec, options, origin);
+            f.push(p);
+        }
         Op::Debugger | Op::Nop | Op::CheckThisInit => {}
     }
     Ok(Flow::Next)

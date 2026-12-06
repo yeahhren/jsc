@@ -74,6 +74,16 @@ impl<'s> Compiler<'s> {
         self.store_function_scope_var(&name);
     }
 
+    pub(super) fn class_declaration(&mut self, c: &Class<'_>) -> CResult<()> {
+        self.class_expr(c, None)?;
+        if let Some(id) = &c.id {
+            self.store_name(&name_of(id.name.as_str()), true);
+        } else {
+            self.emit(Op::Pop);
+        }
+        Ok(())
+    }
+
     pub fn stmt(&mut self, s: &Statement<'_>) -> CResult<()> {
         let labels = std::mem::take(&mut self.f().pending_labels);
         match s {
@@ -88,14 +98,12 @@ impl<'s> Compiler<'s> {
             Statement::VariableDeclaration(d) => self.var_decl(d)?,
             Statement::FunctionDeclaration(f) => self.annexb_function(f),
             Statement::EmptyStatement(_) | Statement::DebuggerStatement(_) => {}
-            Statement::ClassDeclaration(c) => {
-                self.class_expr(c, None)?;
-                if let Some(id) = &c.id {
-                    self.store_name(&name_of(id.name.as_str()), true);
-                } else {
-                    self.emit(Op::Pop);
-                }
-            }
+            Statement::ClassDeclaration(c) => self.class_declaration(c)?,
+            Statement::ImportDeclaration(_)
+            | Statement::ExportAllDeclaration(_)
+            | Statement::ExportFromDeclaration(_)
+            | Statement::ExportNamedDeclaration(_) => {}
+            Statement::ExportDeclaration(_) | Statement::ExportDefaultDeclaration(_) => self.export_statement(s)?,
             Statement::BlockStatement(b) => {
                 if labels.is_empty() {
                     self.block_body(&b.body)?;
@@ -334,7 +342,7 @@ impl<'s> Compiler<'s> {
         Ok(())
     }
 
-    fn var_decl(&mut self, d: &VariableDeclaration<'_>) -> CResult<()> {
+    pub(super) fn var_decl(&mut self, d: &VariableDeclaration<'_>) -> CResult<()> {
         let kind = if d.kind == VariableDeclarationKind::Var { BindKind::Assign } else { BindKind::Init };
         for decl in d.declarations.iter() {
             match (&decl.init, &decl.id) {

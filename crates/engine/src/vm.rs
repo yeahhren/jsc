@@ -5,6 +5,7 @@ use crate::symbol::Symbol;
 use crate::value::{JsResult, Value};
 use rustc_hash::FxHashMap;
 use std::collections::VecDeque;
+use std::rc::Rc;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ErrorKind {
@@ -89,6 +90,8 @@ pub struct Vm {
     pub deadline: Option<std::time::Instant>,
     pub ticks: u32,
     pub aborted: bool,
+    pub modules: FxHashMap<Rc<str>, Rc<crate::module::Module>>,
+    pub script_origin: Rc<str>,
 }
 
 impl Vm {
@@ -124,6 +127,8 @@ impl Vm {
             deadline: None,
             ticks: 0,
             aborted: false,
+            modules: FxHashMap::default(),
+            script_origin: Rc::from(""),
         };
         vm.intr.array_proto.set_raw("length", Value::Num(0.0), crate::property::WRITABLE);
         crate::builtins::init(&mut vm);

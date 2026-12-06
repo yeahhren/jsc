@@ -84,6 +84,7 @@ pub enum Class {
     Function(Box<FuncKind>),
     Proxy(ProxyData),
     RegExp(Box<crate::regexp::RegExpData>),
+    Namespace(Box<crate::module::namespace::NamespaceData>),
     Host(Box<dyn std::any::Any>),
 }
 
@@ -153,6 +154,10 @@ impl Obj {
 
     pub fn is_proxy(&self) -> bool {
         matches!(self.borrow().class, Class::Proxy(_))
+    }
+
+    pub fn is_namespace(&self) -> bool {
+        matches!(self.borrow().class, Class::Namespace(_))
     }
 
     pub fn is_regexp(&self) -> bool {

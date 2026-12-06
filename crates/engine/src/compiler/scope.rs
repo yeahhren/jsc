@@ -10,6 +10,7 @@ pub enum Res {
     Local { hops: u32, slot: u32, konst: bool },
     Global,
     Dynamic,
+    Import { hops: u32, host: u32, idx: u32 },
 }
 
 pub fn name_of(s: &str) -> JsStr {
@@ -44,6 +45,15 @@ pub fn collect_vars(s: &Statement<'_>, out: &mut Vec<JsStr>) {
         Statement::VariableDeclaration(d) if d.kind == VariableDeclarationKind::Var => {
             for decl in d.declarations.iter() {
                 bound_names(&decl.id, out);
+            }
+        }
+        Statement::ExportDeclaration(e) => {
+            if let Declaration::VariableDeclaration(d) = &e.declaration {
+                if d.kind == VariableDeclarationKind::Var {
+                    for decl in d.declarations.iter() {
+                        bound_names(&decl.id, out);
+                    }
+                }
             }
         }
         Statement::IfStatement(i) => {
@@ -126,6 +136,29 @@ pub fn collect_lexicals(stmts: &[Statement<'_>], include_functions: bool, out: &
                     out.push((name_of(id.name.as_str()), false));
                 }
             }
+            Statement::ExportDeclaration(e) => match &e.declaration {
+                Declaration::VariableDeclaration(d) if d.kind != VariableDeclarationKind::Var => {
+                    let konst = d.kind != VariableDeclarationKind::Let;
+                    let mut names = Vec::new();
+                    for decl in d.declarations.iter() {
+                        bound_names(&decl.id, &mut names);
+                    }
+                    out.extend(names.into_iter().map(|n| (n, konst)));
+                }
+                Declaration::ClassDeclaration(c) => {
+                    if let Some(id) = &c.id {
+                        out.push((name_of(id.name.as_str()), false));
+                    }
+                }
+                _ => {}
+            },
+            Statement::ExportDefaultDeclaration(e) => {
+                if let ExportDefaultDeclarationKind::ClassDeclaration(c) = &e.declaration {
+                    if let Some(id) = &c.id {
+                        out.push((name_of(id.name.as_str()), false));
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -201,6 +234,14 @@ pub fn function_decls<'a, 'b>(stmts: &'b [Statement<'a>]) -> Vec<&'b Function<'a
         .iter()
         .filter_map(|s| match s {
             Statement::FunctionDeclaration(f) => Some(&**f),
+            Statement::ExportDeclaration(e) => match &e.declaration {
+                Declaration::FunctionDeclaration(f) => Some(&**f),
+                _ => None,
+            },
+            Statement::ExportDefaultDeclaration(e) => match &e.declaration {
+                ExportDefaultDeclarationKind::FunctionDeclaration(f) => Some(&**f),
+                _ => None,
+            },
             _ => None,
         })
         .collect()
@@ -217,6 +258,12 @@ impl<'s> Compiler<'s> {
                     return Res::Dynamic;
                 }
                 if let Some(slot) = self.fns[fi].scopes[si].find(name) {
+                    if si == 0 && self.fns[fi].is_module {
+                        if let Some(&idx) = self.fns[fi].imports.get(name) {
+                            let host = self.fns[fi].scopes[0].find(&JsStr::from("%imports")).unwrap_or(0) as u32;
+                            return Res::Import { hops, host, idx };
+                        }
+                    }
                     let konst = self.fns[fi].scopes[si].konst[slot];
                     return Res::Local { hops, slot: slot as u32, konst };
                 }
@@ -226,6 +273,7 @@ impl<'s> Compiler<'s> {
                     && kind == ScopeKind::Function
                     && !self.fns[fi].is_arrow()
                     && !self.fns[fi].is_script
+                    && !self.fns[fi].is_module
                 {
                     let slot = self.fns[fi].scopes[0].add(name.clone(), false, false);
                     if let Some(p) = self.fns[fi].args_placeholder {
@@ -262,6 +310,10 @@ impl<'s> Compiler<'s> {
                 let i = self.str_idx(name);
                 self.emit(Op::GetName(i));
             }
+            Res::Import { hops, host, idx } => {
+                self.emit(Op::GetVar(hops, host));
+                self.emit(Op::GetImport(idx));
+            }
         }
     }
 
@@ -277,6 +329,10 @@ impl<'s> Compiler<'s> {
             Res::Dynamic => {
                 let i = self.str_idx(name);
                 self.emit(Op::TypeofName(i));
+            }
+            Res::Import { hops, host, idx } => {
+                self.emit(Op::GetVar(hops, host));
+                self.emit(Op::GetImport(idx));
             }
         }
     }
@@ -305,6 +361,11 @@ impl<'s> Compiler<'s> {
             Res::Dynamic => {
                 let i = self.str_idx(name);
                 self.emit(Op::SetName(i));
+            }
+            Res::Import { .. } => {
+                let i = self.str_idx(name);
+                self.emit(Op::Pop);
+                self.emit(Op::ThrowConstAssign(i));
             }
         }
     }
@@ -410,6 +471,7 @@ impl<'s> Compiler<'s> {
             is_class_constructor: matches!(st.kind, ClosureKind::ClassConstructor | ClosureKind::DerivedConstructor),
             has_fields: st.has_fields,
             lines: Vec::new(),
+            origin: self.origin.clone(),
         })
     }
 }

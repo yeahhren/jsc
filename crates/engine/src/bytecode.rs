@@ -165,6 +165,7 @@ pub enum Op {
     DefineMethod(u32, u8),
     DefineMethodElem(u8),
     DefinePrivateMethod(u8),
+    GetImport(u32),
     ImportMeta,
     DynamicImport,
     Debugger,
@@ -217,6 +218,7 @@ pub struct FuncCode {
     pub args_slot: Option<u32>,
     pub self_slot: Option<u32>,
     pub lines: Vec<(u32, u32)>,
+    pub origin: Rc<str>,
 }
 
 #[derive(Debug, Clone)]

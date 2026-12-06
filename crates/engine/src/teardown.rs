@@ -65,6 +65,18 @@ impl Vm {
         pending.extend(i.error_protos.values().cloned());
         pending.extend(i.protos.values().cloned());
         pending.extend(i.ctors.values().cloned());
+        for (_, m) in self.modules.drain() {
+            if let Some(env) = m.env.borrow_mut().take() {
+                let vars = std::mem::take(&mut env.borrow_mut().vars);
+                for v in vars {
+                    push_value(&v, &mut pending);
+                }
+            }
+            m.frame.borrow_mut().take();
+            m.deps.borrow_mut().clear();
+            pending.extend(m.namespace.borrow_mut().take());
+            pending.extend(m.meta.borrow_mut().take());
+        }
         self.template_cache.drain().for_each(|(_, o)| pending.push(o));
         let mut seen: FxHashSet<usize> = FxHashSet::default();
         let mut graveyard: Vec<Obj> = Vec::new();

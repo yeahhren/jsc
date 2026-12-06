@@ -167,6 +167,9 @@ impl Vm {
     }
 
     pub fn get_own_property(&mut self, o: &Obj, key: &PropKey) -> JsResult<Option<Prop>> {
+        if o.is_namespace() {
+            return crate::module::namespace::get_own_property(self, o, key);
+        }
         if o.is_proxy() {
             return crate::proxy::get_own_property(self, o, key);
         }
@@ -176,12 +179,14 @@ impl Vm {
     pub fn define_own_property(&mut self, o: &Obj, key: &PropKey, desc: &Desc) -> JsResult<bool> {
         let kind = match &o.borrow().class {
             Class::Proxy(_) => 1,
+            Class::Namespace(_) => 4,
             Class::Array => 2,
             Class::String(_) => 3,
             _ => 0,
         };
         match kind {
             1 => crate::proxy::define_own_property(self, o, key, desc),
+            4 => crate::module::namespace::define_own_property(self, o, key, desc),
             2 => match key {
                 k if is_length_key(k) => self.array_set_length(o, desc),
                 PropKey::Index(i) => self.array_define_index(o, key, *i, desc),
@@ -291,6 +296,9 @@ impl Vm {
     pub fn has_property(&mut self, o: &Obj, key: &PropKey) -> JsResult<bool> {
         let mut cur = o.clone();
         loop {
+            if cur.is_namespace() {
+                return Ok(crate::module::namespace::has(self, &cur, key));
+            }
             if cur.is_proxy() {
                 return crate::proxy::has(self, &cur, key);
             }
@@ -316,6 +324,9 @@ impl Vm {
     pub fn get_with_receiver(&mut self, o: &Obj, key: &PropKey, receiver: &Value) -> JsResult<Value> {
         let mut cur = o.clone();
         loop {
+            if cur.is_namespace() {
+                return crate::module::namespace::get_value(self, &cur, key);
+            }
             if cur.is_proxy() {
                 return crate::proxy::get(self, &cur, key, receiver);
             }
@@ -404,6 +415,9 @@ impl Vm {
         }
         let mut cur = o.clone();
         let own = loop {
+            if cur.is_namespace() {
+                return Ok(false);
+            }
             if cur.is_proxy() {
                 return crate::proxy::set(self, &cur, key, v, receiver);
             }
@@ -455,6 +469,9 @@ impl Vm {
     }
 
     pub fn delete(&mut self, o: &Obj, key: &PropKey) -> JsResult<bool> {
+        if o.is_namespace() {
+            return Ok(crate::module::namespace::delete(self, o, key));
+        }
         if o.is_proxy() {
             return crate::proxy::delete(self, o, key);
         }
@@ -469,6 +486,9 @@ impl Vm {
     }
 
     pub fn own_keys(&mut self, o: &Obj) -> JsResult<Vec<PropKey>> {
+        if o.is_namespace() {
+            return Ok(crate::module::namespace::own_keys(o));
+        }
         if o.is_proxy() {
             return crate::proxy::own_keys(self, o);
         }

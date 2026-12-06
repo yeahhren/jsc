@@ -1,6 +1,7 @@
 mod class;
 mod expr;
 mod func;
+mod module;
 mod pattern;
 mod scope;
 mod stmt;
@@ -118,6 +119,8 @@ pub struct FnState {
     pub args_placeholder: Option<usize>,
     pub self_slot: Option<u32>,
     pub annexb: Vec<JsStr>,
+    pub is_module: bool,
+    pub imports: FxHashMap<JsStr, u32>,
 }
 
 impl FnState {
@@ -143,6 +146,8 @@ impl FnState {
             args_placeholder: None,
             self_slot: None,
             annexb: Vec::new(),
+            is_module: false,
+            imports: FxHashMap::default(),
         }
     }
 
@@ -163,6 +168,8 @@ pub struct Compiler<'s> {
     pub src: &'s str,
     pub src_rc: Rc<str>,
     pub fns: Vec<FnState>,
+    pub origin: Rc<str>,
+    pub module: Option<module::Info>,
 }
 
 impl<'s> Compiler<'s> {
@@ -230,6 +237,12 @@ impl<'s> Compiler<'s> {
 }
 
 pub fn compile_script(source: &str) -> CResult<Rc<FuncCode>> {
+    compile_script_in(source, Rc::from(""))
+}
+
+pub use module::compile_module;
+
+pub fn compile_script_in(source: &str, origin: Rc<str>) -> CResult<Rc<FuncCode>> {
     let allocator = Allocator::default();
     let options = ParseOptions { parse_regular_expression: true, ..ParseOptions::default() };
     let ret = Parser::new(&allocator, source, SourceType::default().with_script(true)).with_options(options).parse();
@@ -241,7 +254,7 @@ pub fn compile_script(source: &str) -> CResult<Rc<FuncCode>> {
     if let Some(d) = semantic.diagnostics.first() {
         return fail(format!("SyntaxError: {d}"));
     }
-    let mut c = Compiler { src: source, src_rc: Rc::from(source), fns: Vec::new() };
+    let mut c = Compiler { src: source, src_rc: Rc::from(source), fns: Vec::new(), origin, module: None };
     c.program(&ret.program)
 }
 

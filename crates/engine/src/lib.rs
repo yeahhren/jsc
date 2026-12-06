@@ -13,6 +13,7 @@ pub mod exec;
 pub mod generator;
 pub mod interp;
 pub mod iter;
+pub mod module;
 pub mod names;
 pub mod native;
 pub mod object;

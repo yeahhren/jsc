@@ -262,8 +262,18 @@ impl<'s> Compiler<'s> {
                     self.emit(Op::Yield);
                 }
             }
-            Expression::ImportExpression(_) | Expression::ImportMeta(_) => {
-                return fail("SyntaxError: modules are not supported yet");
+            Expression::ImportExpression(i) => {
+                self.expr(&i.source)?;
+                match &i.options {
+                    Some(o) => self.expr(o)?,
+                    None => {
+                        self.emit(Op::Undefined);
+                    }
+                }
+                self.emit(Op::DynamicImport);
+            }
+            Expression::ImportMeta(_) => {
+                self.emit(Op::ImportMeta);
             }
             Expression::TSAsExpression(x) => self.expr_chain(&x.expression, sites)?,
             Expression::TSSatisfiesExpression(x) => self.expr_chain(&x.expression, sites)?,
