@@ -19,7 +19,7 @@ pub fn offset_from_string(vm: &mut Vm, s: &str) -> JsResult<i128> {
 }
 
 pub fn time_zone_from_id(vm: &mut Vm, id: &str) -> JsResult<TimeZone> {
-    if id.starts_with(['+', '-', '\u{2212}']) {
+    if id.starts_with(['+', '-']) {
         return match parse_offset_only(id) {
             Some(o) => Ok(TimeZone::Offset((o.ns / NS_PER_MIN) as i64)),
             None => vm.range_error("invalid time zone offset"),
@@ -79,4 +79,17 @@ pub fn calendar_of_item(vm: &mut Vm, item: &Obj) -> JsResult<()> {
         return Ok(());
     }
     calendar_from_value(vm, &v)
+}
+
+pub fn reject_calendar_or_zone(vm: &mut Vm, item: &Obj) -> JsResult<()> {
+    if has_calendar_slot(&Value::Obj(item.clone())) {
+        return vm.type_error("argument must not be a Temporal object with a calendar");
+    }
+    if !vm.get(item, &PropKey::name("calendar"))?.is_undefined() {
+        return vm.type_error("calendar property is not allowed here");
+    }
+    if !vm.get(item, &PropKey::name("timeZone"))?.is_undefined() {
+        return vm.type_error("timeZone property is not allowed here");
+    }
+    Ok(())
 }

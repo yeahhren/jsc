@@ -1,4 +1,4 @@
-use super::datetime::{parse_offset, MINUS};
+use super::datetime::parse_offset;
 use super::scan::Cur;
 use super::Parsed;
 
@@ -28,7 +28,7 @@ fn valid_iana_component(p: &str) -> bool {
 }
 
 pub fn valid_tz_annotation(s: &str) -> bool {
-    if s.starts_with(['+', '-', MINUS]) {
+    if s.starts_with(['+', '-']) {
         let mut c = Cur::new(s);
         return parse_offset(&mut c, false).is_some() && c.done();
     }

@@ -1,11 +1,9 @@
 use super::scan::Cur;
 use crate::builtins::temporal::iso::{days_in_month, IsoTime, NS_PER_SEC};
 
-pub const MINUS: char = '\u{2212}';
-
 pub fn parse_year(c: &mut Cur) -> Option<i32> {
     match c.peek()? {
-        '+' | '-' | MINUS => {
+        '+' | '-' => {
             let neg = c.bump()? != '+';
             let v = c.digits(6)? as i32;
             if neg && v == 0 {
@@ -120,7 +118,7 @@ pub struct ParsedOffset {
 pub fn parse_offset(c: &mut Cur, allow_sub_minute: bool) -> Option<ParsedOffset> {
     let sign = match c.peek()? {
         '+' => 1,
-        '-' | MINUS => -1,
+        '-' => -1,
         _ => return None,
     };
     c.bump();

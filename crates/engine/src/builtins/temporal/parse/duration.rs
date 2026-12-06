@@ -1,4 +1,3 @@
-use super::datetime::MINUS;
 use super::scan::Cur;
 use crate::builtins::temporal::dur::{time_fields_from_ns, Dur};
 use crate::builtins::temporal::units::Unit;
@@ -50,10 +49,10 @@ fn designator(c: &mut Cur) -> Option<char> {
 pub fn parse_duration(s: &str) -> Option<Dur> {
     let mut c = Cur::new(s);
     let sign: i128 = match c.peek()? {
-        '-' | MINUS => -1,
+        '-' => -1,
         _ => 1,
     };
-    c.eat_any(&['+', '-', MINUS]);
+    c.eat_any(&['+', '-']);
     if !c.eat_any(&['P', 'p']).is_some() {
         return None;
     }

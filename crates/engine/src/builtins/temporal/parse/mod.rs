@@ -26,7 +26,7 @@ pub struct Parsed {
 fn designator(c: &mut Cur, p: &mut Parsed) -> Option<()> {
     if c.eat_any(&['Z', 'z']).is_some() {
         p.z = true;
-    } else if matches!(c.peek(), Some('+' | '-' | datetime::MINUS)) {
+    } else if matches!(c.peek(), Some('+' | '-')) {
         p.offset = Some(parse_offset(c, true)?);
     }
     Some(())
