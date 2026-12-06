@@ -36,5 +36,6 @@ icu_calendar = "2.4.0"
 icu_datetime = "2.4.0"
 icu_time = "2.4.0"
 icu_experimental = "0.7.0"
-fixed_decimal = "0.7.3"
+fixed_decimal = { version = "0.7.3", features = ["ryu"] }
+writeable = "0.6.4"
 jiff = { version = "0.2.5", default-features = false, features = ["std", "tzdb-bundle-always"] }
