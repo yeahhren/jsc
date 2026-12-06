@@ -23,6 +23,7 @@ pub mod proxy;
 pub mod regexp;
 pub mod string;
 pub mod symbol;
+pub mod timers;
 pub mod value;
 pub mod vm;
 

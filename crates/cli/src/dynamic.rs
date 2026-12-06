@@ -6,8 +6,7 @@ use std::path::Path;
 pub fn run(file: &Path) -> Result<i32> {
     let source = std::fs::read_to_string(file).map_err(|e| anyhow!("cannot read {}: {e}", file.display()))?;
     let mut vm = Vm::new();
-    let result = vm.run_script(&source);
-    vm.run_jobs();
+    let result = vm.run_script(&source).and_then(|_| vm.run_event_loop());
     match result {
         Ok(_) => Ok(0),
         Err(e) => {

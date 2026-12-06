@@ -21,6 +21,7 @@ mod reflect;
 mod regexp;
 mod string;
 mod symbol;
+mod timers;
 
 use crate::object::{Class, FuncKind, Obj};
 use crate::property::HIDDEN;
@@ -105,5 +106,6 @@ pub fn init(vm: &mut Vm) {
     promise::init(vm);
     proxy::init(vm);
     reflect::init(vm);
+    timers::init(vm);
     console::init(vm);
 }

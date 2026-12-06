@@ -85,6 +85,7 @@ pub struct Vm {
     pub max_depth: usize,
     pub template_cache: FxHashMap<(usize, u32), Obj>,
     pub cycle_guard: Vec<usize>,
+    pub timers: crate::timers::Timers,
 }
 
 impl Vm {
@@ -116,6 +117,7 @@ impl Vm {
             max_depth: 600,
             template_cache: FxHashMap::default(),
             cycle_guard: Vec::new(),
+            timers: Default::default(),
         };
         vm.intr.array_proto.set_raw("length", Value::Num(0.0), crate::property::WRITABLE);
         crate::builtins::init(&mut vm);
