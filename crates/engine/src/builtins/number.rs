@@ -352,7 +352,13 @@ fn init_globals(vm: &mut Vm, ctor: &Obj) {
 pub fn init(vm: &mut Vm) {
     let proto = vm.intr.number_proto.clone();
     let ctor = vm.native_ctor("Number", 1, |vm, _, args, nt| {
-        let n = if args.is_empty() { 0.0 } else { vm.to_number(&args[0])? };
+        let n = match args.first() {
+            None => 0.0,
+            Some(v) => match vm.to_primitive(v, crate::convert::Hint::Number)? {
+                Value::BigInt(b) => crate::bigint::to_f64(&b),
+                other => vm.to_number(&other)?,
+            },
+        };
         match nt {
             None => Ok(Value::Num(n)),
             Some(nt) => {

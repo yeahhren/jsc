@@ -1,7 +1,11 @@
+use crate::bigint;
 use crate::convert::{strict_equals, to_int32_f64, to_uint32_f64, Hint};
 use crate::string::JsStr;
 use crate::value::{JsResult, Value};
 use crate::vm::Vm;
+use num_bigint::BigInt;
+use std::cmp::Ordering;
+use std::rc::Rc;
 
 #[derive(Clone, Copy)]
 pub enum Arith {
@@ -61,9 +65,45 @@ impl Vm {
             let sb = self.to_string(&pb)?;
             return Ok(Value::Str(sa.concat(&sb)));
         }
-        let x = self.to_number(&pa)?;
-        let y = self.to_number(&pb)?;
-        Ok(Value::Num(x + y))
+        let x = self.to_numeric(&pa)?;
+        let y = self.to_numeric(&pb)?;
+        match (x, y) {
+            (Value::Num(x), Value::Num(y)) => Ok(Value::Num(x + y)),
+            (Value::BigInt(x), Value::BigInt(y)) => Ok(Value::BigInt(Rc::new(&*x + &*y))),
+            _ => self.type_error("Cannot mix BigInt and other types, use explicit conversions"),
+        }
+    }
+
+    fn big_arith(&mut self, op: Arith, x: &BigInt, y: &BigInt) -> JsResult<Value> {
+        let r = match op {
+            Arith::Sub => x - y,
+            Arith::Mul => x * y,
+            Arith::Div => match bigint::div_trunc(x, y) {
+                Some(v) => v,
+                None => return self.range_error("Division by zero"),
+            },
+            Arith::Mod => match bigint::rem_trunc(x, y) {
+                Some(v) => v,
+                None => return self.range_error("Division by zero"),
+            },
+            Arith::Exp => match bigint::pow(x, y) {
+                Ok(v) => v,
+                Err(m) => return self.range_error(m),
+            },
+            Arith::BitAnd => x & y,
+            Arith::BitOr => x | y,
+            Arith::BitXor => x ^ y,
+            Arith::Shl => match bigint::shift_left(x, y) {
+                Ok(v) => v,
+                Err(m) => return self.range_error(m),
+            },
+            Arith::Shr => match bigint::shift_left(x, &-y) {
+                Ok(v) => v,
+                Err(m) => return self.range_error(m),
+            },
+            Arith::UShr => return self.type_error("BigInts have no unsigned right shift, use >> instead"),
+        };
+        Ok(Value::BigInt(Rc::new(r)))
     }
 
     pub fn op_arith(&mut self, op: Arith, a: Value, b: Value) -> JsResult<Value> {
@@ -72,10 +112,11 @@ impl Vm {
         }
         let x = self.to_numeric(&a)?;
         let y = self.to_numeric(&b)?;
-        let (Value::Num(x), Value::Num(y)) = (x, y) else {
-            return self.type_error("Cannot mix BigInt and other types");
-        };
-        Ok(Value::Num(apply(op, x, y)))
+        match (x, y) {
+            (Value::Num(x), Value::Num(y)) => Ok(Value::Num(apply(op, x, y))),
+            (Value::BigInt(x), Value::BigInt(y)) => self.big_arith(op, &x, &y),
+            _ => self.type_error("Cannot mix BigInt and other types, use explicit conversions"),
+        }
     }
 
     pub fn less_than(&mut self, a: &Value, b: &Value, left_first: bool) -> JsResult<Option<bool>> {
@@ -91,12 +132,24 @@ impl Vm {
         if let (Value::Str(x), Value::Str(y)) = (&px, &py) {
             return Ok(Some(x < y));
         }
-        let nx = self.to_number(&px)?;
-        let ny = self.to_number(&py)?;
-        if nx.is_nan() || ny.is_nan() {
-            return Ok(None);
+        match (&px, &py) {
+            (Value::BigInt(x), Value::Str(s)) => {
+                return Ok(bigint::string_to_bigint(s.units()).map(|y| **x < y));
+            }
+            (Value::Str(s), Value::BigInt(y)) => {
+                return Ok(bigint::string_to_bigint(s.units()).map(|x| x < **y));
+            }
+            _ => {}
         }
-        Ok(Some(nx < ny))
+        let nx = self.to_numeric(&px)?;
+        let ny = self.to_numeric(&py)?;
+        Ok(match (&nx, &ny) {
+            (Value::Num(x), Value::Num(y)) => (!x.is_nan() && !y.is_nan()).then_some(x < y),
+            (Value::BigInt(x), Value::BigInt(y)) => Some(x < y),
+            (Value::BigInt(x), Value::Num(y)) => bigint::compare_f64(x, *y).map(|o| o == Ordering::Less),
+            (Value::Num(x), Value::BigInt(y)) => bigint::compare_f64(y, *x).map(|o| o == Ordering::Greater),
+            _ => None,
+        })
     }
 
     pub fn op_lt(&mut self, a: &Value, b: &Value) -> JsResult<bool> {
@@ -128,18 +181,24 @@ impl Vm {
     }
 
     pub fn op_neg(&mut self, v: Value) -> JsResult<Value> {
-        let n = self.to_number(&v)?;
-        Ok(Value::Num(-n))
+        match self.to_numeric(&v)? {
+            Value::BigInt(b) => Ok(Value::BigInt(Rc::new(-&*b))),
+            other => Ok(Value::Num(-self.to_number(&other)?)),
+        }
     }
 
     pub fn op_bitnot(&mut self, v: Value) -> JsResult<Value> {
-        let n = self.to_int32(&v)?;
-        Ok(Value::Num(!n as f64))
+        match self.to_numeric(&v)? {
+            Value::BigInt(b) => Ok(Value::BigInt(Rc::new(!&*b))),
+            other => Ok(Value::Num(!to_int32_f64(self.to_number(&other)?) as f64)),
+        }
     }
 
     pub fn op_inc(&mut self, v: Value, delta: f64) -> JsResult<Value> {
-        let n = self.to_number(&v)?;
-        Ok(Value::Num(n + delta))
+        match self.to_numeric(&v)? {
+            Value::BigInt(b) => Ok(Value::BigInt(Rc::new(&*b + delta as i64))),
+            other => Ok(Value::Num(self.to_number(&other)? + delta)),
+        }
     }
 
     pub fn symbol_descriptive_string(&self, s: &crate::symbol::Symbol) -> JsStr {

@@ -15,6 +15,7 @@ pub enum Op {
     False,
     Empty,
     Num(f64),
+    BigInt(u32),
     Str(u32),
     Pop,
     Dup,

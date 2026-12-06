@@ -93,6 +93,7 @@ fn primitive(v: &Value, top: bool) -> Option<String> {
         Value::Null => "null".into(),
         Value::Bool(b) => b.to_string(),
         Value::Num(n) => format_number(*n),
+        Value::BigInt(b) => format!("{b}n"),
         Value::Str(s) => {
             if top {
                 s.to_rust()
@@ -311,6 +312,7 @@ fn format_object(vm: &mut Vm, ctx: &mut Ctx, o: &Obj, level: usize) -> String {
             Class::Error => special = Special::Error,
             Class::Boolean(b) => base = format!("[Boolean: {b}]"),
             Class::Number(n) => base = format!("[Number: {}]", format_number(*n)),
+            Class::BigInt(b) => base = format!("[BigInt: {b}n]"),
             Class::String(s) => base = format!("[String: {}]", quote(&s.to_rust())),
             Class::Date(t) => base = super::date::inspect_text(*t),
             Class::Arguments => {

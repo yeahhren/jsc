@@ -1,6 +1,7 @@
 pub mod arith;
 pub mod asyncfn;
 pub mod asyncgen;
+pub mod bigint;
 pub mod builtins;
 pub mod bytecode;
 pub mod call;

@@ -266,9 +266,7 @@ impl<'s> Compiler<'s> {
         });
         let has_fields = c.body.body.iter().any(|el| match el {
             ClassElement::PropertyDefinition(p) => !p.r#static && !p.declare,
-            ClassElement::MethodDefinition(m) => {
-                !m.r#static && matches!(m.key, PropertyKey::PrivateIdentifier(_))
-            }
+            ClassElement::MethodDefinition(m) => !m.r#static && matches!(m.key, PropertyKey::PrivateIdentifier(_)),
             ClassElement::AccessorProperty(a) => !a.r#static,
             _ => false,
         });

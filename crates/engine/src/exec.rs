@@ -96,6 +96,13 @@ pub fn step(vm: &mut Vm, f: &mut Frame) -> JsResult<Flow> {
         Op::False => f.push(Value::Bool(false)),
         Op::Empty => f.push(Value::Empty),
         Op::Num(n) => f.push(Value::Num(*n)),
+        Op::BigInt(i) => {
+            let text = name_of(f, *i).to_rust();
+            match crate::bigint::parse_literal(&text) {
+                Some(b) => f.push(Value::BigInt(std::rc::Rc::new(b))),
+                None => return vm.syntax_error("Invalid BigInt literal"),
+            }
+        }
         Op::Str(i) => f.push(Value::Str(name_of(f, *i))),
         Op::Pop => {
             f.pop();

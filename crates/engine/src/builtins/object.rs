@@ -338,6 +338,7 @@ fn builtin_tag(o: &Obj) -> &'static str {
         Class::Error => "Error",
         Class::Boolean(_) => "Boolean",
         Class::Number(_) => "Number",
+        Class::BigInt(_) => "BigInt",
         Class::String(_) => "String",
         Class::Date(_) => "Date",
         Class::Arguments => "Arguments",

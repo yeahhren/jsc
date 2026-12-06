@@ -10,6 +10,7 @@ pub enum HashKey {
     Bool(bool),
     Num(u64),
     Str(JsStr),
+    BigInt(num_bigint::BigInt),
     Sym(Symbol),
     Obj(usize),
 }
@@ -22,6 +23,7 @@ impl HashKey {
             Value::Bool(b) => HashKey::Bool(*b),
             Value::Num(n) => HashKey::Num(canonical_bits(*n)),
             Value::Str(s) => HashKey::Str(s.clone()),
+            Value::BigInt(b) => HashKey::BigInt((**b).clone()),
             Value::Sym(s) => HashKey::Sym(s.clone()),
             Value::Obj(o) => HashKey::Obj(o.id()),
         }

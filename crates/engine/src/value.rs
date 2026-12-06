@@ -1,6 +1,7 @@
 use crate::object::Obj;
 use crate::string::JsStr;
 use crate::symbol::Symbol;
+use std::rc::Rc;
 
 pub type JsResult<T> = Result<T, Value>;
 
@@ -10,6 +11,7 @@ pub enum Value {
     Null,
     Bool(bool),
     Num(f64),
+    BigInt(Rc<num_bigint::BigInt>),
     Str(JsStr),
     Sym(Symbol),
     Obj(Obj),
@@ -57,6 +59,7 @@ impl Value {
             Value::Undefined | Value::Null | Value::Empty => false,
             Value::Bool(b) => *b,
             Value::Num(n) => !(*n == 0.0 || n.is_nan()),
+            Value::BigInt(b) => !num_traits::Zero::is_zero(&**b),
             Value::Str(s) => !s.is_empty(),
             Value::Sym(_) | Value::Obj(_) => true,
         }
@@ -100,6 +103,7 @@ impl std::fmt::Debug for Value {
             Value::Null => f.write_str("null"),
             Value::Bool(b) => write!(f, "{b}"),
             Value::Num(n) => write!(f, "{n}"),
+            Value::BigInt(b) => write!(f, "{b}n"),
             Value::Str(s) => write!(f, "{s:?}"),
             Value::Sym(_) => f.write_str("Symbol()"),
             Value::Obj(_) => f.write_str("[object]"),

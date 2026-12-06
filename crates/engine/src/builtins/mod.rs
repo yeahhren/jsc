@@ -1,6 +1,7 @@
 mod array;
 pub(crate) mod async_from_sync;
 mod async_generator;
+mod bigint;
 mod boolean;
 mod collections;
 mod console;
@@ -97,6 +98,7 @@ pub fn init(vm: &mut Vm) {
     array::init(vm);
     symbol::init(vm);
     boolean::init(vm);
+    bigint::init(vm);
     number::init(vm);
     math::init(vm);
     json::init(vm);

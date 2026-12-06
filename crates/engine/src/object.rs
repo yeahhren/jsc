@@ -76,6 +76,7 @@ pub enum Class {
     Error,
     Boolean(bool),
     Number(f64),
+    BigInt(Rc<num_bigint::BigInt>),
     String(JsStr),
     Symbol(Symbol),
     Date(f64),

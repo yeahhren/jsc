@@ -49,7 +49,7 @@ pub fn quote(units: &[u16]) -> Vec<u16> {
 
 fn property_value(vm: &mut Vm, st: &mut State, holder: &Obj, key: &PropKey) -> JsResult<Option<Vec<u16>>> {
     let mut value = vm.get(holder, key)?;
-    if value.is_object() {
+    if value.is_object() || matches!(value, Value::BigInt(_)) {
         let to_json = vm.get_v(&value, &PropKey::name("toJSON"))?;
         if to_json.is_callable() {
             value = vm.call(&to_json, &value, &[key.to_value()])?;
@@ -63,12 +63,17 @@ fn property_value(vm: &mut Vm, st: &mut State, holder: &Obj, key: &PropKey) -> J
             Class::Number(_) => Some(0),
             Class::String(_) => Some(1),
             Class::Boolean(b) => Some(if *b { 2 } else { 3 }),
+            Class::BigInt(_) => Some(4),
             _ => None,
         };
         value = match unwrapped {
             Some(0) => Value::Num(vm.to_number(&value)?),
             Some(1) => Value::Str(vm.to_string(&value)?),
             Some(2) => Value::Bool(true),
+            Some(4) => match &o.borrow().class {
+                Class::BigInt(b) => Value::BigInt(b.clone()),
+                _ => Value::Undefined,
+            },
             Some(_) => Value::Bool(false),
             None => value,
         };
@@ -78,6 +83,7 @@ fn property_value(vm: &mut Vm, st: &mut State, holder: &Obj, key: &PropKey) -> J
         Value::Bool(true) => Some(utf16("true")),
         Value::Bool(false) => Some(utf16("false")),
         Value::Str(s) => Some(quote(s.units())),
+        Value::BigInt(_) => return vm.type_error("Do not know how to serialize a BigInt"),
         Value::Num(n) => Some(if n.is_finite() { number_to_jsstr(*n).units().to_vec() } else { utf16("null") }),
         Value::Obj(o) if !o.is_callable() => {
             if is_array(vm, &value)? {

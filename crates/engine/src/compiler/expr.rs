@@ -125,7 +125,14 @@ impl<'s> Compiler<'s> {
                 let i = self.str_idx(&jsstr(s.value));
                 self.emit(Op::Str(i));
             }
-            Expression::BigIntLiteral(_) => return fail("SyntaxError: BigInt is not supported yet"),
+            Expression::BigIntLiteral(b) => {
+                let text = b
+                    .raw
+                    .as_ref()
+                    .map_or_else(|| b.value.to_string(), |r| r.as_str().trim_end_matches('n').to_string());
+                let i = self.str_idx(&JsStr::from(text));
+                self.emit(Op::BigInt(i));
+            }
             Expression::RegExpLiteral(r) => {
                 let pattern = self.str_idx(&JsStr::from(r.regex.pattern.text.as_str()));
                 let flags = self.str_idx(&JsStr::from(r.regex.flags.to_string()));

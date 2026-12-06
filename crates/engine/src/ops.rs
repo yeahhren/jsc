@@ -374,6 +374,9 @@ impl Vm {
             Value::Bool(_) => self.intr.boolean_proto.clone(),
             Value::Sym(_) => self.intr.symbol_proto.clone(),
             Value::Str(_) => self.intr.string_proto.clone(),
+            Value::BigInt(_) => {
+                self.intr.protos.get("BigInt.prototype").cloned().unwrap_or_else(|| self.intr.object_proto.clone())
+            }
             _ => self.intr.object_proto.clone(),
         }
     }

@@ -36,6 +36,7 @@ pub fn strict_equals(a: &Value, b: &Value) -> bool {
         (Value::Undefined, Value::Undefined) | (Value::Null, Value::Null) => true,
         (Value::Bool(x), Value::Bool(y)) => x == y,
         (Value::Num(x), Value::Num(y)) => x == y,
+        (Value::BigInt(x), Value::BigInt(y)) => x == y,
         (Value::Str(x), Value::Str(y)) => x == y,
         (Value::Sym(x), Value::Sym(y)) => x == y,
         (Value::Obj(x), Value::Obj(y)) => x.ptr_eq(y),
@@ -199,6 +200,7 @@ impl Vm {
             Value::Bool(b) => Ok(*b as u8 as f64),
             Value::Str(s) => Ok(string_to_number(s)),
             Value::Sym(_) => self.type_error("Cannot convert a Symbol value to a number"),
+            Value::BigInt(_) => self.type_error("Cannot convert a BigInt value to a number"),
             Value::Obj(_) => {
                 let p = self.to_primitive(v, Hint::Number)?;
                 self.to_number(&p)
@@ -208,6 +210,9 @@ impl Vm {
 
     pub fn to_numeric(&mut self, v: &Value) -> JsResult<Value> {
         let p = self.to_primitive(v, Hint::Number)?;
+        if matches!(p, Value::BigInt(_)) {
+            return Ok(p);
+        }
         Ok(Value::Num(self.to_number(&p)?))
     }
 
@@ -219,6 +224,7 @@ impl Vm {
             Value::Null => Ok(JsStr::from("null")),
             Value::Bool(b) => Ok(JsStr::from(if *b { "true" } else { "false" })),
             Value::Sym(_) => self.type_error("Cannot convert a Symbol value to a string"),
+            Value::BigInt(b) => Ok(JsStr::from(b.to_string())),
             Value::Obj(_) => {
                 let p = self.to_primitive(v, Hint::String)?;
                 self.to_string(&p)
@@ -250,6 +256,11 @@ impl Vm {
             }
             Value::Bool(b) => Ok(Obj::new(Some(self.intr.boolean_proto.clone()), Class::Boolean(*b))),
             Value::Num(n) => Ok(Obj::new(Some(self.intr.number_proto.clone()), Class::Number(*n))),
+            Value::BigInt(b) => {
+                let proto =
+                    self.intr.protos.get("BigInt.prototype").cloned().unwrap_or_else(|| self.intr.object_proto.clone());
+                Ok(Obj::new(Some(proto), Class::BigInt(b.clone())))
+            }
             Value::Sym(s) => Ok(Obj::new(Some(self.intr.symbol_proto.clone()), Class::Symbol(s.clone()))),
             Value::Str(s) => {
                 let o = Obj::new(Some(self.intr.string_proto.clone()), Class::String(s.clone()));
@@ -289,6 +300,7 @@ impl Vm {
             Value::Null => "object",
             Value::Bool(_) => "boolean",
             Value::Num(_) => "number",
+            Value::BigInt(_) => "bigint",
             Value::Str(_) => "string",
             Value::Sym(_) => "symbol",
             Value::Obj(o) => {
@@ -307,13 +319,19 @@ impl Vm {
             (Value::Undefined | Value::Null, _) | (_, Value::Undefined | Value::Null) => Ok(false),
             (Value::Num(_), Value::Str(s)) => Ok(strict_equals(a, &Value::Num(string_to_number(s)))),
             (Value::Str(s), Value::Num(_)) => Ok(strict_equals(&Value::Num(string_to_number(s)), b)),
+            (Value::BigInt(x), Value::Num(n)) | (Value::Num(n), Value::BigInt(x)) => {
+                Ok(crate::bigint::compare_f64(x, *n) == Some(std::cmp::Ordering::Equal))
+            }
+            (Value::BigInt(x), Value::Str(s)) | (Value::Str(s), Value::BigInt(x)) => {
+                Ok(crate::bigint::string_to_bigint(s.units()).is_some_and(|y| **x == y))
+            }
             (Value::Bool(x), _) => self.loose_equals(&Value::Num(*x as u8 as f64), b),
             (_, Value::Bool(y)) => self.loose_equals(a, &Value::Num(*y as u8 as f64)),
-            (Value::Obj(_), Value::Num(_) | Value::Str(_) | Value::Sym(_)) => {
+            (Value::Obj(_), Value::Num(_) | Value::Str(_) | Value::Sym(_) | Value::BigInt(_)) => {
                 let p = self.to_primitive(a, Hint::Default)?;
                 self.loose_equals(&p, b)
             }
-            (Value::Num(_) | Value::Str(_) | Value::Sym(_), Value::Obj(_)) => {
+            (Value::Num(_) | Value::Str(_) | Value::Sym(_) | Value::BigInt(_), Value::Obj(_)) => {
                 let p = self.to_primitive(b, Hint::Default)?;
                 self.loose_equals(a, &p)
             }

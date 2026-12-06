@@ -1,0 +1,92 @@
+use super::link_constructor;
+use crate::bigint;
+use crate::convert::Hint;
+use crate::native::arg;
+use crate::object::Class;
+use crate::property::{Prop, PropKey, CONFIGURABLE};
+use crate::value::{JsResult, Value};
+use crate::vm::Vm;
+use num_bigint::BigInt;
+use std::rc::Rc;
+
+pub fn to_bigint(vm: &mut Vm, v: &Value) -> JsResult<Rc<BigInt>> {
+    let prim = vm.to_primitive(v, Hint::Number)?;
+    match &prim {
+        Value::BigInt(b) => Ok(b.clone()),
+        Value::Bool(b) => Ok(Rc::new(BigInt::from(*b as u8))),
+        Value::Str(s) => match bigint::string_to_bigint(s.units()) {
+            Some(b) => Ok(Rc::new(b)),
+            None => vm.syntax_error(&format!("Cannot convert {} to a BigInt", s.to_rust())),
+        },
+        Value::Num(_) => vm.type_error("Cannot convert a Number to a BigInt"),
+        Value::Sym(_) => vm.type_error("Cannot convert a Symbol to a BigInt"),
+        _ => vm.type_error("Cannot convert value to a BigInt"),
+    }
+}
+
+fn this_bigint(vm: &mut Vm, this: &Value) -> JsResult<Rc<BigInt>> {
+    match this {
+        Value::BigInt(b) => return Ok(b.clone()),
+        Value::Obj(o) => {
+            if let Class::BigInt(b) = &o.borrow().class {
+                return Ok(b.clone());
+            }
+        }
+        _ => {}
+    }
+    vm.type_error("BigInt.prototype method called on incompatible receiver")
+}
+
+fn to_index(vm: &mut Vm, v: &Value) -> JsResult<u64> {
+    let n = vm.to_integer_or_infinity(v)?;
+    if !(0.0..=9007199254740991.0).contains(&n) {
+        return vm.range_error("Invalid value: not (convertible to) a safe integer");
+    }
+    Ok(n as u64)
+}
+
+pub fn init(vm: &mut Vm) {
+    let proto = vm.new_object();
+    let ctor = vm.native_ctor("BigInt", 1, |vm, _, args, nt| {
+        if nt.is_some() {
+            return vm.type_error("BigInt is not a constructor");
+        }
+        let prim = vm.to_primitive(&arg(args, 0), Hint::Number)?;
+        if let Value::Num(n) = prim {
+            return match bigint::from_f64(n) {
+                Some(b) => Ok(Value::BigInt(Rc::new(b))),
+                None => vm.range_error("The number cannot be converted to a BigInt because it is not an integer"),
+            };
+        }
+        Ok(Value::BigInt(to_bigint(vm, &prim)?))
+    });
+    link_constructor(vm, "BigInt", "BigInt.prototype", &ctor, &proto);
+    vm.def_fn(&ctor, "asIntN", 2, |vm, _, args, _| {
+        let bits = to_index(vm, &arg(args, 0))?;
+        let b = to_bigint(vm, &arg(args, 1))?;
+        Ok(Value::BigInt(Rc::new(bigint::as_int_n(bits, &b))))
+    });
+    vm.def_fn(&ctor, "asUintN", 2, |vm, _, args, _| {
+        let bits = to_index(vm, &arg(args, 0))?;
+        let b = to_bigint(vm, &arg(args, 1))?;
+        Ok(Value::BigInt(Rc::new(bigint::as_uint_n(bits, &b))))
+    });
+    vm.def_fn(&proto, "toString", 0, |vm, this, args, _| {
+        let b = this_bigint(vm, this)?;
+        let radix = match arg(args, 0) {
+            Value::Undefined => 10.0,
+            r => vm.to_integer_or_infinity(&r)?,
+        };
+        if !(2.0..=36.0).contains(&radix) {
+            return vm.range_error("toString() radix must be between 2 and 36");
+        }
+        Ok(Value::str(&bigint::to_string_radix(&b, radix as u32)))
+    });
+    vm.def_fn(&proto, "toLocaleString", 0, |vm, this, _, _| {
+        let b = this_bigint(vm, this)?;
+        Ok(Value::str(&b.to_string()))
+    });
+    vm.def_fn(&proto, "valueOf", 0, |vm, this, _, _| Ok(Value::BigInt(this_bigint(vm, this)?)));
+    let tag = PropKey::Sym(vm.sym.to_string_tag.clone());
+    proto.borrow_mut().props.insert(tag, Prop::data(Value::str("BigInt"), CONFIGURABLE));
+}
