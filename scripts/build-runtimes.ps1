@@ -1,7 +1,7 @@
 param([string]$Profile = "release", [string]$Target = "x86_64-pc-windows-msvc")
 
 $ErrorActionPreference = "Stop"
-$flag = if ($Profile -eq "release") { "--release" } else { "--profile", $Profile }
+$flag = if ($Profile -eq "release") { @("--release") } else { @("--profile", $Profile) }
 $dir = if ($Profile -eq "dev") { "debug" } else { $Profile }
 $out = Join-Path "target" (Join-Path $Target $dir)
 $windows = $Target -like "*windows*"
