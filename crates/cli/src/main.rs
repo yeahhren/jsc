@@ -100,8 +100,15 @@ fn ms(d: Duration) -> String {
     format!("{:.1}ms", d.as_secs_f64() * 1000.0)
 }
 
+const STACK_BYTES: usize = 256 * 1024 * 1024;
+
 fn main() {
-    if let Err(e) = real_main() {
+    let h = std::thread::Builder::new().stack_size(STACK_BYTES).spawn(real_main);
+    let r = match h {
+        Ok(h) => h.join().unwrap_or_else(|_| std::process::exit(70)),
+        Err(_) => real_main(),
+    };
+    if let Err(e) = r {
         eprintln!("{e}");
         std::process::exit(1);
     }
@@ -161,10 +168,7 @@ fn real_main() -> Result<()> {
             Ok(())
         }
         "exec" => {
-            if a.jit {
-                jsc_compiler::bc::enable_native_jit(true)?;
-            }
-            std::process::exit(dynamic::run(&file)?)
+            std::process::exit(dynamic::run(&file, a.jit)?)
         }
         "run" => run_jit(&file, &a),
         "dev" => dev(&file, &a),
