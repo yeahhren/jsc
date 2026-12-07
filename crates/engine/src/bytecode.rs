@@ -120,6 +120,8 @@ pub enum Op {
     GuardCall(u32, u32, u32),
     GuardFn(u32, u32),
     GuardProp(u32, u32),
+    GetVarEnv(u32, u32, u32),
+    SetVarEnv(u32, u32, u32),
     OptJump(u32),
     OptJumpCall(u32),
     Call(u32),

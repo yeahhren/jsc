@@ -318,6 +318,9 @@ pub fn step_slow(vm: &mut Vm, f: &mut Frame, code: &crate::bytecode::FuncCode) -
         Op::GuardCall(_, _, t) => {
             f.pc = *t as usize;
         }
+        Op::GetVarEnv(..) | Op::SetVarEnv(..) => {
+            return vm.type_error("internal: tier-2 only opcode");
+        }
         Op::GuardFn(_, t) | Op::GuardProp(_, t) => {
             f.pop();
             f.pc = *t as usize;
