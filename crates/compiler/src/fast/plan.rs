@@ -172,7 +172,6 @@ pub fn is_leader_boundary(op: &Op) -> bool {
     matches!(
         op,
         Op::Jump(_)
-            | Op::GuardCall(..)
             | Op::JumpIfFalse(_)
             | Op::JumpIfTrue(_)
             | Op::JumpIfFalseKeep(_)
@@ -563,7 +562,7 @@ fn spec_classify(code: &FuncCode, plan: &mut Plan, da_ok: Vec<bool>) {
                         } else {
                             tys.extend(std::iter::repeat(Ty::Any).take(pushes));
                         }
-                        if matches!(op, Op::Jump(_) | Op::GuardCall(..) | Op::JumpIfFalse(_) | Op::JumpIfTrue(_) | Op::Return) {
+                        if matches!(op, Op::Jump(_) | Op::JumpIfFalse(_) | Op::JumpIfTrue(_) | Op::Return) {
                             break;
                         }
                     }
@@ -644,7 +643,7 @@ fn step_types(code: &FuncCode, plan: &mut Plan, pc: usize, op: &Op, tys: &mut Ve
             } else {
                 tys.extend(std::iter::repeat(Ty::Any).take(pushes));
             }
-            if matches!(op, Op::Jump(_) | Op::GuardCall(..) | Op::JumpIfFalse(_) | Op::JumpIfTrue(_) | Op::Return) {
+            if matches!(op, Op::Jump(_) | Op::JumpIfFalse(_) | Op::JumpIfTrue(_) | Op::Return) {
                 return false;
             }
         }

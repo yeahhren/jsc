@@ -205,9 +205,28 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.inline_refs = refs;
     }
 
+    fn spill_operand(&mut self, i: usize) {
+        match self.stack[i] {
+            Opd::Mem => {}
+            Opd::Num(x) => {
+                let a = self.pos(i);
+                self.store_num(a, x);
+            }
+            Opd::Bool(x) => {
+                let a = self.pos(i);
+                self.store_bool(a, x);
+            }
+            Opd::Ref(_, src) => {
+                let a = self.pos(i);
+                self.copy_or_clone(a, src);
+            }
+        }
+    }
+
     fn emit_guard_call(&mut self, pc: usize, tidx: u32, argc: u32, tgt: u32) {
-        self.materialize_all();
         let base = self.stack.len() - (argc as usize + 2);
+        self.materialize(base);
+        self.materialize(base + 1);
         let a = self.pos(base);
         let saved = self.cur_pc;
         self.cur_pc = tgt as usize;
@@ -229,14 +248,16 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let c1 = self.b.ins().band(isobj, same);
         let c2 = self.b.ins().band(sr, sf);
         let ok = self.b.ins().band(c1, c2);
-        if self.spec {
-            self.spec_guard(ok, pc);
-        } else {
-            let cont = self.b.create_block();
-            let slow = self.target(tgt);
-            self.b.ins().brif(ok, cont, &[], slow, &[]);
-            self.b.switch_to_block(cont);
+        let cont = self.b.create_block();
+        let stub = self.b.create_block();
+        let slow = self.target(tgt);
+        self.b.ins().brif(ok, cont, &[], stub, &[]);
+        self.b.switch_to_block(stub);
+        for i in base + 2..self.stack.len() {
+            self.spill_operand(i);
         }
+        self.b.ins().jump(slow, &[]);
+        self.b.switch_to_block(cont);
     }
 
     fn addr(&mut self, idx: usize) -> Value {
