@@ -16,6 +16,10 @@ struct Header {
 const HEADER: usize = std::mem::size_of::<Header>();
 const GROW_MIN: usize = 32;
 
+thread_local! {
+    static SINGLES: Vec<JsStr> = (0..256u16).map(|u| JsStr::from_slice(&[u])).collect();
+}
+
 #[repr(C)]
 pub struct JsStr {
     ptr: NonNull<Header>,
@@ -64,6 +68,14 @@ impl JsStr {
         Self::with_capacity(&[units], units.len())
     }
 
+    pub fn single(unit: u16) -> Self {
+        if unit < 256 {
+            SINGLES.with(|t| t[unit as usize].clone())
+        } else {
+            Self::from_slice(&[unit])
+        }
+    }
+
     pub fn empty() -> Self {
         Self::with_capacity(&[], 0)
     }
@@ -102,6 +114,9 @@ impl JsStr {
     }
 
     pub fn slice(&self, start: usize, end: usize) -> JsStr {
+        if end == start + 1 {
+            return Self::single(self.units()[start]);
+        }
         Self::from_slice(&self.units()[start..end])
     }
 

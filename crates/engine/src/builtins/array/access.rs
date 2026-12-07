@@ -3,7 +3,7 @@ use super::{
     relative_index, set_length, species_create, this_object, MAX_SAFE,
 };
 use crate::native::arg;
-use crate::object::Obj;
+use crate::object::{Class, Obj};
 use crate::property::PropKey;
 use crate::string::JsStr;
 use crate::value::{JsResult, Value};
@@ -319,6 +319,9 @@ fn fill(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
     let len = length_of(vm, &o)?;
     let start = relative_index(vm, &arg(args, 1), len, 0.0)?;
     let end = relative_index(vm, &arg(args, 2), len, len)?;
+    if start < end && fill_dense(vm, &o, start as usize, end as usize, &arg(args, 0)) {
+        return Ok(Value::Obj(o));
+    }
     let mut k = start;
     while k < end {
         put_index(vm, &o, k, arg(args, 0))?;
@@ -505,4 +508,17 @@ pub fn init(vm: &mut Vm, proto: &Obj) {
     };
     vm.def_fn(proto, "toString", 0, move |vm, this, _, _| to_string(vm, this, &fallback));
     vm.def_fn(proto, "toLocaleString", 0, |vm, this, args, _| to_locale_string(vm, this, args));
+}
+
+fn fill_dense(vm: &Vm, o: &Obj, start: usize, end: usize, v: &Value) -> bool {
+    let ok = {
+        let b = o.borrow();
+        matches!(b.class, Class::Array)
+            && b.extensible
+            && b.proto.as_ref().is_some_and(|p| p.ptr_eq(&vm.intr.array_proto))
+    };
+    if !ok || !vm.intr.array_proto.borrow().props.no_indexed() || !vm.intr.object_proto.borrow().props.no_indexed() {
+        return false;
+    }
+    o.borrow_mut().props.dense_fill(start, end, v)
 }

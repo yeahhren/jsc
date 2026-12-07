@@ -271,6 +271,27 @@ impl PropMap {
         self.vals.reserve_exact(n);
     }
 
+    pub fn no_indexed(&self) -> bool {
+        !self.sparse && self.elems.is_empty()
+    }
+
+    pub fn dense_fill(&mut self, start: usize, end: usize, v: &Value) -> bool {
+        if self.sparse || self.dict.is_some() || end > (1 << 27) || start > end {
+            return false;
+        }
+        match self.vals.first() {
+            Some(Prop { slot: Slot::Data(Value::Num(n)), .. }) if *n >= end as f64 => {}
+            _ => return false,
+        }
+        if self.elems.len() < end {
+            self.elems.resize(end, Value::Empty);
+        }
+        for slot in &mut self.elems[start..end] {
+            *slot = v.clone();
+        }
+        true
+    }
+
     pub fn probe_vecs(&self) -> (&Vec<Prop>, &Vec<Value>) {
         (&self.vals, &self.elems)
     }

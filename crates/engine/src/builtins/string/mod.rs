@@ -83,6 +83,11 @@ fn string_iterator_next(vm: &mut Vm, this: &Value) -> JsResult<Value> {
 }
 
 fn from_char_code(vm: &mut Vm, args: &[Value]) -> JsResult<Value> {
+    if let [Value::Num(n)] = args {
+        if *n >= 0.0 && *n < 256.0 && n.fract() == 0.0 {
+            return Ok(Value::Str(JsStr::single(*n as u16)));
+        }
+    }
     let mut units = Vec::with_capacity(args.len());
     for a in args {
         units.push(vm.to_uint32(a)? as u16);

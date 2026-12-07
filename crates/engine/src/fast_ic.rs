@@ -10,6 +10,7 @@ pub const KIND_PROTO_READ: u32 = 2;
 pub const KIND_OWN_WRITE: u32 = 3;
 pub const KIND_ADD_CHECKED: u32 = 4;
 pub const KIND_ADD_PLAIN: u32 = 6;
+pub const KIND_STR_PROTO: u32 = 7;
 
 #[repr(C)]
 pub struct PropCache {
@@ -135,10 +136,37 @@ pub unsafe extern "C" fn jsc_f_getprop_ic(vm: *mut Vm, ctx: *const FastCtx, idx:
             }
         }
     }
+    if let Value::Str(_) = &*slot {
+        if c.kind == KIND_STR_PROTO {
+            let h = &*(&(*vm).intr.string_proto.0).data.as_ptr();
+            if h.props.shape_addr() == c.hshape {
+                if let Some(v) = data_at(h, c.idx as usize) {
+                    let r = v.clone();
+                    std::ptr::drop_in_place(slot);
+                    std::ptr::write(slot, r);
+                    return 0;
+                }
+            }
+        }
+    }
     let key = PropKey::from_jsstr(code(ctx).strs[idx as usize].clone());
     let o = take(slot);
     if let Value::Obj(ob) = &o {
         fill_read(ob, &key, c);
+    } else if let Value::Str(_) = &o {
+        if !matches!(key, PropKey::Index(_)) && key != PropKey::name("length") {
+            let h = &*(&(*vm).intr.string_proto.0).data.as_ptr();
+            let ha = h.props.shape_addr();
+            if ha > 1 {
+                if let Some(i) = h.props.find_named(&key) {
+                    if data_at(h, i).is_some() {
+                        c.kind = KIND_STR_PROTO;
+                        c.hshape = ha;
+                        c.idx = i as u32;
+                    }
+                }
+            }
+        }
     }
     done((*vm).get_v(&o, &key), slot, exc)
 }
@@ -328,6 +356,15 @@ pub unsafe extern "C" fn jsc_f_getelem_ic(vm: *mut Vm, base: *mut Value, exc: *m
                     }
                 }
             }
+        }
+    }
+    if let (Value::Str(s), Value::Num(n)) = (&*base, &*base.add(1)) {
+        let i = *n as usize;
+        if i as f64 == *n && i < s.len() {
+            let r = Value::Str(crate::string::JsStr::single(s.units()[i]));
+            std::ptr::drop_in_place(base);
+            std::ptr::write(base, r);
+            return 0;
         }
     }
     crate::fast::jsc_f_getelem(vm, base, exc)
