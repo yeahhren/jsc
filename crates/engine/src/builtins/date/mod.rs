@@ -11,6 +11,7 @@ use crate::object::{Class, Obj};
 use crate::property::{Prop, PropKey, CONFIGURABLE};
 use crate::value::{JsResult, Value};
 use crate::vm::Vm;
+pub(crate) use time::{fields, local_time};
 use time::{make_date, make_day, make_time, now, time_clip, utc_from_local};
 
 pub fn inspect_text(t: f64) -> String {

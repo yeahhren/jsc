@@ -13,6 +13,10 @@ mod function;
 mod generator;
 mod global;
 mod inspect;
+#[cfg(feature = "intl")]
+mod intl;
+#[cfg(not(feature = "intl"))]
+#[path = "lean/mod.rs"]
 mod intl;
 mod iterator;
 mod iterator_helpers;
@@ -29,6 +33,7 @@ mod abstract_module_source;
 mod shadow_realm;
 mod string;
 mod symbol;
+#[cfg(feature = "intl")]
 mod temporal;
 mod timers;
 pub(crate) mod typedarray;
@@ -124,8 +129,11 @@ pub fn init(vm: &mut Vm) {
     arraybuffer::init(vm);
     typedarray::init(vm);
     dataview::init(vm);
-    temporal::init(vm);
-    intl::init(vm);
+    #[cfg(feature = "intl")]
+    {
+        temporal::init(vm);
+        intl::init(vm);
+    }
     string::init(vm);
     regexp::init(vm);
     promise::init(vm);

@@ -112,6 +112,16 @@ fn to_fixed_string(x: f64, digits: usize) -> String {
     format!("{x:.digits$}")
 }
 
+pub(crate) fn fixed_trimmed(x: f64, digits: usize) -> String {
+    let t = to_fixed_string(x.abs(), digits);
+    let t = if t.contains('.') { t.trim_end_matches('0').trim_end_matches('.').to_string() } else { t };
+    if x < 0.0 && t != "0" {
+        format!("-{t}")
+    } else {
+        t
+    }
+}
+
 fn exponential_parts(x: f64, fraction_digits: Option<usize>) -> (String, i32) {
     let Some(d) = fraction_digits else {
         let text = format!("{x:e}");
