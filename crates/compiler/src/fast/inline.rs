@@ -45,7 +45,7 @@ impl Index {
     }
 }
 
-fn allowed(op: &Op) -> bool {
+pub(super) fn allowed(op: &Op) -> bool {
     use Op::*;
     matches!(
         op,
@@ -113,6 +113,7 @@ fn allowed(op: &Op) -> bool {
             | PopScope
             | Return
             | Throw
+            | GuardCall(..)
     )
 }
 
@@ -333,6 +334,7 @@ fn copy_code(c: &FuncCode, ops: Vec<Op>, strs: Vec<JsStr>, layouts: Vec<Rc<Scope
         origin: c.origin.clone(),
         native: Cell::new(c.native.get()),
         fast: Cell::new(c.fast.get()),
+        num: Cell::new(c.num.get()),
         ctor_cap: Cell::new(0),
     }
 }

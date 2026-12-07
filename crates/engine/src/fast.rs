@@ -309,6 +309,8 @@ pub struct CallCache {
     pub keep: Option<Obj>,
     pub nobj: usize,
     pub intr: u32,
+    pub narity: u32,
+    pub nf: usize,
 }
 
 pub const CC_OBJ: i32 = 0;
@@ -319,19 +321,23 @@ pub const CC_REALM: i32 = 32;
 pub const CC_KEEP: i32 = 40;
 pub const CC_NOBJ: i32 = 48;
 pub const CC_INTR: i32 = 56;
+pub const CC_NARITY: i32 = 60;
+pub const CC_NF: i32 = 64;
+pub const VM_NRET: i32 = std::mem::offset_of!(Vm, nret) as i32;
+pub const VM_NFLAG: i32 = std::mem::offset_of!(Vm, nflag) as i32;
 const _: () = assert!(std::mem::offset_of!(CallCache, nobj) == CC_NOBJ as usize);
 const _: () = assert!(std::mem::offset_of!(CallCache, intr) == CC_INTR as usize);
-pub const VM_DEPTH: i32 = 0;
-pub const VM_MAX_DEPTH: i32 = 8;
-pub const VM_REALM: i32 = 16;
-pub const VM_EPOCH: i32 = 20;
-pub const VM_GLOBAL: i32 = 24;
+const _: () = assert!(std::mem::offset_of!(CallCache, narity) == CC_NARITY as usize);
+const _: () = assert!(std::mem::offset_of!(CallCache, nf) == CC_NF as usize);
+pub const VM_DEPTH: i32 = std::mem::offset_of!(Vm, depth) as i32;
+pub const VM_MAX_DEPTH: i32 = std::mem::offset_of!(Vm, max_depth) as i32;
+pub const VM_REALM: i32 = std::mem::offset_of!(Vm, realm) as i32;
+pub const VM_EPOCH: i32 = std::mem::offset_of!(Vm, lex_epoch) as i32;
+pub const VM_GLOBAL: i32 = std::mem::offset_of!(Vm, global) as i32;
 
-const _: () = assert!(std::mem::offset_of!(Vm, lex_epoch) == VM_EPOCH as usize);
-const _: () = assert!(std::mem::offset_of!(Vm, global) == VM_GLOBAL as usize);
 
 pub fn new_call_cache() -> usize {
-    Box::into_raw(Box::new(CallCache { obj: 0, ff: 0, code: 0, env: 0, realm: 0, pad: 0, keep: None, nobj: 0, intr: 0 })) as usize
+    Box::into_raw(Box::new(CallCache { obj: 0, ff: 0, code: 0, env: 0, realm: 0, pad: 0, keep: None, nobj: 0, intr: 0, narity: 0, nf: 0 })) as usize
 }
 
 unsafe fn fill_cache(cache: *mut CallCache, o: &Obj) {
@@ -361,6 +367,8 @@ unsafe fn fill_cache(cache: *mut CallCache, o: &Obj) {
     cache.code = &*c.code as *const FuncCode as usize;
     cache.env = &c.env as *const Option<Env> as usize;
     cache.realm = c.realm;
+    cache.nf = c.code.num.get();
+    cache.narity = c.code.param_count;
     drop(b);
     cache.keep = Some(o.clone());
 }
@@ -399,6 +407,15 @@ pub extern "C" fn jsc_f_numop(op: u32, x: f64, y: f64) -> f64 {
         28 => x.tan(),
         29 => x.atan(),
         _ => f64::NAN,
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn jsc_f_overflow(vm: *mut Vm) {
+    let vm = &mut *vm;
+    if let Err(e) = vm.range_error::<()>("Maximum call stack size exceeded") {
+        vm.nret = e;
+        vm.nflag = 1;
     }
 }
 
@@ -803,6 +820,7 @@ fn symbols_core() -> Vec<(&'static str, usize)> {
         ("jsc_f_getelem", jsc_f_getelem as usize),
         ("jsc_f_setelem", jsc_f_setelem as usize),
         ("jsc_f_numop", jsc_f_numop as usize),
+        ("jsc_f_overflow", jsc_f_overflow as usize),
         ("jsc_f_call", jsc_f_call as usize),
         ("jsc_f_call_cached", jsc_f_call_cached as usize),
         ("jsc_f_new", jsc_f_new as usize),
@@ -823,6 +841,12 @@ fn symbols_core() -> Vec<(&'static str, usize)> {
         ("jsc_f_cleanup", jsc_f_cleanup as usize),
         ("jsc_f_unwind", jsc_f_unwind as usize),
     ]
+}
+
+pub fn attach_num(root: &Rc<FuncCode>, nums: &[usize]) {
+    for (code, n) in crate::aot::flatten(root).iter().zip(nums) {
+        code.num.set(*n);
+    }
 }
 
 pub fn attach_fast(root: &Rc<FuncCode>, fns: &[Option<FastFn>]) {

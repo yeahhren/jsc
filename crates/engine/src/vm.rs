@@ -85,6 +85,8 @@ pub type Job = Box<dyn FnOnce(&mut Vm) -> JsResult<()>>;
 pub struct Vm {
     pub depth: usize,
     pub max_depth: usize,
+    pub nret: Value,
+    pub nflag: u8,
     pub realm: u32,
     pub lex_epoch: u32,
     pub global: Obj,
@@ -149,6 +151,8 @@ impl Vm {
             lex_epoch: 0,
             depth: 0,
             max_depth: 600,
+            nret: Value::Undefined,
+            nflag: 0,
             template_cache: FxHashMap::default(),
             cycle_guard: Vec::new(),
             timers: Default::default(),

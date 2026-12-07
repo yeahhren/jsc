@@ -141,7 +141,7 @@ impl NativeJit {
             let mut fid = None;
             if use_fast && crate::fast::eligible(code) {
                 let f = self.module.declare_function(&format!("jsc_fast_{}", self.counter), Linkage::Local, &crate::fast::emit::fast_sig(self.cc))?;
-                if crate::fast::define(&mut self.module, &mut ctx, &mut fbc, f, &self.helpers, code, self.cc, self.frontend, None, &[])? {
+                if crate::fast::define(&mut self.module, &mut ctx, &mut fbc, f, &self.helpers, code, self.cc, self.frontend, None, &[], crate::fast::Mode::Fast)? {
                     fid = Some(f);
                 }
             }

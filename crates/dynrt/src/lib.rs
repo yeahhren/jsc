@@ -22,11 +22,13 @@ const STACK_BYTES: usize = 256 * 1024 * 1024;
 
 fn attach_native(code: &std::rc::Rc<jsc_engine::bytecode::FuncCode>) {
     let n = unsafe { jsc_native_count } as usize;
-    let table = unsafe { std::slice::from_raw_parts(&jsc_native_table as *const usize, n * 2) };
-    let natives: Vec<Option<NativeFn>> = (0..n).map(|i| unsafe { std::mem::transmute::<usize, Option<NativeFn>>(table[i * 2]) }).collect();
-    let fasts: Vec<Option<FastFn>> = (0..n).map(|i| unsafe { std::mem::transmute::<usize, Option<FastFn>>(table[i * 2 + 1]) }).collect();
+    let table = unsafe { std::slice::from_raw_parts(&jsc_native_table as *const usize, n * 3) };
+    let natives: Vec<Option<NativeFn>> = (0..n).map(|i| unsafe { std::mem::transmute::<usize, Option<NativeFn>>(table[i * 3]) }).collect();
+    let fasts: Vec<Option<FastFn>> = (0..n).map(|i| unsafe { std::mem::transmute::<usize, Option<FastFn>>(table[i * 3 + 1]) }).collect();
+    let nums: Vec<usize> = (0..n).map(|i| table[i * 3 + 2]).collect();
     aot::attach(code, &natives);
     fast::attach_fast(code, &fasts);
+    fast::attach_num(code, &nums);
 }
 
 fn layout_matches() -> bool {

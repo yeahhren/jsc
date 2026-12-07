@@ -57,6 +57,7 @@ pub const HELPERS: &[(&str, &str, bool)] = &[
     ("jsc_f_op", "ppppiiip", true),
     ("jsc_f_gen_drop", "p", false),
     ("jsc_f_numop", "iff:", false),
+    ("jsc_f_overflow", "p", false),
 ];
 
 fn helper_sig(cc: CallConv, params: &str, ret: bool) -> Signature {
@@ -84,6 +85,101 @@ pub fn declare_helpers<M: Module>(module: &mut M, cc: CallConv) -> Result<HashMa
         m.insert(*name, module.declare_function(name, Linkage::Import, &helper_sig(cc, params, *ret))?);
     }
     Ok(m)
+}
+
+pub fn numeric_arity(code: &FuncCode) -> Option<usize> {
+    use jsc_engine::object::ClosureKind;
+    if !matches!(code.kind, ClosureKind::Normal | ClosureKind::Arrow) || !code.simple_params || code.param_count > 6 {
+        return None;
+    }
+    if code.has_fields
+        || code.is_class_constructor
+        || code.this_slot.is_some()
+        || code.new_target_slot.is_some()
+        || code.home_slot.is_some()
+        || code.func_slot.is_some()
+        || code.args_slot.is_some()
+        || code.self_slot.is_some()
+    {
+        return None;
+    }
+    let p = plan::build(code)?;
+    if !p.spec || p.env_mode {
+        return None;
+    }
+    for (pc, op) in code.ops.iter().enumerate() {
+        if p.depth[pc] >= 0 && !inline::allowed(op) {
+            return None;
+        }
+    }
+    Some(code.param_count as usize)
+}
+
+pub fn pure_arity(code: &FuncCode) -> Option<usize> {
+    let k = numeric_arity(code)?;
+    if code.name.is_empty() {
+        return None;
+    }
+    let p = plan::build(code)?;
+    for l in 0..p.locals.len() {
+        if !(p.num_class[l] || p.spec_class[l]) {
+            return None;
+        }
+    }
+    let is_self = |i: u32| code.strs[i as usize] == code.name;
+    let mut seen = false;
+    for (pc, op) in code.ops.iter().enumerate() {
+        if p.depth[pc] < 0 {
+            continue;
+        }
+        match op {
+            Op::Num(_) | Op::GetArg(_) | Op::GetVar(..) | Op::SetVar(..) | Op::InitVar(..) | Op::Add | Op::Sub | Op::Mul | Op::Div | Op::Mod | Op::BitAnd | Op::BitOr
+            | Op::BitXor | Op::Shl | Op::Shr | Op::UShr | Op::Lt | Op::Le | Op::Gt | Op::Ge | Op::StrictEq | Op::StrictNe | Op::Eq | Op::Ne | Op::Neg | Op::Plus
+            | Op::Inc | Op::Dec | Op::Pop | Op::Return | Op::PushScope(_) | Op::PopScope | Op::Nop | Op::ToNumeric | Op::Call(_) => {}
+            Op::Jump(t) | Op::JumpIfFalse(t) | Op::JumpIfTrue(t) => {
+                if *t as usize <= pc {
+                    return None;
+                }
+            }
+            Op::Undefined => {
+                if pc == 0 || !matches!(&code.ops[pc - 1], Op::GetGlobal(i) if is_self(*i)) {
+                    return None;
+                }
+            }
+            Op::GetGlobal(i) => {
+                if !is_self(*i) || !matches!(code.ops.get(pc + 1), Some(Op::Undefined)) {
+                    return None;
+                }
+                let d0 = p.depth[pc];
+                let mut q = pc + 2;
+                loop {
+                    if q >= code.ops.len() || p.depth[q] < 0 {
+                        return None;
+                    }
+                    if p.depth[q] < d0 + 2 {
+                        match &code.ops[q - 1] {
+                            Op::Call(n) if p.depth[q - 1] == d0 + 2 + *n as i32 && p.depth[q] == d0 + 1 => break,
+                            _ => return None,
+                        }
+                    }
+                    q += 1;
+                }
+                seen = true;
+            }
+            _ => return None,
+        }
+    }
+    if seen {
+        Some(k)
+    } else {
+        None
+    }
+}
+
+pub enum Mode {
+    Fast,
+    Num { arity: usize, pure_target: Option<FuncId> },
+    Pure { arity: usize, this_id: FuncId },
 }
 
 pub fn eligible(code: &FuncCode) -> bool {
@@ -124,13 +220,19 @@ pub fn define<M: Module>(
     frontend: TargetFrontendConfig,
     sites: Option<&SiteData>,
     targets: &[FuncId],
+    mode: Mode,
 ) -> Result<bool> {
     let Some(plan) = plan::build(code) else { return Ok(false) };
     if plan.env_mode && layout().is_none() {
         return Ok(false);
     }
     ctx.clear();
-    ctx.func.signature = emit::fast_sig(cc);
+    ctx.func.signature = match &mode {
+        Mode::Num { arity, .. } => emit::num_sig(cc, *arity),
+        Mode::Pure { arity, .. } => emit::pure_sig(cc, *arity),
+        Mode::Fast => emit::fast_sig(cc),
+    };
+    let mut pure_ok = true;
     {
         let mut b = FunctionBuilder::new(&mut ctx.func, fbc);
         let mut hrefs = HashMap::new();
@@ -139,16 +241,46 @@ pub fn define<M: Module>(
         }
         let mut em = emit::Emitter::new(b, code, &plan, hrefs);
         if let Some(sd) = sites {
-            let calls = sd.calls.iter().rev().map(|d| module.declare_data_in_func(*d, em.b.func)).collect();
-            let globals = sd.globals.iter().rev().map(|d| module.declare_data_in_func(*d, em.b.func)).collect();
-            let props = sd.props.iter().rev().map(|d| module.declare_data_in_func(*d, em.b.func)).collect();
+            let calls = sd.calls.iter().map(|d| module.declare_data_in_func(*d, em.b.func)).collect();
+            let globals = sd.globals.iter().map(|d| module.declare_data_in_func(*d, em.b.func)).collect();
+            let props = sd.props.iter().map(|d| module.declare_data_in_func(*d, em.b.func)).collect();
             let flag = sd.flag.map(|d| module.declare_data_in_func(d, em.b.func));
             em.set_sites(calls, globals, props, flag);
         }
         let refs = targets.iter().map(|t| module.declare_func_in_func(*t, em.b.func)).collect();
         em.set_inline_targets(refs);
         em.set_layout(layout());
-        em.run(frontend);
+        match &mode {
+            Mode::Fast => em.run(frontend),
+            Mode::Num { arity, pure_target } => {
+                em.set_numeric(*arity);
+                if let Some(pt) = pure_target {
+                    let r = module.declare_func_in_func(*pt, em.b.func);
+                    em.set_pure_target(r);
+                }
+                em.run(frontend);
+            }
+            Mode::Pure { this_id, .. } => {
+                let r = module.declare_func_in_func(*this_id, em.b.func);
+                em.set_pure_self(r);
+                pure_ok = em.run_pure(frontend);
+            }
+        }
+    }
+    if !pure_ok {
+        ctx.clear();
+        if let Mode::Pure { arity, .. } = &mode {
+            ctx.func.signature = emit::pure_sig(cc, *arity);
+            let mut b = FunctionBuilder::new(&mut ctx.func, fbc);
+            let blk = b.create_block();
+            b.switch_to_block(blk);
+            cranelift_codegen::ir::InstBuilder::trap(b.ins(), cranelift_codegen::ir::TrapCode::unwrap_user(7));
+            b.seal_all_blocks();
+            b.finalize(frontend);
+        }
+        module.define_function(id, ctx).map_err(|e| anyhow!("fast codegen failed: {e:?}"))?;
+        module.clear_context(ctx);
+        return Ok(false);
     }
     if std::env::var_os("JSC_DUMP_IR").is_some() {
         eprintln!("{}", ctx.func.display());

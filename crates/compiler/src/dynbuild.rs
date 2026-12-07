@@ -31,13 +31,16 @@ pub fn native_object(root: &Rc<FuncCode>, image: &[u8], inline_targets: &[Vec<us
     let mut entries = Vec::with_capacity(all.len());
     let definable: Vec<bool> = all.iter().map(|c| crate::fast::definable(c)).collect();
     let mut fids = Vec::with_capacity(all.len());
+    let mut arities: Vec<Option<usize>> = Vec::with_capacity(all.len());
     for (i, ok) in definable.iter().enumerate() {
         fids.push(if *ok { Some(module.declare_function(&format!("jsc_fast_{i}"), Linkage::Local, &crate::fast::emit::fast_sig(cc))?) } else { None });
+        arities.push(if *ok { crate::fast::numeric_arity(&all[i]) } else { None });
     }
     for (i, code) in all.iter().enumerate() {
         let id = module.declare_function(&format!("jsc_native_{i}"), Linkage::Local, &crate::bc::native_sig(cc))?;
         crate::bc::define_function(&mut module, &mut ctx, &mut fbc, id, step, code, cc, frontend)?;
         let mut fast = None;
+        let mut num = None;
         if let Some(fid) = fids[i] {
             let targets: Vec<_> = inline_targets[i].iter().map(|t| fids[*t].ok_or_else(|| anyhow!("inline target not definable"))).collect::<Result<_>>()?;
             let (calls, globals, props) = crate::fast::site_counts(code);
@@ -46,21 +49,38 @@ pub fn native_object(root: &Rc<FuncCode>, image: &[u8], inline_targets: &[Vec<us
             let props = site_data(&mut module, "prop", i, props, jsc_engine::fast_ic::PROP_CACHE_SIZE)?;
             let flag = site_data(&mut module, "flag", i, 1, 8)?.pop();
             let sites = crate::fast::SiteData { calls, globals, props, flag };
-            let done = crate::fast::define(&mut module, &mut ctx, &mut fbc, fid, &helpers, code, cc, frontend, Some(&sites), &targets)?;
+            let done = crate::fast::define(&mut module, &mut ctx, &mut fbc, fid, &helpers, code, cc, frontend, Some(&sites), &targets, crate::fast::Mode::Fast)?;
             if done {
                 fast = Some(fid);
+                if let Some(k) = arities[i] {
+                    let mut pure_id = None;
+                    if crate::fast::pure_arity(code) == Some(k) {
+                        let pid = module.declare_function(&format!("jsc_pure_{i}"), Linkage::Local, &crate::fast::emit::pure_sig(cc, k))?;
+                        if crate::fast::define(&mut module, &mut ctx, &mut fbc, pid, &helpers, code, cc, frontend, Some(&sites), &targets, crate::fast::Mode::Pure { arity: k, this_id: pid })? {
+                            pure_id = Some(pid);
+                        }
+                    }
+                    let nid = module.declare_function(&format!("jsc_num_{i}"), Linkage::Local, &crate::fast::emit::num_sig(cc, k))?;
+                    if crate::fast::define(&mut module, &mut ctx, &mut fbc, nid, &helpers, code, cc, frontend, Some(&sites), &targets, crate::fast::Mode::Num { arity: k, pure_target: pure_id })? {
+                        num = Some(nid);
+                    }
+                }
             }
         }
-        entries.push((id, fast));
+        entries.push((id, fast, num));
     }
     let mut d = DataDescription::new();
-    d.define(vec![0u8; entries.len() * 16].into_boxed_slice());
-    for (i, (id, fast)) in entries.iter().enumerate() {
+    d.define(vec![0u8; entries.len() * 24].into_boxed_slice());
+    for (i, (id, fast, num)) in entries.iter().enumerate() {
         let r = module.declare_func_in_data(*id, &mut d);
-        d.write_function_addr((i * 16) as u32, r);
+        d.write_function_addr((i * 24) as u32, r);
         if let Some(f) = fast {
             let r = module.declare_func_in_data(*f, &mut d);
-            d.write_function_addr((i * 16 + 8) as u32, r);
+            d.write_function_addr((i * 24 + 8) as u32, r);
+        }
+        if let Some(n) = num {
+            let r = module.declare_func_in_data(*n, &mut d);
+            d.write_function_addr((i * 24 + 16) as u32, r);
         }
     }
     let table = module.declare_data("jsc_native_table", Linkage::Export, false, false)?;
