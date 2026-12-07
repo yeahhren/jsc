@@ -157,6 +157,17 @@ pub fn init(vm: &mut Vm) {
     vm.def_fn(&math, "hypot", 2, |vm, _, args, _| hypot(vm, args));
     let state = Cell::new(seed());
     vm.def_fn(&math, "random", 0, move |_, _, _, _| Ok(Value::Num(next_random(&state))));
+    for (name, id) in [("sqrt", 1), ("floor", 2), ("ceil", 3), ("trunc", 4), ("abs", 5), ("min", 6), ("max", 7)] {
+        if let Some(p) = math.get_own(&PropKey::from(name)) {
+            if let crate::property::Slot::Data(Value::Obj(f)) = &p.slot {
+                if let crate::object::Class::Function(k) = &f.borrow().class {
+                    if let crate::object::FuncKind::Native(n) = &**k {
+                        n.intr.set(id);
+                    }
+                }
+            }
+        }
+    }
     let tag = PropKey::Sym(vm.sym.to_string_tag.clone());
     math.borrow_mut().props.insert(tag, Prop::data(Value::str("Math"), CONFIGURABLE));
     install_global(vm, "Math", Value::Obj(math));

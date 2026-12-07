@@ -955,6 +955,69 @@ impl<'a, 'b> Emitter<'a, 'b> {
         }
     }
 
+    fn emit_intrinsic(&mut self, base: usize, argc: u32, a: Value, cache: Value, payload: Value, isobj: Value, join: ir::Block) {
+        let nobj = self.b.ins().load(types::I64, TRUSTED, cache, jsc_engine::fast::CC_NOBJ);
+        let same = self.b.ins().icmp(IntCC::Equal, payload, nobj);
+        let c = self.b.ins().band(isobj, same);
+        let nat = self.b.create_block();
+        let miss = self.b.create_block();
+        self.b.ins().brif(c, nat, &[], miss, &[]);
+        self.b.switch_to_block(nat);
+        let mut ok: Option<Value> = None;
+        for k in 0..argc as usize {
+            let p = self.pos(base + 2 + k);
+            let t = self.tag_eq(p, 3);
+            ok = Some(match ok {
+                None => t,
+                Some(x) => self.b.ins().band(x, t),
+            });
+        }
+        let calc = self.b.create_block();
+        self.b.ins().brif(ok.unwrap(), calc, &[], miss, &[]);
+        self.b.switch_to_block(calc);
+        let intr = self.b.ins().load(types::I32, TRUSTED, cache, jsc_engine::fast::CC_INTR);
+        let p0 = self.pos(base + 2);
+        let x = self.b.ins().load(types::F64, TRUSTED, p0, 8);
+        let y = if argc == 2 {
+            let p1 = self.pos(base + 3);
+            Some(self.b.ins().load(types::F64, TRUSTED, p1, 8))
+        } else {
+            None
+        };
+        let fin = self.b.create_block();
+        self.b.append_block_param(fin, types::F64);
+        let ids: &[i64] = if argc == 1 { &[1, 2, 3, 4, 5] } else { &[6, 7] };
+        for id in ids {
+            let is = self.b.ins().icmp_imm(IntCC::Equal, intr, *id);
+            let run = self.b.create_block();
+            let next = self.b.create_block();
+            self.b.ins().brif(is, run, &[], next, &[]);
+            self.b.switch_to_block(run);
+            let r = match id {
+                1 => self.b.ins().sqrt(x),
+                2 => self.b.ins().floor(x),
+                3 => self.b.ins().ceil(x),
+                4 => self.b.ins().trunc(x),
+                5 => self.b.ins().fabs(x),
+                6 => self.b.ins().fmin(x, y.unwrap()),
+                _ => self.b.ins().fmax(x, y.unwrap()),
+            };
+            self.b.ins().jump(fin, &[r.into()]);
+            self.b.switch_to_block(next);
+        }
+        self.b.ins().jump(miss, &[]);
+        self.b.switch_to_block(fin);
+        let r = self.b.block_params(fin)[0];
+        let this = self.b.ins().iadd_imm_s(a, VSZ as i64);
+        self.drop_at(this);
+        let rc = self.b.ins().load(types::I64, TRUSTED, payload, 0);
+        let rc1 = self.b.ins().iadd_imm_s(rc, -1);
+        self.b.ins().store(TRUSTED, rc1, payload, 0);
+        self.store_num(a, r);
+        self.b.ins().jump(join, &[]);
+        self.b.switch_to_block(miss);
+    }
+
     fn emit_call(&mut self, base: usize, argc: u32) {
         let a = self.pos(base);
         let cache = self.site(true);
@@ -1019,6 +1082,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.ins().jump(self.unwind, &[]);
 
         self.b.switch_to_block(slow);
+        if argc == 1 || argc == 2 {
+            self.emit_intrinsic(base, argc, a, cache, payload, isobj, join);
+        }
         let exc = self.exc();
         let argc_v = self.iconst32(argc as i64);
         let st = self.call("jsc_f_call_cached", &[vm, argc_v, a, exc, cache]).unwrap();
