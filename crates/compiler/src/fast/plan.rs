@@ -144,10 +144,10 @@ pub fn resolve(plan_scopes: &[usize], hops: u32) -> Result<usize, u32> {
 
 pub fn build(code: &FuncCode) -> Option<Plan> {
     match code.kind {
-        ClosureKind::Normal | ClosureKind::Arrow | ClosureKind::Method => {}
+        ClosureKind::Normal | ClosureKind::Arrow | ClosureKind::Method | ClosureKind::ClassConstructor => {}
         _ => return None,
     }
-    if code.home_slot.is_some() || code.args_slot.is_some() || code.has_fields {
+    if code.home_slot.is_some() || code.args_slot.is_some() || (code.has_fields && code.kind != ClosureKind::ClassConstructor) {
         return None;
     }
     let n = code.ops.len();

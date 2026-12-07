@@ -475,6 +475,18 @@ pub fn construct_closure(vm: &mut Vm, f: &Obj, args: &[Value], nt: &Obj, caller:
         }
         this = Value::Obj(obj);
     }
+    if !derived {
+        if let Some(ff) = code.fast.get() {
+            let ctx = crate::fast::FastCtx { code: &*code, env: &cenv, this: &this, func: f, nt };
+            let mut out = std::mem::MaybeUninit::<Value>::uninit();
+            let st = unsafe { ff(vm, &ctx, args.as_ptr(), args.len() as u32, out.as_mut_ptr()) };
+            let v = unsafe { out.assume_init() };
+            if st != 0 {
+                return Err(v);
+            }
+            return Ok(if v.is_object() { v } else { this });
+        }
+    }
     let mut frame = vm.new_frame(&code, f, cenv, home, &this, Some(nt), args)?;
     let result = match run(vm, &mut frame)? {
         Flow::Return(v) => v,

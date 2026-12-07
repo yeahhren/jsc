@@ -362,12 +362,15 @@ pub unsafe extern "C" fn jsc_f_new(vm: *mut Vm, argc: u32, base: *mut Value, exc
     let vm = &mut *vm;
     let ctor = take(base);
     let n = argc as usize;
-    let args: Vec<Value> = (0..n).map(|i| take(base.add(1 + i))).collect();
+    let args = std::slice::from_raw_parts(base.add(1), n);
     let r = if matches!(&ctor, Value::Obj(o) if o.is_constructor()) {
-        vm.construct(&ctor, &args, None)
+        vm.construct(&ctor, args, None)
     } else {
         vm.type_error(&format!("{} is not a constructor", crate::exec::describe(&ctor)))
     };
+    for i in 0..n {
+        take(base.add(1 + i));
+    }
     done(r, base, exc)
 }
 
