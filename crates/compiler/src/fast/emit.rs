@@ -1707,6 +1707,58 @@ impl<'a, 'b> Emitter<'a, 'b> {
         }
     }
 
+    fn inline_char_code_at(&mut self, a: Value, x: Value, fin: ir::Block, fail: ir::Block) {
+        let this = self.b.ins().iadd_imm_s(a, VSZ as i64);
+        let is_str = self.tag_eq(this, 5);
+        let load = self.b.create_block();
+        self.b.ins().brif(is_str, load, &[], fail, &[]);
+        self.b.switch_to_block(load);
+        let len32 = self.b.ins().load(types::I32, TRUSTED, this, 4);
+        let len = self.b.ins().uextend(types::I64, len32);
+        let ptr = self.b.ins().load(types::I64, TRUSTED, this, 8);
+        let xi = self.b.ins().fcvt_to_sint_sat(types::I64, x);
+        let inside = self.b.ins().icmp(IntCC::UnsignedLessThan, xi, len);
+        let read = self.b.create_block();
+        let outside = self.b.create_block();
+        self.b.ins().brif(inside, read, &[], outside, &[]);
+        self.b.switch_to_block(read);
+        let off = self.b.ins().ishl_imm(xi, 1);
+        let addr = self.b.ins().iadd(ptr, off);
+        let unit = self.b.ins().load(types::I16, TRUSTED, addr, 16);
+        let wide = self.b.ins().uextend(types::I64, unit);
+        let r = self.b.ins().fcvt_from_uint(types::F64, wide);
+        self.b.ins().jump(fin, &[r.into()]);
+        self.b.switch_to_block(outside);
+        let nan = self.b.ins().f64const(f64::NAN);
+        self.b.ins().jump(fin, &[nan.into()]);
+    }
+
+    fn inline_from_char_code(&mut self, a: Value, x: Value, payload: Value, join: ir::Block, fail: ir::Block) {
+        let xi = self.b.ins().fcvt_to_sint_sat(types::I64, x);
+        let back = self.b.ins().fcvt_from_sint(types::F64, xi);
+        let exact = self.b.ins().fcmp(FloatCC::Equal, back, x);
+        let small = self.b.ins().icmp_imm(IntCC::UnsignedLessThan, xi, 256);
+        let ok = self.b.ins().band(exact, small);
+        let go = self.b.create_block();
+        self.b.ins().brif(ok, go, &[], fail, &[]);
+        self.b.switch_to_block(go);
+        let this = self.b.ins().iadd_imm_s(a, VSZ as i64);
+        self.drop_at(this);
+        let rc = self.b.ins().load(types::I64, TRUSTED, payload, 0);
+        let rc1 = self.b.ins().iadd_imm_s(rc, -1);
+        self.b.ins().store(TRUSTED, rc1, payload, 0);
+        let vm = self.vm;
+        let table = self.b.ins().load(types::I64, TRUSTED, vm, jsc_engine::fast::VM_SINGLES);
+        let off = self.b.ins().ishl_imm(xi, 4);
+        let src = self.b.ins().iadd(table, off);
+        self.copy_val(a, src);
+        let sp = self.b.ins().load(types::I64, TRUSTED, src, 8);
+        let src_rc = self.b.ins().load(types::I64, TRUSTED, sp, 0);
+        let src_rc1 = self.b.ins().iadd_imm_s(src_rc, 1);
+        self.b.ins().store(TRUSTED, src_rc1, sp, 0);
+        self.b.ins().jump(join, &[]);
+    }
+
     fn emit_intrinsic(&mut self, base: usize, argc: u32, a: Value, cache: Value, payload: Value, isobj: Value, join: ir::Block) {
         let nobj = self.b.ins().load(types::I64, TRUSTED, cache, jsc_engine::fast::CC_NOBJ);
         let same = self.b.ins().icmp(IntCC::Equal, payload, nobj);
@@ -1715,6 +1767,37 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let miss = self.b.create_block();
         self.b.ins().brif(c, nat, &[], miss, &[]);
         self.b.switch_to_block(nat);
+        let intr = self.b.ins().load(types::I32, TRUSTED, cache, jsc_engine::fast::CC_INTR);
+        let direct = self.b.create_block();
+        let numeric = self.b.create_block();
+        self.b.ins().brif(intr, numeric, &[], direct, &[]);
+        self.b.switch_to_block(direct);
+        let nf = self.b.ins().load(types::I64, TRUSTED, cache, jsc_engine::fast::CC_NFAST);
+        let dcall = self.b.create_block();
+        self.b.ins().brif(nf, dcall, &[], miss, &[]);
+        self.b.switch_to_block(dcall);
+        let this = self.b.ins().iadd_imm_s(a, VSZ as i64);
+        let args_ptr = self.b.ins().iadd_imm_s(a, 2 * VSZ as i64);
+        let argc_v = self.iconst32(argc as i64);
+        let vm = self.vm;
+        self.pre_call();
+        let sig = self.b.import_signature(fast_sig(self.cc));
+        let call = self.b.ins().call_indirect(sig, nf, &[vm, this, args_ptr, argc_v, a]);
+        let st = self.b.inst_results(call)[0];
+        let handled = self.b.create_block();
+        self.b.ins().brif(st, miss, &[], handled, &[]);
+        self.b.switch_to_block(handled);
+        let rc = self.b.ins().load(types::I64, TRUSTED, payload, 0);
+        let rc1 = self.b.ins().iadd_imm_s(rc, -1);
+        self.b.ins().store(TRUSTED, rc1, payload, 0);
+        self.drop_range(base + 1, base + 2 + argc as usize);
+        self.b.ins().jump(join, &[]);
+        self.b.switch_to_block(numeric);
+        if argc != 1 && argc != 2 {
+            self.b.ins().jump(direct, &[]);
+            self.b.switch_to_block(miss);
+            return;
+        }
         let mut ok: Option<Value> = None;
         for k in 0..argc as usize {
             let p = self.pos(base + 2 + k);
@@ -1725,9 +1808,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
             });
         }
         let calc = self.b.create_block();
-        self.b.ins().brif(ok.unwrap(), calc, &[], miss, &[]);
+        self.b.ins().brif(ok.unwrap(), calc, &[], direct, &[]);
         self.b.switch_to_block(calc);
-        let intr = self.b.ins().load(types::I32, TRUSTED, cache, jsc_engine::fast::CC_INTR);
         let p0 = self.pos(base + 2);
         let x = self.b.ins().load(types::F64, TRUSTED, p0, 8);
         let y = if argc == 2 {
@@ -1738,13 +1820,23 @@ impl<'a, 'b> Emitter<'a, 'b> {
         };
         let fin = self.b.create_block();
         self.b.append_block_param(fin, types::F64);
-        let ids: &[i64] = if argc == 1 { &[1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 16, 17] } else { &[6, 7, 13, 14, 15] };
+        let ids: &[i64] = if argc == 1 { &[30, 31, 1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 16, 17] } else { &[6, 7, 13, 14, 15] };
         for id in ids {
             let is = self.b.ins().icmp_imm(IntCC::Equal, intr, *id);
             let run = self.b.create_block();
             let next = self.b.create_block();
             self.b.ins().brif(is, run, &[], next, &[]);
             self.b.switch_to_block(run);
+            if *id == 30 {
+                self.inline_char_code_at(a, x, fin, next);
+                self.b.switch_to_block(next);
+                continue;
+            }
+            if *id == 31 {
+                self.inline_from_char_code(a, x, payload, join, next);
+                self.b.switch_to_block(next);
+                continue;
+            }
             let r = match id {
                 1 => self.b.ins().sqrt(x),
                 2 => self.b.ins().floor(x),
@@ -1777,7 +1869,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.b.ins().jump(fin, &[r.into()]);
             self.b.switch_to_block(next);
         }
-        self.b.ins().jump(miss, &[]);
+        self.b.ins().jump(direct, &[]);
         self.b.switch_to_block(fin);
         let r = self.b.block_params(fin)[0];
         let this = self.b.ins().iadd_imm_s(a, VSZ as i64);
@@ -1909,9 +2001,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.ins().jump(self.unwind, &[]);
 
         self.b.switch_to_block(slow);
-        if argc == 1 || argc == 2 {
-            self.emit_intrinsic(base, argc, a, cache, payload, isobj, join);
-        }
+        self.emit_intrinsic(base, argc, a, cache, payload, isobj, join);
         let exc = self.exc();
         let argc_v = self.iconst32(argc as i64);
         let st = self.call("jsc_f_call_cached", &[vm, argc_v, a, exc, cache]).unwrap();

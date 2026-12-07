@@ -87,6 +87,7 @@ pub struct Vm {
     pub max_depth: usize,
     pub nret: Value,
     pub nflag: u8,
+    pub singles: *const Value,
     pub realm: u32,
     pub lex_epoch: u32,
     pub global: Obj,
@@ -116,6 +117,7 @@ pub fn blank_realm() -> RealmState {
             realm: 0,
             html_dda: false,
             intr: Default::default(),
+            fast: Default::default(),
         }))),
     );
     let make = |class: Class| Obj::new(Some(object_proto.clone()), class);
@@ -153,6 +155,7 @@ impl Vm {
             max_depth: 600,
             nret: Value::Undefined,
             nflag: 0,
+            singles: crate::string::single_table(),
             template_cache: FxHashMap::default(),
             cycle_guard: Vec::new(),
             timers: Default::default(),

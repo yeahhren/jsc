@@ -17,6 +17,7 @@ pub struct NativeFunc {
     pub realm: u32,
     pub html_dda: bool,
     pub intr: std::cell::Cell<u8>,
+    pub fast: std::cell::Cell<usize>,
 }
 
 pub struct BoundFunc {

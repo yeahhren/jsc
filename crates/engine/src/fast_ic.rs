@@ -63,6 +63,10 @@ fn code<'a>(ctx: *const FastCtx) -> &'a crate::bytecode::FuncCode {
     unsafe { &*(*ctx).code }
 }
 
+fn named_ok(c: &Class) -> bool {
+    matches!(c, Class::Ordinary | Class::Array | Class::Function(_))
+}
+
 fn class_ok(c: &Class) -> bool {
     matches!(c, Class::Ordinary | Class::Array)
 }
@@ -80,7 +84,7 @@ unsafe fn fill_read(o: &Obj, key: &PropKey, c: &mut PropCache) {
     }
     let d = &*o.0.data.as_ptr();
     let addr = d.props.shape_addr();
-    if addr == 0 || !class_ok(&d.class) {
+    if addr == 0 || !named_ok(&d.class) {
         return;
     }
     if let Some(i) = d.props.find_named(key) {
@@ -94,7 +98,7 @@ unsafe fn fill_read(o: &Obj, key: &PropKey, c: &mut PropCache) {
     if let Some(p) = &d.proto {
         let h = &*p.0.data.as_ptr();
         let ha = h.props.shape_addr();
-        if ha != 0 && class_ok(&h.class) {
+        if ha != 0 && named_ok(&h.class) {
             if let Some(i) = h.props.find_named(key) {
                 if data_at(h, i).is_some() {
                     c.kind = KIND_PROTO_READ;
@@ -114,7 +118,7 @@ pub unsafe extern "C" fn jsc_f_getprop_ic(vm: *mut Vm, ctx: *const FastCtx, idx:
     if let Value::Obj(o) = &*slot {
         if c.kind == KIND_OWN_READ || c.kind == KIND_PROTO_READ {
             let d = &*o.0.data.as_ptr();
-            if d.props.shape_addr() == c.shape && class_ok(&d.class) {
+            if d.props.shape_addr() == c.shape && named_ok(&d.class) {
                 let hit = if c.kind == KIND_OWN_READ {
                     data_at(d, c.idx as usize).cloned()
                 } else {
@@ -205,7 +209,7 @@ unsafe fn fill_add_checked(vm: &Vm, o: &Obj, key: &PropKey, before: usize, c: &m
     let h = &*p.0.data.as_ptr();
     let op = &vm.intr.object_proto;
     let ha = h.props.shape_addr();
-    if ha == 0 || !class_ok(&h.class) || h.props.find_named(key).is_some() {
+    if ha == 0 || !named_ok(&h.class) || h.props.find_named(key).is_some() {
         return;
     }
     let (h2, h2o) = if p.ptr_eq(op) {
@@ -238,7 +242,7 @@ pub unsafe extern "C" fn jsc_f_setprop_ic(vm: *mut Vm, ctx: *const FastCtx, idx:
     if let Value::Obj(o) = &*base {
         if c.kind == KIND_OWN_WRITE || c.kind == KIND_ADD_CHECKED {
             let d = &mut *o.0.data.as_ptr();
-            if d.props.shape_addr() == c.shape && class_ok(&d.class) {
+            if d.props.shape_addr() == c.shape && named_ok(&d.class) {
                 if c.kind == KIND_OWN_WRITE {
                     if let Some(Prop { slot: Slot::Data(x), flags }) = d.props.val_at_mut(c.idx as usize) {
                         if *flags & WRITABLE != 0 {
@@ -267,7 +271,7 @@ pub unsafe extern "C" fn jsc_f_setprop_ic(vm: *mut Vm, ctx: *const FastCtx, idx:
     if let Value::Obj(ob) = &o {
         let d = &*ob.0.data.as_ptr();
         before = d.props.shape_addr();
-        if before != 0 && class_ok(&d.class) && !matches!(key, PropKey::Index(_)) {
+        if before != 0 && named_ok(&d.class) && !matches!(key, PropKey::Index(_)) {
             if let Some(i) = d.props.find_named(&key) {
                 if let Some(Prop { slot: Slot::Data(_), flags }) = d.props.val_at(i) {
                     if *flags & WRITABLE != 0 {

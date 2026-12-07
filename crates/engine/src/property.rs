@@ -262,6 +262,19 @@ impl PropMap {
         }
     }
 
+    pub fn array_pop(&mut self) -> Option<Value> {
+        if self.sparse || self.dict.is_some() || self.elems.last().map_or(true, |v| v.is_empty()) {
+            return None;
+        }
+        match self.vals.first_mut() {
+            Some(Prop { slot: Slot::Data(Value::Num(n)), flags }) if *flags & WRITABLE != 0 && *n as usize == self.elems.len() => {
+                *n -= 1.0;
+                self.elems.pop()
+            }
+            _ => None,
+        }
+    }
+
     pub fn shape_addr(&self) -> usize {
         if self.dict.is_some() {
             return 0;

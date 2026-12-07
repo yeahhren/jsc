@@ -9,6 +9,7 @@ mod console;
 mod dataview;
 mod date;
 mod error;
+mod fastnative;
 mod function;
 mod generator;
 mod global;
@@ -143,4 +144,5 @@ pub fn init(vm: &mut Vm) {
     uri::init(vm);
     console::init(vm);
     prelude::init(vm);
+    fastnative::install(vm);
 }

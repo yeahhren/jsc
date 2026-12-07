@@ -311,6 +311,7 @@ pub struct CallCache {
     pub intr: u32,
     pub narity: u32,
     pub nf: usize,
+    pub nfast: usize,
 }
 
 pub const CC_OBJ: i32 = 0;
@@ -323,8 +324,10 @@ pub const CC_NOBJ: i32 = 48;
 pub const CC_INTR: i32 = 56;
 pub const CC_NARITY: i32 = 60;
 pub const CC_NF: i32 = 64;
+pub const CC_NFAST: i32 = std::mem::offset_of!(CallCache, nfast) as i32;
 pub const VM_NRET: i32 = std::mem::offset_of!(Vm, nret) as i32;
 pub const VM_NFLAG: i32 = std::mem::offset_of!(Vm, nflag) as i32;
+pub const VM_SINGLES: i32 = std::mem::offset_of!(Vm, singles) as i32;
 const _: () = assert!(std::mem::offset_of!(CallCache, nobj) == CC_NOBJ as usize);
 const _: () = assert!(std::mem::offset_of!(CallCache, intr) == CC_INTR as usize);
 const _: () = assert!(std::mem::offset_of!(CallCache, narity) == CC_NARITY as usize);
@@ -337,18 +340,19 @@ pub const VM_GLOBAL: i32 = std::mem::offset_of!(Vm, global) as i32;
 
 
 pub fn new_call_cache() -> usize {
-    Box::into_raw(Box::new(CallCache { obj: 0, ff: 0, code: 0, env: 0, realm: 0, pad: 0, keep: None, nobj: 0, intr: 0, narity: 0, nf: 0 })) as usize
+    Box::into_raw(Box::new(CallCache { obj: 0, ff: 0, code: 0, env: 0, realm: 0, pad: 0, keep: None, nobj: 0, intr: 0, narity: 0, nf: 0, nfast: 0 })) as usize
 }
 
 unsafe fn fill_cache(cache: *mut CallCache, o: &Obj) {
     let b = o.borrow();
     let crate::object::Class::Function(k) = &b.class else { return };
     if let crate::object::FuncKind::Native(n) = &**k {
-        if n.intr.get() != 0 {
+        if n.intr.get() != 0 || n.fast.get() != 0 {
             let cache = &mut *cache;
             cache.obj = 0;
             cache.nobj = *(o as *const Obj as *const usize);
             cache.intr = n.intr.get() as u32;
+            cache.nfast = n.fast.get();
             drop(b);
             cache.keep = Some(o.clone());
         }

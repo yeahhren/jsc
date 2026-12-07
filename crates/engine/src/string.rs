@@ -254,3 +254,11 @@ impl Drop for JsStr {
         }
     }
 }
+
+pub fn single_table() -> *const crate::value::Value {
+    thread_local! {
+        static TABLE: &'static [crate::value::Value] =
+            Box::leak((0..256u16).map(|u| crate::value::Value::Str(JsStr::single(u))).collect::<Vec<_>>().into_boxed_slice());
+    }
+    TABLE.with(|t| t.as_ptr())
+}
