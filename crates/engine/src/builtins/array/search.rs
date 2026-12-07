@@ -94,7 +94,7 @@ fn call_cb(vm: &mut Vm, cb: &Cb, v: Value, k: f64, o: &Obj) -> JsResult<Value> {
 }
 
 fn pristine(a: &Obj) -> bool {
-    std::rc::Rc::strong_count(&a.0) == 1 && {
+    a.0.strong_count() == 1 && {
         let d = a.borrow();
         matches!(d.class, Class::Array) && d.extensible && d.props.array_pristine()
     }

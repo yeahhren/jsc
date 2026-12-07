@@ -1,15 +1,15 @@
 use crate::builtins::link_constructor;
 use crate::native::arg;
-use crate::object::{Class, Obj, ObjCell};
+use crate::object::{Class, Obj};
+use crate::objref::ObjWeak;
 use crate::property::{Prop, PropKey, CONFIGURABLE};
 use crate::symbol::Symbol;
 use crate::value::{JsResult, Value};
 use crate::vm::Vm;
 use rustc_hash::FxHashMap;
-use std::rc::{Rc, Weak};
 
 struct WeakEntry {
-    key: Weak<ObjCell>,
+    key: ObjWeak,
     value: Value,
 }
 
@@ -22,7 +22,7 @@ struct WeakTable {
 impl WeakTable {
     fn live(&mut self, o: &Obj) -> Option<&mut WeakEntry> {
         let id = o.id();
-        let alive = self.entries.get(&id).is_some_and(|e| e.key.upgrade().is_some_and(|k| Rc::ptr_eq(&k, &o.0)));
+        let alive = self.entries.get(&id).is_some_and(|e| e.key.upgrade().is_some_and(|k| crate::objref::ObjRef::ptr_eq(&k, &o.0)));
         if !alive {
             self.entries.remove(&id);
             return None;
@@ -38,7 +38,7 @@ impl WeakTable {
         if self.entries.len() >= 64 && self.entries.len().is_power_of_two() {
             self.entries.retain(|_, e| e.key.strong_count() > 0);
         }
-        self.entries.insert(o.id(), WeakEntry { key: Rc::downgrade(&o.0), value });
+        self.entries.insert(o.id(), WeakEntry { key: o.0.downgrade(), value });
     }
 
     fn get(&mut self, o: &Obj) -> Option<Value> {
@@ -102,7 +102,7 @@ fn holdable(v: &Value) -> bool {
 struct WeakMapData(WeakTable);
 struct WeakSetData(WeakTable);
 enum WeakRefData {
-    Obj(Weak<ObjCell>),
+    Obj(ObjWeak),
     Sym(Symbol),
 }
 struct RegistryData {
@@ -271,7 +271,7 @@ fn init_weak_ref(vm: &mut Vm) {
         let proto = proto_for(vm, nt, "WeakRef", "WeakRef.prototype")?;
         let target = weak_key(vm, &arg(args, 0), "as WeakRef target")?;
         let data = match &target {
-            Value::Obj(o) => WeakRefData::Obj(Rc::downgrade(&o.0)),
+            Value::Obj(o) => WeakRefData::Obj(o.0.downgrade()),
             Value::Sym(s) => WeakRefData::Sym(s.clone()),
             _ => unreachable!("weak_key admits objects and symbols"),
         };

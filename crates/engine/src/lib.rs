@@ -26,6 +26,7 @@ pub mod module;
 pub mod names;
 pub mod native;
 pub mod object;
+pub mod objref;
 pub mod objops;
 pub mod ops;
 pub mod shape;

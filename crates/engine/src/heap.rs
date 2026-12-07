@@ -18,7 +18,7 @@ thread_local! {
     static REGISTRY: RefCell<Registry> = const { RefCell::new(Registry { objects: Vec::new(), live: 0, threshold: MIN_THRESHOLD }) };
 }
 
-pub fn register(cell: &Rc<ObjCell>) {
+pub fn register(cell: &crate::objref::ObjRef) {
     REGISTRY.with(|r| {
         let mut r = r.borrow_mut();
         if r.objects.len() >= 2 * r.live + 4096 {
@@ -28,7 +28,7 @@ pub fn register(cell: &Rc<ObjCell>) {
             }
         }
         cell.reg.set(r.objects.len() as u32);
-        r.objects.push(Rc::as_ptr(cell));
+        r.objects.push(cell.as_ptr());
         r.live += 1;
     });
 }
@@ -138,7 +138,7 @@ struct Nodes {
 impl Nodes {
     fn edge(&mut self, c: Child) -> Option<Edge> {
         match c {
-            Child::Obj(o) => self.obj_index.get(&(Rc::as_ptr(&o.0) as usize)).map(|i| Edge::Obj(*i)),
+            Child::Obj(o) => self.obj_index.get(&(o.0.as_ptr() as usize)).map(|i| Edge::Obj(*i)),
             Child::Env(e) => {
                 let key = Rc::as_ptr(&e.0) as usize;
                 if let Some(i) = self.env_index.get(&key) {
@@ -160,8 +160,8 @@ fn live_objects() -> Vec<Obj> {
             .iter()
             .filter(|p| !p.is_null())
             .map(|&p| unsafe {
-                Rc::increment_strong_count(p);
-                Obj(Rc::from_raw(p))
+                crate::objref::ObjRef::increment_strong_count(p);
+                Obj(crate::objref::ObjRef::from_raw(p))
             })
             .collect()
     })
@@ -176,7 +176,7 @@ fn compact(live: usize) {
 
 pub fn collect() -> usize {
     let objs = live_objects();
-    let obj_index = objs.iter().enumerate().map(|(i, o)| (Rc::as_ptr(&o.0) as usize, i)).collect();
+    let obj_index = objs.iter().enumerate().map(|(i, o)| (o.0.as_ptr() as usize, i)).collect();
     let mut nodes = Nodes { objs, obj_index, envs: Vec::new(), env_index: FxHashMap::default() };
     let mut obj_adj: Vec<Vec<Edge>> = Vec::new();
     let mut obj_opaque: Vec<bool> = Vec::new();
@@ -215,7 +215,7 @@ pub fn collect() -> usize {
     let mut env_live = vec![false; nodes.envs.len()];
     let mut stack: Vec<Edge> = Vec::new();
     for (i, o) in nodes.objs.iter().enumerate() {
-        if obj_opaque[i] || Rc::strong_count(&o.0) > obj_refs[i] + 1 {
+        if obj_opaque[i] || o.0.strong_count() > obj_refs[i] + 1 {
             stack.push(Edge::Obj(i));
         }
     }

@@ -136,11 +136,11 @@ impl Drop for ObjCell {
 }
 
 #[derive(Clone)]
-pub struct Obj(pub Rc<ObjCell>);
+pub struct Obj(pub crate::objref::ObjRef);
 
 impl Obj {
     pub fn new(proto: Option<Obj>, class: Class) -> Obj {
-        let cell = Rc::new(ObjCell {
+        let cell = crate::objref::ObjRef::new(ObjCell {
             data: RefCell::new(ObjData { proto, props: PropMap::default(), extensible: true, plain: is_plain(&class), array: matches!(class, Class::Array), class }),
             reg: std::cell::Cell::new(0),
         });
@@ -157,7 +157,7 @@ impl Obj {
     }
 
     pub fn ptr_eq(&self, other: &Obj) -> bool {
-        Rc::ptr_eq(&self.0, &other.0)
+        crate::objref::ObjRef::ptr_eq(&self.0, &other.0)
     }
 
     pub fn proto(&self) -> Option<Obj> {
@@ -219,7 +219,7 @@ impl Obj {
     }
 
     pub fn id(&self) -> usize {
-        Rc::as_ptr(&self.0) as usize
+        self.0.as_ptr() as usize
     }
 }
 
