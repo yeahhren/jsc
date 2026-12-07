@@ -86,10 +86,14 @@ impl<'a, 'b> Emitter<'a, 'b> {
         o
     }
 
-    pub(super) fn emit_getprop(&mut self, idx: u32, i: usize) {
-        let a = self.pos(i);
+    pub(super) fn emit_getprop(&mut self, idx: u32, i: usize, borrowed: Option<Value>) {
+        let dst = self.pos(i);
+        let a = borrowed.unwrap_or(dst);
         let Some(l) = self.layout else {
-            self.helper_ic("jsc_f_getprop_ic", idx, a);
+            if borrowed.is_some() {
+                self.copy_or_clone(dst, a);
+            }
+            self.helper_ic("jsc_f_getprop_ic", idx, dst);
             return;
         };
         let cache = self.prop_site();
@@ -106,22 +110,24 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.b.switch_to_block(strb);
             let len = self.b.ins().load(types::I32, TRUSTED, a, 16);
             let lenf = self.b.ins().fcvt_from_uint(types::F64, len);
-            let sp = self.b.ins().load(types::I64, TRUSTED, a, 8);
-            let rc = self.b.ins().load(types::I64, TRUSTED, sp, 0);
-            let one = self.b.ins().icmp_imm(IntCC::Equal, rc, 1);
-            let last = self.blk();
-            let dec = self.blk();
-            let done = self.blk();
-            self.br(one, last, dec);
-            self.b.switch_to_block(dec);
-            let n = self.b.ins().iadd_imm_s(rc, -1);
-            self.b.ins().store(TRUSTED, n, sp, 0);
-            self.b.ins().jump(done, &[]);
-            self.b.switch_to_block(last);
-            self.call("jsc_f_drop", &[a]);
-            self.b.ins().jump(done, &[]);
-            self.b.switch_to_block(done);
-            self.store_num(a, lenf);
+            if borrowed.is_none() {
+                let sp = self.b.ins().load(types::I64, TRUSTED, a, 8);
+                let rc = self.b.ins().load(types::I64, TRUSTED, sp, 0);
+                let one = self.b.ins().icmp_imm(IntCC::Equal, rc, 1);
+                let last = self.blk();
+                let dec = self.blk();
+                let done = self.blk();
+                self.br(one, last, dec);
+                self.b.switch_to_block(dec);
+                let n = self.b.ins().iadd_imm_s(rc, -1);
+                self.b.ins().store(TRUSTED, n, sp, 0);
+                self.b.ins().jump(done, &[]);
+                self.b.switch_to_block(last);
+                self.call("jsc_f_drop", &[a]);
+                self.b.ins().jump(done, &[]);
+                self.b.switch_to_block(done);
+            }
+            self.store_num(dst, lenf);
             self.b.ins().jump(join, &[]);
             self.b.switch_to_block(objb);
         }
@@ -164,15 +170,20 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let w1 = self.b.ins().load(types::I64, TRUSTED, slot, 8);
         let w2 = self.b.ins().load(types::I64, TRUSTED, slot, 16);
         self.inc_if_heap(vt, w1);
-        self.drop_obj_in(a, o);
-        self.b.ins().store(TRUSTED, w0, a, 0);
-        self.b.ins().store(TRUSTED, w1, a, 8);
-        self.b.ins().store(TRUSTED, w2, a, 16);
+        if borrowed.is_none() {
+            self.drop_obj_in(a, o);
+        }
+        self.b.ins().store(TRUSTED, w0, dst, 0);
+        self.b.ins().store(TRUSTED, w1, dst, 8);
+        self.b.ins().store(TRUSTED, w2, dst, 16);
         self.b.ins().jump(join, &[]);
 
         self.b.switch_to_block(slow);
+        if borrowed.is_some() {
+            self.copy_or_clone(dst, a);
+        }
         let k = self.iconst32(idx as i64);
-        let st = self.call("jsc_f_getprop_ic", &[vm, ctx, k, a, exc, cache]).unwrap();
+        let st = self.call("jsc_f_getprop_ic", &[vm, ctx, k, dst, exc, cache]).unwrap();
         self.check(st);
         self.b.ins().jump(join, &[]);
         self.b.switch_to_block(join);
@@ -444,6 +455,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
     }
 
     fn num_key(&mut self, ki: usize, slow: ir::Block) -> Value {
+        self.materialize_ref(ki);
         match self.stack[ki] {
             Opd::Num(x) => x,
             Opd::Mem => {
@@ -454,7 +466,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 self.b.switch_to_block(c);
                 self.b.ins().load(types::F64, TRUSTED, k, 8)
             }
-            Opd::Bool(_) => {
+            Opd::Bool(_) | Opd::Ref(..) => {
                 let c = self.blk();
                 self.b.ins().jump(slow, &[]);
                 self.b.switch_to_block(c);
@@ -505,6 +517,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
     }
 
     pub(super) fn emit_getelem(&mut self, n: usize) {
+        self.materialize_ref(n - 1);
         let a = self.pos(n - 2);
         let Some(l) = self.layout else {
             self.materialize(n - 1);
@@ -541,6 +554,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
     }
 
     pub(super) fn emit_setelem(&mut self, n: usize, stmt: bool) {
+        self.materialize_ref(n - 1);
+        self.materialize_ref(n - 2);
         let a = self.pos(n - 3);
         let Some(l) = self.layout else {
             for k in 0..3 {
@@ -575,7 +590,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 self.drop_known(el, old);
                 self.store_bool(el, x);
             }
-            Opd::Mem => {
+            _ => {
                 self.drop_at(el);
                 self.copy_val(el, v);
             }

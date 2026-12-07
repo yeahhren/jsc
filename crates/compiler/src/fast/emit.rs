@@ -30,6 +30,7 @@ enum Opd {
     Num(Value),
     Bool(Value),
     Mem,
+    Ref(usize, Value),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -285,6 +286,11 @@ impl<'a, 'b> Emitter<'a, 'b> {
     fn materialize(&mut self, i: usize) {
         match self.stack[i] {
             Opd::Mem => {}
+            Opd::Ref(_, src) => {
+                let a = self.pos(i);
+                self.copy_or_clone(a, src);
+                self.stack[i] = Opd::Mem;
+            }
             Opd::Num(x) => {
                 let a = self.pos(i);
                 self.store_num(a, x);
@@ -295,6 +301,20 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 self.store_bool(a, x);
                 self.stack[i] = Opd::Mem;
             }
+        }
+    }
+    fn flush_refs(&mut self, local: Option<usize>) {
+        for i in 0..self.stack.len() {
+            if let Opd::Ref(l, _) = self.stack[i] {
+                if local.is_none_or(|x| x == l) {
+                    self.materialize(i);
+                }
+            }
+        }
+    }
+    fn materialize_ref(&mut self, i: usize) {
+        if let Opd::Ref(..) = self.stack[i] {
+            self.materialize(i);
         }
     }
     fn materialize_all(&mut self) {
@@ -337,6 +357,10 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 self.b.ins().fcmp(FloatCC::OrderedNotEqual, x, z)
             }
             Opd::Mem => self.truthy_with(i, "jsc_f_truthy"),
+            Opd::Ref(..) => {
+                self.materialize(i);
+                self.truthy_with(i, "jsc_f_truthy")
+            }
         }
     }
 
@@ -648,8 +672,11 @@ impl<'a, 'b> Emitter<'a, 'b> {
         if fast_ok && !bool_involved {
             let mut cond: Option<Value> = None;
             for (i, o) in [(ia, oa), (ib, ob)] {
-                if let Opd::Mem = o {
-                    let a = self.pos(i);
+                if matches!(o, Opd::Mem | Opd::Ref(..)) {
+                    let a = match o {
+                        Opd::Ref(_, src) => src,
+                        _ => self.pos(i),
+                    };
                     let t = self.tag_eq(a, 3);
                     cond = Some(match cond {
                         None => t,
@@ -669,6 +696,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.b.switch_to_block(load);
             let x = match oa {
                 Opd::Num(v) => v,
+                Opd::Ref(_, a) => self.b.ins().load(types::F64, TRUSTED, a, 8),
                 _ => {
                     let a = self.pos(ia);
                     self.b.ins().load(types::F64, TRUSTED, a, 8)
@@ -676,6 +704,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             };
             let y = match ob {
                 Opd::Num(v) => v,
+                Opd::Ref(_, a) => self.b.ins().load(types::F64, TRUSTED, a, 8),
                 _ => {
                     let a = self.pos(ib);
                     self.b.ins().load(types::F64, TRUSTED, a, 8)
@@ -964,7 +993,10 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.ins().store(TRUSTED, keep, cx, 24);
         let zero = self.b.ins().iconst(types::I64, 0);
         self.b.ins().store(TRUSTED, zero, cx, 32);
-        self.call("jsc_f_drop", &[a]);
+        let rc = self.b.ins().load(types::I64, TRUSTED, payload, 0);
+        let rc1 = self.b.ins().iadd_imm_s(rc, -1);
+        self.b.ins().store(TRUSTED, rc1, payload, 0);
+        self.store_tag(a, 0);
         let args_ptr = self.b.ins().iadd_imm_s(a, 2 * VSZ as i64);
         let argc_v = self.iconst32(argc as i64);
         let sig = self.b.import_signature(fast_sig(self.cc));
@@ -1103,8 +1135,16 @@ impl<'a, 'b> Emitter<'a, 'b> {
                         }
                         let p = self.stack.len();
                         self.stack.push(Opd::Mem);
-                        let dst = self.pos(p);
-                        self.copy_or_clone(dst, src);
+                        let fuse = match self.code.ops.get(pc + 1) {
+                            Some(Op::GetProp(idx)) if !self.plan.leaders[pc + 1] && self.layout.is_some() => Some(*idx as u32),
+                            _ => None,
+                        };
+                        if let Some(idx) = fuse {
+                            self.emit_getprop(idx, p, Some(src));
+                            self.skip = Some(pc + 1);
+                        } else {
+                            self.stack[p] = Opd::Ref(l, src);
+                        }
                     }
                 }
                 Err(hops) => {
@@ -1127,11 +1167,15 @@ impl<'a, 'b> Emitter<'a, 'b> {
                             if !is_init && self.plan.locals[l].tdz {
                                 self.tdz_guard(l, dst);
                             }
+                            if let Opd::Ref(..) = self.stack[i] {
+                                self.materialize(i);
+                            }
+                            self.flush_refs(Some(l));
                             self.drop_at(dst);
                             match self.stack[i] {
                                 Opd::Num(x) => self.store_num(dst, x),
                                 Opd::Bool(x) => self.store_bool(dst, x),
-                                Opd::Mem => {
+                                _ => {
                                     let src = self.pos(i);
                                     self.copy_val(dst, src);
                                     self.store_tag(src, 0);
@@ -1171,6 +1215,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 self.call("jsc_f_closure", &[vm, ctx, k, cur, dst]);
             }
             Op::PushScope(_) => {
+                self.flush_refs(None);
                 let locals: Vec<usize> = (0..self.plan.locals.len()).filter(|l| self.plan.locals[*l].sid == pc).collect();
                 for l in locals {
                     if self.mem_of[l].is_some() {
@@ -1182,6 +1227,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 }
             }
             Op::PopScope => {
+                self.flush_refs(None);
                 let sid = *self.plan.scopes[pc].last().unwrap();
                 let locals: Vec<usize> = (0..self.plan.locals.len()).filter(|l| self.plan.locals[*l].sid == sid).collect();
                 for l in locals {
@@ -1237,7 +1283,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             Op::GetProp(idx) => {
                 let i = self.stack.len() - 1;
                 self.materialize(i);
-                self.emit_getprop(*idx as u32, i);
+                self.emit_getprop(*idx as u32, i, None);
             }
             Op::SetProp(idx) => {
                 let n = self.stack.len();
@@ -1365,10 +1411,11 @@ impl<'a, 'b> Emitter<'a, 'b> {
             Op::Return => {
                 let i = self.stack.len() - 1;
                 let out = self.out;
+                self.materialize_ref(i);
                 match self.stack[i] {
                     Opd::Num(x) => self.store_num(out, x),
                     Opd::Bool(x) => self.store_bool(out, x),
-                    Opd::Mem => {
+                    _ => {
                         let src = self.pos(i);
                         self.copy_val(out, src);
                         self.store_tag(src, 0);
