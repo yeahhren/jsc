@@ -27,6 +27,7 @@ pub struct Plan {
     pub base: HashMap<usize, usize>,
     pub leaders: Vec<bool>,
     pub num_class: Vec<bool>,
+    pub env_mode: bool,
 }
 
 pub fn generic_effect(op: &Op) -> Option<(usize, usize)> {
@@ -54,6 +55,7 @@ pub fn effect(op: &Op) -> Option<(usize, usize)> {
     Some(match op {
         Undefined | Null | True | False | Num(_) | Str(_) => (0, 1),
         Pop => (1, 0),
+        Closure(_) => (0, 1),
         Dup => (1, 2),
         Dup2 => (2, 4),
         Swap => (2, 2),
@@ -260,8 +262,12 @@ pub fn build(code: &FuncCode) -> Option<Plan> {
             num_class[i] = false;
         }
     }
-    let mut plan = Plan { depth, scopes, max_depth, locals, base, leaders, num_class };
+    let env_mode = code.ops.iter().any(|o| matches!(o, Op::Closure(_)));
+    let mut plan = Plan { depth, scopes, max_depth, locals, base, leaders, num_class, env_mode };
     classify(code, &mut plan);
+    if env_mode {
+        plan.num_class.iter_mut().for_each(|c| *c = false);
+    }
     Some(plan)
 }
 
@@ -459,6 +465,8 @@ fn step_types(code: &FuncCode, plan: &mut Plan, pc: usize, op: &Op, tys: &mut Ve
             if pushes == 1 {
                 let t = if pops == 2 { ty_of(op, a, b) } else if pops == 1 { ty_of(op, a, Ty::Any) } else { ty_of(op, Ty::Any, Ty::Any) };
                 tys.push(t);
+            } else {
+                tys.extend(std::iter::repeat(Ty::Any).take(pushes));
             }
             if matches!(op, Op::Jump(_) | Op::JumpIfFalse(_) | Op::JumpIfTrue(_) | Op::Return) {
                 return false;

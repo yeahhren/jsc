@@ -39,6 +39,14 @@ pub const HELPERS: &[(&str, &str, bool)] = &[
     ("jsc_f_call_cached", "pippp", true),
     ("jsc_f_new", "pipp", true),
     ("jsc_f_tdz", "ppiip", true),
+    ("jsc_f_env_enter", "pppp", true),
+    ("jsc_f_env_push", "pipp", false),
+    ("jsc_f_env_pop", "pp", false),
+    ("jsc_f_env_copy", "pp", false),
+    ("jsc_f_env_release", "p", false),
+    ("jsc_f_closure", "ppipp", false),
+    ("jsc_f_getvar_env", "ppiipp", true),
+    ("jsc_f_setvar_env", "ppiipp", true),
     ("jsc_f_getouter", "ppiipp", true),
     ("jsc_f_setouter", "ppiipp", true),
     ("jsc_f_special", "ppipp", true),
@@ -98,6 +106,9 @@ pub fn define<M: Module>(
     sites: Option<&SiteData>,
 ) -> Result<bool> {
     let Some(plan) = plan::build(code) else { return Ok(false) };
+    if plan.env_mode && layout().is_none() {
+        return Ok(false);
+    }
     ctx.clear();
     ctx.func.signature = emit::fast_sig(cc);
     {

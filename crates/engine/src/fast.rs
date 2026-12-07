@@ -334,7 +334,11 @@ unsafe fn fill_cache(cache: *mut CallCache, o: &Obj) {
 #[no_mangle]
 pub unsafe extern "C" fn jsc_f_call_cached(vm: *mut Vm, argc: u32, base: *mut Value, exc: *mut Value, cache: *mut CallCache) -> u32 {
     if let Value::Obj(o) = &*base {
-        fill_cache(cache, o);
+        let c = &mut *cache;
+        c.pad = c.pad.wrapping_add(1);
+        if c.pad & 15 == 1 {
+            fill_cache(cache, o);
+        }
     }
     jsc_f_call(vm, argc, base, exc)
 }
@@ -372,6 +376,126 @@ pub unsafe extern "C" fn jsc_f_new(vm: *mut Vm, argc: u32, base: *mut Value, exc
         take(base.add(1 + i));
     }
     done(r, base, exc)
+}
+
+fn env_word(e: Env) -> usize {
+    unsafe { std::mem::transmute::<Env, usize>(e) }
+}
+
+unsafe fn env_owned(w: usize) -> Env {
+    std::mem::transmute::<usize, Env>(w)
+}
+
+unsafe fn env_borrowed(w: usize) -> std::mem::ManuallyDrop<Env> {
+    std::mem::ManuallyDrop::new(env_owned(w))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn jsc_f_env_enter(vm: *mut Vm, ctx: *const FastCtx, out: *mut usize, exc: *mut Value) -> u32 {
+    let c = code(ctx);
+    let cenv = (*(*ctx).env).clone();
+    let env = Env::new(c.fn_layout.clone(), cenv);
+    let this = &*(*ctx).this;
+    let r: JsResult<()> = (|| {
+        if let Some(s) = c.this_slot {
+            let t = if c.strict {
+                this.clone()
+            } else {
+                match this {
+                    Value::Undefined | Value::Null | Value::Empty => Value::Obj((*vm).global.clone()),
+                    Value::Obj(_) => this.clone(),
+                    other => Value::Obj((*vm).to_object(other)?),
+                }
+            };
+            env.set(s as usize, t);
+        }
+        Ok(())
+    })();
+    if let Some(s) = c.new_target_slot {
+        let nt = (*ctx).nt;
+        env.set(s as usize, if nt.is_null() { Value::Undefined } else { Value::Obj((*nt).clone()) });
+    }
+    if let Some(s) = c.func_slot {
+        env.set(s as usize, Value::Obj((*(*ctx).func).clone()));
+    }
+    if let Some(s) = c.self_slot {
+        env.set(s as usize, Value::Obj((*(*ctx).func).clone()));
+    }
+    match r {
+        Ok(()) => {
+            std::ptr::write(out, env_word(env));
+            0
+        }
+        Err(e) => {
+            std::ptr::write(out, 0);
+            std::ptr::write(exc, e);
+            1
+        }
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn jsc_f_env_push(ctx: *const FastCtx, layout: u32, cur: usize, out: *mut usize) {
+    let l = code(ctx).layouts[layout as usize].clone();
+    std::ptr::write(out, env_word(Env::new(l, Some(env_owned(cur)))));
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn jsc_f_env_pop(cur: usize, out: *mut usize) {
+    let e = env_owned(cur);
+    std::ptr::write(out, env_word(e.parent().expect("scope chain")));
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn jsc_f_env_copy(cur: usize, out: *mut usize) {
+    let e = env_owned(cur);
+    std::ptr::write(out, env_word(e.copy()));
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn jsc_f_env_release(cur: usize) {
+    if cur != 0 {
+        drop(env_owned(cur));
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn jsc_f_closure(vm: *mut Vm, ctx: *const FastCtx, idx: u32, cur: usize, dst: *mut Value) {
+    let c = code(ctx).funcs[idx as usize].clone();
+    let env = (*env_borrowed(cur)).clone();
+    std::ptr::write(dst, Value::Obj((*vm).make_function(c, Some(env))));
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn jsc_f_getvar_env(vm: *mut Vm, cur: usize, hops: u32, slot: u32, dst: *mut Value, exc: *mut Value) -> u32 {
+    let env = env_borrowed(cur);
+    let v = env.read_at(hops as usize, slot as usize);
+    if v.is_empty() {
+        let e = env.ancestor(hops as usize);
+        let name = e.borrow().layout.names[slot as usize].clone();
+        let r: JsResult<()> = if name.to_rust() == "%this" {
+            (*vm).reference_error(
+                "Must call super constructor in derived class before accessing 'this' or returning from derived constructor",
+            )
+        } else {
+            (*vm).tdz_error(&name)
+        };
+        return done_unit(r, exc);
+    }
+    std::ptr::write(dst, v);
+    0
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn jsc_f_setvar_env(vm: *mut Vm, cur: usize, hops: u32, slot: u32, src: *mut Value, exc: *mut Value) -> u32 {
+    let v = take(src);
+    let env = env_borrowed(cur);
+    if !env.write_at(hops as usize, slot as usize, v) {
+        let name = env.ancestor(hops as usize).borrow().layout.names[slot as usize].clone();
+        let r: JsResult<()> = (*vm).tdz_error(&name);
+        return done_unit(r, exc);
+    }
+    0
 }
 
 #[no_mangle]
@@ -568,6 +692,14 @@ fn symbols_core() -> Vec<(&'static str, usize)> {
         ("jsc_f_call_cached", jsc_f_call_cached as usize),
         ("jsc_f_new", jsc_f_new as usize),
         ("jsc_f_tdz", jsc_f_tdz as usize),
+        ("jsc_f_env_enter", jsc_f_env_enter as usize),
+        ("jsc_f_env_push", jsc_f_env_push as usize),
+        ("jsc_f_env_pop", jsc_f_env_pop as usize),
+        ("jsc_f_env_copy", jsc_f_env_copy as usize),
+        ("jsc_f_env_release", jsc_f_env_release as usize),
+        ("jsc_f_closure", jsc_f_closure as usize),
+        ("jsc_f_getvar_env", jsc_f_getvar_env as usize),
+        ("jsc_f_setvar_env", jsc_f_setvar_env as usize),
         ("jsc_f_getouter", jsc_f_getouter as usize),
         ("jsc_f_setouter", jsc_f_setouter as usize),
         ("jsc_f_special", jsc_f_special as usize),

@@ -102,6 +102,9 @@ pub struct Emitter<'a, 'b> {
     prop_sites: Option<Vec<ir::GlobalValue>>,
     layout: Option<jsc_engine::layout::Layout>,
     skip: Option<usize>,
+    env_mode: bool,
+    cur_env: Variable,
+    env_ss: StackSlot,
 }
 
 impl<'a, 'b> Emitter<'a, 'b> {
@@ -110,7 +113,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let mut mem_of = vec![None; plan.locals.len()];
         let mut nmem = 0;
         for i in 0..plan.locals.len() {
-            if !plan.num_class[i] {
+            if !plan.num_class[i] && !plan.env_mode {
                 mem_of[i] = Some(nmem);
                 nmem += 1;
             }
@@ -121,6 +124,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let ctx_ss = b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 40, 3));
         let unwind = b.create_block();
         let budget = b.declare_var(types::I32);
+        let cur_env = b.declare_var(types::I64);
+        let env_ss = b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 16, 3));
         let gen_ss = if code.ops.iter().any(|o| crate::fast::plan::generic_effect(o).is_some()) {
             Some(b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, jsc_engine::fast::GEN_FRAME_SIZE as u32, 3)))
         } else {
@@ -155,6 +160,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
             prop_sites: None,
             layout: None,
             skip: None,
+            env_mode: plan.env_mode,
+            cur_env,
+            env_ss,
         }
     }
 
@@ -337,7 +345,28 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.addr(idx)
     }
 
+    fn release_env(&mut self) {
+        if self.env_mode {
+            let e = self.b.use_var(self.cur_env);
+            self.call("jsc_f_env_release", &[e]);
+        }
+    }
+
+    fn env_op(&mut self, name: &'static str, extra: &[Value]) {
+        let cur = self.b.use_var(self.cur_env);
+        let out = self.b.ins().stack_addr(types::I64, self.env_ss, 0);
+        let mut args: Vec<Value> = extra.to_vec();
+        args.push(cur);
+        args.push(out);
+        self.call(name, &args);
+        let e = self.b.ins().load(types::I64, TRUSTED, out, 0);
+        self.b.def_var(self.cur_env, e);
+    }
+
     fn local_index(&self, pc: usize, h: u32, s: u32) -> Result<usize, u32> {
+        if self.env_mode {
+            return Err(h);
+        }
         resolve(&self.plan.scopes[pc], h).map(|sid| self.plan.base[&sid] + s as usize)
     }
 
@@ -386,6 +415,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
         }
         let bud = self.iconst32(1024);
         self.b.def_var(self.budget, bud);
+        let zero_env = self.b.ins().iconst(types::I64, 0);
+        self.b.def_var(self.cur_env, zero_env);
         if let Some(g) = self.gen_ss {
             let a = self.b.ins().stack_addr(types::I64, g, 0);
             let z = self.b.ins().iconst(types::I8, 0);
@@ -403,12 +434,20 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 }
             }
         }
-        let specials: [(Option<u32>, i64); 4] = [
+        if self.env_mode {
+            let out = self.b.ins().stack_addr(types::I64, self.env_ss, 0);
+            let (vm, ctx, exc) = (self.vm, self.ctx, self.exc());
+            let st = self.call("jsc_f_env_enter", &[vm, ctx, out, exc]).unwrap();
+            self.check(st);
+            let e = self.b.ins().load(types::I64, TRUSTED, out, 0);
+            self.b.def_var(self.cur_env, e);
+        }
+        let specials: [(Option<u32>, i64); 4] = if self.env_mode { [(None, 0); 4] } else { [
             (self.code.this_slot, 0),
             (self.code.new_target_slot, 1),
             (self.code.func_slot, 2),
             (self.code.self_slot, 2),
-        ];
+        ] };
         for (slot, kind) in specials {
             if let Some(s) = slot {
                 let l = self.plan.base[&FN_SID] + s as usize;
@@ -452,6 +491,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let exc = self.exc();
         let out = self.out;
         self.call("jsc_f_unwind", &[base, tot, exc, out]);
+        self.release_env();
         let one = self.iconst32(1);
         self.b.ins().return_(&[one]);
         self.b.seal_all_blocks();
@@ -1102,10 +1142,33 @@ impl<'a, 'b> Emitter<'a, 'b> {
                     Err(hops) => {
                         self.materialize(i);
                         let src = self.pos(i);
-                        self.emit_setouter(hops, *s, src);
+                        if is_init {
+                            self.emit_initouter(hops, *s, src);
+                        } else {
+                            self.emit_setouter(hops, *s, src);
+                        }
                     }
                 }
                 self.stack.pop();
+            }
+            Op::PushScope(l) if self.env_mode => {
+                let (ctx, lv) = (self.ctx, self.iconst32(*l as i64));
+                self.env_op("jsc_f_env_push", &[ctx, lv]);
+            }
+            Op::PopScope if self.env_mode => {
+                self.env_op("jsc_f_env_pop", &[]);
+            }
+            Op::CopyScope if self.env_mode => {
+                self.env_op("jsc_f_env_copy", &[]);
+            }
+            Op::Closure(idx) => {
+                let p = self.stack.len();
+                self.stack.push(Opd::Mem);
+                let dst = self.pos(p);
+                let (vm, ctx) = (self.vm, self.ctx);
+                let k = self.iconst32(*idx as i64);
+                let cur = self.b.use_var(self.cur_env);
+                self.call("jsc_f_closure", &[vm, ctx, k, cur, dst]);
             }
             Op::PushScope(_) => {
                 let locals: Vec<usize> = (0..self.plan.locals.len()).filter(|l| self.plan.locals[*l].sid == pc).collect();
@@ -1322,6 +1385,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                     let a = self.mem_local(l);
                     self.drop_at(a);
                 }
+                self.release_env();
                 self.gen_cleanup();
                 let z = self.iconst32(0);
                 self.b.ins().return_(&[z]);
