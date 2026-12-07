@@ -208,6 +208,78 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.switch_to_block(join);
     }
 
+    fn env_at(&mut self, l: &Layout, hops: u32) -> Value {
+        let ep = self.b.ins().load(types::I64, TRUSTED, self.ctx, 8);
+        let mut e = self.b.ins().load(types::I64, TRUSTED, ep, 0);
+        for _ in 0..hops {
+            e = self.b.ins().load(types::I64, TRUSTED, e, l.env_parent as i32);
+        }
+        let vars = self.b.ins().load(types::I64, TRUSTED, e, l.env_vars_ptr as i32);
+        vars
+    }
+
+    pub(super) fn emit_getouter(&mut self, hops: u32, slot: u32, dst: Value) {
+        let (vm, ctx, exc) = (self.vm, self.ctx, self.exc());
+        let hv = self.iconst32(hops as i64);
+        let sv = self.iconst32(slot as i64);
+        let Some(l) = self.layout else {
+            let st = self.call("jsc_f_getouter", &[vm, ctx, hv, sv, dst, exc]).unwrap();
+            self.check(st);
+            return;
+        };
+        let slow = self.blk();
+        let join = self.blk();
+        let vars = self.env_at(&l, hops);
+        let addr = self.b.ins().iadd_imm_s(vars, slot as i64 * VSZ as i64);
+        let vt = self.load_tag(addr);
+        let ok = self.value_ok(vt);
+        let rd = self.blk();
+        self.br(ok, rd, slow);
+        self.b.switch_to_block(rd);
+        let w0 = self.b.ins().load(types::I64, TRUSTED, addr, 0);
+        let w1 = self.b.ins().load(types::I64, TRUSTED, addr, 8);
+        let w2 = self.b.ins().load(types::I64, TRUSTED, addr, 16);
+        self.inc_if_heap(vt, w1);
+        self.b.ins().store(TRUSTED, w0, dst, 0);
+        self.b.ins().store(TRUSTED, w1, dst, 8);
+        self.b.ins().store(TRUSTED, w2, dst, 16);
+        self.b.ins().jump(join, &[]);
+        self.b.switch_to_block(slow);
+        let st = self.call("jsc_f_getouter", &[vm, ctx, hv, sv, dst, exc]).unwrap();
+        self.check(st);
+        self.b.ins().jump(join, &[]);
+        self.b.switch_to_block(join);
+    }
+
+    pub(super) fn emit_setouter(&mut self, hops: u32, slot: u32, src: Value) {
+        let (vm, ctx, exc) = (self.vm, self.ctx, self.exc());
+        let hv = self.iconst32(hops as i64);
+        let sv = self.iconst32(slot as i64);
+        let Some(l) = self.layout else {
+            let st = self.call("jsc_f_setouter", &[vm, ctx, hv, sv, src, exc]).unwrap();
+            self.check(st);
+            return;
+        };
+        let slow = self.blk();
+        let join = self.blk();
+        let vars = self.env_at(&l, hops);
+        let addr = self.b.ins().iadd_imm_s(vars, slot as i64 * VSZ as i64);
+        let vt = self.load_tag(addr);
+        let init = self.b.ins().icmp_imm(IntCC::NotEqual, vt, 8);
+        let wr = self.blk();
+        self.br(init, wr, slow);
+        self.b.switch_to_block(wr);
+        self.drop_known(addr, vt);
+        self.copy_val(addr, src);
+        self.store_tag(src, 0);
+        self.b.ins().jump(join, &[]);
+        self.b.switch_to_block(slow);
+        let st = self.call("jsc_f_setouter", &[vm, ctx, hv, sv, src, exc]).unwrap();
+        self.check(st);
+        self.b.ins().jump(join, &[]);
+        self.b.switch_to_block(join);
+    }
+
     pub(super) fn emit_getglobal(&mut self, idx: u32, p: usize) {
         let dst = self.pos(p);
         let cache = self.site(false);

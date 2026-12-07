@@ -1040,10 +1040,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                     let p = self.stack.len();
                     self.stack.push(Opd::Mem);
                     let dst = self.pos(p);
-                    let (vm, ctx, exc) = (self.vm, self.ctx, self.exc());
-                    let (hv, sv) = (self.iconst32(hops as i64), self.iconst32(*s as i64));
-                    let st = self.call("jsc_f_getouter", &[vm, ctx, hv, sv, dst, exc]).unwrap();
-                    self.check(st);
+                    self.emit_getouter(hops, *s, dst);
                 }
             },
             Op::SetVar(h, s) | Op::InitVar(h, s) => {
@@ -1074,10 +1071,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                     Err(hops) => {
                         self.materialize(i);
                         let src = self.pos(i);
-                        let (vm, ctx, exc) = (self.vm, self.ctx, self.exc());
-                        let (hv, sv) = (self.iconst32(hops as i64), self.iconst32(*s as i64));
-                        let st = self.call("jsc_f_setouter", &[vm, ctx, hv, sv, src, exc]).unwrap();
-                        self.check(st);
+                        self.emit_setouter(hops, *s, src);
                     }
                 }
                 self.stack.pop();

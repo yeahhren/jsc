@@ -11,6 +11,8 @@ pub struct Layout {
     pub vals_cap: u32,
     pub dict: u32,
     pub gen: u32,
+    pub env_vars_ptr: u32,
+    pub env_parent: u32,
     pub elems_ptr: u32,
     pub elems_len: u32,
     pub plain: u32,
@@ -40,6 +42,29 @@ fn vec_words<T>(v: &Vec<T>) -> Option<(u32, u32, u32)> {
     Some((ptr as u32 * 8, len as u32 * 8, (3 - ptr - len) as u32 * 8))
 }
 
+fn measure_env() -> Option<(u32, u32)> {
+    use crate::bytecode::ScopeLayout;
+    use crate::env::Env;
+    use crate::string::JsStr;
+    let names: Vec<JsStr> = (0..3).map(|i| JsStr::from(format!("v{i}").as_str())).collect();
+    let parent = Env::new(ScopeLayout::empty(), None);
+    let e = Env::new(ScopeLayout::new(names, vec![false; 3], vec![0; 3]), Some(parent));
+    e.borrow_mut().vars.reserve(5);
+    let raw = unsafe { *(&e as *const Env as *const usize) };
+    let d = e.borrow();
+    let dbase = &*d as *const _ as usize;
+    let hdr = e.0.as_ptr() as usize - raw;
+    let (vp, _, _) = vec_words(&d.vars)?;
+    let vars_off = hdr + std::ptr::addr_of!(d.vars) as usize - dbase + vp as usize;
+    let par_off = hdr + std::ptr::addr_of!(d.parent) as usize - dbase;
+    let pw = unsafe { *((e.0.as_ptr() as usize + (std::ptr::addr_of!(d.parent) as usize - dbase)) as *const usize) };
+    let prm = d.parent.as_ref().map(|p| unsafe { *(p as *const Env as *const usize) });
+    if prm != Some(pw) {
+        return None;
+    }
+    Some((vars_off as u32, par_off as u32))
+}
+
 pub fn measure() -> Option<Layout> {
     let o = Obj::new(None, Class::Ordinary);
     {
@@ -64,6 +89,7 @@ pub fn measure() -> Option<Layout> {
     let (vals, elems) = d.props.probe_vecs();
     let (vp, vl, vc) = vec_words(vals)?;
     let (ep, el, _) = vec_words(elems)?;
+    let env = measure_env()?;
     let sample = Prop::data(Value::Num(1.5), ALL);
     let pb = &sample as *const Prop as usize;
     let tag = unsafe { *(pb as *const u8) };
@@ -85,6 +111,8 @@ pub fn measure() -> Option<Layout> {
         vals_cap: rel(vals_off) + vc,
         dict: base + dict_off as u32,
         gen: base + gen_off as u32,
+        env_vars_ptr: env.0,
+        env_parent: env.1,
         elems_ptr: rel(elems_off) + ep,
         elems_len: rel(elems_off) + el,
         plain: (hdr + std::ptr::addr_of!(d.plain) as usize - dbase) as u32,
