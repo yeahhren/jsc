@@ -980,11 +980,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 let l = self.plan.base[&FN_SID] + s as usize;
                 let idx = self.mem_of[l].unwrap();
                 let a = self.addr(idx);
-                let k = self.iconst32(kind);
-                let (vm, ctx) = (self.vm, self.ctx);
-                let exc = self.exc();
-                let st = self.call("jsc_f_special", &[vm, ctx, k, a, exc]).unwrap();
-                self.check(st);
+                self.emit_special(kind, a);
             }
         }
         let g0 = self.gmap[&0];
@@ -1707,6 +1703,68 @@ impl<'a, 'b> Emitter<'a, 'b> {
         }
     }
 
+    fn emit_special_slow(&mut self, kind: i64, a: Value) {
+        let k = self.iconst32(kind);
+        let (vm, ctx) = (self.vm, self.ctx);
+        let exc = self.exc();
+        let st = self.call("jsc_f_special", &[vm, ctx, k, a, exc]).unwrap();
+        self.check(st);
+    }
+
+    fn emit_special_obj(&mut self, field: i32, a: Value) {
+        let p = self.b.ins().load(types::I64, TRUSTED, self.ctx, field);
+        let some = self.b.create_block();
+        let none = self.b.create_block();
+        let join = self.b.create_block();
+        self.b.ins().brif(p, some, &[], none, &[]);
+        self.b.switch_to_block(some);
+        let o = self.b.ins().load(types::I64, TRUSTED, p, 0);
+        let rc = self.b.ins().load(types::I64, TRUSTED, o, 0);
+        let rc1 = self.b.ins().iadd_imm_s(rc, 1);
+        self.b.ins().store(TRUSTED, rc1, o, 0);
+        self.b.ins().store(TRUSTED, o, a, 8);
+        self.store_tag(a, 7);
+        self.b.ins().jump(join, &[]);
+        self.b.switch_to_block(none);
+        self.store_tag(a, 0);
+        self.b.ins().jump(join, &[]);
+        self.b.switch_to_block(join);
+    }
+
+    fn emit_special(&mut self, kind: i64, a: Value) {
+        match kind {
+            0 => {
+                let tp = self.b.ins().load(types::I64, TRUSTED, self.ctx, 16);
+                if self.code.strict {
+                    self.copy_or_clone_plain(a, tp);
+                    return;
+                }
+                let isobj = self.tag_eq(tp, 7);
+                let fast = self.b.create_block();
+                let slow = self.b.create_block();
+                let join = self.b.create_block();
+                self.b.ins().brif(isobj, fast, &[], slow, &[]);
+                self.b.switch_to_block(fast);
+                self.copy_or_clone_plain(a, tp);
+                self.b.ins().jump(join, &[]);
+                self.b.switch_to_block(slow);
+                self.emit_special_slow(kind, a);
+                self.b.ins().jump(join, &[]);
+                self.b.switch_to_block(join);
+            }
+            1 => self.emit_special_obj(32, a),
+            _ => {
+                let p = self.b.ins().load(types::I64, TRUSTED, self.ctx, 24);
+                let o = self.b.ins().load(types::I64, TRUSTED, p, 0);
+                let rc = self.b.ins().load(types::I64, TRUSTED, o, 0);
+                let rc1 = self.b.ins().iadd_imm_s(rc, 1);
+                self.b.ins().store(TRUSTED, rc1, o, 0);
+                self.b.ins().store(TRUSTED, o, a, 8);
+                self.store_tag(a, 7);
+            }
+        }
+    }
+
     fn inline_char_code_at(&mut self, a: Value, x: Value, fin: ir::Block, fail: ir::Block) {
         let this = self.b.ins().iadd_imm_s(a, VSZ as i64);
         let is_str = self.tag_eq(this, 5);
@@ -2154,7 +2212,13 @@ impl<'a, 'b> Emitter<'a, 'b> {
                     let p = self.stack.len();
                     self.stack.push(Opd::Mem);
                     let dst = self.pos(p);
-                    self.emit_getouter(hops, *s, dst);
+                    if self.want_num(pc) {
+                        self.cur_pc = pc;
+                        let x = self.emit_getouter_num(hops, *s, dst);
+                        self.stack[p] = Opd::Num(x);
+                    } else {
+                        self.emit_getouter(hops, *s, dst);
+                    }
                 }
             },
             Op::SetVar(h, s) | Op::InitVar(h, s) => {
@@ -2194,6 +2258,12 @@ impl<'a, 'b> Emitter<'a, 'b> {
                         }
                     }
                     Err(hops) => {
+                        if let (Opd::Num(x), false, true) = (self.stack[i], is_init, self.layout.is_some()) {
+                            let src = self.pos(i);
+                            self.emit_setouter_num(hops, *s, x, src);
+                            self.stack.pop();
+                            return;
+                        }
                         self.materialize(i);
                         let src = self.pos(i);
                         if is_init {

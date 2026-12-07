@@ -167,6 +167,7 @@ pub unsafe extern "C" fn jsc_f_getprop_ic(vm: *mut Vm, ctx: *const FastCtx, idx:
                 if let Some(i) = h.props.find_named(&key) {
                     if data_at(h, i).is_some() {
                         c.kind = KIND_STR_PROTO;
+                        c.holder = obj_raw(&(*vm).intr.string_proto);
                         c.hshape = ha;
                         c.idx = i as u32;
                     }

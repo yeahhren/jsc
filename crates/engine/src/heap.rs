@@ -10,18 +10,26 @@ const MIN_THRESHOLD: usize = 32_768;
 
 struct Registry {
     objects: Vec<*const ObjCell>,
+    live: usize,
     threshold: usize,
 }
 
 thread_local! {
-    static REGISTRY: RefCell<Registry> = const { RefCell::new(Registry { objects: Vec::new(), threshold: MIN_THRESHOLD }) };
+    static REGISTRY: RefCell<Registry> = const { RefCell::new(Registry { objects: Vec::new(), live: 0, threshold: MIN_THRESHOLD }) };
 }
 
 pub fn register(cell: &Rc<ObjCell>) {
     REGISTRY.with(|r| {
         let mut r = r.borrow_mut();
+        if r.objects.len() >= 2 * r.live + 4096 {
+            r.objects.retain(|p| !p.is_null());
+            for (i, p) in r.objects.iter().enumerate() {
+                unsafe { (**p).reg.set(i as u32) };
+            }
+        }
         cell.reg.set(r.objects.len() as u32);
         r.objects.push(Rc::as_ptr(cell));
+        r.live += 1;
     });
 }
 
@@ -32,9 +40,10 @@ pub fn unregister(cell: &ObjCell) {
         if i >= r.objects.len() || r.objects[i] != cell as *const ObjCell {
             return;
         }
-        r.objects.swap_remove(i);
-        if let Some(&moved) = r.objects.get(i) {
-            unsafe { (*moved).reg.set(i as u32) };
+        r.objects[i] = std::ptr::null();
+        r.live -= 1;
+        while r.objects.last().is_some_and(|p| p.is_null()) {
+            r.objects.pop();
         }
     });
 }
@@ -42,7 +51,7 @@ pub fn unregister(cell: &ObjCell) {
 pub fn collection_due() -> bool {
     REGISTRY.with(|r| {
         let r = r.borrow();
-        r.objects.len() >= r.threshold
+        r.live >= r.threshold
     })
 }
 
@@ -149,6 +158,7 @@ fn live_objects() -> Vec<Obj> {
         r.borrow()
             .objects
             .iter()
+            .filter(|p| !p.is_null())
             .map(|&p| unsafe {
                 Rc::increment_strong_count(p);
                 Obj(Rc::from_raw(p))

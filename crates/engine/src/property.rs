@@ -262,6 +262,24 @@ impl PropMap {
         }
     }
 
+    pub fn array_pristine(&self) -> bool {
+        if self.sparse || self.dict.is_some() || !self.elems.is_empty() || self.vals.len() != 1 {
+            return false;
+        }
+        matches!(self.vals.first(), Some(Prop { slot: Slot::Data(Value::Num(_)), flags }) if *flags & WRITABLE != 0)
+    }
+
+    pub fn array_install(&mut self, elems: Vec<Value>) -> Result<(), Vec<Value>> {
+        if !self.array_pristine() {
+            return Err(elems);
+        }
+        if let Some(Prop { slot: Slot::Data(Value::Num(n)), .. }) = self.vals.first_mut() {
+            *n = elems.len() as f64;
+        }
+        self.elems = elems;
+        Ok(())
+    }
+
     pub fn array_pop(&mut self) -> Option<Value> {
         if self.sparse || self.dict.is_some() || self.elems.last().map_or(true, |v| v.is_empty()) {
             return None;

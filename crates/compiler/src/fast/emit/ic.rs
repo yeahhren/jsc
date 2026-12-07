@@ -9,6 +9,7 @@ const KIND_PROTO_READ: i64 = 2;
 const KIND_OWN_WRITE: i64 = 3;
 const KIND_ADD_PLAIN: i64 = 6;
 const KIND_ADD_CHECKED: i64 = 4;
+const KIND_STR_PROTO: i64 = 7;
 
 impl<'a, 'b> Emitter<'a, 'b> {
     fn blk(&mut self) -> ir::Block {
@@ -186,6 +187,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
             }
             self.b.switch_to_block(objb);
         }
+        else if !want_num {
+            self.emit_str_proto_read(&l, a, dst, borrowed, cache, slow, join);
+        }
         let o = self.guard_plain_shape(&l, a, cache, slow);
         let kind = self.b.ins().load(types::I32, TRUSTED, cache, PC_KIND);
         let own = self.b.ins().icmp_imm(IntCC::Equal, kind, KIND_OWN_READ);
@@ -246,6 +250,42 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.ins().jump(join, &[]);
 
         self.emit_getprop_slow(idx, dst, a, borrowed, cache, slow, join, false);
+    }
+
+    fn emit_str_proto_read(&mut self, l: &Layout, a: Value, dst: Value, borrowed: Option<Value>, cache: Value, slow: ir::Block, join: ir::Block) {
+        let strb = self.blk();
+        let objb = self.blk();
+        let isstr = self.tag_eq(a, 5);
+        self.br(isstr, strb, objb);
+        self.b.switch_to_block(strb);
+        let kind = self.b.ins().load(types::I32, TRUSTED, cache, PC_KIND);
+        let ks = self.b.ins().icmp_imm(IntCC::Equal, kind, KIND_STR_PROTO);
+        let s1 = self.blk();
+        self.br(ks, s1, slow);
+        self.b.switch_to_block(s1);
+        let pr = self.b.ins().load(types::I64, TRUSTED, cache, PC_HOLDER);
+        let hs = self.b.ins().load(types::I64, TRUSTED, pr, l.shape as i32);
+        let chs = self.b.ins().load(types::I64, TRUSTED, cache, PC_HSHAPE);
+        let eq = self.b.ins().icmp(IntCC::Equal, hs, chs);
+        let s2 = self.blk();
+        self.br(eq, s2, slow);
+        self.b.switch_to_block(s2);
+        let slot = self.slot_addr(l, pr, cache);
+        let vt = self.load_tag(slot);
+        let ok = self.value_ok(vt);
+        let s3 = self.blk();
+        self.br(ok, s3, slow);
+        self.b.switch_to_block(s3);
+        let w0 = self.b.ins().load(types::I64, TRUSTED, slot, 0);
+        let w1 = self.b.ins().load(types::I64, TRUSTED, slot, 8);
+        self.inc_if_heap(vt, w1);
+        if borrowed.is_none() {
+            self.drop_at(a);
+        }
+        self.b.ins().store(TRUSTED, w0, dst, 0);
+        self.b.ins().store(TRUSTED, w1, dst, 8);
+        self.b.ins().jump(join, &[]);
+        self.b.switch_to_block(objb);
     }
 
     fn emit_getprop_slow(&mut self, idx: u32, dst: Value, a: Value, borrowed: Option<Value>, cache: Value, slow: ir::Block, join: ir::Block, want_num: bool) {
@@ -473,6 +513,64 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.call("jsc_f_getouter", &[vm, ctx, hv, sv, dst, exc]).unwrap()
         };
         self.check(st);
+        self.b.ins().jump(join, &[]);
+        self.b.switch_to_block(join);
+    }
+
+    pub(super) fn emit_getouter_num(&mut self, hops: u32, slot: u32, dst: Value) -> Value {
+        let (vm, ctx, exc) = (self.vm, self.ctx, self.exc());
+        let hv = self.iconst32(hops as i64);
+        let sv = self.iconst32(slot as i64);
+        let l = self.layout.expect("layout");
+        let cur = self.b.use_var(self.cur_env);
+        let slow = self.blk();
+        let join = self.blk();
+        self.b.append_block_param(join, types::F64);
+        let vars = self.env_at(&l, hops);
+        let addr = self.b.ins().iadd_imm_s(vars, slot as i64 * VSZ as i64);
+        let isn = self.tag_eq(addr, 3);
+        let rd = self.blk();
+        self.br(isn, rd, slow);
+        self.b.switch_to_block(rd);
+        let x = self.b.ins().load(types::F64, TRUSTED, addr, 8);
+        self.b.ins().jump(join, &[x.into()]);
+        self.b.switch_to_block(slow);
+        let st = if self.env_mode {
+            self.call("jsc_f_getvar_env", &[vm, cur, hv, sv, dst, exc]).unwrap()
+        } else {
+            self.call("jsc_f_getouter", &[vm, ctx, hv, sv, dst, exc]).unwrap()
+        };
+        self.check(st);
+        let t = self.tag_eq(dst, 3);
+        let numb = self.blk();
+        let bailb = self.blk();
+        self.br(t, numb, bailb);
+        self.b.switch_to_block(bailb);
+        let resume = self.cur_pc + 1;
+        self.emit_bail(resume);
+        self.b.switch_to_block(numb);
+        let y = self.b.ins().load(types::F64, TRUSTED, dst, 8);
+        self.b.ins().jump(join, &[y.into()]);
+        self.b.switch_to_block(join);
+        self.b.block_params(join)[0]
+    }
+
+    pub(super) fn emit_setouter_num(&mut self, hops: u32, slot: u32, x: Value, src: Value) {
+        let l = self.layout.expect("layout");
+        let fastb = self.blk();
+        let slowb = self.blk();
+        let join = self.blk();
+        let vars = self.env_at(&l, hops);
+        let addr = self.b.ins().iadd_imm_s(vars, slot as i64 * VSZ as i64);
+        let vt = self.load_tag(addr);
+        let ok = self.b.ins().icmp_imm(IntCC::UnsignedLessThan, vt, 4);
+        self.br(ok, fastb, slowb);
+        self.b.switch_to_block(fastb);
+        self.store_num(addr, x);
+        self.b.ins().jump(join, &[]);
+        self.b.switch_to_block(slowb);
+        self.store_num(src, x);
+        self.emit_setouter(hops, slot, src);
         self.b.ins().jump(join, &[]);
         self.b.switch_to_block(join);
     }

@@ -1,9 +1,72 @@
-use super::{callback, define_index, get_index, has_index, length_of, relative_index, species_create, this_object};
+use super::{callback, define_index, dense_elem, get_index, has_index, index_key, length_of, relative_index, species_create, this_object};
 use crate::convert::{same_value_zero, strict_equals};
 use crate::native::arg;
-use crate::object::Obj;
+use crate::object::{Class, Obj};
 use crate::value::{JsResult, Value};
 use crate::vm::Vm;
+
+const FAST_LIMIT: f64 = (1u32 << 26) as f64;
+
+enum Scan {
+    Hit(f64),
+    Gap(f64),
+}
+
+fn scan_dense(o: &Obj, from: f64, len: f64, target: &Value, zero: bool) -> Scan {
+    let d = o.borrow();
+    if !matches!(d.class, Class::Array) || d.props.is_sparse() {
+        return Scan::Gap(from);
+    }
+    let el = d.props.dense_elems();
+    let end = (len as usize).min(el.len());
+    let mut i = from as usize;
+    while i < end {
+        let e = &el[i];
+        if e.is_empty() {
+            break;
+        }
+        if if zero { same_value_zero(e, target) } else { strict_equals(e, target) } {
+            return Scan::Hit(i as f64);
+        }
+        i += 1;
+    }
+    Scan::Gap(i as f64)
+}
+
+fn present(vm: &mut Vm, o: &Obj, k: f64) -> JsResult<Option<Value>> {
+    if let Some(v) = dense_elem(o, k) {
+        return Ok(Some(v));
+    }
+    let key = index_key(k);
+    if vm.has_property(o, &key)? {
+        Ok(Some(vm.get(o, &key)?))
+    } else {
+        Ok(None)
+    }
+}
+
+fn call_cb(vm: &mut Vm, f: &Value, this_arg: &Value, v: Value, k: f64, o: &Obj) -> JsResult<Value> {
+    vm.call(f, this_arg, &[v, Value::Num(k), Value::Obj(o.clone())])
+}
+
+fn pristine(a: &Obj) -> bool {
+    std::rc::Rc::strong_count(&a.0) == 1 && {
+        let d = a.borrow();
+        matches!(d.class, Class::Array) && d.extensible && d.props.array_pristine()
+    }
+}
+
+fn flush(vm: &mut Vm, a: &Obj, out: Vec<Value>) -> JsResult<()> {
+    let leftover = a.borrow_mut().props.array_install(out).err();
+    if let Some(out) = leftover {
+        for (i, v) in out.into_iter().enumerate() {
+            if !v.is_empty() {
+                define_index(vm, a, i as f64, v)?;
+            }
+        }
+    }
+    Ok(())
+}
 
 fn index_of(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
     let o = this_object(vm, this)?;
@@ -15,6 +78,13 @@ fn index_of(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
     let target = arg(args, 0);
     let mut k = start;
     while k < len {
+        match scan_dense(&o, k, len, &target, false) {
+            Scan::Hit(i) => return Ok(Value::Num(i)),
+            Scan::Gap(i) => k = i,
+        }
+        if k >= len {
+            break;
+        }
         if has_index(vm, &o, k)? && strict_equals(&get_index(vm, &o, k)?, &target) {
             return Ok(Value::Num(k));
         }
@@ -51,6 +121,13 @@ fn includes(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
     let target = arg(args, 0);
     let mut k = start;
     while k < len {
+        match scan_dense(&o, k, len, &target, true) {
+            Scan::Hit(_) => return Ok(Value::Bool(true)),
+            Scan::Gap(i) => k = i,
+        }
+        if k >= len {
+            break;
+        }
         if same_value_zero(&get_index(vm, &o, k)?, &target) {
             return Ok(Value::Bool(true));
         }
@@ -73,7 +150,7 @@ fn find(vm: &mut Vm, this: &Value, args: &[Value], from_end: bool, what: Find) -
     let mut k = if from_end { len - 1.0 } else { 0.0 };
     while if from_end { k >= 0.0 } else { k < len } {
         let v = get_index(vm, &o, k)?;
-        if vm.call(&f, &this_arg, &[v.clone(), Value::Num(k), Value::Obj(o.clone())])?.to_boolean() {
+        if call_cb(vm, &f, &this_arg, v.clone(), k, &o)?.to_boolean() {
             return Ok(match what {
                 Find::Value => v,
                 Find::Index => Value::Num(k),
@@ -91,6 +168,7 @@ fn for_each_present(
     vm: &mut Vm,
     this: &Value,
     args: &[Value],
+    keep: bool,
     mut visit: impl FnMut(&mut Vm, &Obj, f64, Value, Value) -> JsResult<bool>,
 ) -> JsResult<()> {
     let o = this_object(vm, this)?;
@@ -99,10 +177,10 @@ fn for_each_present(
     let this_arg = arg(args, 1);
     let mut k = 0.0;
     while k < len {
-        if has_index(vm, &o, k)? {
-            let v = get_index(vm, &o, k)?;
-            let r = vm.call(&f, &this_arg, &[v.clone(), Value::Num(k), Value::Obj(o.clone())])?;
-            if !visit(vm, &o, k, v, r)? {
+        if let Some(v) = present(vm, &o, k)? {
+            let (arg_v, kept) = if keep { (v.clone(), v) } else { (v, Value::Undefined) };
+            let r = call_cb(vm, &f, &this_arg, arg_v, k, &o)?;
+            if !visit(vm, &o, k, kept, r)? {
                 return Ok(());
             }
         }
@@ -114,34 +192,63 @@ fn for_each_present(
 fn map(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
     let o = this_object(vm, this)?;
     let len = length_of(vm, &o)?;
-    callback(vm, args)?;
+    let f = callback(vm, args)?;
+    let this_arg = arg(args, 1);
     let a = species_create(vm, &o, len)?;
-    for_each_present(vm, this, args, |vm, _, k, _, r| {
-        define_index(vm, &a, k, r)?;
-        Ok(true)
-    })?;
+    let fast = len <= FAST_LIMIT && pristine(&a);
+    let mut out: Vec<Value> = if fast { Vec::with_capacity(len as usize) } else { Vec::new() };
+    let mut k = 0.0;
+    while k < len {
+        if let Some(v) = present(vm, &o, k)? {
+            let r = call_cb(vm, &f, &this_arg, v, k, &o)?;
+            if fast {
+                out.resize(k as usize, Value::Empty);
+                out.push(r);
+            } else {
+                define_index(vm, &a, k, r)?;
+            }
+        }
+        k += 1.0;
+    }
+    if fast {
+        out.resize(len as usize, Value::Empty);
+        flush(vm, &a, out)?;
+    }
     Ok(Value::Obj(a))
 }
 
 fn filter(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
     let o = this_object(vm, this)?;
-    length_of(vm, &o)?;
-    callback(vm, args)?;
+    let len = length_of(vm, &o)?;
+    let f = callback(vm, args)?;
+    let this_arg = arg(args, 1);
     let a = species_create(vm, &o, 0.0)?;
+    let fast = len <= FAST_LIMIT && pristine(&a);
+    let mut out: Vec<Value> = Vec::new();
     let mut to = 0.0;
-    for_each_present(vm, this, args, |vm, _, _, v, r| {
-        if r.to_boolean() {
-            define_index(vm, &a, to, v)?;
-            to += 1.0;
+    let mut k = 0.0;
+    while k < len {
+        if let Some(v) = present(vm, &o, k)? {
+            if call_cb(vm, &f, &this_arg, v.clone(), k, &o)?.to_boolean() {
+                if fast {
+                    out.push(v);
+                } else {
+                    define_index(vm, &a, to, v)?;
+                }
+                to += 1.0;
+            }
         }
-        Ok(true)
-    })?;
+        k += 1.0;
+    }
+    if fast {
+        flush(vm, &a, out)?;
+    }
     Ok(Value::Obj(a))
 }
 
 fn some(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
     let mut found = false;
-    for_each_present(vm, this, args, |_, _, _, _, r| {
+    for_each_present(vm, this, args, false, |_, _, _, _, r| {
         found = r.to_boolean();
         Ok(!found)
     })?;
@@ -150,7 +257,7 @@ fn some(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
 
 fn every(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
     let mut all = true;
-    for_each_present(vm, this, args, |_, _, _, _, r| {
+    for_each_present(vm, this, args, false, |_, _, _, _, r| {
         all = r.to_boolean();
         Ok(all)
     })?;
@@ -169,9 +276,7 @@ fn reduce(vm: &mut Vm, this: &Value, args: &[Value], right: bool) -> JsResult<Va
     } else {
         let mut found = None;
         while found.is_none() && in_range(k) {
-            if has_index(vm, &o, k)? {
-                found = Some(get_index(vm, &o, k)?);
-            }
+            found = present(vm, &o, k)?;
             k += step;
         }
         match found {
@@ -180,8 +285,7 @@ fn reduce(vm: &mut Vm, this: &Value, args: &[Value], right: bool) -> JsResult<Va
         }
     };
     while in_range(k) {
-        if has_index(vm, &o, k)? {
-            let v = get_index(vm, &o, k)?;
+        if let Some(v) = present(vm, &o, k)? {
             acc = vm.call(&f, &Value::Undefined, &[acc, v, Value::Num(k), Value::Obj(o.clone())])?;
         }
         k += step;
@@ -198,7 +302,7 @@ pub fn init(vm: &mut Vm, proto: &Obj) {
     vm.def_fn(proto, "findLast", 1, |vm, this, args, _| find(vm, this, args, true, Find::Value));
     vm.def_fn(proto, "findLastIndex", 1, |vm, this, args, _| find(vm, this, args, true, Find::Index));
     vm.def_fn(proto, "forEach", 1, |vm, this, args, _| {
-        for_each_present(vm, this, args, |_, _, _, _, _| Ok(true))?;
+        for_each_present(vm, this, args, false, |_, _, _, _, _| Ok(true))?;
         Ok(Value::Undefined)
     });
     vm.def_fn(proto, "map", 1, |vm, this, args, _| map(vm, this, args));

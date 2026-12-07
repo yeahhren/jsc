@@ -97,6 +97,15 @@ pub unsafe extern "C" fn jsc_f_str(ctx: *const FastCtx, idx: u32, dst: *mut Valu
 
 #[no_mangle]
 pub unsafe extern "C" fn jsc_f_binop(vm: *mut Vm, op: u32, a: *mut Value, b: *mut Value, dst: *mut Value, exc: *mut Value) -> u32 {
+    if op == 0 {
+        if let (Value::Str(x), Value::Str(y)) = (&*a, &*b) {
+            let r = Value::Str(x.concat(y));
+            take(a);
+            take(b);
+            std::ptr::write(dst, r);
+            return 0;
+        }
+    }
     let vm = &mut *vm;
     let (x, y) = (take(a), take(b));
     let r = match op {
