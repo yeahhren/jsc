@@ -160,6 +160,7 @@ impl Vm {
         Some(Prepared { ff, code: &*c.code, env: &c.env, func: f })
     }
 
+    #[inline(always)]
     pub fn call_prepared(&mut self, p: &Prepared, this: &Value, args: &[Value]) -> JsResult<Value> {
         if self.depth >= self.max_depth {
             return self.range_error("Maximum call stack size exceeded");

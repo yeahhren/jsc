@@ -31,6 +31,7 @@ fn dense_array_len(o: &Obj) -> Option<f64> {
     }
 }
 
+#[inline(always)]
 fn dense_elem(o: &Obj, i: f64) -> Option<Value> {
     if !(i >= 0.0 && i < 4294967295.0) {
         return None;
@@ -140,7 +141,7 @@ pub fn species_create_ex(vm: &mut Vm, original: &Obj, len: f64) -> JsResult<(Obj
             c = Value::Undefined;
         }
     }
-    if c.is_undefined() {
+    if c.is_undefined() || matches!(&c, Value::Obj(co) if vm.intr.ctors.get("Array").is_some_and(|a| a.ptr_eq(co))) {
         return Ok((array_with_length(vm, len)?, true));
     }
     if !matches!(&c, Value::Obj(o) if o.is_constructor()) {
@@ -292,4 +293,12 @@ pub fn init(vm: &mut Vm) {
     unscopables.borrow_mut().proto = None;
     let key = PropKey::Sym(vm.sym.unscopables.clone());
     proto.borrow_mut().props.insert(key, crate::property::Prop::data(Value::Obj(unscopables), CONFIGURABLE));
+}
+
+pub fn dense_source(vm: &Vm, o: &Obj) -> bool {
+    let ok = {
+        let b = o.borrow();
+        matches!(b.class, crate::object::Class::Array) && !b.props.is_sparse() && b.proto.as_ref().is_some_and(|p| p.ptr_eq(&vm.intr.array_proto))
+    };
+    ok && vm.intr.array_proto.borrow().props.no_indexed() && vm.intr.object_proto.borrow().props.no_indexed()
 }

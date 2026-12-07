@@ -93,14 +93,17 @@ impl Elems {
         }
     }
 
+    #[inline]
     pub fn len(&self) -> usize {
         self.len
     }
 
+    #[inline]
     pub fn is_empty(&self) -> bool {
         self.len == 0
     }
 
+    #[inline]
     pub fn kind(&self) -> u8 {
         self.kind
     }
@@ -131,6 +134,7 @@ impl Elems {
         }
     }
 
+    #[inline]
     pub fn get(&self, i: usize) -> Option<Value> {
         if i >= self.len {
             return None;
@@ -161,6 +165,7 @@ impl Elems {
         }
     }
 
+    #[inline]
     pub fn present(&self, i: usize) -> bool {
         if i >= self.len {
             return false;
@@ -174,6 +179,7 @@ impl Elems {
         }
     }
 
+    #[inline]
     fn fits(&self, v: &Value) -> bool {
         match self.kind {
             VAL => true,
@@ -182,6 +188,7 @@ impl Elems {
         }
     }
 
+    #[inline]
     fn adapt(&mut self, v: &Value) {
         if self.len == 0 && self.cap == 0 {
             self.kind = match v {
@@ -194,6 +201,7 @@ impl Elems {
         }
     }
 
+    #[inline]
     fn write(&mut self, i: usize, v: Value) -> Value {
         unsafe {
             match self.kind {
@@ -228,16 +236,19 @@ impl Elems {
         }
     }
 
+    #[inline]
     pub fn replace(&mut self, i: usize, v: Value) -> Value {
         self.adapt(&v);
         self.write(i, v)
     }
 
+    #[inline]
     pub fn set(&mut self, i: usize, v: Value) {
         self.adapt(&v);
         drop(self.write(i, v));
     }
 
+    #[inline]
     pub fn push(&mut self, v: Value) {
         self.adapt(&v);
         match self.kind {
@@ -268,6 +279,7 @@ impl Elems {
         }
     }
 
+    #[inline]
     pub fn last_present(&self) -> bool {
         self.len > 0 && self.present(self.len - 1)
     }
@@ -326,6 +338,54 @@ impl Elems {
             for v in vs {
                 if let Value::Obj(o) = v {
                     f(o);
+                }
+            }
+        }
+    }
+}
+
+impl Elems {
+    pub fn append_range(&mut self, src: &Elems, s: usize, e: usize) {
+        if e <= s {
+            return;
+        }
+        if self.len == 0 && self.cap == 0 {
+            self.kind = src.kind;
+        }
+        let real_end = e.min(src.len).max(s);
+        if self.kind != src.kind {
+            self.generalize();
+            for i in s..real_end {
+                self.push(src.get(i).unwrap_or(Value::Empty));
+            }
+            if e > real_end {
+                self.resize_holes(self.len + (e - real_end));
+            }
+            return;
+        }
+        let pad = e - real_end;
+        unsafe {
+            match self.kind {
+                VAL => {
+                    let part = std::slice::from_raw_parts((src.ptr as *const Value).add(s), real_end - s);
+                    self.with::<Value, _>(|v| {
+                        v.extend_from_slice(part);
+                        v.resize(v.len() + pad, Value::Empty);
+                    });
+                }
+                DBL => {
+                    let part = std::slice::from_raw_parts((src.ptr as *const f64).add(s), real_end - s);
+                    self.with::<f64, _>(|v| {
+                        v.extend_from_slice(part);
+                        v.resize(v.len() + pad, f64::from_bits(HOLE_BITS));
+                    });
+                }
+                _ => {
+                    let part = std::slice::from_raw_parts(src.ptr.add(s), real_end - s);
+                    self.with::<u8, _>(|v| {
+                        v.extend_from_slice(part);
+                        v.resize(v.len() + pad, HOLE_BOOL);
+                    });
                 }
             }
         }

@@ -107,7 +107,21 @@ fn slice(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
     let start = relative_index(vm, &arg(args, 0), len, 0.0)?;
     let end = relative_index(vm, &arg(args, 1), len, len)?;
     let count = (end - start).max(0.0);
-    let a = species_create(vm, &o, count)?;
+    let (a, fresh) = super::species_create_ex(vm, &o, count)?;
+    if fresh && super::dense_source(vm, &o) {
+        let part = {
+            let d = o.borrow();
+            let src = d.props.elems();
+            let mut out = crate::elems::Elems::default();
+            let s = (start as usize).min(src.len());
+            let e = (end as usize).min(src.len());
+            out.append_range(src, s, e);
+            out
+        };
+        if a.borrow_mut().props.array_install_elems(part, count).is_ok() {
+            return Ok(Value::Obj(a));
+        }
+    }
     let (mut k, mut n) = (start, 0.0);
     while k < end {
         if has_index(vm, &o, k)? {
@@ -202,6 +216,16 @@ fn concat(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
             let len = length_of(vm, e)?;
             if n + len > MAX_SAFE {
                 return vm.type_error("Invalid array length");
+            }
+            if super::dense_source(vm, e) && len < 1e9 && !e.ptr_eq(&a) {
+                let done = {
+                    let src = e.borrow();
+                    a.borrow_mut().props.array_extend(src.props.elems(), 0, len as usize)
+                };
+                if done {
+                    n += len;
+                    continue;
+                }
             }
             let mut k = 0.0;
             while k < len {

@@ -32,6 +32,7 @@ fn scan_dense(o: &Obj, from: f64, len: f64, target: &Value, zero: bool) -> Scan 
     Scan::Gap(i as f64)
 }
 
+#[inline(always)]
 fn present(vm: &mut Vm, o: &Obj, k: f64) -> JsResult<Option<Value>> {
     if let Some(v) = dense_elem(o, k) {
         return Ok(Some(v));
@@ -74,6 +75,7 @@ impl Cb {
         Cb { f, this_arg, n, prep }
     }
 
+    #[inline(always)]
     fn run(&self, vm: &mut Vm, a: &[Value]) -> JsResult<Value> {
         match &self.prep {
             Some(p) => vm.call_prepared(p, &self.this_arg, a),
@@ -82,6 +84,7 @@ impl Cb {
     }
 }
 
+#[inline(always)]
 fn call_cb(vm: &mut Vm, cb: &Cb, v: Value, k: f64, o: &Obj) -> JsResult<Value> {
     match cb.n {
         0 => cb.run(vm, &[]),
@@ -98,10 +101,10 @@ fn pristine(a: &Obj, fresh: bool) -> bool {
     }
 }
 
-fn flush(vm: &mut Vm, a: &Obj, out: Vec<Value>) -> JsResult<()> {
-    let leftover = a.borrow_mut().props.array_install(out).err();
-    if let Some(out) = leftover {
-        for (i, v) in out.into_iter().enumerate() {
+fn flush(vm: &mut Vm, a: &Obj, out: crate::elems::Elems, len: f64) -> JsResult<()> {
+    let leftover = a.borrow_mut().props.array_install_elems(out, len).err();
+    if let Some(mut out) = leftover {
+        for (i, v) in out.take_values().into_iter().enumerate() {
             if !v.is_empty() {
                 define_index(vm, a, i as f64, v)?;
             }
@@ -238,13 +241,15 @@ fn map(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
     let cb = Cb::new(vm, f, arg(args, 1), 3);
     let (a, fresh) = species_create_ex(vm, &o, len)?;
     let fast = len <= FAST_LIMIT && pristine(&a, fresh);
-    let mut out: Vec<Value> = if fast { Vec::with_capacity(len as usize) } else { Vec::new() };
+    let mut out = crate::elems::Elems::default();
     let mut k = 0.0;
     while k < len {
         if let Some(v) = present(vm, &o, k)? {
             let r = call_cb(vm, &cb, v, k, &o)?;
             if fast {
-                out.resize(k as usize, Value::Empty);
+                if out.len() != k as usize {
+                    out.resize_holes(k as usize);
+                }
                 out.push(r);
             } else {
                 define_index(vm, &a, k, r)?;
@@ -253,8 +258,8 @@ fn map(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
         k += 1.0;
     }
     if fast {
-        out.resize(len as usize, Value::Empty);
-        flush(vm, &a, out)?;
+        out.resize_holes(len as usize);
+        flush(vm, &a, out, len)?;
     }
     Ok(Value::Obj(a))
 }
@@ -266,7 +271,7 @@ fn filter(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
     let cb = Cb::new(vm, f, arg(args, 1), 3);
     let (a, fresh) = species_create_ex(vm, &o, 0.0)?;
     let fast = len <= FAST_LIMIT && pristine(&a, fresh);
-    let mut out: Vec<Value> = Vec::new();
+    let mut out = crate::elems::Elems::default();
     let mut to = 0.0;
     let mut k = 0.0;
     while k < len {
@@ -283,7 +288,8 @@ fn filter(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
         k += 1.0;
     }
     if fast {
-        flush(vm, &a, out)?;
+        let n = out.len() as f64;
+        flush(vm, &a, out, n)?;
     }
     Ok(Value::Obj(a))
 }

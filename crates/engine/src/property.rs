@@ -299,6 +299,31 @@ impl PropMap {
         Ok(())
     }
 
+    pub fn array_install_elems(&mut self, e: Elems, len: f64) -> Result<(), Elems> {
+        if !self.array_pristine() {
+            return Err(e);
+        }
+        if let Some(Prop { slot: Slot::Data(Value::Num(n)), .. }) = self.vals.first_mut() {
+            *n = len;
+        }
+        self.elems = e;
+        Ok(())
+    }
+
+    pub fn array_extend(&mut self, src: &Elems, s: usize, e: usize) -> bool {
+        if !self.array || self.sparse || self.dict.is_some() {
+            return false;
+        }
+        match self.vals.first_mut() {
+            Some(Prop { slot: Slot::Data(Value::Num(n)), flags }) if *flags & WRITABLE != 0 && *n as usize == self.elems.len() => {
+                self.elems.append_range(src, s, e);
+                *n = self.elems.len() as f64;
+                true
+            }
+            _ => false,
+        }
+    }
+
     pub fn array_pop(&mut self) -> Option<Value> {
         if self.sparse || self.dict.is_some() || !self.elems.last_present() {
             return None;
