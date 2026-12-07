@@ -196,7 +196,7 @@ pub const GC_EPOCH: i32 = 12;
 pub const GC_REALM: i32 = 16;
 
 pub fn new_global_cache() -> usize {
-    Box::into_raw(Box::new(GlobalCache { slot: 0, gen: 0, epoch: 0, realm: 0, pad: 0 })) as usize
+    crate::gc::pin(Box::new(GlobalCache { slot: 0, gen: 0, epoch: 0, realm: 0, pad: 0 })) as usize
 }
 
 #[no_mangle]
@@ -349,7 +349,7 @@ pub const VM_GLOBAL: i32 = std::mem::offset_of!(Vm, global) as i32;
 
 
 pub fn new_call_cache() -> usize {
-    Box::into_raw(Box::new(CallCache { obj: 0, ff: 0, code: 0, env: 0, realm: 0, pad: 0, keep: None, nobj: 0, intr: 0, narity: 0, nf: 0, nfast: 0 })) as usize
+    crate::gc::pin(Box::new(CallCache { obj: 0, ff: 0, code: 0, env: 0, realm: 0, pad: 0, keep: None, nobj: 0, intr: 0, narity: 0, nf: 0, nfast: 0 })) as usize
 }
 
 unsafe fn fill_cache(cache: *mut CallCache, o: &Obj) {
@@ -726,9 +726,6 @@ pub unsafe extern "C" fn jsc_f_tick(vm: *mut Vm, exc: *mut Value) -> u32 {
     if vm.deadline_exceeded() {
         let r: JsResult<()> = vm.range_error("Execution time limit exceeded");
         return done_unit(r, exc);
-    }
-    if crate::heap::collection_due() {
-        crate::heap::collect();
     }
     0
 }

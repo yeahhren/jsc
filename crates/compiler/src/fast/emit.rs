@@ -650,7 +650,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             match (&self.code.ops[pc], self.code.ops.get(pc + 1)) {
                 (Op::GetElem, Some(Op::SetVar(h, s) | Op::InitVar(h, s))) if !self.plan.leaders[pc + 1] && self.plan.depth[pc + 1] >= 0 && std::env::var_os("JSC_NO_BORROW").is_none() => {
                     if let Ok(l) = self.local_index(pc + 1, *h, *s) {
-                        if self.mem_of[l].is_some() && self.var_s[l].is_none() && !self.bclass.contains(&l) {
+                        if false && self.mem_of[l].is_some() && self.var_s[l].is_none() && !self.bclass.contains(&l) {
                             self.bclass.push(l);
                         }
                     }
@@ -748,7 +748,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
     fn is_heap_tag(&mut self, tag: Value) -> Value {
         let t = self.b.ins().uextend(types::I32, tag);
         let x = self.b.ins().iadd_imm_s(t, -4);
-        self.b.ins().icmp_imm(IntCC::UnsignedLessThan, x, 4)
+        self.b.ins().icmp_imm(IntCC::UnsignedLessThan, x, 3)
     }
     fn drop_at(&mut self, a: Value) {
         let tag = self.load_tag(a);
@@ -1710,7 +1710,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 let s = match self.memo.get(&key).copied() {
                     Some(s) => s,
                     None => {
-                        let s = Site::Addr(Box::into_raw(Box::new(0u64)) as i64);
+                        let s = Site::Addr(jsc_engine::gc::pin(Box::new(0u64)) as i64);
                         self.memo.insert(key, s);
                         s
                     }

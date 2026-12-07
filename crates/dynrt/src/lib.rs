@@ -7,7 +7,7 @@ use jsc_engine::fast::FastFn;
 use jsc_engine::{aot, fast, image, Vm};
 
 #[global_allocator]
-static ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
+static ALLOC: jsc_engine::gc::GcAlloc = jsc_engine::gc::GcAlloc;
 
 extern "C" {
     static jsc_image: u8;
@@ -41,6 +41,7 @@ fn layout_matches() -> bool {
 }
 
 fn run() -> i32 {
+    jsc_engine::gc::init_engine_thread();
     if !layout_matches() {
         eprintln!("runtime layout does not match the compiled image");
         return 70;

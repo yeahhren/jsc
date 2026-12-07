@@ -122,6 +122,5 @@ impl Vm {
             graveyard.push(o);
         }
         drop(graveyard);
-        crate::heap::collect();
     }
 }

@@ -21,7 +21,7 @@ struct WeakTable {
 
 impl WeakTable {
     fn live(&mut self, o: &Obj) -> Option<&mut WeakEntry> {
-        let id = o.id();
+        let id = !o.id();
         let alive = self.entries.get(&id).is_some_and(|e| e.key.upgrade().is_some_and(|k| crate::objref::ObjRef::ptr_eq(&k, &o.0)));
         if !alive {
             self.entries.remove(&id);
@@ -36,9 +36,9 @@ impl WeakTable {
             return;
         }
         if self.entries.len() >= 64 && self.entries.len().is_power_of_two() {
-            self.entries.retain(|_, e| e.key.strong_count() > 0);
+            self.entries.retain(|_, e| e.key.is_alive());
         }
-        self.entries.insert(o.id(), WeakEntry { key: o.0.downgrade(), value });
+        self.entries.insert(!o.id(), WeakEntry { key: o.0.downgrade(), value });
     }
 
     fn get(&mut self, o: &Obj) -> Option<Value> {
@@ -53,7 +53,7 @@ impl WeakTable {
         if self.live(o).is_none() {
             return false;
         }
-        self.entries.remove(&o.id()).is_some()
+        self.entries.remove(&!o.id()).is_some()
     }
 
     fn set_value(&mut self, key: &Value, value: Value) {

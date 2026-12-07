@@ -76,9 +76,6 @@ unsafe fn step_guarded(vm: *mut Vm, f: *mut Frame, i: u32) -> u32 {
         OUTCOME.with(|o| *o.borrow_mut() = Some(r.map(|_| Flow::Next)));
         return SPECIAL;
     }
-    if vm.ticks & 0x3FF == 0 && crate::heap::collection_due() {
-        crate::heap::collect();
-    }
     let code: *const FuncCode = &*f.code;
     match crate::exec::step_slow(vm, f, &*code) {
         Ok(Flow::Next) => f.pc as u32,

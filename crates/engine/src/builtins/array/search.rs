@@ -1,4 +1,4 @@
-use super::{callback, define_index, dense_elem, get_index, has_index, index_key, length_of, relative_index, species_create, this_object};
+use super::{callback, define_index, dense_elem, get_index, has_index, index_key, length_of, relative_index, species_create_ex, this_object};
 use crate::convert::{same_value_zero, strict_equals};
 use crate::native::arg;
 use crate::call::Prepared;
@@ -93,8 +93,8 @@ fn call_cb(vm: &mut Vm, cb: &Cb, v: Value, k: f64, o: &Obj) -> JsResult<Value> {
     }
 }
 
-fn pristine(a: &Obj) -> bool {
-    a.0.strong_count() == 1 && {
+fn pristine(a: &Obj, fresh: bool) -> bool {
+    fresh && {
         let d = a.borrow();
         matches!(d.class, Class::Array) && d.extensible && d.props.array_pristine()
     }
@@ -238,8 +238,8 @@ fn map(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
     let len = length_of(vm, &o)?;
     let f = callback(vm, args)?;
     let cb = Cb::new(vm, f, arg(args, 1), 3);
-    let a = species_create(vm, &o, len)?;
-    let fast = len <= FAST_LIMIT && pristine(&a);
+    let (a, fresh) = species_create_ex(vm, &o, len)?;
+    let fast = len <= FAST_LIMIT && pristine(&a, fresh);
     let mut out: Vec<Value> = if fast { Vec::with_capacity(len as usize) } else { Vec::new() };
     let mut k = 0.0;
     while k < len {
@@ -266,8 +266,8 @@ fn filter(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
     let len = length_of(vm, &o)?;
     let f = callback(vm, args)?;
     let cb = Cb::new(vm, f, arg(args, 1), 3);
-    let a = species_create(vm, &o, 0.0)?;
-    let fast = len <= FAST_LIMIT && pristine(&a);
+    let (a, fresh) = species_create_ex(vm, &o, 0.0)?;
+    let fast = len <= FAST_LIMIT && pristine(&a, fresh);
     let mut out: Vec<Value> = Vec::new();
     let mut to = 0.0;
     let mut k = 0.0;

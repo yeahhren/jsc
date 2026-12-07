@@ -37,22 +37,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.switch_to_block(cont);
     }
 
-    fn drop_obj_in(&mut self, a: Value, o: Value) {
-        let rc = self.b.ins().load(types::I64, TRUSTED, o, 0);
-        let one = self.b.ins().icmp_imm(IntCC::Equal, rc, 1);
-        let last = self.blk();
-        let dec = self.blk();
-        let cont = self.blk();
-        self.br(one, last, dec);
-        self.b.switch_to_block(dec);
-        let n = self.b.ins().iadd_imm_s(rc, -1);
-        self.b.ins().store(TRUSTED, n, o, 0);
-        self.b.ins().jump(cont, &[]);
-        self.b.switch_to_block(last);
-        self.call("jsc_f_drop", &[a]);
-        self.b.ins().jump(cont, &[]);
-        self.b.switch_to_block(cont);
-    }
+    fn drop_obj_in(&mut self, _a: Value, _o: Value) {}
 
     fn value_ok(&mut self, vt: Value) -> Value {
         let lt = self.b.ins().icmp_imm(IntCC::UnsignedLessThan, vt, 8);

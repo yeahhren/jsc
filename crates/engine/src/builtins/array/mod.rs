@@ -122,8 +122,12 @@ pub fn array_with_length(vm: &mut Vm, len: f64) -> JsResult<Obj> {
 }
 
 pub fn species_create(vm: &mut Vm, original: &Obj, len: f64) -> JsResult<Obj> {
+    species_create_ex(vm, original, len).map(|r| r.0)
+}
+
+pub fn species_create_ex(vm: &mut Vm, original: &Obj, len: f64) -> JsResult<(Obj, bool)> {
     if !is_array(vm, &Value::Obj(original.clone()))? {
-        return array_with_length(vm, len);
+        return Ok((array_with_length(vm, len)?, true));
     }
     let mut c = vm.get_str(original, "constructor")?;
     if matches!(&c, Value::Obj(co) if vm.is_foreign_array_ctor(co)) {
@@ -137,13 +141,13 @@ pub fn species_create(vm: &mut Vm, original: &Obj, len: f64) -> JsResult<Obj> {
         }
     }
     if c.is_undefined() {
-        return array_with_length(vm, len);
+        return Ok((array_with_length(vm, len)?, true));
     }
     if !matches!(&c, Value::Obj(o) if o.is_constructor()) {
         return vm.type_error("object.constructor[Symbol.species] is not a constructor");
     }
     match vm.construct(&c, &[Value::Num(len)], None)? {
-        Value::Obj(o) => Ok(o),
+        Value::Obj(o) => Ok((o, false)),
         _ => vm.type_error("species constructor did not return an object"),
     }
 }

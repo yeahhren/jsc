@@ -93,6 +93,9 @@ fn parse_args() -> Result<Args> {
     Ok(a)
 }
 
+#[global_allocator]
+static ALLOC: jsc_engine::gc::GcAlloc = jsc_engine::gc::GcAlloc;
+
 fn ms(d: Duration) -> String {
     format!("{:.1}ms", d.as_secs_f64() * 1000.0)
 }

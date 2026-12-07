@@ -4,6 +4,7 @@ use jsc_engine::Vm;
 use std::path::Path;
 
 pub fn run(file: &Path) -> Result<i32> {
+    jsc_engine::gc::init_engine_thread();
     let source = std::fs::read_to_string(file).map_err(|e| anyhow!("cannot read {}: {e}", file.display()))?;
     let mut vm = Vm::new();
     let result = vm.run_script(&source).and_then(|_| vm.run_event_loop());

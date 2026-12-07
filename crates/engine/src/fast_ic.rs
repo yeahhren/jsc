@@ -35,7 +35,7 @@ pub const PC_H2SHAPE: i32 = 32;
 pub const PROP_CACHE_SIZE: usize = std::mem::size_of::<PropCache>();
 
 pub fn new_prop_cache() -> usize {
-    Box::into_raw(Box::new(PropCache { shape: 0, to: 0, holder: 0, hshape: 0, h2shape: 0, idx: 0, kind: 0, h2: 0 })) as usize
+    crate::gc::pin(Box::new(PropCache { shape: 0, to: 0, holder: 0, hshape: 0, h2shape: 0, idx: 0, kind: 0, h2: 0 })) as usize
 }
 
 pub fn obj_raw(o: &Obj) -> usize {
