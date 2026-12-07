@@ -17,6 +17,7 @@ USAGE
   jsc mir   <file.ts> [--no-opt]           print the optimized mid-level IR
 
 OPTIONS
+  --intl            (js) link the full Intl/Temporal runtime even if the program does not reference them
   --no-opt          disable optimizations (fast compile)
   --no-inline       disable the MIR inliner
   --no-rc-opts      disable borrow inference / retain-release elision
@@ -34,6 +35,7 @@ struct Args {
     emit_obj: bool,
     time: bool,
     jit: bool,
+    intl: bool,
     frames: Option<u64>,
     opts: CompileOptions,
     rest: Vec<String>,
@@ -49,6 +51,7 @@ fn parse_args() -> Result<Args> {
         emit_obj: false,
         time: false,
         jit: false,
+        intl: false,
         frames: None,
         opts: CompileOptions::default(),
         rest: vec![],
@@ -63,6 +66,7 @@ fn parse_args() -> Result<Args> {
             "--verify" => a.opts.verify = true,
             "--time" => a.time = true,
             "--jit" => a.jit = true,
+            "--intl" => a.intl = true,
             "--emit" => {
                 let v = it.next().unwrap_or_default();
                 if v == "obj" {
@@ -143,7 +147,7 @@ fn real_main() -> Result<()> {
             }
             let dynamic = matches!(file.extension().and_then(|e| e.to_str()), Some("js" | "cjs"));
             let rep = if dynamic {
-                jsc_compiler::dynbuild::build_executable(&file, &out, &a.opts)?
+                jsc_compiler::dynbuild::build_executable(&file, &out, &a.opts, a.intl)?
             } else {
                 jsc_compiler::build_executable(&file, &out, &a.opts)?
             };

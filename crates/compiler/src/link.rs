@@ -6,6 +6,7 @@ use std::process::Command;
 pub enum Runtime {
     Typed,
     Dynamic,
+    DynamicIntl,
 }
 
 impl Runtime {
@@ -15,6 +16,8 @@ impl Runtime {
             (Runtime::Typed, false) => "libjsrt.a",
             (Runtime::Dynamic, true) => "jsdynrt.lib",
             (Runtime::Dynamic, false) => "libjsdynrt.a",
+            (Runtime::DynamicIntl, true) => "jsdynrt-intl.lib",
+            (Runtime::DynamicIntl, false) => "libjsdynrt-intl.a",
         }
     }
 
@@ -22,6 +25,7 @@ impl Runtime {
         match self {
             Runtime::Typed => "JSC_RT_LIB",
             Runtime::Dynamic => "JSC_DYNRT_LIB",
+            Runtime::DynamicIntl => "JSC_DYNRT_INTL_LIB",
         }
     }
 }

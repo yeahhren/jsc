@@ -8,5 +8,9 @@ license.workspace = true
 name = "jsdynrt"
 crate-type = ["staticlib"]
 
+[features]
+default = []
+intl = ["jsc-engine/intl"]
+
 [dependencies]
-jsc-engine = { path = "../engine" }
+jsc-engine = { path = "../engine", default-features = false }

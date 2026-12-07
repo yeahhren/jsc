@@ -85,7 +85,13 @@ fn site_data<M: Module>(module: &mut M, kind: &str, func: usize, n: usize, size:
     Ok(ids)
 }
 
-pub fn build_executable(src: &Path, out: &Path, opts: &CompileOptions) -> Result<BuildReport> {
+const INTL_NAMES: [&str; 2] = ["Intl", "Temporal"];
+
+fn uses_intl(code: &FuncCode) -> bool {
+    code.strs.iter().any(|s| INTL_NAMES.iter().any(|n| s.units().iter().copied().eq(n.encode_utf16()))) || code.funcs.iter().any(|f| uses_intl(f))
+}
+
+pub fn build_executable(src: &Path, out: &Path, opts: &CompileOptions, force_intl: bool) -> Result<BuildReport> {
     let text = std::fs::read_to_string(src).map_err(|e| anyhow!("cannot read {}: {e}", src.display()))?;
     let t0 = Instant::now();
     let origin: Rc<str> = Rc::from(src.to_string_lossy().as_ref());
@@ -97,7 +103,8 @@ pub fn build_executable(src: &Path, out: &Path, opts: &CompileOptions) -> Result
     let obj = native_object(&code, &image, opts)?;
     t.codegen = t1.elapsed();
     let t2 = Instant::now();
-    let exe = link::link_with(&obj, out, opts.target.as_deref(), Runtime::Dynamic)?;
+    let runtime = if force_intl || uses_intl(&code) { Runtime::DynamicIntl } else { Runtime::Dynamic };
+    let exe = link::link_with(&obj, out, opts.target.as_deref(), runtime)?;
     t.link = t2.elapsed();
     Ok(BuildReport { timings: t, object_bytes: obj.len(), exe })
 }
