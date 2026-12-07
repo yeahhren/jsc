@@ -116,7 +116,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.switch_to_block(join);
     }
 
-    fn guard_plain_shape(&mut self, l: &Layout, a: Value, cache: Value, slow: ir::Block) -> Value {
+    fn guard_plain_shape(&mut self, l: &Layout, a: Value, cache: Value, slow: ir::Block) -> (Value, Value) {
         let c1 = self.blk();
         let isobj = self.is_obj_tag(a);
         self.br(isobj, c1, slow);
@@ -132,12 +132,13 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let c3 = self.blk();
         self.br(plain, c3, slow);
         self.b.switch_to_block(c3);
-        o
+        (o, sh)
     }
 
     pub(super) fn emit_getprop(&mut self, idx: u32, i: usize, borrowed: Option<Value>, want_num: bool) {
         let dst = self.pos(i);
         let a = borrowed.unwrap_or(dst);
+        let memo_l = self.cur_ref.take().filter(|r| self.spec && borrowed.is_some() && self.layout.is_some() && self.objmemo.contains_key(r));
         let Some(l) = self.layout else {
             if borrowed.is_some() {
                 self.copy_or_clone(dst, a);
@@ -190,14 +191,54 @@ impl<'a, 'b> Emitter<'a, 'b> {
         else if !want_num {
             self.emit_str_proto_read(&l, a, dst, borrowed, cache, slow, join);
         }
-        let o = self.guard_plain_shape(&l, a, cache, slow);
+        let full = self.blk();
+        if let Some(rl) = memo_l {
+            let m = self.obj_memo(rl);
+            let valid = self.b.use_var(m.valid);
+            let mh = self.blk();
+            self.br(valid, mh, full);
+            self.b.switch_to_block(mh);
+            let msh = self.b.use_var(m.sh);
+            let mcs = self.b.ins().load(types::I64, TRUSTED, cache, PC_SHAPE);
+            let meq = self.b.ins().icmp(IntCC::Equal, msh, mcs);
+            let m2 = self.blk();
+            self.br(meq, m2, full);
+            self.b.switch_to_block(m2);
+            let mk = self.b.ins().load(types::I32, TRUSTED, cache, PC_KIND);
+            let mown = self.b.ins().icmp_imm(IntCC::Equal, mk, KIND_OWN_READ);
+            let m3 = self.blk();
+            self.br(mown, m3, full);
+            self.b.switch_to_block(m3);
+            let mvp = self.b.use_var(m.vp);
+            let mix = self.b.ins().load(types::I32, TRUSTED, cache, PC_IDX);
+            let mix = self.b.ins().uextend(types::I64, mix);
+            let moff = self.b.ins().imul_imm(mix, l.prop_size as i64);
+            let mslot = self.b.ins().iadd(mvp, moff);
+            self.b.ins().jump(hit, &[mslot.into()]);
+        } else {
+            self.b.ins().jump(full, &[]);
+        }
+        self.b.switch_to_block(full);
+        let (o, osh) = self.guard_plain_shape(&l, a, cache, slow);
         let kind = self.b.ins().load(types::I32, TRUSTED, cache, PC_KIND);
         let own = self.b.ins().icmp_imm(IntCC::Equal, kind, KIND_OWN_READ);
         let ownb = self.blk();
         let notown = self.blk();
         self.br(own, ownb, notown);
         self.b.switch_to_block(ownb);
-        self.b.ins().jump(hit, &[o.into()]);
+        let vp = self.b.ins().load(types::I64, TRUSTED, o, l.vals_ptr as i32);
+        if let Some(rl) = memo_l {
+            let m = self.obj_memo(rl);
+            let one = self.b.ins().iconst(types::I8, 1);
+            self.b.def_var(m.valid, one);
+            self.b.def_var(m.sh, osh);
+            self.b.def_var(m.vp, vp);
+        }
+        let ix = self.b.ins().load(types::I32, TRUSTED, cache, PC_IDX);
+        let ix = self.b.ins().uextend(types::I64, ix);
+        let off = self.b.ins().imul_imm(ix, l.prop_size as i64);
+        let oslot = self.b.ins().iadd(vp, off);
+        self.b.ins().jump(hit, &[oslot.into()]);
         self.b.switch_to_block(notown);
         let isproto = self.b.ins().icmp_imm(IntCC::Equal, kind, KIND_PROTO_READ);
         let p1 = self.blk();
@@ -215,11 +256,11 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let p3 = self.blk();
         self.br(seq, p3, slow);
         self.b.switch_to_block(p3);
-        self.b.ins().jump(hit, &[pr.into()]);
+        let pslot = self.slot_addr(&l, pr, cache);
+        self.b.ins().jump(hit, &[pslot.into()]);
 
         self.b.switch_to_block(hit);
-        let holder = self.b.block_params(hit)[0];
-        let slot = self.slot_addr(&l, holder, cache);
+        let slot = self.b.block_params(hit)[0];
         let vt = self.load_tag(slot);
         if want_num {
             let isn = self.b.ins().icmp_imm(IntCC::Equal, vt, 3);
@@ -340,6 +381,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let a = self.pos(n - 2);
         let v = self.pos(n - 1);
         let ab = borrowed.unwrap_or(a);
+        let memo_l = self.cur_ref.take().filter(|r| self.spec && borrowed.is_some() && self.layout.is_some() && self.objmemo.contains_key(r));
         let Some(l) = self.layout else {
             if borrowed.is_some() {
                 self.copy_or_clone(a, ab);
@@ -359,14 +401,58 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let (vm, ctx, exc) = (self.vm, self.ctx, self.exc());
         let slow = self.blk();
         let join = self.blk();
-        let o = self.guard_plain_shape(&l, ab, cache, slow);
+        let wb = self.blk();
+        self.b.append_block_param(wb, types::I64);
+        let full = self.blk();
+        if let Some(rl) = memo_l {
+            let m = self.obj_memo(rl);
+            let valid = self.b.use_var(m.valid);
+            let mh = self.blk();
+            self.br(valid, mh, full);
+            self.b.switch_to_block(mh);
+            let msh = self.b.use_var(m.sh);
+            let mcs = self.b.ins().load(types::I64, TRUSTED, cache, PC_SHAPE);
+            let meq = self.b.ins().icmp(IntCC::Equal, msh, mcs);
+            let m2 = self.blk();
+            self.br(meq, m2, full);
+            self.b.switch_to_block(m2);
+            let mk = self.b.ins().load(types::I32, TRUSTED, cache, PC_KIND);
+            let mown = self.b.ins().icmp_imm(IntCC::Equal, mk, KIND_OWN_WRITE);
+            let m3 = self.blk();
+            self.br(mown, m3, full);
+            self.b.switch_to_block(m3);
+            let mvp = self.b.use_var(m.vp);
+            let mix = self.b.ins().load(types::I32, TRUSTED, cache, PC_IDX);
+            let mix = self.b.ins().uextend(types::I64, mix);
+            let moff = self.b.ins().imul_imm(mix, l.prop_size as i64);
+            let mslot = self.b.ins().iadd(mvp, moff);
+            self.b.ins().jump(wb, &[mslot.into()]);
+        } else {
+            self.b.ins().jump(full, &[]);
+        }
+        self.b.switch_to_block(full);
+        let (o, osh) = self.guard_plain_shape(&l, ab, cache, slow);
         let kind = self.b.ins().load(types::I32, TRUSTED, cache, PC_KIND);
         let own = self.b.ins().icmp_imm(IntCC::Equal, kind, KIND_OWN_WRITE);
         let c4 = self.blk();
         let addb = self.blk();
         self.br(own, c4, addb);
         self.b.switch_to_block(c4);
-        let slot = self.slot_addr(&l, o, cache);
+        let vp = self.b.ins().load(types::I64, TRUSTED, o, l.vals_ptr as i32);
+        if let Some(rl) = memo_l {
+            let m = self.obj_memo(rl);
+            let one = self.b.ins().iconst(types::I8, 1);
+            self.b.def_var(m.valid, one);
+            self.b.def_var(m.sh, osh);
+            self.b.def_var(m.vp, vp);
+        }
+        let ix = self.b.ins().load(types::I32, TRUSTED, cache, PC_IDX);
+        let ix = self.b.ins().uextend(types::I64, ix);
+        let off = self.b.ins().imul_imm(ix, l.prop_size as i64);
+        let cslot = self.b.ins().iadd(vp, off);
+        self.b.ins().jump(wb, &[cslot.into()]);
+        self.b.switch_to_block(wb);
+        let slot = self.b.block_params(wb)[0];
         let vt = self.load_tag(slot);
         let isdata = self.b.ins().icmp_imm(IntCC::UnsignedLessThan, vt, 9);
         let c5 = self.blk();
@@ -383,6 +469,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.ins().jump(join, &[]);
 
         self.b.switch_to_block(addb);
+        self.kill_memos();
         let isadd = self.b.ins().icmp_imm(IntCC::Equal, kind, KIND_ADD_CHECKED);
         let a1 = self.blk();
         self.br(isadd, a1, slow);
@@ -686,7 +773,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let (vm, ctx, exc) = (self.vm, self.ctx, self.exc());
         let slow = self.blk();
         let join = self.blk();
-        let o = self.guard_plain_shape(&l, a, cache, slow);
+        let (o, osh) = self.guard_plain_shape(&l, a, cache, slow);
         let kind = self.b.ins().load(types::I32, TRUSTED, cache, PC_KIND);
         let isadd = self.b.ins().icmp_imm(IntCC::Equal, kind, KIND_ADD_PLAIN);
         let c4 = self.blk();

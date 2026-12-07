@@ -143,12 +143,21 @@ pub struct Emitter<'a, 'b> {
     bclass: Vec<usize>,
     nopin: bool,
     lenmemo: HashMap<usize, (Variable, Variable)>,
+    objmemo: HashMap<usize, ObjMemo>,
+    cur_ref: Option<usize>,
     num_arity: Option<usize>,
     num_params: Vec<Value>,
     args_ss: Option<StackSlot>,
     pure_self: Option<FuncRef>,
     pure_target: Option<FuncRef>,
     pure_fail: bool,
+}
+
+#[derive(Clone, Copy)]
+struct ObjMemo {
+    valid: Variable,
+    vp: Variable,
+    sh: Variable,
 }
 
 #[derive(Clone, Copy)]
@@ -226,6 +235,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
             bclass: Vec::new(),
             nopin: false,
             lenmemo: HashMap::new(),
+            objmemo: HashMap::new(),
+            cur_ref: None,
             num_arity: None,
             num_params: Vec::new(),
             args_ss: None,
@@ -499,21 +510,35 @@ impl<'a, 'b> Emitter<'a, 'b> {
     }
 
     fn kill_memos(&mut self) {
-        if self.lenmemo.is_empty() {
+        if self.lenmemo.is_empty() && self.objmemo.is_empty() {
             return;
         }
         let z = self.b.ins().iconst(types::I8, 0);
-        let vars: Vec<Variable> = self.lenmemo.values().map(|v| v.0).collect();
+        let mut vars: Vec<Variable> = self.lenmemo.values().map(|v| v.0).collect();
+        vars.extend(self.objmemo.values().map(|m| m.valid));
         for v in vars {
             self.b.def_var(v, z);
         }
     }
 
     fn kill_memo_of(&mut self, l: usize) {
+        let z = self.b.ins().iconst(types::I8, 0);
         if let Some((vv, _)) = self.lenmemo.get(&l).copied() {
-            let z = self.b.ins().iconst(types::I8, 0);
             self.b.def_var(vv, z);
         }
+        if let Some(m) = self.objmemo.get(&l) {
+            let v = m.valid;
+            self.b.def_var(v, z);
+        }
+    }
+
+    fn obj_memo(&mut self, l: usize) -> ObjMemo {
+        if let Some(m) = self.objmemo.get(&l) {
+            return *m;
+        }
+        let m = ObjMemo { valid: self.b.declare_var(types::I8), vp: self.b.declare_var(types::I64), sh: self.b.declare_var(types::I64) };
+        self.objmemo.insert(l, m);
+        m
     }
 
     fn pin_all(&mut self) {
@@ -569,6 +594,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 let x = self.b.use_var(lv);
                 self.b.ins().jump(after, &[x.into()]);
                 self.b.switch_to_block(miss);
+                self.cur_ref = Some(l);
                 self.emit_getprop(idx, i, Some(src), true);
                 if let Opd::Num(y) = self.stack[i] {
                     self.b.def_var(lv, y);
@@ -583,6 +609,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 unreachable!();
             }
         }
+        self.cur_ref = Some(l);
         self.emit_getprop(idx, i, Some(src), wn);
     }
 
@@ -617,6 +644,17 @@ impl<'a, 'b> Emitter<'a, 'b> {
                     }
                 }
                 _ => {}
+            }
+        }
+        if std::env::var_os("JSC_NO_OBJMEMO").is_none() {
+            let z8 = self.b.ins().iconst(types::I8, 0);
+            let mut made = 0;
+            for l in 0..self.plan.locals.len() {
+                if made < 32 && self.mem_of[l].is_some() && self.var_s[l].is_none() {
+                    let m = self.obj_memo(l);
+                    self.b.def_var(m.valid, z8);
+                    made += 1;
+                }
             }
         }
     }
@@ -1246,7 +1284,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let any_num = matches!(oa, Opd::Num(_)) || matches!(ob, Opd::Num(_));
         let eligible = match (kind, cmp_cc) {
             (Some(Kind::Exp), _) => false,
-            (Some(Kind::Add), _) => any_num,
+            (Some(Kind::Add), _) => any_num || self.want_num(self.cur_pc),
             (Some(_), _) => true,
             (None, Some(_)) => (4..=7).contains(&helper_code) && any_num,
             _ => false,
@@ -1530,7 +1568,24 @@ impl<'a, 'b> Emitter<'a, 'b> {
     }
 
     fn want_num(&self, pc: usize) -> bool {
-        self.spec && self.layout.is_some() && crate::fast::plan::use_of(self.code, pc) == crate::fast::plan::Use::Numeric
+        if !self.spec || self.layout.is_none() {
+            return false;
+        }
+        let mut p = pc;
+        for _ in 0..8 {
+            let Some((c, idx)) = crate::fast::plan::consumer(self.code, p) else { return false };
+            match &self.code.ops[c] {
+                Op::Add => p = c,
+                Op::Dup => {
+                    return matches!(self.code.ops.get(c + 1), Some(Op::SetVar(h, s) | Op::InitVar(h, s)) if matches!(self.local_index(c + 1, *h, *s), Ok(l) if self.var_s[l].is_some()));
+                }
+                Op::SetVar(h, s) | Op::InitVar(h, s) => {
+                    return matches!(self.local_index(c, *h, *s), Ok(l) if self.var_s[l].is_some());
+                }
+                op => return crate::fast::plan::use_class(op, idx) == crate::fast::plan::Use::Numeric,
+            }
+        }
+        false
     }
 
     pub fn set_sites(&mut self, calls: Vec<ir::GlobalValue>, globals: Vec<ir::GlobalValue>, props: Vec<ir::GlobalValue>, flag: Option<ir::GlobalValue>) {
@@ -2439,7 +2494,10 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 let n = self.stack.len();
                 self.materialize_ref(n - 1);
                 let borrowed = match self.stack[n - 2] {
-                    Opd::Ref(_, src) => Some(src),
+                    Opd::Ref(rl, src) => {
+                        self.cur_ref = Some(rl);
+                        Some(src)
+                    }
                     _ => None,
                 };
                 if borrowed.is_some() {
