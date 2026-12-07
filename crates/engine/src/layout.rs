@@ -1,0 +1,105 @@
+use crate::object::{Class, Obj};
+use crate::property::{Prop, PropKey, Slot, ALL};
+use crate::value::Value;
+
+#[repr(C)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Layout {
+    pub shape: u32,
+    pub vals_ptr: u32,
+    pub vals_len: u32,
+    pub elems_ptr: u32,
+    pub elems_len: u32,
+    pub plain: u32,
+    pub extensible: u32,
+    pub proto: u32,
+    pub prop_size: u32,
+    pub prop_flags: u32,
+    pub rc_hdr: u32,
+}
+
+pub const SIZE: usize = std::mem::size_of::<Layout>();
+
+impl Layout {
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let p = self as *const Layout as *const u8;
+        unsafe { std::slice::from_raw_parts(p, SIZE).to_vec() }
+    }
+}
+
+fn vec_words<T>(v: &Vec<T>) -> Option<(u32, u32)> {
+    let words = unsafe { std::slice::from_raw_parts(v as *const Vec<T> as *const usize, 3) };
+    let ptr = words.iter().position(|w| *w == v.as_ptr() as usize)?;
+    let len = words.iter().enumerate().position(|(i, w)| i != ptr && *w == v.len())?;
+    if v.capacity() == v.len() {
+        return None;
+    }
+    Some((ptr as u32 * 8, len as u32 * 8))
+}
+
+pub fn measure() -> Option<Layout> {
+    let o = Obj::new(None, Class::Ordinary);
+    {
+        let mut d = o.borrow_mut();
+        for i in 0..3 {
+            d.props.insert(PropKey::name(&format!("p{i}")), Prop::data(Value::Num(1.5 + i as f64), ALL));
+        }
+        for i in 0..5u32 {
+            d.props.insert(PropKey::Index(i), Prop::data(Value::Num(i as f64), ALL));
+        }
+    }
+    let raw = unsafe { *(&o as *const Obj as *const usize) };
+    let d = o.borrow();
+    let dbase = &*d as *const _ as usize;
+    let cell = o.0.data.as_ptr() as usize;
+    if cell != dbase {
+        return None;
+    }
+    let hdr = cell - raw;
+    let (shape_off, vals_off, elems_off, _) = d.props.probe();
+    let props_off = std::ptr::addr_of!(d.props) as usize - dbase;
+    let (vals, elems) = d.props.probe_vecs();
+    let (vp, vl) = vec_words(vals)?;
+    let (ep, el) = vec_words(elems)?;
+    let sample = Prop::data(Value::Num(1.5), ALL);
+    let pb = &sample as *const Prop as usize;
+    let tag = unsafe { *(pb as *const u8) };
+    let num = unsafe { *((pb + 8) as *const f64) };
+    if tag != 3 || num != 1.5 || !matches!(sample.slot, Slot::Data(_)) {
+        return None;
+    }
+    let acc = Slot::Accessor { get: None, set: None };
+    let acc_tag = unsafe { *(&acc as *const Slot as *const u8) };
+    if acc_tag < 9 {
+        return None;
+    }
+    let base = (hdr + props_off) as u32;
+    let rel = |x: usize| (hdr + props_off + x) as u32;
+    let l = Layout {
+        shape: base + shape_off as u32,
+        vals_ptr: rel(vals_off) + vp,
+        vals_len: rel(vals_off) + vl,
+        elems_ptr: rel(elems_off) + ep,
+        elems_len: rel(elems_off) + el,
+        plain: (hdr + std::ptr::addr_of!(d.plain) as usize - dbase) as u32,
+        extensible: (hdr + std::ptr::addr_of!(d.extensible) as usize - dbase) as u32,
+        proto: (hdr + std::ptr::addr_of!(d.proto) as usize - dbase) as u32,
+        prop_size: std::mem::size_of::<Prop>() as u32,
+        prop_flags: std::ptr::addr_of!(sample.flags) as usize as u32 - pb as u32,
+        rc_hdr: crate::property::RC_HDR as u32,
+    };
+    if l.rc_hdr != 16 {
+        return None;
+    }
+    Some(l)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn measures() {
+        let l = super::measure().expect("layout");
+        eprintln!("{l:?}");
+        assert_eq!(l.prop_size % 8, 0);
+    }
+}

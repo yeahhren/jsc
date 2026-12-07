@@ -1,0 +1,384 @@
+use super::{Emitter, Opd, TRUSTED, VSZ};
+use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
+use cranelift_codegen::ir::{self, types, InstBuilder, Value};
+use jsc_engine::fast_ic::{PC_HOLDER, PC_HSHAPE, PC_IDX, PC_KIND, PC_SHAPE};
+use jsc_engine::layout::Layout;
+
+const KIND_OWN_READ: i64 = 1;
+const KIND_PROTO_READ: i64 = 2;
+const KIND_OWN_WRITE: i64 = 3;
+
+impl<'a, 'b> Emitter<'a, 'b> {
+    fn blk(&mut self) -> ir::Block {
+        self.b.create_block()
+    }
+
+    fn br(&mut self, c: Value, t: ir::Block, f: ir::Block) {
+        self.b.ins().brif(c, t, &[], f, &[]);
+    }
+
+    fn inc_rc(&mut self, payload: Value) {
+        let rc = self.b.ins().load(types::I64, TRUSTED, payload, 0);
+        let n = self.b.ins().iadd_imm_s(rc, 1);
+        self.b.ins().store(TRUSTED, n, payload, 0);
+    }
+
+    fn inc_if_heap(&mut self, tag: Value, payload: Value) {
+        let heap = self.is_heap_tag(tag);
+        let inc = self.blk();
+        let cont = self.blk();
+        self.br(heap, inc, cont);
+        self.b.switch_to_block(inc);
+        self.inc_rc(payload);
+        self.b.ins().jump(cont, &[]);
+        self.b.switch_to_block(cont);
+    }
+
+    fn drop_obj_in(&mut self, a: Value, o: Value) {
+        let rc = self.b.ins().load(types::I64, TRUSTED, o, 0);
+        let one = self.b.ins().icmp_imm(IntCC::Equal, rc, 1);
+        let last = self.blk();
+        let dec = self.blk();
+        let cont = self.blk();
+        self.br(one, last, dec);
+        self.b.switch_to_block(dec);
+        let n = self.b.ins().iadd_imm_s(rc, -1);
+        self.b.ins().store(TRUSTED, n, o, 0);
+        self.b.ins().jump(cont, &[]);
+        self.b.switch_to_block(last);
+        self.call("jsc_f_drop", &[a]);
+        self.b.ins().jump(cont, &[]);
+        self.b.switch_to_block(cont);
+    }
+
+    fn value_ok(&mut self, vt: Value) -> Value {
+        let lt = self.b.ins().icmp_imm(IntCC::UnsignedLessThan, vt, 8);
+        let ne = self.b.ins().icmp_imm(IntCC::NotEqual, vt, 6);
+        self.b.ins().band(lt, ne)
+    }
+
+    fn slot_addr(&mut self, l: &Layout, holder: Value, cache: Value) -> Value {
+        let vp = self.b.ins().load(types::I64, TRUSTED, holder, l.vals_ptr as i32);
+        let ix = self.b.ins().load(types::I32, TRUSTED, cache, PC_IDX);
+        let ix = self.b.ins().uextend(types::I64, ix);
+        let off = self.b.ins().imul_imm(ix, l.prop_size as i64);
+        self.b.ins().iadd(vp, off)
+    }
+
+    fn guard_plain_shape(&mut self, l: &Layout, a: Value, cache: Value, slow: ir::Block) -> Value {
+        let c1 = self.blk();
+        let tag = self.load_tag(a);
+        let isobj = self.b.ins().icmp_imm(IntCC::Equal, tag, 7);
+        self.br(isobj, c1, slow);
+        self.b.switch_to_block(c1);
+        let o = self.b.ins().load(types::I64, TRUSTED, a, 8);
+        let sh = self.b.ins().load(types::I64, TRUSTED, o, l.shape as i32);
+        let cs = self.b.ins().load(types::I64, TRUSTED, cache, PC_SHAPE);
+        let eq = self.b.ins().icmp(IntCC::Equal, sh, cs);
+        let c2 = self.blk();
+        self.br(eq, c2, slow);
+        self.b.switch_to_block(c2);
+        let plain = self.b.ins().load(types::I8, TRUSTED, o, l.plain as i32);
+        let c3 = self.blk();
+        self.br(plain, c3, slow);
+        self.b.switch_to_block(c3);
+        o
+    }
+
+    pub(super) fn emit_getprop(&mut self, idx: u32, i: usize) {
+        let a = self.pos(i);
+        let Some(l) = self.layout else {
+            self.helper_ic("jsc_f_getprop_ic", idx, a);
+            return;
+        };
+        let cache = self.prop_site();
+        let (vm, ctx, exc) = (self.vm, self.ctx, self.exc());
+        let slow = self.blk();
+        let join = self.blk();
+        let hit = self.blk();
+        self.b.append_block_param(hit, types::I64);
+        let o = self.guard_plain_shape(&l, a, cache, slow);
+        let kind = self.b.ins().load(types::I32, TRUSTED, cache, PC_KIND);
+        let own = self.b.ins().icmp_imm(IntCC::Equal, kind, KIND_OWN_READ);
+        let ownb = self.blk();
+        let notown = self.blk();
+        self.br(own, ownb, notown);
+        self.b.switch_to_block(ownb);
+        self.b.ins().jump(hit, &[o.into()]);
+        self.b.switch_to_block(notown);
+        let isproto = self.b.ins().icmp_imm(IntCC::Equal, kind, KIND_PROTO_READ);
+        let p1 = self.blk();
+        self.br(isproto, p1, slow);
+        self.b.switch_to_block(p1);
+        let pr = self.b.ins().load(types::I64, TRUSTED, o, l.proto as i32);
+        let ch = self.b.ins().load(types::I64, TRUSTED, cache, PC_HOLDER);
+        let same = self.b.ins().icmp(IntCC::Equal, pr, ch);
+        let p2 = self.blk();
+        self.br(same, p2, slow);
+        self.b.switch_to_block(p2);
+        let hs = self.b.ins().load(types::I64, TRUSTED, pr, l.shape as i32);
+        let chs = self.b.ins().load(types::I64, TRUSTED, cache, PC_HSHAPE);
+        let seq = self.b.ins().icmp(IntCC::Equal, hs, chs);
+        let p3 = self.blk();
+        self.br(seq, p3, slow);
+        self.b.switch_to_block(p3);
+        self.b.ins().jump(hit, &[pr.into()]);
+
+        self.b.switch_to_block(hit);
+        let holder = self.b.block_params(hit)[0];
+        let slot = self.slot_addr(&l, holder, cache);
+        let vt = self.load_tag(slot);
+        let ok = self.value_ok(vt);
+        let rd = self.blk();
+        self.br(ok, rd, slow);
+        self.b.switch_to_block(rd);
+        let w0 = self.b.ins().load(types::I64, TRUSTED, slot, 0);
+        let w1 = self.b.ins().load(types::I64, TRUSTED, slot, 8);
+        let w2 = self.b.ins().load(types::I64, TRUSTED, slot, 16);
+        self.inc_if_heap(vt, w1);
+        self.drop_obj_in(a, o);
+        self.b.ins().store(TRUSTED, w0, a, 0);
+        self.b.ins().store(TRUSTED, w1, a, 8);
+        self.b.ins().store(TRUSTED, w2, a, 16);
+        self.b.ins().jump(join, &[]);
+
+        self.b.switch_to_block(slow);
+        let k = self.iconst32(idx as i64);
+        let st = self.call("jsc_f_getprop_ic", &[vm, ctx, k, a, exc, cache]).unwrap();
+        self.check(st);
+        self.b.ins().jump(join, &[]);
+        self.b.switch_to_block(join);
+    }
+
+    pub(super) fn emit_setprop(&mut self, idx: u32, n: usize, stmt: bool) {
+        let a = self.pos(n - 2);
+        let v = self.pos(n - 1);
+        let Some(l) = self.layout else {
+            self.helper_ic("jsc_f_setprop_ic", idx, a);
+            if stmt {
+                self.drop_at(a);
+                self.store_tag(a, 0);
+            }
+            return;
+        };
+        let cache = self.prop_site();
+        let (vm, ctx, exc) = (self.vm, self.ctx, self.exc());
+        let slow = self.blk();
+        let join = self.blk();
+        let o = self.guard_plain_shape(&l, a, cache, slow);
+        let kind = self.b.ins().load(types::I32, TRUSTED, cache, PC_KIND);
+        let own = self.b.ins().icmp_imm(IntCC::Equal, kind, KIND_OWN_WRITE);
+        let c4 = self.blk();
+        self.br(own, c4, slow);
+        self.b.switch_to_block(c4);
+        let slot = self.slot_addr(&l, o, cache);
+        let vt = self.load_tag(slot);
+        let isdata = self.b.ins().icmp_imm(IntCC::UnsignedLessThan, vt, 9);
+        let c5 = self.blk();
+        self.br(isdata, c5, slow);
+        self.b.switch_to_block(c5);
+        let fl = self.b.ins().load(types::I8, TRUSTED, slot, l.prop_flags as i32);
+        let wr = self.b.ins().band_imm(fl, jsc_engine::property::WRITABLE as i64);
+        let c6 = self.blk();
+        self.br(wr, c6, slow);
+        self.b.switch_to_block(c6);
+        self.drop_at(slot);
+        self.copy_val(slot, v);
+        if stmt {
+            self.drop_obj_in(a, o);
+            self.store_tag(a, 0);
+            self.store_tag(v, 0);
+        } else {
+            self.drop_obj_in(a, o);
+            self.copy_or_clone(a, slot);
+            self.store_tag(v, 0);
+        }
+        self.b.ins().jump(join, &[]);
+
+        self.b.switch_to_block(slow);
+        let k = self.iconst32(idx as i64);
+        let st = self.call("jsc_f_setprop_ic", &[vm, ctx, k, a, exc, cache]).unwrap();
+        self.check(st);
+        if stmt {
+            self.drop_at(a);
+            self.store_tag(a, 0);
+        }
+        self.b.ins().jump(join, &[]);
+        self.b.switch_to_block(join);
+    }
+
+    fn num_key(&mut self, ki: usize, slow: ir::Block) -> Value {
+        match self.stack[ki] {
+            Opd::Num(x) => x,
+            Opd::Mem => {
+                let k = self.pos(ki);
+                let t = self.tag_eq(k, 3);
+                let c = self.blk();
+                self.br(t, c, slow);
+                self.b.switch_to_block(c);
+                self.b.ins().load(types::F64, TRUSTED, k, 8)
+            }
+            Opd::Bool(_) => {
+                let c = self.blk();
+                self.b.ins().jump(slow, &[]);
+                self.b.switch_to_block(c);
+                self.b.ins().f64const(0.0)
+            }
+        }
+    }
+
+    fn spill_key(&mut self, ki: usize) {
+        if let Opd::Num(x) = self.stack[ki] {
+            let k = self.pos(ki);
+            self.store_num(k, x);
+        } else if let Opd::Bool(x) = self.stack[ki] {
+            let k = self.pos(ki);
+            self.store_bool(k, x);
+        }
+    }
+
+    fn elem_addr(&mut self, l: &Layout, o: Value, key: Value, slow: ir::Block) -> Value {
+        let ii = self.b.ins().fcvt_to_sint_sat(types::I64, key);
+        let back = self.b.ins().fcvt_from_sint(types::F64, ii);
+        let exact = self.b.ins().fcmp(FloatCC::Equal, back, key);
+        let c1 = self.blk();
+        self.br(exact, c1, slow);
+        self.b.switch_to_block(c1);
+        let len = self.b.ins().load(types::I64, TRUSTED, o, l.elems_len as i32);
+        let inr = self.b.ins().icmp(IntCC::UnsignedLessThan, ii, len);
+        let c2 = self.blk();
+        self.br(inr, c2, slow);
+        self.b.switch_to_block(c2);
+        let ep = self.b.ins().load(types::I64, TRUSTED, o, l.elems_ptr as i32);
+        let off = self.b.ins().imul_imm(ii, VSZ as i64);
+        self.b.ins().iadd(ep, off)
+    }
+
+    fn guard_plain(&mut self, l: &Layout, a: Value, slow: ir::Block) -> Value {
+        let c1 = self.blk();
+        let tag = self.load_tag(a);
+        let isobj = self.b.ins().icmp_imm(IntCC::Equal, tag, 7);
+        self.br(isobj, c1, slow);
+        self.b.switch_to_block(c1);
+        let o = self.b.ins().load(types::I64, TRUSTED, a, 8);
+        let plain = self.b.ins().load(types::I8, TRUSTED, o, l.plain as i32);
+        let c2 = self.blk();
+        self.br(plain, c2, slow);
+        self.b.switch_to_block(c2);
+        o
+    }
+
+    pub(super) fn emit_getelem(&mut self, n: usize) {
+        let a = self.pos(n - 2);
+        let Some(l) = self.layout else {
+            self.materialize(n - 1);
+            self.helper_stmt("jsc_f_getelem_ic", &[], a, false);
+            return;
+        };
+        let slow = self.blk();
+        let join = self.blk();
+        let o = self.guard_plain(&l, a, slow);
+        let key = self.num_key(n - 1, slow);
+        let el = self.elem_addr(&l, o, key, slow);
+        let vt = self.load_tag(el);
+        let ok = self.value_ok(vt);
+        let rd = self.blk();
+        self.br(ok, rd, slow);
+        self.b.switch_to_block(rd);
+        let w0 = self.b.ins().load(types::I64, TRUSTED, el, 0);
+        let w1 = self.b.ins().load(types::I64, TRUSTED, el, 8);
+        let w2 = self.b.ins().load(types::I64, TRUSTED, el, 16);
+        self.inc_if_heap(vt, w1);
+        self.drop_obj_in(a, o);
+        self.b.ins().store(TRUSTED, w0, a, 0);
+        self.b.ins().store(TRUSTED, w1, a, 8);
+        self.b.ins().store(TRUSTED, w2, a, 16);
+        self.b.ins().jump(join, &[]);
+
+        self.b.switch_to_block(slow);
+        self.spill_key(n - 1);
+        let (vm, exc) = (self.vm, self.exc());
+        let st = self.call("jsc_f_getelem_ic", &[vm, a, exc]).unwrap();
+        self.check(st);
+        self.b.ins().jump(join, &[]);
+        self.b.switch_to_block(join);
+    }
+
+    pub(super) fn emit_setelem(&mut self, n: usize, stmt: bool) {
+        let a = self.pos(n - 3);
+        let Some(l) = self.layout else {
+            for k in 0..3 {
+                self.materialize(n - 1 - k);
+            }
+            self.helper_stmt("jsc_f_setelem_ic", &[], a, true);
+            if stmt {
+                self.drop_at(a);
+                self.store_tag(a, 0);
+            }
+            return;
+        };
+        let slow = self.blk();
+        let join = self.blk();
+        let o = self.guard_plain(&l, a, slow);
+        let key = self.num_key(n - 2, slow);
+        let el = self.elem_addr(&l, o, key, slow);
+        let vt = self.load_tag(el);
+        let hole = self.b.ins().icmp_imm(IntCC::NotEqual, vt, 8);
+        let wr = self.blk();
+        self.br(hole, wr, slow);
+        self.b.switch_to_block(wr);
+        let v = self.pos(n - 1);
+        match self.stack[n - 1] {
+            Opd::Num(x) => {
+                let old = self.b.ins().load(types::I8, TRUSTED, el, 0);
+                self.drop_known(el, old);
+                self.store_num(el, x);
+            }
+            Opd::Bool(x) => {
+                let old = self.b.ins().load(types::I8, TRUSTED, el, 0);
+                self.drop_known(el, old);
+                self.store_bool(el, x);
+            }
+            Opd::Mem => {
+                self.drop_at(el);
+                self.copy_val(el, v);
+            }
+        }
+        let mem_v = matches!(self.stack[n - 1], Opd::Mem);
+        if stmt {
+            self.drop_obj_in(a, o);
+            self.store_tag(a, 0);
+        } else {
+            self.drop_obj_in(a, o);
+            self.copy_or_clone(a, el);
+        }
+        if mem_v {
+            self.store_tag(v, 0);
+        }
+        self.b.ins().jump(join, &[]);
+
+        self.b.switch_to_block(slow);
+        self.spill_key(n - 2);
+        self.spill_key(n - 1);
+        let (vm, ctx, exc) = (self.vm, self.ctx, self.exc());
+        let st = self.call("jsc_f_setelem_ic", &[vm, ctx, a, exc]).unwrap();
+        self.check(st);
+        if stmt {
+            self.drop_at(a);
+            self.store_tag(a, 0);
+        }
+        self.b.ins().jump(join, &[]);
+        self.b.switch_to_block(join);
+    }
+
+    fn drop_known(&mut self, a: Value, tag: Value) {
+        let heap = self.is_heap_tag(tag);
+        let d = self.blk();
+        let cont = self.blk();
+        self.br(heap, d, cont);
+        self.b.switch_to_block(d);
+        self.drop_heap(a, tag);
+        self.b.ins().jump(cont, &[]);
+        self.b.switch_to_block(cont);
+    }
+}

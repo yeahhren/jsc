@@ -47,7 +47,7 @@ pub fn initialize(vm: &mut Vm, o: &Obj, pattern: &Value, flags: &Value, legacy: 
         Ok(prog) => prog,
         Err(msg) => return vm.syntax_error(&format!("Invalid regular expression: /{pattern_text}/{flag_text}: {msg}")),
     };
-    o.borrow_mut().class = Class::RegExp(Box::new(RegExpData { source: p, flags: parsed, program: Rc::new(program), legacy, realm: vm.realm }));
+    o.borrow_mut().set_class(Class::RegExp(Box::new(RegExpData { source: p, flags: parsed, program: Rc::new(program), legacy, realm: vm.realm })));
     vm.put(o, "lastIndex", Value::Num(0.0))
 }
 

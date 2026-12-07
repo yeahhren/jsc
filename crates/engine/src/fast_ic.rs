@@ -22,10 +22,20 @@ pub struct PropCache {
     pub kind: u32,
 }
 
+pub const PC_SHAPE: i32 = 0;
+pub const PC_HOLDER: i32 = 16;
+pub const PC_HSHAPE: i32 = 24;
+pub const PC_IDX: i32 = 40;
+pub const PC_KIND: i32 = 44;
+
 pub const PROP_CACHE_SIZE: usize = std::mem::size_of::<PropCache>();
 
 pub fn new_prop_cache() -> usize {
     Box::into_raw(Box::new(PropCache { shape: 0, to: 0, holder: 0, hshape: 0, h2shape: 0, idx: 0, kind: 0 })) as usize
+}
+
+pub fn obj_raw(o: &Obj) -> usize {
+    unsafe { *(o as *const Obj as *const usize) }
 }
 
 unsafe fn take(p: *mut Value) -> Value {
@@ -85,7 +95,7 @@ unsafe fn fill_read(o: &Obj, key: &PropKey, c: &mut PropCache) {
                 if data_at(h, i).is_some() {
                     c.kind = KIND_PROTO_READ;
                     c.shape = addr;
-                    c.holder = Rc::as_ptr(&p.0) as usize;
+                    c.holder = obj_raw(p);
                     c.hshape = ha;
                     c.idx = i as u32;
                 }
@@ -105,7 +115,7 @@ pub unsafe extern "C" fn jsc_f_getprop_ic(vm: *mut Vm, ctx: *const FastCtx, idx:
                     data_at(d, c.idx as usize).cloned()
                 } else {
                     match &d.proto {
-                        Some(p) if Rc::as_ptr(&p.0) as usize == c.holder => {
+                        Some(p) if obj_raw(p) == c.holder => {
                             let h = &*p.0.data.as_ptr();
                             if h.props.shape_addr() == c.hshape {
                                 data_at(h, c.idx as usize).cloned()
@@ -134,7 +144,7 @@ pub unsafe extern "C" fn jsc_f_getprop_ic(vm: *mut Vm, ctx: *const FastCtx, idx:
 
 unsafe fn chain_ok(vm: &Vm, d: &crate::object::ObjData, c: &PropCache) -> bool {
     let Some(p) = &d.proto else { return false };
-    if Rc::as_ptr(&p.0) as usize != c.holder {
+    if obj_raw(p) != c.holder {
         return false;
     }
     let h = &*p.0.data.as_ptr();
@@ -185,7 +195,7 @@ unsafe fn fill_add_checked(vm: &Vm, o: &Obj, key: &PropKey, before: usize, c: &m
     c.kind = KIND_ADD_CHECKED;
     c.shape = before;
     c.to = after;
-    c.holder = Rc::as_ptr(&p.0) as usize;
+    c.holder = obj_raw(p);
     c.hshape = ha;
     c.h2shape = h2;
 }

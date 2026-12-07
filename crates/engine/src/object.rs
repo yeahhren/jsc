@@ -100,11 +100,24 @@ pub enum Class {
     Host(Box<dyn std::any::Any>),
 }
 
+#[repr(C)]
 pub struct ObjData {
     pub proto: Option<Obj>,
     pub props: PropMap,
     pub extensible: bool,
+    pub plain: bool,
     pub class: Class,
+}
+
+fn is_plain(c: &Class) -> bool {
+    matches!(c, Class::Ordinary | Class::Array | Class::Error | Class::Function(_))
+}
+
+impl ObjData {
+    pub fn set_class(&mut self, class: Class) {
+        self.plain = is_plain(&class);
+        self.class = class;
+    }
 }
 
 pub struct ObjCell {
@@ -117,7 +130,7 @@ pub struct Obj(pub Rc<ObjCell>);
 impl Obj {
     pub fn new(proto: Option<Obj>, class: Class) -> Obj {
         let cell = Rc::new(ObjCell {
-            data: RefCell::new(ObjData { proto, props: PropMap::default(), extensible: true, class }),
+            data: RefCell::new(ObjData { proto, props: PropMap::default(), extensible: true, plain: is_plain(&class), class }),
         });
         crate::heap::register(&cell);
         Obj(cell)

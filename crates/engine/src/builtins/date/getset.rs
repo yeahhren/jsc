@@ -23,7 +23,7 @@ const ORDER: [Field; 7] =
     [Field::Year, Field::Month, Field::Date, Field::Hours, Field::Minutes, Field::Seconds, Field::Ms];
 
 fn set_time_value(o: &Obj, t: f64) {
-    o.borrow_mut().class = Class::Date(t);
+    o.borrow_mut().set_class(Class::Date(t));
 }
 
 fn getter(vm: &mut Vm, proto: &Obj, name: &str, local: bool, f: fn(f64) -> f64) {

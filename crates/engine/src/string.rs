@@ -16,6 +16,7 @@ struct Header {
 const HEADER: usize = std::mem::size_of::<Header>();
 const GROW_MIN: usize = 32;
 
+#[repr(C)]
 pub struct JsStr {
     ptr: NonNull<Header>,
     len: u32,

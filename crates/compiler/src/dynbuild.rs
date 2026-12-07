@@ -62,6 +62,15 @@ pub fn native_object(root: &Rc<FuncCode>, image: &[u8], opts: &CompileOptions) -
     let mut d = DataDescription::new();
     d.define((entries.len() as u64).to_le_bytes().to_vec().into_boxed_slice());
     module.define_data(count, &d)?;
+    let lay = module.declare_data("jsc_layout", Linkage::Export, false, false)?;
+    let mut d = DataDescription::new();
+    let bytes = crate::fast::layout().map(|l| l.to_bytes()).unwrap_or_default();
+    d.define(bytes.into_boxed_slice());
+    module.define_data(lay, &d)?;
+    let laylen = module.declare_data("jsc_layout_len", Linkage::Export, false, false)?;
+    let mut d = DataDescription::new();
+    d.define((crate::fast::layout().map(|_| jsc_engine::layout::SIZE).unwrap_or(0) as u64).to_le_bytes().to_vec().into_boxed_slice());
+    module.define_data(laylen, &d)?;
     let data = module.declare_data("jsc_image", Linkage::Export, false, false)?;
     let mut d = DataDescription::new();
     d.define(image.to_vec().into_boxed_slice());

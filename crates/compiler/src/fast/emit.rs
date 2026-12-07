@@ -9,6 +9,8 @@ use cranelift_frontend::{FunctionBuilder, Variable};
 use jsc_engine::bytecode::{FuncCode, Op};
 use std::collections::HashMap;
 
+mod ic;
+
 const TRUSTED: MemFlagsData = MemFlagsData::trusted();
 const VSZ: i32 = 24;
 
@@ -98,6 +100,8 @@ pub struct Emitter<'a, 'b> {
     call_sites: Option<Vec<ir::GlobalValue>>,
     global_sites: Option<Vec<ir::GlobalValue>>,
     prop_sites: Option<Vec<ir::GlobalValue>>,
+    layout: Option<jsc_engine::layout::Layout>,
+    skip: Option<usize>,
 }
 
 impl<'a, 'b> Emitter<'a, 'b> {
@@ -149,6 +153,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
             call_sites: None,
             global_sites: None,
             prop_sites: None,
+            layout: None,
+            skip: None,
         }
     }
 
@@ -203,9 +209,34 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let cont = self.b.create_block();
         self.b.ins().brif(heap, d, &[], cont, &[]);
         self.b.switch_to_block(d);
-        self.call("jsc_f_drop", &[a]);
+        self.drop_heap(a, tag);
         self.b.ins().jump(cont, &[]);
         self.b.switch_to_block(cont);
+    }
+    fn drop_heap(&mut self, a: Value, tag: Value) {
+        let sym = self.b.ins().icmp_imm(IntCC::Equal, tag, 6);
+        let slow = self.b.create_block();
+        let inl = self.b.create_block();
+        let last = self.b.create_block();
+        let dec = self.b.create_block();
+        let done = self.b.create_block();
+        self.b.ins().brif(sym, slow, &[], inl, &[]);
+        self.b.switch_to_block(inl);
+        let p = self.b.ins().load(types::I64, TRUSTED, a, 8);
+        let rc = self.b.ins().load(types::I64, TRUSTED, p, 0);
+        let one = self.b.ins().icmp_imm(IntCC::Equal, rc, 1);
+        self.b.ins().brif(one, last, &[], dec, &[]);
+        self.b.switch_to_block(dec);
+        let n = self.b.ins().iadd_imm_s(rc, -1);
+        self.b.ins().store(TRUSTED, n, p, 0);
+        self.store_tag(a, 0);
+        self.b.ins().jump(done, &[]);
+        self.b.switch_to_block(last);
+        self.b.ins().jump(slow, &[]);
+        self.b.switch_to_block(slow);
+        self.call("jsc_f_drop", &[a]);
+        self.b.ins().jump(done, &[]);
+        self.b.switch_to_block(done);
     }
     fn copy_or_clone(&mut self, dst: Value, src: Value) {
         let tag = self.load_tag(src);
@@ -215,6 +246,18 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let j = self.b.create_block();
         self.b.ins().brif(heap, cl, &[], cp, &[]);
         self.b.switch_to_block(cl);
+        let sym = self.b.ins().icmp_imm(IntCC::Equal, tag, 6);
+        let slow = self.b.create_block();
+        let inl = self.b.create_block();
+        self.b.ins().brif(sym, slow, &[], inl, &[]);
+        self.b.switch_to_block(inl);
+        let p = self.b.ins().load(types::I64, TRUSTED, src, 8);
+        let rc = self.b.ins().load(types::I64, TRUSTED, p, 0);
+        let n = self.b.ins().iadd_imm_s(rc, 1);
+        self.b.ins().store(TRUSTED, n, p, 0);
+        self.copy_val(dst, src);
+        self.b.ins().jump(j, &[]);
+        self.b.switch_to_block(slow);
         self.call("jsc_f_clone", &[dst, src]);
         self.b.ins().jump(j, &[]);
         self.b.switch_to_block(cp);
@@ -394,6 +437,10 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 self.b.switch_to_block(blk);
                 self.terminated = false;
                 self.stack = vec![Opd::Mem; self.plan.depth[pc] as usize];
+            }
+            if self.skip == Some(pc) {
+                self.skip = None;
+                continue;
             }
             self.op(pc);
         }
@@ -710,6 +757,14 @@ impl<'a, 'b> Emitter<'a, 'b> {
             let a = self.pos(i);
             self.drop_at(a);
         }
+    }
+
+    pub fn set_layout(&mut self, l: Option<jsc_engine::layout::Layout>) {
+        self.layout = l;
+    }
+
+    fn next_is_pop(&self, pc: usize) -> bool {
+        pc + 1 < self.code.ops.len() && matches!(self.code.ops[pc + 1], Op::Pop) && !self.plan.leaders[pc + 1] && self.plan.depth[pc + 1] >= 0
     }
 
     pub fn set_sites(&mut self, calls: Vec<ir::GlobalValue>, globals: Vec<ir::GlobalValue>, props: Vec<ir::GlobalValue>) {
@@ -1085,33 +1140,38 @@ impl<'a, 'b> Emitter<'a, 'b> {
             Op::GetProp(idx) => {
                 let i = self.stack.len() - 1;
                 self.materialize(i);
-                let a = self.pos(i);
-                self.helper_ic("jsc_f_getprop_ic", *idx as u32, a);
+                self.emit_getprop(*idx as u32, i);
             }
             Op::SetProp(idx) => {
                 let n = self.stack.len();
                 self.materialize(n - 1);
                 self.materialize(n - 2);
-                let a = self.pos(n - 2);
-                self.helper_ic("jsc_f_setprop_ic", *idx as u32, a);
-                self.stack.pop();
+                let stmt = self.next_is_pop(pc);
+                self.emit_setprop(*idx as u32, n, stmt);
+                if stmt {
+                    self.stack.truncate(n - 2);
+                    self.skip = Some(pc + 1);
+                } else {
+                    self.stack.pop();
+                }
             }
             Op::GetElem => {
                 let n = self.stack.len();
-                self.materialize(n - 1);
                 self.materialize(n - 2);
-                let a = self.pos(n - 2);
-                self.helper_stmt("jsc_f_getelem_ic", &[], a, false);
+                self.emit_getelem(n);
                 self.stack.pop();
             }
             Op::SetElem => {
                 let n = self.stack.len();
-                for k in 0..3 {
-                    self.materialize(n - 1 - k);
+                self.materialize(n - 3);
+                let stmt = self.next_is_pop(pc);
+                self.emit_setelem(n, stmt);
+                if stmt {
+                    self.stack.truncate(n - 3);
+                    self.skip = Some(pc + 1);
+                } else {
+                    self.stack.truncate(n - 2);
                 }
-                let a = self.pos(n - 3);
-                self.helper_stmt("jsc_f_setelem_ic", &[], a, true);
-                self.stack.truncate(n - 2);
             }
             Op::Call(argc) => {
                 let n = self.stack.len();

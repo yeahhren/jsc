@@ -113,9 +113,15 @@ pub fn define<M: Module>(
             let props = sd.props.iter().rev().map(|d| module.declare_data_in_func(*d, em.b.func)).collect();
             em.set_sites(calls, globals, props);
         }
+        em.set_layout(layout());
         em.run(frontend);
     }
     module.define_function(id, ctx).map_err(|e| anyhow!("fast codegen failed: {e:?}"))?;
     module.clear_context(ctx);
     Ok(true)
+}
+
+pub fn layout() -> Option<jsc_engine::layout::Layout> {
+    static L: std::sync::OnceLock<Option<jsc_engine::layout::Layout>> = std::sync::OnceLock::new();
+    *L.get_or_init(jsc_engine::layout::measure)
 }

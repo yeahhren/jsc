@@ -78,6 +78,7 @@ pub enum Slot {
 }
 
 #[derive(Clone)]
+#[repr(C)]
 pub struct Prop {
     pub slot: Slot,
     pub flags: u8,
@@ -190,12 +191,19 @@ impl PropRef<'_> {
 }
 
 #[derive(Default)]
+#[repr(C)]
 pub struct PropMap {
     shape: Option<Rc<Shape>>,
     vals: Vec<Prop>,
     dict: Option<Box<Dict>>,
     elems: Vec<Value>,
     sparse: bool,
+}
+
+pub const RC_HDR: usize = 2 * std::mem::size_of::<usize>();
+
+pub fn shape_raw(s: &Rc<Shape>) -> usize {
+    unsafe { *(s as *const Rc<Shape> as *const usize) }
 }
 
 thread_local! {
@@ -239,10 +247,24 @@ impl PropMap {
             return 0;
         }
         match &self.shape {
-            Some(s) if s.cacheable() => Rc::as_ptr(s) as usize,
+            Some(s) if s.cacheable() => shape_raw(s),
             Some(_) => 0,
             None => 1,
         }
+    }
+
+    pub fn probe_vecs(&self) -> (&Vec<Prop>, &Vec<Value>) {
+        (&self.vals, &self.elems)
+    }
+
+    pub fn probe(&self) -> (usize, usize, usize, usize) {
+        let base = self as *const PropMap as usize;
+        (
+            std::ptr::addr_of!(self.shape) as usize - base,
+            std::ptr::addr_of!(self.vals) as usize - base,
+            std::ptr::addr_of!(self.elems) as usize - base,
+            std::ptr::addr_of!(self.dict) as usize - base,
+        )
     }
 
     pub fn val_at(&self, i: usize) -> Option<&Prop> {
@@ -261,8 +283,9 @@ impl PropMap {
     }
 
     pub unsafe fn push_with_shape(&mut self, to: usize, prop: Prop) {
-        Rc::increment_strong_count(to as *const Shape);
-        self.shape = Some(Rc::from_raw(to as *const Shape));
+        let p = (to + RC_HDR) as *const Shape;
+        Rc::increment_strong_count(p);
+        self.shape = Some(Rc::from_raw(p));
         self.vals.push(prop);
     }
 

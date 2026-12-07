@@ -12,6 +12,8 @@ static ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
 extern "C" {
     static jsc_image: u8;
     static jsc_image_len: u64;
+    static jsc_layout: u8;
+    static jsc_layout_len: u64;
     static jsc_native_table: usize;
     static jsc_native_count: u64;
 }
@@ -27,7 +29,20 @@ fn attach_native(code: &std::rc::Rc<jsc_engine::bytecode::FuncCode>) {
     fast::attach_fast(code, &fasts);
 }
 
+fn layout_matches() -> bool {
+    let n = unsafe { jsc_layout_len } as usize;
+    if n == 0 {
+        return true;
+    }
+    let baked = unsafe { std::slice::from_raw_parts(&jsc_layout as *const u8, n) };
+    matches!(jsc_engine::layout::measure(), Some(l) if l.to_bytes() == baked)
+}
+
 fn run() -> i32 {
+    if !layout_matches() {
+        eprintln!("runtime layout does not match the compiled image");
+        return 70;
+    }
     let bytes = unsafe { std::slice::from_raw_parts(&jsc_image as *const u8, jsc_image_len as usize) };
     let code = match image::decode(bytes) {
         Ok(c) => c,
