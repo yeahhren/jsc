@@ -32,6 +32,7 @@ pub mod ops;
 pub mod shape;
 pub mod promise;
 pub mod property;
+pub mod propvec;
 pub mod proxy;
 pub mod realm;
 pub mod regexp;

@@ -2,10 +2,13 @@ use crate::object::ObjCell;
 use std::ops::Deref;
 use std::ptr::NonNull;
 
+pub const INLINE_PROPS: usize = 4;
+
 #[repr(C)]
 pub struct ObjBox {
     pad: [usize; 2],
     cell: ObjCell,
+    inline: [std::mem::MaybeUninit<crate::property::Prop>; INLINE_PROPS],
 }
 
 pub const HEADER: usize = std::mem::offset_of!(ObjBox, cell);
@@ -18,8 +21,19 @@ pub struct ObjWeak(u32);
 impl ObjRef {
     #[inline]
     pub fn new(cell: ObjCell) -> ObjRef {
-        let b = Box::new(ObjBox { pad: [1 << 62, 0], cell });
-        ObjRef(NonNull::from(Box::leak(b)))
+        unsafe {
+            let layout = std::alloc::Layout::new::<ObjBox>();
+            let p = crate::gc::alloc_nz(layout) as *mut ObjBox;
+            if p.is_null() {
+                std::alloc::handle_alloc_error(layout);
+            }
+            std::ptr::addr_of_mut!((*p).pad).write([1 << 62, 0]);
+            std::ptr::addr_of_mut!((*p).cell).write(cell);
+            std::ptr::write_bytes(std::ptr::addr_of_mut!((*p).inline) as *mut u8, 0, std::mem::size_of::<[std::mem::MaybeUninit<crate::property::Prop>; INLINE_PROPS]>());
+            let d = (*p).cell.data.as_ptr();
+            (*d).props.attach_inline((*p).inline.as_mut_ptr() as *mut crate::property::Prop, INLINE_PROPS);
+            ObjRef(NonNull::new_unchecked(p))
+        }
     }
 
     #[inline]

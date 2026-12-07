@@ -89,7 +89,8 @@ pub fn measure() -> Option<Layout> {
     let (shape_off, vals_off, elems_off, dict_off, gen_off) = d.props.probe();
     let props_off = std::ptr::addr_of!(d.props) as usize - dbase;
     let (vals, elems) = d.props.probe_vecs();
-    let (vp, vl, vc) = vec_words(vals)?;
+    let _ = vals;
+    let (vp, vl, vc) = (crate::propvec::PTR_OFF, crate::propvec::LEN_OFF, crate::propvec::CAP_OFF);
     let (ep, el, ec) = vec_words(elems)?;
     let env = measure_env()?;
     let sample = Prop::data(Value::Num(1.5), ALL);

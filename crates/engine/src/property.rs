@@ -200,7 +200,7 @@ impl PropRef<'_> {
 #[repr(C)]
 pub struct PropMap {
     shape: Option<Rc<Shape>>,
-    vals: Vec<Prop>,
+    vals: crate::propvec::PVec,
     dict: Option<Box<Dict>>,
     elems: Vec<Value>,
     sparse: bool,
@@ -233,7 +233,7 @@ impl PropMap {
     pub fn array(elems: Vec<Value>, len: f64) -> PropMap {
         PropMap {
             shape: Some(ARRAY_SHAPE.with(|s| s.clone())),
-            vals: vec![Prop::data(Value::Num(len), WRITABLE)],
+            vals: crate::propvec::PVec::from_vec(vec![Prop::data(Value::Num(len), WRITABLE)]),
             dict: None,
             elems,
             sparse: false,
@@ -333,8 +333,12 @@ impl PropMap {
         true
     }
 
-    pub fn probe_vecs(&self) -> (&Vec<Prop>, &Vec<Value>) {
+    pub fn probe_vecs(&self) -> (&crate::propvec::PVec, &Vec<Value>) {
         (&self.vals, &self.elems)
+    }
+
+    pub unsafe fn attach_inline(&mut self, buf: *mut Prop, cap: usize) {
+        self.vals.attach_inline(buf, cap);
     }
 
     pub fn gen_now(&self) -> u32 {
