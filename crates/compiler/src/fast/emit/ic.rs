@@ -893,7 +893,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         }
     }
 
-    fn elem_addr(&mut self, l: &Layout, o: Value, key: Value, slow: ir::Block) -> Value {
+    fn elem_idx(&mut self, l: &Layout, o: Value, key: Value, slow: ir::Block) -> (Value, Value) {
         let ii = self.b.ins().fcvt_to_sint_sat(types::I64, key);
         let back = self.b.ins().fcvt_from_sint(types::F64, ii);
         let exact = self.b.ins().fcmp(FloatCC::Equal, back, key);
@@ -906,8 +906,52 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.br(inr, c2, slow);
         self.b.switch_to_block(c2);
         let ep = self.b.ins().load(types::I64, TRUSTED, o, l.elems_ptr as i32);
+        (ii, ep)
+    }
+
+    fn elem_addr(&mut self, l: &Layout, o: Value, key: Value, slow: ir::Block) -> Value {
+        let (ii, ep) = self.elem_idx(l, o, key, slow);
+        let kind = self.b.ins().load(types::I8, TRUSTED, o, l.elems_kind as i32);
+        let c = self.blk();
+        self.b.ins().brif(kind, slow, &[], c, &[]);
+        self.b.switch_to_block(c);
         let off = self.b.ins().imul_imm(ii, VSZ as i64);
         self.b.ins().iadd(ep, off)
+    }
+
+    fn typed_read(&mut self, ii: Value, ep: Value, kind: Value, a: Value, slow: ir::Block, join: ir::Block, wn: bool) {
+        let kd = self.blk();
+        let kb = self.blk();
+        let isd = self.b.ins().icmp_imm(IntCC::Equal, kind, 1);
+        self.b.ins().brif(isd, kd, &[], kb, &[]);
+        self.b.switch_to_block(kd);
+        let off = self.b.ins().imul_imm(ii, 8);
+        let addr = self.b.ins().iadd(ep, off);
+        let bits = self.b.ins().load(types::I64, TRUSTED, addr, 0);
+        let hole = self.b.ins().icmp_imm(IntCC::Equal, bits, jsc_engine::elems::HOLE_BITS as i64);
+        let rd = self.blk();
+        self.b.ins().brif(hole, slow, &[], rd, &[]);
+        self.b.switch_to_block(rd);
+        let x = self.b.ins().load(types::F64, TRUSTED, addr, 0);
+        if wn {
+            self.b.ins().jump(join, &[x.into()]);
+        } else {
+            self.store_num(a, x);
+            self.b.ins().jump(join, &[]);
+        }
+        self.b.switch_to_block(kb);
+        if wn {
+            self.b.ins().jump(slow, &[]);
+            return;
+        }
+        let addr = self.b.ins().iadd(ep, ii);
+        let bx = self.b.ins().load(types::I8, TRUSTED, addr, 0);
+        let hole = self.b.ins().icmp_imm(IntCC::Equal, bx, jsc_engine::elems::HOLE_BOOL as i64);
+        let rd = self.blk();
+        self.b.ins().brif(hole, slow, &[], rd, &[]);
+        self.b.switch_to_block(rd);
+        self.store_bool(a, bx);
+        self.b.ins().jump(join, &[]);
     }
 
     fn guard_plain(&mut self, l: &Layout, a: Value, slow: ir::Block) -> Value {
@@ -923,7 +967,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         o
     }
 
-    pub(super) fn emit_getelem(&mut self, n: usize, borrowed: Option<Value>) {
+    pub(super) fn emit_getelem(&mut self, n: usize, borrowed: Option<Value>, wn: bool) {
         self.materialize_ref(n - 1);
         let a = self.pos(n - 2);
         let ab = borrowed.unwrap_or(a);
@@ -937,14 +981,33 @@ impl<'a, 'b> Emitter<'a, 'b> {
         };
         let slow = self.blk();
         let join = self.blk();
+        if wn {
+            self.b.append_block_param(join, types::F64);
+        }
         let o = self.guard_plain(&l, ab, slow);
         let key = self.num_key(n - 1, slow);
-        let el = self.elem_addr(&l, o, key, slow);
+        let (ii, ep) = self.elem_idx(&l, o, key, slow);
+        let kind = self.b.ins().load(types::I8, TRUSTED, o, l.elems_kind as i32);
+        let valb = self.blk();
+        let typed = self.blk();
+        self.b.ins().brif(kind, typed, &[], valb, &[]);
+        self.b.switch_to_block(valb);
+        let off = self.b.ins().imul_imm(ii, VSZ as i64);
+        let el = self.b.ins().iadd(ep, off);
         let vt = self.load_tag(el);
-        let ok = self.value_ok(vt);
+        let ok = if wn { self.b.ins().icmp_imm(IntCC::Equal, vt, 3) } else { self.value_ok(vt) };
         let rd = self.blk();
         self.br(ok, rd, slow);
         self.b.switch_to_block(rd);
+        if wn {
+            let x = self.b.ins().load(types::F64, TRUSTED, el, 8);
+            self.b.ins().jump(join, &[x.into()]);
+            self.b.switch_to_block(typed);
+            self.typed_read(ii, ep, kind, a, slow, join, true);
+            self.emit_getelem_slow(n, a, ab, borrowed, slow, join, true);
+            self.stack[n - 2] = Opd::Num(self.b.block_params(join)[0]);
+            return;
+        }
         let w0 = self.b.ins().load(types::I64, TRUSTED, el, 0);
         let w1 = self.b.ins().load(types::I64, TRUSTED, el, 8);
         self.inc_if_heap(vt, w1);
@@ -954,7 +1017,13 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.ins().store(TRUSTED, w0, a, 0);
         self.b.ins().store(TRUSTED, w1, a, 8);
         self.b.ins().jump(join, &[]);
+        self.b.switch_to_block(typed);
+        self.typed_read(ii, ep, kind, a, slow, join, false);
 
+        self.emit_getelem_slow(n, a, ab, borrowed, slow, join, false);
+    }
+
+    fn emit_getelem_slow(&mut self, n: usize, a: Value, ab: Value, borrowed: Option<Value>, slow: ir::Block, join: ir::Block, wn: bool) {
         self.b.switch_to_block(slow);
         self.spill_key(n - 1);
         if borrowed.is_some() {
@@ -963,7 +1032,20 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let (vm, exc) = (self.vm, self.exc());
         let st = self.call("jsc_f_getelem_ic", &[vm, a, exc]).unwrap();
         self.check(st);
-        self.b.ins().jump(join, &[]);
+        if wn {
+            let t = self.tag_eq(a, 3);
+            let numb = self.blk();
+            let bailb = self.blk();
+            self.br(t, numb, bailb);
+            self.b.switch_to_block(bailb);
+            let resume = self.cur_pc + 1;
+            self.emit_bail(resume);
+            self.b.switch_to_block(numb);
+            let x = self.b.ins().load(types::F64, TRUSTED, a, 8);
+            self.b.ins().jump(join, &[x.into()]);
+        } else {
+            self.b.ins().jump(join, &[]);
+        }
         self.b.switch_to_block(join);
     }
 
@@ -990,7 +1072,14 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let join = self.blk();
         let o = self.guard_plain(&l, ab, slow);
         let key = self.num_key(n - 2, slow);
-        let el = self.elem_addr(&l, o, key, slow);
+        let (ii, ep) = self.elem_idx(&l, o, key, slow);
+        let kind = self.b.ins().load(types::I8, TRUSTED, o, l.elems_kind as i32);
+        let valb = self.blk();
+        let typed = self.blk();
+        self.b.ins().brif(kind, typed, &[], valb, &[]);
+        self.b.switch_to_block(valb);
+        let off = self.b.ins().imul_imm(ii, VSZ as i64);
+        let el = self.b.ins().iadd(ep, off);
         let vt = self.load_tag(el);
         let hole = self.b.ins().icmp_imm(IntCC::NotEqual, vt, 8);
         let wr = self.blk();
@@ -1026,6 +1115,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.store_tag(v, 0);
         }
         self.b.ins().jump(join, &[]);
+        self.b.switch_to_block(typed);
+        self.typed_write(n, stmt, ii, ep, kind, a, slow, join);
 
         self.b.switch_to_block(slow);
         self.spill_key(n - 2);
@@ -1042,6 +1133,76 @@ impl<'a, 'b> Emitter<'a, 'b> {
         }
         self.b.ins().jump(join, &[]);
         self.b.switch_to_block(join);
+    }
+
+    fn typed_write(&mut self, n: usize, stmt: bool, ii: Value, ep: Value, kind: Value, a: Value, slow: ir::Block, join: ir::Block) {
+        let kd = self.blk();
+        let kb = self.blk();
+        let isd = self.b.ins().icmp_imm(IntCC::Equal, kind, 1);
+        self.b.ins().brif(isd, kd, &[], kb, &[]);
+        self.b.switch_to_block(kd);
+        let x = match self.stack[n - 1] {
+            Opd::Num(x) => x,
+            Opd::Mem => {
+                let v = self.pos(n - 1);
+                let t = self.tag_eq(v, 3);
+                let c = self.blk();
+                self.br(t, c, slow);
+                self.b.switch_to_block(c);
+                self.b.ins().load(types::F64, TRUSTED, v, 8)
+            }
+            _ => {
+                let c = self.blk();
+                self.b.ins().jump(slow, &[]);
+                self.b.switch_to_block(c);
+                self.b.ins().f64const(0.0)
+            }
+        };
+        let off = self.b.ins().imul_imm(ii, 8);
+        let addr = self.b.ins().iadd(ep, off);
+        let bits = self.b.ins().load(types::I64, TRUSTED, addr, 0);
+        let hole = self.b.ins().icmp_imm(IntCC::Equal, bits, jsc_engine::elems::HOLE_BITS as i64);
+        let wr = self.blk();
+        self.b.ins().brif(hole, slow, &[], wr, &[]);
+        self.b.switch_to_block(wr);
+        self.b.ins().store(TRUSTED, x, addr, 0);
+        if stmt {
+            self.store_tag(a, 0);
+        } else {
+            self.store_num(a, x);
+        }
+        self.b.ins().jump(join, &[]);
+        self.b.switch_to_block(kb);
+        let bx = match self.stack[n - 1] {
+            Opd::Bool(x) => x,
+            Opd::Mem => {
+                let v = self.pos(n - 1);
+                let t = self.tag_eq(v, 2);
+                let c = self.blk();
+                self.br(t, c, slow);
+                self.b.switch_to_block(c);
+                self.b.ins().load(types::I8, TRUSTED, v, 1)
+            }
+            _ => {
+                let c = self.blk();
+                self.b.ins().jump(slow, &[]);
+                self.b.switch_to_block(c);
+                self.b.ins().iconst(types::I8, 0)
+            }
+        };
+        let addr = self.b.ins().iadd(ep, ii);
+        let old = self.b.ins().load(types::I8, TRUSTED, addr, 0);
+        let hole = self.b.ins().icmp_imm(IntCC::Equal, old, jsc_engine::elems::HOLE_BOOL as i64);
+        let wr = self.blk();
+        self.b.ins().brif(hole, slow, &[], wr, &[]);
+        self.b.switch_to_block(wr);
+        self.b.ins().store(TRUSTED, bx, addr, 0);
+        if stmt {
+            self.store_tag(a, 0);
+        } else {
+            self.store_bool(a, bx);
+        }
+        self.b.ins().jump(join, &[]);
     }
 
     fn drop_known(&mut self, a: Value, tag: Value) {

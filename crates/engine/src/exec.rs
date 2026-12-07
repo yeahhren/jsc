@@ -565,9 +565,12 @@ pub fn step_slow(vm: &mut Vm, f: &mut Frame, code: &crate::bytecode::FuncCode) -
         }
         Op::ToPropertyKey => {
             let v = f.pop();
-            let r = match vm.to_property_key(&v)? {
-                PropKey::Sym(s) => Value::Sym(s),
-                other => other.to_value(),
+            let r = match v {
+                Value::Num(_) => v,
+                _ => match vm.to_property_key(&v)? {
+                    PropKey::Sym(s) => Value::Sym(s),
+                    other => other.to_value(),
+                },
             };
             f.push(r);
         }
@@ -577,9 +580,12 @@ pub fn step_slow(vm: &mut Vm, f: &mut Frame, code: &crate::bytecode::FuncCode) -
             if base_nullish {
                 return vm.type_error("Cannot read properties of null or undefined");
             }
-            let r = match vm.to_property_key(&v)? {
-                PropKey::Sym(s) => Value::Sym(s),
-                other => other.to_value(),
+            let r = match v {
+                Value::Num(_) => v,
+                _ => match vm.to_property_key(&v)? {
+                    PropKey::Sym(s) => Value::Sym(s),
+                    other => other.to_value(),
+                },
             };
             f.push(r);
         }

@@ -1,0 +1,333 @@
+use crate::value::Value;
+use std::mem::ManuallyDrop;
+
+pub const VAL: u8 = 0;
+pub const DBL: u8 = 1;
+pub const BOOL: u8 = 2;
+pub const HOLE_BITS: u64 = 0x7FF0_0000_DEAD_BEEF;
+pub const HOLE_BOOL: u8 = 2;
+
+#[repr(C)]
+pub struct Elems {
+    ptr: *mut u8,
+    cap: usize,
+    len: usize,
+    kind: u8,
+}
+
+impl Default for Elems {
+    fn default() -> Elems {
+        Elems { ptr: 8 as *mut u8, cap: 0, len: 0, kind: VAL }
+    }
+}
+
+impl Drop for Elems {
+    fn drop(&mut self) {
+        match self.kind {
+            VAL => drop(self.take_vec::<Value>()),
+            DBL => drop(self.take_vec::<f64>()),
+            _ => drop(self.take_vec::<u8>()),
+        }
+    }
+}
+
+fn canon(x: f64) -> f64 {
+    if x.to_bits() == HOLE_BITS {
+        f64::NAN
+    } else {
+        x
+    }
+}
+
+impl Elems {
+    pub fn offsets(&self) -> (usize, usize, usize, usize) {
+        let base = self as *const Elems as usize;
+        (
+            std::ptr::addr_of!(self.ptr) as usize - base,
+            std::ptr::addr_of!(self.len) as usize - base,
+            std::ptr::addr_of!(self.cap) as usize - base,
+            std::ptr::addr_of!(self.kind) as usize - base,
+        )
+    }
+
+    fn take_vec<T>(&mut self) -> Vec<T> {
+        let v = unsafe { Vec::from_raw_parts(self.ptr as *mut T, self.len, self.cap) };
+        self.ptr = 8 as *mut u8;
+        self.cap = 0;
+        self.len = 0;
+        v
+    }
+
+    fn put_vec<T>(&mut self, v: Vec<T>) {
+        let mut v = ManuallyDrop::new(v);
+        self.ptr = v.as_mut_ptr() as *mut u8;
+        self.cap = v.capacity();
+        self.len = v.len();
+    }
+
+    fn with<T, R>(&mut self, f: impl FnOnce(&mut Vec<T>) -> R) -> R {
+        let mut v = self.take_vec::<T>();
+        let r = f(&mut v);
+        self.put_vec(v);
+        r
+    }
+
+    pub fn from_values(v: Vec<Value>) -> Elems {
+        let mut e = Elems::default();
+        e.install(v);
+        e
+    }
+
+    pub fn install(&mut self, v: Vec<Value>) {
+        *self = Elems::default();
+        if !v.is_empty() && v.iter().all(|x| matches!(x, Value::Num(_) | Value::Empty)) {
+            let out: Vec<f64> = v.iter().map(|x| if let Value::Num(n) = x { canon(*n) } else { f64::from_bits(HOLE_BITS) }).collect();
+            self.put_vec(out);
+            self.kind = DBL;
+        } else if !v.is_empty() && v.iter().all(|x| matches!(x, Value::Bool(_) | Value::Empty)) {
+            let out: Vec<u8> = v.iter().map(|x| if let Value::Bool(b) = x { *b as u8 } else { HOLE_BOOL }).collect();
+            self.put_vec(out);
+            self.kind = BOOL;
+        } else {
+            self.put_vec(v);
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    pub fn kind(&self) -> u8 {
+        self.kind
+    }
+
+    pub fn generalize(&mut self) {
+        match self.kind {
+            VAL => {}
+            DBL => {
+                let v = self.take_vec::<f64>();
+                let out: Vec<Value> = v.iter().map(|x| if x.to_bits() == HOLE_BITS { Value::Empty } else { Value::Num(*x) }).collect();
+                self.kind = VAL;
+                self.put_vec(out);
+            }
+            _ => {
+                let v = self.take_vec::<u8>();
+                let out: Vec<Value> = v.iter().map(|x| if *x == HOLE_BOOL { Value::Empty } else { Value::Bool(*x != 0) }).collect();
+                self.kind = VAL;
+                self.put_vec(out);
+            }
+        }
+    }
+
+    pub fn vals(&self) -> Option<&[Value]> {
+        if self.kind == VAL {
+            Some(unsafe { std::slice::from_raw_parts(self.ptr as *const Value, self.len) })
+        } else {
+            None
+        }
+    }
+
+    pub fn get(&self, i: usize) -> Option<Value> {
+        if i >= self.len {
+            return None;
+        }
+        unsafe {
+            match self.kind {
+                VAL => {
+                    let v = &*(self.ptr as *const Value).add(i);
+                    if v.is_empty() {
+                        None
+                    } else {
+                        Some(v.clone())
+                    }
+                }
+                DBL => {
+                    let x = *(self.ptr as *const f64).add(i);
+                    if x.to_bits() == HOLE_BITS {
+                        None
+                    } else {
+                        Some(Value::Num(x))
+                    }
+                }
+                _ => match *self.ptr.add(i) {
+                    HOLE_BOOL => None,
+                    b => Some(Value::Bool(b != 0)),
+                },
+            }
+        }
+    }
+
+    pub fn present(&self, i: usize) -> bool {
+        if i >= self.len {
+            return false;
+        }
+        unsafe {
+            match self.kind {
+                VAL => !(*(self.ptr as *const Value).add(i)).is_empty(),
+                DBL => (*(self.ptr as *const f64).add(i)).to_bits() != HOLE_BITS,
+                _ => *self.ptr.add(i) != HOLE_BOOL,
+            }
+        }
+    }
+
+    fn fits(&self, v: &Value) -> bool {
+        match self.kind {
+            VAL => true,
+            DBL => matches!(v, Value::Num(_) | Value::Empty),
+            _ => matches!(v, Value::Bool(_) | Value::Empty),
+        }
+    }
+
+    fn adapt(&mut self, v: &Value) {
+        if self.len == 0 && self.cap == 0 {
+            self.kind = match v {
+                Value::Num(_) => DBL,
+                Value::Bool(_) => BOOL,
+                _ => VAL,
+            };
+        } else if !self.fits(v) {
+            self.generalize();
+        }
+    }
+
+    fn write(&mut self, i: usize, v: Value) -> Value {
+        unsafe {
+            match self.kind {
+                VAL => std::mem::replace(&mut *(self.ptr as *mut Value).add(i), v),
+                DBL => {
+                    let p = (self.ptr as *mut f64).add(i);
+                    let old = *p;
+                    *p = match v {
+                        Value::Num(x) => canon(x),
+                        _ => f64::from_bits(HOLE_BITS),
+                    };
+                    if old.to_bits() == HOLE_BITS {
+                        Value::Empty
+                    } else {
+                        Value::Num(old)
+                    }
+                }
+                _ => {
+                    let p = self.ptr.add(i);
+                    let old = *p;
+                    *p = match v {
+                        Value::Bool(b) => b as u8,
+                        _ => HOLE_BOOL,
+                    };
+                    if old == HOLE_BOOL {
+                        Value::Empty
+                    } else {
+                        Value::Bool(old != 0)
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn replace(&mut self, i: usize, v: Value) -> Value {
+        self.adapt(&v);
+        self.write(i, v)
+    }
+
+    pub fn set(&mut self, i: usize, v: Value) {
+        self.adapt(&v);
+        drop(self.write(i, v));
+    }
+
+    pub fn push(&mut self, v: Value) {
+        self.adapt(&v);
+        match self.kind {
+            VAL => self.with::<Value, _>(|x| x.push(v)),
+            DBL => self.with::<f64, _>(|x| {
+                x.push(match v {
+                    Value::Num(n) => canon(n),
+                    _ => f64::from_bits(HOLE_BITS),
+                })
+            }),
+            _ => self.with::<u8, _>(|x| {
+                x.push(match v {
+                    Value::Bool(b) => b as u8,
+                    _ => HOLE_BOOL,
+                })
+            }),
+        }
+    }
+
+    pub fn pop(&mut self) -> Option<Value> {
+        if self.len == 0 {
+            return None;
+        }
+        match self.kind {
+            VAL => self.with::<Value, _>(|x| x.pop()),
+            DBL => self.with::<f64, _>(|x| x.pop().map(|n| if n.to_bits() == HOLE_BITS { Value::Empty } else { Value::Num(n) })),
+            _ => self.with::<u8, _>(|x| x.pop().map(|b| if b == HOLE_BOOL { Value::Empty } else { Value::Bool(b != 0) })),
+        }
+    }
+
+    pub fn last_present(&self) -> bool {
+        self.len > 0 && self.present(self.len - 1)
+    }
+
+    pub fn resize_holes(&mut self, n: usize) {
+        if n <= self.len {
+            return;
+        }
+        match self.kind {
+            VAL => self.with::<Value, _>(|x| x.resize(n, Value::Empty)),
+            DBL => self.with::<f64, _>(|x| x.resize(n, f64::from_bits(HOLE_BITS))),
+            _ => self.with::<u8, _>(|x| x.resize(n, HOLE_BOOL)),
+        }
+    }
+
+    pub fn fill(&mut self, start: usize, end: usize, v: &Value) {
+        if self.len == 0 {
+            self.adapt(v);
+        } else if !self.fits(v) {
+            self.generalize();
+        }
+        self.resize_holes(end);
+        unsafe {
+            match (self.kind, v) {
+                (DBL, Value::Num(x)) => {
+                    let x = canon(*x);
+                    std::slice::from_raw_parts_mut((self.ptr as *mut f64).add(start), end - start).fill(x);
+                }
+                (BOOL, Value::Bool(b)) => {
+                    std::ptr::write_bytes(self.ptr.add(start), *b as u8, end - start);
+                }
+                _ => {
+                    for i in start..end {
+                        self.set(i, v.clone());
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn take_values(&mut self) -> Vec<Value> {
+        self.generalize();
+        self.take_vec::<Value>()
+    }
+
+    pub fn present_count(&self) -> usize {
+        (0..self.len).filter(|i| self.present(*i)).count()
+    }
+
+    pub fn present_indices(&self) -> Vec<u32> {
+        (0..self.len).filter(|i| self.present(*i)).map(|i| i as u32).collect()
+    }
+
+    pub fn for_each_obj(&self, f: &mut dyn FnMut(&crate::object::Obj)) {
+        if let Some(vs) = self.vals() {
+            for v in vs {
+                if let Value::Obj(o) = v {
+                    f(o);
+                }
+            }
+        }
+    }
+}

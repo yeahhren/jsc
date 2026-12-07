@@ -2000,10 +2000,42 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.ins().brif(ok, steps[6], &[], fail, &[]);
         self.b.switch_to_block(steps[6]);
         let ep = self.b.ins().load(types::I64, TRUSTED, o, l.elems_ptr as i32);
+        let ek = self.b.ins().load(types::I8, TRUSTED, o, l.elems_kind as i32);
+        let kv = self.b.create_block();
+        let kt = self.b.create_block();
+        let kd = self.b.create_block();
+        let kb = self.b.create_block();
+        let kdok = self.b.create_block();
+        let kbok = self.b.create_block();
+        let cont = self.b.create_block();
+        self.b.ins().brif(ek, kt, &[], kv, &[]);
+        self.b.switch_to_block(kv);
         let off = self.b.ins().imul_imm(elen, VSZ as i64);
         let slot = self.b.ins().iadd(ep, off);
         self.copy_val(slot, arg);
         self.store_tag(arg, 0);
+        self.b.ins().jump(cont, &[]);
+        self.b.switch_to_block(kt);
+        let isd = self.b.ins().icmp_imm(IntCC::Equal, ek, 1);
+        self.b.ins().brif(isd, kd, &[], kb, &[]);
+        self.b.switch_to_block(kd);
+        let at = self.tag_eq(arg, 3);
+        self.b.ins().brif(at, kdok, &[], fail, &[]);
+        self.b.switch_to_block(kdok);
+        let x = self.b.ins().load(types::F64, TRUSTED, arg, 8);
+        let off = self.b.ins().imul_imm(elen, 8);
+        let slot = self.b.ins().iadd(ep, off);
+        self.b.ins().store(TRUSTED, x, slot, 0);
+        self.b.ins().jump(cont, &[]);
+        self.b.switch_to_block(kb);
+        let bt = self.tag_eq(arg, 2);
+        self.b.ins().brif(bt, kbok, &[], fail, &[]);
+        self.b.switch_to_block(kbok);
+        let bx = self.b.ins().load(types::I8, TRUSTED, arg, 1);
+        let slot = self.b.ins().iadd(ep, elen);
+        self.b.ins().store(TRUSTED, bx, slot, 0);
+        self.b.ins().jump(cont, &[]);
+        self.b.switch_to_block(cont);
         let nl = self.b.ins().iadd_imm_s(elen, 1);
         self.b.ins().store(TRUSTED, nl, o, l.elems_len as i32);
         let one = self.b.ins().f64const(1.0);
@@ -2646,7 +2678,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 } else {
                     self.materialize(n - 2);
                 }
-                self.emit_getelem(n, borrowed);
+                let wn = self.want_num(pc);
+                self.emit_getelem(n, borrowed, wn);
                 self.stack.pop();
             }
             Op::SetElem => {
@@ -2714,6 +2747,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 self.binary_dispatch(true, Some(cc), None, code);
             }
             Op::Neg | Op::Plus | Op::BitNot | Op::Typeof | Op::Inc | Op::Dec | Op::ToNumeric => self.unary(op),
+            Op::ToPropertyKeyOf | Op::ToPropertyKey if matches!(self.stack.last(), Some(Opd::Num(_))) => {}
             Op::Not => {
                 let i = self.stack.len() - 1;
                 let t = self.truthy_consume(i);

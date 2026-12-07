@@ -18,14 +18,12 @@ fn scan_dense(o: &Obj, from: f64, len: f64, target: &Value, zero: bool) -> Scan 
     if !matches!(d.class, Class::Array) || d.props.is_sparse() {
         return Scan::Gap(from);
     }
-    let el = d.props.dense_elems();
+    let el = d.props.elems();
     let end = (len as usize).min(el.len());
     let mut i = from as usize;
     while i < end {
-        let e = &el[i];
-        if e.is_empty() {
-            break;
-        }
+        let Some(e) = el.get(i) else { break };
+        let e = &e;
         if if zero { same_value_zero(e, target) } else { strict_equals(e, target) } {
             return Scan::Hit(i as f64);
         }

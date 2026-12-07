@@ -355,13 +355,10 @@ pub unsafe extern "C" fn jsc_f_getelem_ic(vm: *mut Vm, base: *mut Value, exc: *m
         if i as f64 == *n {
             let d = &*o.0.data.as_ptr();
             if class_ok(&d.class) && !d.props.is_sparse() {
-                if let Some(v) = d.props.dense_elems().get(i) {
-                    if !v.is_empty() {
-                        let r = v.clone();
-                        std::ptr::drop_in_place(base);
-                        std::ptr::write(base, r);
-                        return 0;
-                    }
+                if let Some(r) = d.props.elems().get(i) {
+                    std::ptr::drop_in_place(base);
+                    std::ptr::write(base, r);
+                    return 0;
                 }
             }
         }
@@ -385,12 +382,11 @@ pub unsafe extern "C" fn jsc_f_setelem_ic(vm: *mut Vm, ctx: *const FastCtx, base
         if i as f64 == *n {
             let d = &mut *o.0.data.as_ptr();
             if class_ok(&d.class) && d.props.extensible && !d.props.is_sparse() {
-                let len = d.props.dense_elems().len();
+                let len = d.props.elems().len();
                 if i < len {
-                    let slot = &mut d.props.dense_elems_mut()[i];
-                    if !slot.is_empty() {
+                    if d.props.elems().present(i) {
                         let v = take(base.add(2));
-                        *slot = v.clone();
+                        d.props.elems_mut().set(i, v.clone());
                         std::ptr::drop_in_place(base);
                         std::ptr::write(base, v);
                         return 0;
@@ -403,6 +399,17 @@ pub unsafe extern "C" fn jsc_f_setelem_ic(vm: *mut Vm, ctx: *const FastCtx, base
                         return 0;
                     }
                     std::ptr::write(base.add(2), v);
+                }
+                if matches!(d.class, Class::Array) && d.proto.as_ref().is_some_and(|p| p.ptr_eq(&(*vm).intr.array_proto)) && (*vm).intr.array_proto.borrow().props.no_indexed() && (*vm).intr.object_proto.borrow().props.no_indexed() {
+                    let v = take(base.add(2));
+                    match d.props.array_store_hole(i, v.clone()) {
+                        Ok(()) => {
+                            std::ptr::drop_in_place(base);
+                            std::ptr::write(base, v);
+                            return 0;
+                        }
+                        Err(_) => std::ptr::write(base.add(2), v),
+                    }
                 }
             }
         }

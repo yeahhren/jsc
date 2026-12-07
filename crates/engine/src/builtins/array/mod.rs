@@ -39,7 +39,7 @@ fn dense_elem(o: &Obj, i: f64) -> Option<Value> {
     if !matches!(d.class, crate::object::Class::Array) || d.props.is_sparse() {
         return None;
     }
-    d.props.dense_elems().get(i as usize).filter(|v| !v.is_empty()).cloned()
+    d.props.elems().get(i as usize)
 }
 
 pub fn length_of(vm: &mut Vm, o: &Obj) -> JsResult<f64> {

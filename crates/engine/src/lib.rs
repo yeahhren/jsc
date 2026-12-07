@@ -12,6 +12,7 @@ pub mod convert;
 pub mod delegate;
 pub mod direct_eval;
 pub mod dispose;
+pub mod elems;
 pub mod env;
 pub mod exec;
 pub mod fast;

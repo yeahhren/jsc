@@ -1,3 +1,4 @@
+use crate::elems::Elems;
 use crate::object::Obj;
 use crate::string::JsStr;
 use crate::symbol::Symbol;
@@ -169,14 +170,14 @@ const DENSE_GAP: usize = 64;
 
 pub enum PropRef<'a> {
     Stored(&'a Prop),
-    Elem(&'a Value),
+    Elem(Value),
 }
 
 impl PropRef<'_> {
     pub fn to_prop(&self) -> Prop {
         match self {
             PropRef::Stored(p) => (*p).clone(),
-            PropRef::Elem(v) => Prop::data((*v).clone(), ALL),
+            PropRef::Elem(v) => Prop::data(v.clone(), ALL),
         }
     }
 
@@ -202,7 +203,7 @@ pub struct PropMap {
     shape: Option<Rc<Shape>>,
     vals: crate::propvec::PVec,
     dict: Option<Box<Dict>>,
-    elems: Vec<Value>,
+    elems: Elems,
     sparse: bool,
     pub extensible: bool,
     pub plain: bool,
@@ -236,7 +237,7 @@ impl PropMap {
     pub fn init_array(&mut self, elems: Vec<Value>, len: f64) {
         self.shape = Some(ARRAY_SHAPE.with(|s| s.clone()));
         self.vals.push(Prop::data(Value::Num(len), WRITABLE));
-        self.elems = elems;
+        self.elems = Elems::from_values(elems);
     }
 
     pub fn array_len(&self) -> Option<u32> {
@@ -260,6 +261,26 @@ impl PropMap {
         }
     }
 
+    pub fn array_store_hole(&mut self, i: usize, v: Value) -> Result<(), Value> {
+        if self.sparse || self.dict.is_some() || i >= self.elems.len() + DENSE_GAP {
+            return Err(v);
+        }
+        match self.vals.first() {
+            Some(Prop { slot: Slot::Data(Value::Num(n)), .. }) if *n > i as f64 => {}
+            _ => return Err(v),
+        }
+        if i < self.elems.len() {
+            if self.elems.present(i) {
+                return Err(v);
+            }
+            self.elems.set(i, v);
+        } else {
+            self.elems.resize_holes(i);
+            self.elems.push(v);
+        }
+        Ok(())
+    }
+
     pub fn array_pristine(&self) -> bool {
         if self.sparse || self.dict.is_some() || !self.elems.is_empty() || self.vals.len() != 1 {
             return false;
@@ -274,12 +295,12 @@ impl PropMap {
         if let Some(Prop { slot: Slot::Data(Value::Num(n)), .. }) = self.vals.first_mut() {
             *n = elems.len() as f64;
         }
-        self.elems = elems;
+        self.elems.install(elems);
         Ok(())
     }
 
     pub fn array_pop(&mut self) -> Option<Value> {
-        if self.sparse || self.dict.is_some() || self.elems.last().map_or(true, |v| v.is_empty()) {
+        if self.sparse || self.dict.is_some() || !self.elems.last_present() {
             return None;
         }
         match self.vals.first_mut() {
@@ -322,16 +343,11 @@ impl PropMap {
             Some(Prop { slot: Slot::Data(Value::Num(n)), .. }) if *n >= end as f64 => {}
             _ => return false,
         }
-        if self.elems.len() < end {
-            self.elems.resize(end, Value::Empty);
-        }
-        for slot in &mut self.elems[start..end] {
-            *slot = v.clone();
-        }
+        self.elems.fill(start, end, v);
         true
     }
 
-    pub fn probe_vecs(&self) -> (&crate::propvec::PVec, &Vec<Value>) {
+    pub fn probe_vecs(&self) -> (&crate::propvec::PVec, &Elems) {
         (&self.vals, &self.elems)
     }
 
@@ -401,7 +417,7 @@ impl PropMap {
     }
 
     pub fn len(&self) -> usize {
-        self.elems.iter().filter(|v| !v.is_empty()).count() + self.named_len()
+        self.elems.present_count() + self.named_len()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -415,11 +431,11 @@ impl PropMap {
         }
     }
 
-    pub fn dense_elems(&self) -> &[Value] {
+    pub fn elems(&self) -> &Elems {
         &self.elems
     }
 
-    pub fn dense_elems_mut(&mut self) -> &mut Vec<Value> {
+    pub fn elems_mut(&mut self) -> &mut Elems {
         &mut self.elems
     }
 
@@ -430,7 +446,7 @@ impl PropMap {
     pub fn get(&self, key: &PropKey) -> Option<PropRef<'_>> {
         if let PropKey::Index(i) = key {
             if !self.sparse {
-                return self.elems.get(*i as usize).filter(|v| !v.is_empty()).map(PropRef::Elem);
+                return self.elems.get(*i as usize).map(PropRef::Elem);
             }
         }
         self.stored(key).map(PropRef::Stored)
@@ -458,13 +474,11 @@ impl PropMap {
     pub fn set_data(&mut self, key: &PropKey, v: Value) -> bool {
         if let PropKey::Index(i) = key {
             if !self.sparse {
-                return match self.elems.get_mut(*i as usize) {
-                    Some(slot) if !slot.is_empty() => {
-                        *slot = v;
-                        true
-                    }
-                    _ => false,
-                };
+                if self.elems.present(*i as usize) {
+                    self.elems.set(*i as usize, v);
+                    return true;
+                }
+                return false;
             }
         }
         match self.get_mut(key) {
@@ -511,10 +525,10 @@ impl PropMap {
         }
         let Slot::Data(v) = prop.slot else { unreachable!() };
         if i < self.elems.len() {
-            let old = std::mem::replace(&mut self.elems[i], v);
+            let old = self.elems.replace(i, v);
             return if old.is_empty() { None } else { Some(Prop::data(old, ALL)) };
         }
-        self.elems.resize(i, Value::Empty);
+        self.elems.resize_holes(i);
         self.elems.push(v);
         None
     }
@@ -543,7 +557,7 @@ impl PropMap {
             return;
         }
         self.sparse = true;
-        for (i, v) in std::mem::take(&mut self.elems).into_iter().enumerate() {
+        for (i, v) in self.elems.take_values().into_iter().enumerate() {
             if !v.is_empty() {
                 self.insert_stored(PropKey::Index(i as u32), Prop::data(v, ALL));
             }
@@ -554,9 +568,12 @@ impl PropMap {
         if let PropKey::Index(i) = key {
             if !self.sparse {
                 let i = *i as usize;
-                let old = std::mem::replace(self.elems.get_mut(i)?, Value::Empty);
+                if i >= self.elems.len() {
+                    return None;
+                }
+                let old = self.elems.replace(i, Value::Empty);
                 if i + 1 == self.elems.len() {
-                    while self.elems.last().is_some_and(|v| v.is_empty()) {
+                    while self.elems.len() > 0 && !self.elems.last_present() {
                         self.elems.pop();
                     }
                 }
@@ -583,7 +600,7 @@ impl PropMap {
     }
 
     pub fn index_keys(&self) -> Vec<u32> {
-        let mut out: Vec<u32> = self.elems.iter().enumerate().filter(|(_, v)| !v.is_empty()).map(|(i, _)| i as u32).collect();
+        let mut out: Vec<u32> = self.elems.present_indices();
         out.extend(self.named_iter().filter_map(|(k, _)| if let PropKey::Index(i) = k { Some(*i) } else { None }));
         out
     }
@@ -613,11 +630,7 @@ impl PropMap {
     }
 
     pub fn for_each_obj(&self, f: &mut dyn FnMut(&Obj)) {
-        for v in &self.elems {
-            if let Value::Obj(o) = v {
-                f(o);
-            }
-        }
+        self.elems.for_each_obj(f);
         for (_, p) in self.named_iter() {
             match &p.slot {
                 Slot::Data(Value::Obj(o)) => f(o),
@@ -632,9 +645,10 @@ impl IntoIterator for PropMap {
     type Item = (PropKey, Prop);
     type IntoIter = std::vec::IntoIter<(PropKey, Prop)>;
 
-    fn into_iter(self) -> Self::IntoIter {
+    fn into_iter(mut self) -> Self::IntoIter {
         let mut items: Vec<(PropKey, Prop)> = self
             .elems
+            .take_values()
             .into_iter()
             .enumerate()
             .filter(|(_, v)| !v.is_empty())
