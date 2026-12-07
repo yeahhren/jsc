@@ -395,12 +395,67 @@ pub unsafe extern "C" fn jsc_f_call(vm: *mut Vm, argc: u32, base: *mut Value, ex
     done(r, base, exc)
 }
 
+unsafe fn construct_direct(vm: &mut Vm, f: &Obj, args: &[Value]) -> Option<JsResult<Value>> {
+    use crate::object::{Class, ClosureKind, FuncKind};
+    thread_local! {
+        static PROTOTYPE: PropKey = PropKey::name("prototype");
+    }
+    let fd = &*f.0.data.as_ptr();
+    let Class::Function(k) = &fd.class else { return None };
+    let FuncKind::Closure(c) = &**k else { return None };
+    if !matches!(c.kind, ClosureKind::Normal | ClosureKind::ClassConstructor) || c.realm != vm.realm || vm.depth >= vm.max_depth {
+        return None;
+    }
+    let code: &FuncCode = &c.code;
+    let ff = code.fast.get()?;
+    if code.has_fields {
+        return None;
+    }
+    let proto = PROTOTYPE.with(|key| {
+        let i = fd.props.find_named(key)?;
+        match fd.props.val_at(i) {
+            Some(crate::property::Prop { slot: crate::property::Slot::Data(Value::Obj(p)), .. }) => Some(p.clone()),
+            _ => None,
+        }
+    })?;
+    let obj = Obj::new(Some(proto), crate::object::Class::Ordinary);
+    let cap = code.ctor_cap.get() as usize;
+    if cap > 0 {
+        obj.borrow_mut().props.reserve_named(cap);
+    }
+    let this = Value::Obj(obj);
+    let ctx = FastCtx { code: code as *const FuncCode, env: &c.env, this: &this, func: f, nt: f };
+    let mut out = std::mem::MaybeUninit::<Value>::uninit();
+    vm.depth += 1;
+    let st = ff(vm, &ctx, args.as_ptr(), args.len() as u32, out.as_mut_ptr());
+    vm.depth -= 1;
+    let v = out.assume_init();
+    if st != 0 {
+        return Some(Err(v));
+    }
+    if let Value::Obj(o) = &this {
+        let n = o.borrow().props.named_count();
+        if n > code.ctor_cap.get() as usize && n < 64 {
+            code.ctor_cap.set(n as u8);
+        }
+    }
+    Some(Ok(if v.is_object() { v } else { this }))
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn jsc_f_new(vm: *mut Vm, argc: u32, base: *mut Value, exc: *mut Value) -> u32 {
     let vm = &mut *vm;
     let ctor = take(base);
     let n = argc as usize;
     let args = std::slice::from_raw_parts(base.add(1), n);
+    if let Value::Obj(f) = &ctor {
+        if let Some(r) = construct_direct(vm, f, args) {
+            for i in 0..n {
+                take(base.add(1 + i));
+            }
+            return done(r, base, exc);
+        }
+    }
     let r = if matches!(&ctor, Value::Obj(o) if o.is_constructor()) {
         vm.construct(&ctor, args, None)
     } else {
