@@ -444,9 +444,16 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.ins().store(TRUSTED, rc1, to, 0);
         let old = self.b.ins().load(types::I64, TRUSTED, o, l.shape as i32);
         self.b.ins().store(TRUSTED, to, o, l.shape as i32);
+        let has_old = self.b.ins().icmp_imm(IntCC::NotEqual, old, 0);
+        let dec = self.blk();
+        let cont = self.blk();
+        self.br(has_old, dec, cont);
+        self.b.switch_to_block(dec);
         let orc = self.b.ins().load(types::I64, TRUSTED, old, 0);
         let orc1 = self.b.ins().iadd_imm_s(orc, -1);
         self.b.ins().store(TRUSTED, orc1, old, 0);
+        self.b.ins().jump(cont, &[]);
+        self.b.switch_to_block(cont);
         self.setprop_tail(a, o, slot, borrowed.is_none(), stmt);
         self.b.ins().jump(join, &[]);
 

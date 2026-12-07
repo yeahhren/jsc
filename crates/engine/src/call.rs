@@ -140,3 +140,40 @@ impl Vm {
         Ok(Some(f))
     }
 }
+
+pub struct Prepared {
+    ff: crate::fast::FastFn,
+    code: *const crate::bytecode::FuncCode,
+    env: *const Option<crate::env::Env>,
+    func: *const Obj,
+}
+
+impl Vm {
+    pub fn prepare(&self, f: &Obj) -> Option<Prepared> {
+        let fd = unsafe { &*f.0.data.as_ptr() };
+        let Class::Function(k) = &fd.class else { return None };
+        let FuncKind::Closure(c) = &**k else { return None };
+        if c.realm != self.realm || c.code.is_class_constructor {
+            return None;
+        }
+        let ff = c.code.fast.get()?;
+        Some(Prepared { ff, code: &*c.code, env: &c.env, func: f })
+    }
+
+    pub fn call_prepared(&mut self, p: &Prepared, this: &Value, args: &[Value]) -> JsResult<Value> {
+        if self.depth >= self.max_depth {
+            return self.range_error("Maximum call stack size exceeded");
+        }
+        let ctx = crate::fast::FastCtx { code: p.code, env: p.env, this, func: p.func, nt: std::ptr::null() };
+        let mut out = std::mem::MaybeUninit::<Value>::uninit();
+        self.depth += 1;
+        let st = unsafe { (p.ff)(self, &ctx, args.as_ptr(), args.len() as u32, out.as_mut_ptr()) };
+        self.depth -= 1;
+        let v = unsafe { out.assume_init() };
+        if st == 0 {
+            Ok(v)
+        } else {
+            Err(v)
+        }
+    }
+}

@@ -466,13 +466,24 @@ unsafe fn construct_direct(vm: &mut Vm, f: &Obj, args: &[Value]) -> Option<JsRes
     if code.has_fields {
         return None;
     }
-    let proto = PROTOTYPE.with(|key| {
-        let i = fd.props.find_named(key)?;
-        match fd.props.val_at(i) {
-            Some(crate::property::Prop { slot: crate::property::Slot::Data(Value::Obj(p)), .. }) => Some(p.clone()),
-            _ => None,
+    thread_local! {
+        static PROTO_AT: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+    }
+    let sa = fd.props.shape_addr();
+    let (cs, ci) = PROTO_AT.with(|c| c.get());
+    let i = if sa != 0 && sa == cs {
+        ci
+    } else {
+        let i = PROTOTYPE.with(|key| fd.props.find_named(key))?;
+        if sa > 1 {
+            PROTO_AT.with(|c| c.set((sa, i)));
         }
-    })?;
+        i
+    };
+    let proto = match fd.props.val_at(i) {
+        Some(crate::property::Prop { slot: crate::property::Slot::Data(Value::Obj(p)), .. }) => p.clone(),
+        _ => return None,
+    };
     let obj = Obj::new(Some(proto), crate::object::Class::Ordinary);
     let cap = code.ctor_cap.get() as usize;
     if cap > 0 {

@@ -1,7 +1,8 @@
 use super::{callback, define_index, dense_elem, get_index, has_index, index_key, length_of, relative_index, species_create, this_object};
 use crate::convert::{same_value_zero, strict_equals};
 use crate::native::arg;
-use crate::object::{Class, Obj};
+use crate::call::Prepared;
+use crate::object::{Class, FuncKind, Obj};
 use crate::value::{JsResult, Value};
 use crate::vm::Vm;
 
@@ -45,8 +46,51 @@ fn present(vm: &mut Vm, o: &Obj, k: f64) -> JsResult<Option<Value>> {
     }
 }
 
-fn call_cb(vm: &mut Vm, f: &Value, this_arg: &Value, v: Value, k: f64, o: &Obj) -> JsResult<Value> {
-    vm.call(f, this_arg, &[v, Value::Num(k), Value::Obj(o.clone())])
+fn cb_arity(f: &Value, max: usize) -> usize {
+    if let Value::Obj(o) = f {
+        if let Class::Function(k) = &o.borrow().class {
+            if let FuncKind::Closure(c) = &**k {
+                if c.code.simple_params && c.code.args_slot.is_none() {
+                    return (c.code.param_count as usize).min(max);
+                }
+            }
+        }
+    }
+    max
+}
+
+struct Cb {
+    f: Value,
+    this_arg: Value,
+    n: usize,
+    prep: Option<Prepared>,
+}
+
+impl Cb {
+    fn new(vm: &Vm, f: Value, this_arg: Value, max: usize) -> Cb {
+        let n = cb_arity(&f, max);
+        let prep = match &f {
+            Value::Obj(o) => vm.prepare(o),
+            _ => None,
+        };
+        Cb { f, this_arg, n, prep }
+    }
+
+    fn run(&self, vm: &mut Vm, a: &[Value]) -> JsResult<Value> {
+        match &self.prep {
+            Some(p) => vm.call_prepared(p, &self.this_arg, a),
+            None => vm.call(&self.f, &self.this_arg, a),
+        }
+    }
+}
+
+fn call_cb(vm: &mut Vm, cb: &Cb, v: Value, k: f64, o: &Obj) -> JsResult<Value> {
+    match cb.n {
+        0 => cb.run(vm, &[]),
+        1 => cb.run(vm, &[v]),
+        2 => cb.run(vm, &[v, Value::Num(k)]),
+        _ => cb.run(vm, &[v, Value::Num(k), Value::Obj(o.clone())]),
+    }
 }
 
 fn pristine(a: &Obj) -> bool {
@@ -146,11 +190,11 @@ fn find(vm: &mut Vm, this: &Value, args: &[Value], from_end: bool, what: Find) -
     let o = this_object(vm, this)?;
     let len = length_of(vm, &o)?;
     let f = callback(vm, args)?;
-    let this_arg = arg(args, 1);
+    let cb = Cb::new(vm, f, arg(args, 1), 3);
     let mut k = if from_end { len - 1.0 } else { 0.0 };
     while if from_end { k >= 0.0 } else { k < len } {
         let v = get_index(vm, &o, k)?;
-        if call_cb(vm, &f, &this_arg, v.clone(), k, &o)?.to_boolean() {
+        if call_cb(vm, &cb, v.clone(), k, &o)?.to_boolean() {
             return Ok(match what {
                 Find::Value => v,
                 Find::Index => Value::Num(k),
@@ -174,12 +218,12 @@ fn for_each_present(
     let o = this_object(vm, this)?;
     let len = length_of(vm, &o)?;
     let f = callback(vm, args)?;
-    let this_arg = arg(args, 1);
+    let cb = Cb::new(vm, f, arg(args, 1), 3);
     let mut k = 0.0;
     while k < len {
         if let Some(v) = present(vm, &o, k)? {
             let (arg_v, kept) = if keep { (v.clone(), v) } else { (v, Value::Undefined) };
-            let r = call_cb(vm, &f, &this_arg, arg_v, k, &o)?;
+            let r = call_cb(vm, &cb, arg_v, k, &o)?;
             if !visit(vm, &o, k, kept, r)? {
                 return Ok(());
             }
@@ -193,14 +237,14 @@ fn map(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
     let o = this_object(vm, this)?;
     let len = length_of(vm, &o)?;
     let f = callback(vm, args)?;
-    let this_arg = arg(args, 1);
+    let cb = Cb::new(vm, f, arg(args, 1), 3);
     let a = species_create(vm, &o, len)?;
     let fast = len <= FAST_LIMIT && pristine(&a);
     let mut out: Vec<Value> = if fast { Vec::with_capacity(len as usize) } else { Vec::new() };
     let mut k = 0.0;
     while k < len {
         if let Some(v) = present(vm, &o, k)? {
-            let r = call_cb(vm, &f, &this_arg, v, k, &o)?;
+            let r = call_cb(vm, &cb, v, k, &o)?;
             if fast {
                 out.resize(k as usize, Value::Empty);
                 out.push(r);
@@ -221,7 +265,7 @@ fn filter(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
     let o = this_object(vm, this)?;
     let len = length_of(vm, &o)?;
     let f = callback(vm, args)?;
-    let this_arg = arg(args, 1);
+    let cb = Cb::new(vm, f, arg(args, 1), 3);
     let a = species_create(vm, &o, 0.0)?;
     let fast = len <= FAST_LIMIT && pristine(&a);
     let mut out: Vec<Value> = Vec::new();
@@ -229,7 +273,7 @@ fn filter(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
     let mut k = 0.0;
     while k < len {
         if let Some(v) = present(vm, &o, k)? {
-            if call_cb(vm, &f, &this_arg, v.clone(), k, &o)?.to_boolean() {
+            if call_cb(vm, &cb, v.clone(), k, &o)?.to_boolean() {
                 if fast {
                     out.push(v);
                 } else {
@@ -268,6 +312,7 @@ fn reduce(vm: &mut Vm, this: &Value, args: &[Value], right: bool) -> JsResult<Va
     let o = this_object(vm, this)?;
     let len = length_of(vm, &o)?;
     let f = callback(vm, args)?;
+    let cb = Cb::new(vm, f, Value::Undefined, 4);
     let step = if right { -1.0 } else { 1.0 };
     let mut k = if right { len - 1.0 } else { 0.0 };
     let in_range = |k: f64| if right { k >= 0.0 } else { k < len };
@@ -286,7 +331,13 @@ fn reduce(vm: &mut Vm, this: &Value, args: &[Value], right: bool) -> JsResult<Va
     };
     while in_range(k) {
         if let Some(v) = present(vm, &o, k)? {
-            acc = vm.call(&f, &Value::Undefined, &[acc, v, Value::Num(k), Value::Obj(o.clone())])?;
+            acc = match cb.n {
+                0 => cb.run(vm, &[])?,
+                1 => cb.run(vm, &[acc])?,
+                2 => cb.run(vm, &[acc, v])?,
+                3 => cb.run(vm, &[acc, v, Value::Num(k)])?,
+                _ => cb.run(vm, &[acc, v, Value::Num(k), Value::Obj(o.clone())])?,
+            };
         }
         k += step;
     }

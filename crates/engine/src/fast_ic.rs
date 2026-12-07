@@ -230,7 +230,7 @@ unsafe fn fill_add_checked(vm: &Vm, o: &Obj, key: &PropKey, before: usize, c: &m
     };
     c.h2 = h2o;
     c.kind = KIND_ADD_CHECKED;
-    c.shape = before;
+    c.shape = if before == 1 { 0 } else { before };
     c.to = after;
     c.holder = obj_raw(p);
     c.hshape = ha;
@@ -243,7 +243,8 @@ pub unsafe extern "C" fn jsc_f_setprop_ic(vm: *mut Vm, ctx: *const FastCtx, idx:
     if let Value::Obj(o) = &*base {
         if c.kind == KIND_OWN_WRITE || c.kind == KIND_ADD_CHECKED {
             let d = &mut *o.0.data.as_ptr();
-            if d.props.shape_addr() == c.shape && named_ok(&d.class) {
+            let sa = d.props.shape_addr();
+            if sa != 0 && (if sa == 1 { 0 } else { sa }) == c.shape && !d.props.has_dict() && named_ok(&d.class) {
                 if c.kind == KIND_OWN_WRITE {
                     if let Some(Prop { slot: Slot::Data(x), flags }) = d.props.val_at_mut(c.idx as usize) {
                         if *flags & WRITABLE != 0 {
