@@ -10,7 +10,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::Instant;
 
-pub fn native_object(root: &Rc<FuncCode>, image: &[u8], opts: &CompileOptions) -> Result<Vec<u8>> {
+pub fn native_object(root: &Rc<FuncCode>, image: &[u8], inline_targets: &[Vec<usize>], opts: &CompileOptions) -> Result<Vec<u8>> {
     let isa = make_isa(&IsaOptions {
         triple: opts.target.clone(),
         opt_speed: opts.optimize,
@@ -29,18 +29,25 @@ pub fn native_object(root: &Rc<FuncCode>, image: &[u8], opts: &CompileOptions) -
     let mut ctx = Context::new();
     let mut fbc = FunctionBuilderContext::new();
     let mut entries = Vec::with_capacity(all.len());
+    let definable: Vec<bool> = all.iter().map(|c| crate::fast::definable(c)).collect();
+    let mut fids = Vec::with_capacity(all.len());
+    for (i, ok) in definable.iter().enumerate() {
+        fids.push(if *ok { Some(module.declare_function(&format!("jsc_fast_{i}"), Linkage::Local, &crate::fast::emit::fast_sig(cc))?) } else { None });
+    }
     for (i, code) in all.iter().enumerate() {
         let id = module.declare_function(&format!("jsc_native_{i}"), Linkage::Local, &crate::bc::native_sig(cc))?;
         crate::bc::define_function(&mut module, &mut ctx, &mut fbc, id, step, code, cc, frontend)?;
         let mut fast = None;
-        if crate::fast::eligible(code) {
-            let fid = module.declare_function(&format!("jsc_fast_{i}"), Linkage::Local, &crate::fast::emit::fast_sig(cc))?;
+        if let Some(fid) = fids[i] {
+            let targets: Vec<_> = inline_targets[i].iter().map(|t| fids[*t].ok_or_else(|| anyhow!("inline target not definable"))).collect::<Result<_>>()?;
             let (calls, globals, props) = crate::fast::site_counts(code);
             let calls = site_data(&mut module, "call", i, calls, std::mem::size_of::<jsc_engine::fast::CallCache>())?;
             let globals = site_data(&mut module, "global", i, globals, std::mem::size_of::<jsc_engine::fast::GlobalCache>())?;
             let props = site_data(&mut module, "prop", i, props, jsc_engine::fast_ic::PROP_CACHE_SIZE)?;
-            let sites = crate::fast::SiteData { calls, globals, props };
-            if crate::fast::define(&mut module, &mut ctx, &mut fbc, fid, &helpers, code, cc, frontend, Some(&sites))? {
+            let flag = site_data(&mut module, "flag", i, 1, 8)?.pop();
+            let sites = crate::fast::SiteData { calls, globals, props, flag };
+            let done = crate::fast::define(&mut module, &mut ctx, &mut fbc, fid, &helpers, code, cc, frontend, Some(&sites), &targets)?;
+            if done {
                 fast = Some(fid);
             }
         }
@@ -106,11 +113,13 @@ pub fn build_executable(src: &Path, out: &Path, opts: &CompileOptions, force_int
     let t0 = Instant::now();
     let origin: Rc<str> = Rc::from(src.to_string_lossy().as_ref());
     let code = jsc_engine::compiler::compile_script_in(&text, origin).map_err(|e| anyhow!("{}", e.0))?;
+    let tree = crate::fast::inline::expand_tree(&code);
+    let code = tree.root;
     let image = jsc_engine::image::encode(&code).map_err(|e| anyhow!(e))?;
     let mut t = Timings::default();
     t.parse = t0.elapsed();
     let t1 = Instant::now();
-    let obj = native_object(&code, &image, opts)?;
+    let obj = native_object(&code, &image, &tree.targets, opts)?;
     t.codegen = t1.elapsed();
     let t2 = Instant::now();
     let runtime = if force_intl || uses_intl(&code) { Runtime::DynamicIntl } else { Runtime::Dynamic };

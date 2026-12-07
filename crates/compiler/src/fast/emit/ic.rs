@@ -86,7 +86,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         o
     }
 
-    pub(super) fn emit_getprop(&mut self, idx: u32, i: usize, borrowed: Option<Value>) {
+    pub(super) fn emit_getprop(&mut self, idx: u32, i: usize, borrowed: Option<Value>, want_num: bool) {
         let dst = self.pos(i);
         let a = borrowed.unwrap_or(dst);
         let Some(l) = self.layout else {
@@ -100,6 +100,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let (vm, ctx, exc) = (self.vm, self.ctx, self.exc());
         let slow = self.blk();
         let join = self.blk();
+        if want_num {
+            self.b.append_block_param(join, types::F64);
+        }
         let hit = self.blk();
         self.b.append_block_param(hit, types::I64);
         if self.code.strs[idx as usize].units().iter().copied().eq("length".encode_utf16()) {
@@ -127,8 +130,12 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 self.b.ins().jump(done, &[]);
                 self.b.switch_to_block(done);
             }
-            self.store_num(dst, lenf);
-            self.b.ins().jump(join, &[]);
+            if want_num {
+                self.b.ins().jump(join, &[lenf.into()]);
+            } else {
+                self.store_num(dst, lenf);
+                self.b.ins().jump(join, &[]);
+            }
             self.b.switch_to_block(objb);
         }
         let o = self.guard_plain_shape(&l, a, cache, slow);
@@ -162,6 +169,20 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let holder = self.b.block_params(hit)[0];
         let slot = self.slot_addr(&l, holder, cache);
         let vt = self.load_tag(slot);
+        if want_num {
+            let isn = self.b.ins().icmp_imm(IntCC::Equal, vt, 3);
+            let rdn = self.blk();
+            self.br(isn, rdn, slow);
+            self.b.switch_to_block(rdn);
+            let x = self.b.ins().load(types::F64, TRUSTED, slot, 8);
+            if borrowed.is_none() {
+                self.drop_obj_in(a, o);
+            }
+            self.b.ins().jump(join, &[x.into()]);
+            self.emit_getprop_slow(idx, dst, a, borrowed, cache, slow, join, true);
+            self.stack[i] = Opd::Num(self.b.block_params(join)[0]);
+            return;
+        }
         let ok = self.value_ok(vt);
         let rd = self.blk();
         self.br(ok, rd, slow);
@@ -178,21 +199,44 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.ins().store(TRUSTED, w2, dst, 16);
         self.b.ins().jump(join, &[]);
 
+        self.emit_getprop_slow(idx, dst, a, borrowed, cache, slow, join, false);
+    }
+
+    fn emit_getprop_slow(&mut self, idx: u32, dst: Value, a: Value, borrowed: Option<Value>, cache: Value, slow: ir::Block, join: ir::Block, want_num: bool) {
         self.b.switch_to_block(slow);
+        let (vm, ctx, exc) = (self.vm, self.ctx, self.exc());
         if borrowed.is_some() {
             self.copy_or_clone(dst, a);
         }
         let k = self.iconst32(idx as i64);
         let st = self.call("jsc_f_getprop_ic", &[vm, ctx, k, dst, exc, cache]).unwrap();
         self.check(st);
-        self.b.ins().jump(join, &[]);
+        if want_num {
+            let t = self.tag_eq(dst, 3);
+            let numb = self.blk();
+            let bailb = self.blk();
+            self.br(t, numb, bailb);
+            self.b.switch_to_block(bailb);
+            let resume = self.cur_pc + 1;
+            self.emit_bail(resume);
+            self.b.switch_to_block(numb);
+            let x = self.b.ins().load(types::F64, TRUSTED, dst, 8);
+            self.b.ins().jump(join, &[x.into()]);
+        } else {
+            self.b.ins().jump(join, &[]);
+        }
         self.b.switch_to_block(join);
     }
 
-    pub(super) fn emit_setprop(&mut self, idx: u32, n: usize, stmt: bool) {
+    pub(super) fn emit_setprop(&mut self, idx: u32, n: usize, stmt: bool, borrowed: Option<Value>) {
         let a = self.pos(n - 2);
         let v = self.pos(n - 1);
+        let ab = borrowed.unwrap_or(a);
         let Some(l) = self.layout else {
+            if borrowed.is_some() {
+                self.copy_or_clone(a, ab);
+            }
+            self.materialize(n - 1);
             self.helper_ic("jsc_f_setprop_ic", idx, a);
             if stmt {
                 self.drop_at(a);
@@ -204,7 +248,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let (vm, ctx, exc) = (self.vm, self.ctx, self.exc());
         let slow = self.blk();
         let join = self.blk();
-        let o = self.guard_plain_shape(&l, a, cache, slow);
+        let o = self.guard_plain_shape(&l, ab, cache, slow);
         let kind = self.b.ins().load(types::I32, TRUSTED, cache, PC_KIND);
         let own = self.b.ins().icmp_imm(IntCC::Equal, kind, KIND_OWN_WRITE);
         let c4 = self.blk();
@@ -222,19 +266,30 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.br(wr, c6, slow);
         self.b.switch_to_block(c6);
         self.drop_at(slot);
-        self.copy_val(slot, v);
+        match self.stack[n - 1] {
+            Opd::Num(x) => self.store_num(slot, x),
+            Opd::Bool(x) => self.store_bool(slot, x),
+            _ => {
+                self.copy_val(slot, v);
+                self.store_tag(v, 0);
+            }
+        }
+        if borrowed.is_none() {
+            self.drop_obj_in(a, o);
+        }
         if stmt {
-            self.drop_obj_in(a, o);
             self.store_tag(a, 0);
-            self.store_tag(v, 0);
         } else {
-            self.drop_obj_in(a, o);
             self.copy_or_clone(a, slot);
-            self.store_tag(v, 0);
         }
         self.b.ins().jump(join, &[]);
 
         self.b.switch_to_block(slow);
+        let (vm, ctx, exc) = (self.vm, self.ctx, self.exc());
+        self.spill_key(n - 1);
+        if borrowed.is_some() {
+            self.copy_or_clone(a, ab);
+        }
         let k = self.iconst32(idx as i64);
         let st = self.call("jsc_f_setprop_ic", &[vm, ctx, k, a, exc, cache]).unwrap();
         self.check(st);
@@ -516,17 +571,21 @@ impl<'a, 'b> Emitter<'a, 'b> {
         o
     }
 
-    pub(super) fn emit_getelem(&mut self, n: usize) {
+    pub(super) fn emit_getelem(&mut self, n: usize, borrowed: Option<Value>) {
         self.materialize_ref(n - 1);
         let a = self.pos(n - 2);
+        let ab = borrowed.unwrap_or(a);
         let Some(l) = self.layout else {
+            if borrowed.is_some() {
+                self.copy_or_clone(a, ab);
+            }
             self.materialize(n - 1);
             self.helper_stmt("jsc_f_getelem_ic", &[], a, false);
             return;
         };
         let slow = self.blk();
         let join = self.blk();
-        let o = self.guard_plain(&l, a, slow);
+        let o = self.guard_plain(&l, ab, slow);
         let key = self.num_key(n - 1, slow);
         let el = self.elem_addr(&l, o, key, slow);
         let vt = self.load_tag(el);
@@ -538,7 +597,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let w1 = self.b.ins().load(types::I64, TRUSTED, el, 8);
         let w2 = self.b.ins().load(types::I64, TRUSTED, el, 16);
         self.inc_if_heap(vt, w1);
-        self.drop_obj_in(a, o);
+        if borrowed.is_none() {
+            self.drop_obj_in(a, o);
+        }
         self.b.ins().store(TRUSTED, w0, a, 0);
         self.b.ins().store(TRUSTED, w1, a, 8);
         self.b.ins().store(TRUSTED, w2, a, 16);
@@ -546,6 +607,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
 
         self.b.switch_to_block(slow);
         self.spill_key(n - 1);
+        if borrowed.is_some() {
+            self.copy_or_clone(a, ab);
+        }
         let (vm, exc) = (self.vm, self.exc());
         let st = self.call("jsc_f_getelem_ic", &[vm, a, exc]).unwrap();
         self.check(st);
@@ -553,11 +617,15 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.switch_to_block(join);
     }
 
-    pub(super) fn emit_setelem(&mut self, n: usize, stmt: bool) {
+    pub(super) fn emit_setelem(&mut self, n: usize, stmt: bool, borrowed: Option<Value>) {
         self.materialize_ref(n - 1);
         self.materialize_ref(n - 2);
         let a = self.pos(n - 3);
+        let ab = borrowed.unwrap_or(a);
         let Some(l) = self.layout else {
+            if borrowed.is_some() {
+                self.copy_or_clone(a, ab);
+            }
             for k in 0..3 {
                 self.materialize(n - 1 - k);
             }
@@ -570,7 +638,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         };
         let slow = self.blk();
         let join = self.blk();
-        let o = self.guard_plain(&l, a, slow);
+        let o = self.guard_plain(&l, ab, slow);
         let key = self.num_key(n - 2, slow);
         let el = self.elem_addr(&l, o, key, slow);
         let vt = self.load_tag(el);
@@ -596,11 +664,12 @@ impl<'a, 'b> Emitter<'a, 'b> {
             }
         }
         let mem_v = matches!(self.stack[n - 1], Opd::Mem);
-        if stmt {
+        if borrowed.is_none() {
             self.drop_obj_in(a, o);
+        }
+        if stmt {
             self.store_tag(a, 0);
         } else {
-            self.drop_obj_in(a, o);
             self.copy_or_clone(a, el);
         }
         if mem_v {
@@ -611,6 +680,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.switch_to_block(slow);
         self.spill_key(n - 2);
         self.spill_key(n - 1);
+        if borrowed.is_some() {
+            self.copy_or_clone(a, ab);
+        }
         let (vm, ctx, exc) = (self.vm, self.ctx, self.exc());
         let st = self.call("jsc_f_setelem_ic", &[vm, ctx, a, exc]).unwrap();
         self.check(st);

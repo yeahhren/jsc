@@ -56,14 +56,23 @@ pub const HELPERS: &[(&str, &str, bool)] = &[
     ("jsc_f_unwind", "pipp", false),
     ("jsc_f_op", "ppppiiip", true),
     ("jsc_f_gen_drop", "p", false),
+    ("jsc_f_numop", "iff:", false),
 ];
 
 fn helper_sig(cc: CallConv, params: &str, ret: bool) -> Signature {
     let mut s = Signature::new(cc);
+    let mut fret = false;
     for c in params.chars() {
-        s.params.push(AbiParam::new(if c == 'p' { types::I64 } else { types::I32 }));
+        match c {
+            'p' => s.params.push(AbiParam::new(types::I64)),
+            'f' => s.params.push(AbiParam::new(types::F64)),
+            ':' => fret = true,
+            _ => s.params.push(AbiParam::new(types::I32)),
+        }
     }
-    if ret {
+    if fret {
+        s.returns.push(AbiParam::new(types::F64));
+    } else if ret {
         s.returns.push(AbiParam::new(types::I32));
     }
     s
@@ -81,10 +90,20 @@ pub fn eligible(code: &FuncCode) -> bool {
     plan::build(code).is_some()
 }
 
+pub fn definable(code: &FuncCode) -> bool {
+    match plan::build(code) {
+        Some(p) => !(p.env_mode && layout().is_none()),
+        None => false,
+    }
+}
+
+pub mod inline;
+
 pub struct SiteData {
     pub calls: Vec<DataId>,
     pub globals: Vec<DataId>,
     pub props: Vec<DataId>,
+    pub flag: Option<DataId>,
 }
 
 pub fn site_counts(code: &FuncCode) -> (usize, usize, usize) {
@@ -104,6 +123,7 @@ pub fn define<M: Module>(
     cc: CallConv,
     frontend: TargetFrontendConfig,
     sites: Option<&SiteData>,
+    targets: &[FuncId],
 ) -> Result<bool> {
     let Some(plan) = plan::build(code) else { return Ok(false) };
     if plan.env_mode && layout().is_none() {
@@ -122,12 +142,29 @@ pub fn define<M: Module>(
             let calls = sd.calls.iter().rev().map(|d| module.declare_data_in_func(*d, em.b.func)).collect();
             let globals = sd.globals.iter().rev().map(|d| module.declare_data_in_func(*d, em.b.func)).collect();
             let props = sd.props.iter().rev().map(|d| module.declare_data_in_func(*d, em.b.func)).collect();
-            em.set_sites(calls, globals, props);
+            let flag = sd.flag.map(|d| module.declare_data_in_func(d, em.b.func));
+            em.set_sites(calls, globals, props, flag);
         }
+        let refs = targets.iter().map(|t| module.declare_func_in_func(*t, em.b.func)).collect();
+        em.set_inline_targets(refs);
         em.set_layout(layout());
         em.run(frontend);
     }
+    if std::env::var_os("JSC_DUMP_IR").is_some() {
+        eprintln!("{}", ctx.func.display());
+    }
+    let asm = std::env::var_os("JSC_DUMP_ASM").is_some();
+    if asm {
+        ctx.set_disasm(true);
+    }
     module.define_function(id, ctx).map_err(|e| anyhow!("fast codegen failed: {e:?}"))?;
+    if asm {
+        if let Some(c) = ctx.compiled_code() {
+            if let Some(v) = &c.vcode {
+                eprintln!("{v}");
+            }
+        }
+    }
     module.clear_context(ctx);
     Ok(true)
 }

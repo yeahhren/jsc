@@ -106,6 +106,22 @@ pub struct Emitter<'a, 'b> {
     env_mode: bool,
     cur_env: Variable,
     env_ss: StackSlot,
+    spec: bool,
+    var_g: Vec<Option<Variable>>,
+    var_s: Vec<Option<Variable>>,
+    gmap: HashMap<usize, ir::Block>,
+    da: Vec<u64>,
+    cur_pc: usize,
+    memo: HashMap<(u8, usize), Site>,
+    flag_site: Option<ir::GlobalValue>,
+    bails: usize,
+    inline_refs: Vec<FuncRef>,
+}
+
+#[derive(Clone, Copy)]
+enum Site {
+    Gv(ir::GlobalValue),
+    Addr(i64),
 }
 
 impl<'a, 'b> Emitter<'a, 'b> {
@@ -164,6 +180,54 @@ impl<'a, 'b> Emitter<'a, 'b> {
             env_mode: plan.env_mode,
             cur_env,
             env_ss,
+            spec: false,
+            var_g: Vec::new(),
+            var_s: Vec::new(),
+            gmap: HashMap::new(),
+            da: Vec::new(),
+            cur_pc: 0,
+            memo: HashMap::new(),
+            flag_site: None,
+            bails: 0,
+            inline_refs: Vec::new(),
+        }
+    }
+
+    pub fn set_inline_targets(&mut self, refs: Vec<FuncRef>) {
+        self.inline_refs = refs;
+    }
+
+    fn emit_guard_call(&mut self, pc: usize, tidx: u32, argc: u32, tgt: u32) {
+        self.materialize_all();
+        let base = self.stack.len() - (argc as usize + 2);
+        let a = self.pos(base);
+        let saved = self.cur_pc;
+        self.cur_pc = tgt as usize;
+        let cache = self.site(true);
+        self.cur_pc = saved;
+        let vm = self.vm;
+        let tag = self.load_tag(a);
+        let isobj = self.b.ins().icmp_imm(IntCC::Equal, tag, 7);
+        let payload = self.b.ins().load(types::I64, TRUSTED, a, 8);
+        let cobj = self.b.ins().load(types::I64, TRUSTED, cache, jsc_engine::fast::CC_OBJ);
+        let same = self.b.ins().icmp(IntCC::Equal, payload, cobj);
+        let realm = self.b.ins().load(types::I32, TRUSTED, vm, jsc_engine::fast::VM_REALM);
+        let crealm = self.b.ins().load(types::I32, TRUSTED, cache, jsc_engine::fast::CC_REALM);
+        let sr = self.b.ins().icmp(IntCC::Equal, realm, crealm);
+        let ff = self.b.ins().load(types::I64, TRUSTED, cache, jsc_engine::fast::CC_FF);
+        let fref = self.inline_refs[tidx as usize];
+        let want = self.b.ins().func_addr(types::I64, fref);
+        let sf = self.b.ins().icmp(IntCC::Equal, ff, want);
+        let c1 = self.b.ins().band(isobj, same);
+        let c2 = self.b.ins().band(sr, sf);
+        let ok = self.b.ins().band(c1, c2);
+        if self.spec {
+            self.spec_guard(ok, pc);
+        } else {
+            let cont = self.b.create_block();
+            let slow = self.target(tgt);
+            self.b.ins().brif(ok, cont, &[], slow, &[]);
+            self.b.switch_to_block(cont);
         }
     }
 
@@ -415,10 +479,15 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let n = self.code.ops.len();
         let entry = self.b.create_block();
         self.b.append_block_params_for_function_params(entry);
+        let mut smap = HashMap::new();
         for pc in 0..n {
             if self.plan.leaders[pc] && self.plan.depth[pc] >= 0 {
                 let blk = self.b.create_block();
-                self.blocks.insert(pc, blk);
+                self.gmap.insert(pc, blk);
+                if self.plan.spec {
+                    let sb = self.b.create_block();
+                    smap.insert(pc, sb);
+                }
             }
         }
         self.b.switch_to_block(entry);
@@ -429,10 +498,15 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.argc = p[3];
         self.out = p[4];
 
+        self.var_g = vec![None; self.plan.locals.len()];
+        self.var_s = vec![None; self.plan.locals.len()];
         for i in 0..self.plan.locals.len() {
-            if self.plan.num_class[i] {
+            if self.plan.num_class[i] || (self.plan.spec && self.plan.spec_class[i]) {
                 let v = self.b.declare_var(types::F64);
-                self.var_of[i] = Some(v);
+                self.var_s[i] = Some(v);
+                if self.plan.num_class[i] {
+                    self.var_g[i] = Some(v);
+                }
                 let z = self.b.ins().f64const(0.0);
                 self.b.def_var(v, z);
             }
@@ -484,29 +558,28 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 self.check(st);
             }
         }
-        let b0 = self.blocks[&0];
-        self.b.ins().jump(b0, &[]);
+        let g0 = self.gmap[&0];
+        if self.plan.spec {
+            let s0 = smap[&0];
+            let fa = self.flag_addr();
+            let f = self.b.ins().load(types::I8, TRUSTED, fa, 0);
+            self.b.ins().brif(f, g0, &[], s0, &[]);
+        } else {
+            self.b.ins().jump(g0, &[]);
+        }
         self.terminated = true;
 
-        for pc in 0..n {
-            if self.plan.depth[pc] < 0 {
-                continue;
-            }
-            if let Some(blk) = self.blocks.get(&pc).copied() {
-                if !self.terminated {
-                    self.materialize_all();
-                    self.b.ins().jump(blk, &[]);
-                }
-                self.b.switch_to_block(blk);
-                self.terminated = false;
-                self.stack = vec![Opd::Mem; self.plan.depth[pc] as usize];
-            }
-            if self.skip == Some(pc) {
-                self.skip = None;
-                continue;
-            }
-            self.op(pc);
+        if self.plan.spec {
+            self.spec = true;
+            self.var_of = self.var_s.clone();
+            self.blocks = smap;
+            self.emit_body();
         }
+        self.spec = false;
+        self.var_of = self.var_g.clone();
+        self.blocks = std::mem::take(&mut self.gmap);
+        self.skip = None;
+        self.emit_body();
 
         self.b.switch_to_block(self.unwind);
         self.gen_cleanup();
@@ -520,6 +593,62 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.ins().return_(&[one]);
         self.b.seal_all_blocks();
         self.b.finalize(frontend);
+    }
+
+    fn emit_body(&mut self) {
+        let n = self.code.ops.len();
+        for pc in 0..n {
+            if self.plan.depth[pc] < 0 {
+                continue;
+            }
+            if let Some(blk) = self.blocks.get(&pc).copied() {
+                if !self.terminated {
+                    self.materialize_all();
+                    self.b.ins().jump(blk, &[]);
+                }
+                self.b.switch_to_block(blk);
+                self.terminated = false;
+                self.stack = vec![Opd::Mem; self.plan.depth[pc] as usize];
+                if let Some(d) = self.plan.entry_da.get(&pc) {
+                    self.da = d.clone();
+                }
+            }
+            if self.skip == Some(pc) {
+                self.skip = None;
+                continue;
+            }
+            if self.terminated {
+                continue;
+            }
+            self.cur_pc = pc;
+            self.op(pc);
+            self.track_da(pc);
+        }
+        self.terminated = true;
+        self.skip = None;
+    }
+
+    fn track_da(&mut self, pc: usize) {
+        if self.env_mode || self.da.is_empty() {
+            return;
+        }
+        match &self.code.ops[pc] {
+            Op::SetVar(h, s) | Op::InitVar(h, s) => {
+                if let Ok(l) = self.local_index(pc, *h, *s) {
+                    self.da[l / 64] |= 1 << (l % 64);
+                }
+            }
+            Op::PushScope(_) => {
+                if let Some(b) = self.plan.base.get(&pc).copied() {
+                    let cnt = self.plan.locals.iter().filter(|l| l.sid == pc).count();
+                    for i in 0..cnt {
+                        let l = b + i;
+                        self.da[l / 64] &= !(1 << (l % 64));
+                    }
+                }
+            }
+            _ => {}
+        }
     }
 
     fn target(&self, t: u32) -> ir::Block {
@@ -637,7 +766,71 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.ins().fcmp(FloatCC::Equal, back, x)
     }
 
+    fn spec_numeric(&mut self, k: Kind, x: Value, y: Value) -> Value {
+        let (e1, e2) = (self.exact_int(x), self.exact_int(y));
+        let mut e = self.b.ins().band(e1, e2);
+        if k == Kind::Mod {
+            let z = self.b.ins().f64const(0.0);
+            let xbits = self.b.ins().bitcast(types::I64, MemFlagsData::new(), x);
+            let xp = self.b.ins().icmp_imm(IntCC::SignedGreaterThanOrEqual, xbits, 0);
+            let yp = self.b.ins().fcmp(FloatCC::GreaterThan, y, z);
+            let p = self.b.ins().band(xp, yp);
+            e = self.b.ins().band(e, p);
+        }
+        let fast = self.b.create_block();
+        let slow = self.b.create_block();
+        let join = self.b.create_block();
+        self.b.append_block_param(join, types::F64);
+        self.b.ins().brif(e, fast, &[], slow, &[]);
+        self.b.switch_to_block(fast);
+        let r = self.fcompute(k, x, y);
+        self.b.ins().jump(join, &[r.into()]);
+        self.b.switch_to_block(slow);
+        let op = self.iconst32(k.code());
+        let r = self.call("jsc_f_numop", &[op, x, y]).unwrap();
+        self.b.ins().jump(join, &[r.into()]);
+        self.b.switch_to_block(join);
+        self.b.block_params(join)[0]
+    }
+
+    fn spec_binary(&mut self, cmp_cc: Option<FloatCC>, kind: Option<Kind>, helper_code: i64) -> bool {
+        let n = self.stack.len();
+        let (ia, ib) = (n - 2, n - 1);
+        let (oa, ob) = (self.stack[ia], self.stack[ib]);
+        let okind = |o: Opd| matches!(o, Opd::Num(_) | Opd::Mem | Opd::Ref(..));
+        if !okind(oa) || !okind(ob) {
+            return false;
+        }
+        let any_num = matches!(oa, Opd::Num(_)) || matches!(ob, Opd::Num(_));
+        let eligible = match (kind, cmp_cc) {
+            (Some(Kind::Exp), _) => false,
+            (Some(Kind::Add), _) => any_num,
+            (Some(_), _) => true,
+            (None, Some(_)) => (4..=7).contains(&helper_code) && any_num,
+            _ => false,
+        };
+        if !eligible {
+            return false;
+        }
+        let pc = self.cur_pc;
+        let x = self.guard_num_operand(ia, pc);
+        let y = self.guard_num_operand(ib, pc);
+        self.stack.truncate(n - 2);
+        if let Some(cc) = cmp_cc {
+            let r = self.b.ins().fcmp(cc, x, y);
+            self.stack.push(Opd::Bool(r));
+        } else {
+            let k = kind.unwrap();
+            let r = if k.is_bit() || k == Kind::Mod { self.spec_numeric(k, x, y) } else { self.fcompute(k, x, y) };
+            self.stack.push(Opd::Num(r));
+        }
+        true
+    }
+
     fn binary_dispatch(&mut self, is_cmp: bool, cmp_cc: Option<FloatCC>, kind: Option<Kind>, helper_code: i64) {
+        if self.spec && self.spec_binary(cmp_cc, kind, helper_code) {
+            return;
+        }
         let n = self.stack.len();
         let (ia, ib) = (n - 2, n - 1);
         let (oa, ob) = (self.stack[ia], self.stack[ib]);
@@ -650,14 +843,15 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let needs_guard = kind.map(|k| k.is_bit() || k == Kind::Mod).unwrap_or(false);
         let bool_involved = matches!(oa, Opd::Bool(_)) || matches!(ob, Opd::Bool(_));
 
-        if both_num && fast_ok && !needs_guard {
+        if both_num && fast_ok {
             let (x, y) = (self.num_of(ia).unwrap(), self.num_of(ib).unwrap());
             self.stack.truncate(n - 2);
             if let Some(cc) = cmp_cc {
                 let r = self.b.ins().fcmp(cc, x, y);
                 self.stack.push(Opd::Bool(r));
             } else {
-                let r = self.fcompute(kind.unwrap(), x, y);
+                let k = kind.unwrap();
+                let r = if needs_guard { self.spec_numeric(k, x, y) } else { self.fcompute(k, x, y) };
                 self.stack.push(Opd::Num(r));
             }
             return;
@@ -804,6 +998,13 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.stack[i] = Opd::Num(r);
             return;
         }
+        if let (true, Some(f), Opd::Mem | Opd::Ref(..)) = (self.spec, fast, o) {
+            let pcc = self.cur_pc;
+            let x = self.guard_num_operand(i, pcc);
+            let r = self.num_unary(f, x);
+            self.stack[i] = Opd::Num(r);
+            return;
+        }
         self.materialize(i);
         let a = self.pos(i);
         if let Some(f) = fast {
@@ -878,38 +1079,131 @@ impl<'a, 'b> Emitter<'a, 'b> {
     }
 
     fn next_is_pop(&self, pc: usize) -> bool {
-        pc + 1 < self.code.ops.len() && matches!(self.code.ops[pc + 1], Op::Pop) && !self.plan.leaders[pc + 1] && self.plan.depth[pc + 1] >= 0
+        pc + 1 < self.code.ops.len()
+            && matches!(self.code.ops[pc + 1], Op::Pop)
+            && !self.plan.leaders[pc + 1]
+            && self.plan.depth[pc + 1] >= 0
+            && !self.blocks.contains_key(&(pc + 1))
+            && !self.gmap.contains_key(&(pc + 1))
     }
 
-    pub fn set_sites(&mut self, calls: Vec<ir::GlobalValue>, globals: Vec<ir::GlobalValue>, props: Vec<ir::GlobalValue>) {
+    fn want_num(&self, pc: usize) -> bool {
+        self.spec && self.layout.is_some() && crate::fast::plan::use_of(self.code, pc) == crate::fast::plan::Use::Numeric
+    }
+
+    pub fn set_sites(&mut self, calls: Vec<ir::GlobalValue>, globals: Vec<ir::GlobalValue>, props: Vec<ir::GlobalValue>, flag: Option<ir::GlobalValue>) {
         self.call_sites = Some(calls);
         self.global_sites = Some(globals);
         self.prop_sites = Some(props);
+        self.flag_site = flag;
+    }
+
+    fn site_value(&mut self, s: Site) -> Value {
+        match s {
+            Site::Gv(gv) => self.b.ins().symbol_value(types::I64, gv),
+            Site::Addr(a) => self.b.ins().iconst(types::I64, a),
+        }
     }
 
     fn site(&mut self, call: bool) -> Value {
+        let key = (call as u8, self.cur_pc);
+        if let Some(s) = self.memo.get(&key).copied() {
+            return self.site_value(s);
+        }
         let pool = if call { &mut self.call_sites } else { &mut self.global_sites };
-        match pool {
-            Some(p) => {
-                let gv = p.pop().expect("cache site data exhausted");
-                self.b.ins().symbol_value(types::I64, gv)
-            }
+        let s = match pool {
+            Some(p) => Site::Gv(p.pop().expect("cache site data exhausted")),
+            None => Site::Addr(if call { jsc_engine::fast::new_call_cache() } else { jsc_engine::fast::new_global_cache() } as i64),
+        };
+        self.memo.insert(key, s);
+        self.site_value(s)
+    }
+
+    fn prop_site(&mut self) -> Value {
+        let key = (2u8, self.cur_pc);
+        if let Some(s) = self.memo.get(&key).copied() {
+            return self.site_value(s);
+        }
+        let s = match &mut self.prop_sites {
+            Some(p) => Site::Gv(p.pop().expect("prop cache site data exhausted")),
+            None => Site::Addr(jsc_engine::fast_ic::new_prop_cache() as i64),
+        };
+        self.memo.insert(key, s);
+        self.site_value(s)
+    }
+
+    fn flag_addr(&mut self) -> Value {
+        match self.flag_site {
+            Some(gv) => self.b.ins().symbol_value(types::I64, gv),
             None => {
-                let addr = if call { jsc_engine::fast::new_call_cache() } else { jsc_engine::fast::new_global_cache() };
-                self.b.ins().iconst(types::I64, addr as i64)
+                let key = (3u8, 0usize);
+                let s = match self.memo.get(&key).copied() {
+                    Some(s) => s,
+                    None => {
+                        let s = Site::Addr(Box::into_raw(Box::new(0u64)) as i64);
+                        self.memo.insert(key, s);
+                        s
+                    }
+                };
+                self.site_value(s)
             }
         }
     }
 
-    fn prop_site(&mut self) -> Value {
-        match &mut self.prop_sites {
-            Some(p) => {
-                let gv = p.pop().expect("prop cache site data exhausted");
-                self.b.ins().symbol_value(types::I64, gv)
+    fn gblock(&mut self, pc: usize) -> ir::Block {
+        if let Some(b) = self.gmap.get(&pc) {
+            return *b;
+        }
+        let b = self.b.create_block();
+        self.gmap.insert(pc, b);
+        b
+    }
+
+    fn emit_bail(&mut self, resume: usize) {
+        let saved = self.stack.clone();
+        self.materialize_all();
+        for l in 0..self.plan.locals.len() {
+            if self.plan.spec_class[l] && !self.plan.num_class[l] && !self.env_mode && self.da[l / 64] >> (l % 64) & 1 == 1 {
+                if let (Some(v), Some(_)) = (self.var_of[l], self.mem_of[l]) {
+                    let x = self.b.use_var(v);
+                    let a = self.mem_local(l);
+                    self.store_num(a, x);
+                }
             }
-            None => {
-                let addr = jsc_engine::fast_ic::new_prop_cache();
-                self.b.ins().iconst(types::I64, addr as i64)
+        }
+        let fa = self.flag_addr();
+        let one = self.b.ins().iconst(types::I8, 1);
+        self.b.ins().store(TRUSTED, one, fa, 0);
+        let g = self.gblock(resume);
+        self.b.ins().jump(g, &[]);
+        self.stack = saved;
+        self.bails += 1;
+    }
+
+    fn spec_guard(&mut self, ok: Value, resume: usize) {
+        let cont = self.b.create_block();
+        let bail = self.b.create_block();
+        self.b.ins().brif(ok, cont, &[], bail, &[]);
+        self.b.switch_to_block(bail);
+        self.emit_bail(resume);
+        self.b.switch_to_block(cont);
+    }
+
+    fn operand_addr(&mut self, i: usize) -> Value {
+        match self.stack[i] {
+            Opd::Ref(_, a) => a,
+            _ => self.pos(i),
+        }
+    }
+
+    fn guard_num_operand(&mut self, i: usize, resume: usize) -> Value {
+        match self.stack[i] {
+            Opd::Num(x) => x,
+            _ => {
+                let a = self.operand_addr(i);
+                let t = self.tag_eq(a, 3);
+                self.spec_guard(t, resume);
+                self.b.ins().load(types::F64, TRUSTED, a, 8)
             }
         }
     }
@@ -1098,6 +1392,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let op = &code.ops[pc];
         match op {
             Op::Nop | Op::CopyScope => {}
+            Op::GuardCall(t, n, g) => self.emit_guard_call(pc, *t, *n, *g),
             Op::Undefined | Op::Null => {
                 let i = self.stack.len();
                 self.stack.push(Opd::Mem);
@@ -1202,11 +1497,13 @@ impl<'a, 'b> Emitter<'a, 'b> {
                         let p = self.stack.len();
                         self.stack.push(Opd::Mem);
                         let fuse = match self.code.ops.get(pc + 1) {
-                            Some(Op::GetProp(idx)) if !self.plan.leaders[pc + 1] && self.layout.is_some() => Some(*idx as u32),
+                            Some(Op::GetProp(idx)) if !self.plan.leaders[pc + 1] && !self.blocks.contains_key(&(pc + 1)) && !self.gmap.contains_key(&(pc + 1)) && self.layout.is_some() => Some(*idx as u32),
                             _ => None,
                         };
                         if let Some(idx) = fuse {
-                            self.emit_getprop(idx, p, Some(src));
+                            self.cur_pc = pc + 1;
+                            let wn = self.want_num(pc + 1);
+                            self.emit_getprop(idx, p, Some(src), wn);
                             self.skip = Some(pc + 1);
                         } else {
                             self.stack[p] = Opd::Ref(l, src);
@@ -1226,7 +1523,13 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 match self.local_index(pc, *h, *s) {
                     Ok(l) => {
                         if let Some(v) = self.var_of[l] {
-                            let x = self.num_of(i).expect("num-class store of non-num");
+                            let x = match self.num_of(i) {
+                                Some(x) => x,
+                                None => {
+                                    let pcc = self.cur_pc;
+                                    self.guard_num_operand(i, pcc)
+                                }
+                            };
                             self.b.def_var(v, x);
                         } else {
                             let dst = self.mem_local(l);
@@ -1348,15 +1651,33 @@ impl<'a, 'b> Emitter<'a, 'b> {
             }
             Op::GetProp(idx) => {
                 let i = self.stack.len() - 1;
-                self.materialize(i);
-                self.emit_getprop(*idx as u32, i, None);
+                let wn = self.want_num(pc);
+                if let Opd::Ref(_, src) = self.stack[i] {
+                    self.stack[i] = Opd::Mem;
+                    self.emit_getprop(*idx as u32, i, Some(src), wn);
+                } else {
+                    self.materialize(i);
+                    self.emit_getprop(*idx as u32, i, None, wn);
+                }
             }
             Op::SetProp(idx) => {
                 let n = self.stack.len();
-                self.materialize(n - 1);
-                self.materialize(n - 2);
+                self.materialize_ref(n - 1);
+                let borrowed = match self.stack[n - 2] {
+                    Opd::Ref(_, src) => Some(src),
+                    _ => None,
+                };
+                if borrowed.is_some() {
+                    self.stack[n - 2] = Opd::Mem;
+                } else {
+                    self.materialize(n - 2);
+                }
+                if let Opd::Bool(_) | Opd::Num(_) = self.stack[n - 1] {
+                } else {
+                    self.materialize(n - 1);
+                }
                 let stmt = self.next_is_pop(pc);
-                self.emit_setprop(*idx as u32, n, stmt);
+                self.emit_setprop(*idx as u32, n, stmt, borrowed);
                 if stmt {
                     self.stack.truncate(n - 2);
                     self.skip = Some(pc + 1);
@@ -1366,15 +1687,31 @@ impl<'a, 'b> Emitter<'a, 'b> {
             }
             Op::GetElem => {
                 let n = self.stack.len();
-                self.materialize(n - 2);
-                self.emit_getelem(n);
+                let borrowed = match self.stack[n - 2] {
+                    Opd::Ref(_, src) => Some(src),
+                    _ => None,
+                };
+                if borrowed.is_some() {
+                    self.stack[n - 2] = Opd::Mem;
+                } else {
+                    self.materialize(n - 2);
+                }
+                self.emit_getelem(n, borrowed);
                 self.stack.pop();
             }
             Op::SetElem => {
                 let n = self.stack.len();
-                self.materialize(n - 3);
+                let borrowed = match self.stack[n - 3] {
+                    Opd::Ref(_, src) => Some(src),
+                    _ => None,
+                };
+                if borrowed.is_some() {
+                    self.stack[n - 3] = Opd::Mem;
+                } else {
+                    self.materialize(n - 3);
+                }
                 let stmt = self.next_is_pop(pc);
-                self.emit_setelem(n, stmt);
+                self.emit_setelem(n, stmt, borrowed);
                 if stmt {
                     self.stack.truncate(n - 3);
                     self.skip = Some(pc + 1);

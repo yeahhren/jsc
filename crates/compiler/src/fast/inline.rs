@@ -1,0 +1,749 @@
+use super::plan::{self, local_of, resolve, Plan, FN_SID};
+use jsc_engine::bytecode::{FuncCode, Op, ScopeLayout};
+use jsc_engine::object::ClosureKind;
+use jsc_engine::string::JsStr;
+use std::cell::Cell;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+
+const MAX_CALLEE_OPS: usize = 96;
+const MAX_SITES: usize = 8;
+const MAX_TOTAL_OPS: usize = 4000;
+
+pub struct Expanded {
+    pub code: FuncCode,
+    pub targets: Vec<usize>,
+}
+
+pub struct Index {
+    globals: HashMap<Vec<u16>, Vec<usize>>,
+    methods: HashMap<Vec<u16>, Vec<usize>>,
+    assigned: HashSet<Vec<u16>>,
+}
+
+impl Index {
+    pub fn build(all: &[Rc<FuncCode>]) -> Index {
+        let mut ix = Index { globals: HashMap::new(), methods: HashMap::new(), assigned: HashSet::new() };
+        for (i, c) in all.iter().enumerate() {
+            let name = c.name.units().to_vec();
+            if !name.is_empty() {
+                match c.kind {
+                    ClosureKind::Normal => ix.globals.entry(name).or_default().push(i),
+                    ClosureKind::Method => ix.methods.entry(name).or_default().push(i),
+                    _ => {}
+                }
+            }
+            for op in &c.ops {
+                if let Op::SetGlobal(s) = op {
+                    if let Some(n) = c.strs.get(*s as usize) {
+                        ix.assigned.insert(n.units().to_vec());
+                    }
+                }
+            }
+        }
+        ix
+    }
+}
+
+fn allowed(op: &Op) -> bool {
+    use Op::*;
+    matches!(
+        op,
+        Nop | Undefined
+            | Null
+            | True
+            | False
+            | Num(_)
+            | Str(_)
+            | Pop
+            | Dup
+            | Dup2
+            | Swap
+            | GetVar(..)
+            | SetVar(..)
+            | InitVar(..)
+            | GetGlobal(_)
+            | GetProp(_)
+            | SetProp(_)
+            | GetElem
+            | SetElem
+            | Add
+            | Sub
+            | Mul
+            | Div
+            | Mod
+            | Exp
+            | BitAnd
+            | BitOr
+            | BitXor
+            | Shl
+            | Shr
+            | UShr
+            | Eq
+            | Ne
+            | StrictEq
+            | StrictNe
+            | Lt
+            | Le
+            | Gt
+            | Ge
+            | Neg
+            | Plus
+            | Not
+            | BitNot
+            | Typeof
+            | Inc
+            | Dec
+            | ToNumeric
+            | Jump(_)
+            | JumpIfFalse(_)
+            | JumpIfTrue(_)
+            | JumpIfFalseKeep(_)
+            | JumpIfTrueKeep(_)
+            | JumpIfNotNullishKeep(_)
+            | JumpIfNotUndefinedKeep(_)
+            | Call(_)
+            | New(_)
+            | NewObject
+            | NewArray
+            | ArrayPush
+            | InitProp(_)
+            | GetArg(_)
+            | PushScope(_)
+            | PopScope
+            | Return
+            | Throw
+    )
+}
+
+fn blacklisted_in_literal(op: &Op) -> bool {
+    use Op::*;
+    matches!(
+        op,
+        InitGetter(_) | InitSetter(_) | InitProto | ObjectSpread | InitElem | InitGetterElem | InitSetterElem | SetFunctionNameElem | ToPropertyKeyOf | ToPropertyKey
+    )
+}
+
+fn callee_plan(c: &FuncCode, caller_strict: bool) -> Option<Plan> {
+    if !matches!(c.kind, ClosureKind::Normal | ClosureKind::Method) {
+        return None;
+    }
+    if c.ops.len() > MAX_CALLEE_OPS || c.strict != caller_strict {
+        return None;
+    }
+    if c.home_slot.is_some() || c.args_slot.is_some() || c.new_target_slot.is_some() || c.func_slot.is_some() || c.self_slot.is_some() || c.has_fields {
+        return None;
+    }
+    if c.this_slot.is_some() && !c.strict {
+        return None;
+    }
+    let p = plan::build(c)?;
+    if p.env_mode {
+        return None;
+    }
+    for (pc, op) in c.ops.iter().enumerate() {
+        if p.depth[pc] < 0 {
+            continue;
+        }
+        if !allowed(op) {
+            return None;
+        }
+        if let Op::GetVar(h, _) | Op::SetVar(h, _) | Op::InitVar(h, _) = op {
+            if resolve(&p.scopes[pc], *h).is_err() {
+                return None;
+            }
+        }
+    }
+    Some(p)
+}
+
+struct Literal {
+    q: usize,
+    fields: Vec<(usize, u32)>,
+}
+
+fn find_literal(code: &FuncCode, plan: &Plan, end: usize) -> Option<Literal> {
+    if end == 0 || plan.depth[end] < 1 {
+        return None;
+    }
+    let d = plan.depth[end] - 1;
+    let mut q = end;
+    loop {
+        if q == 0 {
+            return None;
+        }
+        q -= 1;
+        if plan.depth[q] < 0 || plan.depth[q] < d {
+            return None;
+        }
+        if plan.leaders[q + 1] {
+            return None;
+        }
+        if matches!(code.ops[q], Op::NewObject) && plan.depth[q] == d {
+            break;
+        }
+        if plan.depth[q] == d && q + 1 < end {
+            return None;
+        }
+    }
+    if plan.leaders[q + 1] {
+        return None;
+    }
+    let mut fields = Vec::new();
+    for k in q + 1..end {
+        if plan.depth[k] < d + 1 || plan.leaders[k] || blacklisted_in_literal(&code.ops[k]) {
+            return None;
+        }
+        if let Op::InitProp(f) = &code.ops[k] {
+            if plan.depth[k] == d + 2 {
+                fields.push((k, *f));
+            }
+        }
+    }
+    let mut seen = HashSet::new();
+    for (_, f) in &fields {
+        if !seen.insert(code.strs.get(*f as usize)?.units().to_vec()) {
+            return None;
+        }
+    }
+    if fields.is_empty() || fields.len() > 8 {
+        return None;
+    }
+    Some(Literal { q, fields })
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Global,
+    Method,
+}
+
+struct Site {
+    pc: usize,
+    argc: u32,
+    callee: usize,
+    absorb: Option<usize>,
+}
+
+struct Obj {
+    local: usize,
+    sid: usize,
+    names: Vec<JsStr>,
+    slot0: usize,
+    init_pc: usize,
+    h: u32,
+    direct: Option<Literal>,
+    uses: Vec<(usize, usize)>,
+}
+
+fn find_start(code: &FuncCode, plan: &Plan, pc: usize, n: u32) -> Option<(Kind, u32)> {
+    let d = plan.depth[pc];
+    if d < n as i32 + 2 {
+        return None;
+    }
+    let base = d - (n as i32 + 2);
+    let mut q = pc;
+    let mut steps = 0;
+    while q > 0 && steps < 64 {
+        q -= 1;
+        steps += 1;
+        if plan.depth[q] < 0 || plan.leaders[q + 1] {
+            return None;
+        }
+        if plan.depth[q] == base {
+            if let (Op::GetGlobal(s), Some(Op::Undefined)) = (&code.ops[q], code.ops.get(q + 1)) {
+                if plan.depth[q + 2] == base + 2 && q + 2 <= pc {
+                    return Some((Kind::Global, *s));
+                }
+            }
+        }
+        if plan.depth[q] == base + 1 && q + 3 <= pc {
+            if let (Op::Dup, Some(Op::GetProp(s)), Some(Op::Swap)) = (&code.ops[q], code.ops.get(q + 1), code.ops.get(q + 2)) {
+                if plan.depth[q + 3] == base + 2 {
+                    return Some((Kind::Method, *s));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn uses_of(code: &FuncCode, plan: &Plan, local: usize, init_pc: usize, names: &[JsStr]) -> Option<Vec<(usize, usize)>> {
+    let mut uses = Vec::new();
+    for pc in 0..code.ops.len() {
+        if plan.depth[pc] < 0 {
+            continue;
+        }
+        match &code.ops[pc] {
+            Op::GetVar(h, s) if local_of(plan, pc, *h, *s) == Some(local) => {
+                let Some(Op::GetProp(i)) = code.ops.get(pc + 1) else { return None };
+                if plan.leaders[pc + 1] || plan.depth[pc + 1] < 0 {
+                    return None;
+                }
+                let n = code.strs.get(*i as usize)?;
+                let fi = names.iter().position(|x| x.units() == n.units())?;
+                uses.push((pc, fi));
+            }
+            Op::SetVar(h, s) | Op::InitVar(h, s) if local_of(plan, pc, *h, *s) == Some(local) => {
+                if pc != init_pc {
+                    return None;
+                }
+            }
+            _ => {}
+        }
+    }
+    Some(uses)
+}
+
+fn extend_layout(base: &ScopeLayout, extra: usize) -> Rc<ScopeLayout> {
+    let mut names = base.names.clone();
+    let mut tdz = base.tdz.clone();
+    for _ in 0..extra {
+        names.push(JsStr::from("$sr"));
+        tdz.push(false);
+    }
+    Rc::new(ScopeLayout { konst: base.konst.clone(), names, tdz, var_scope: base.var_scope })
+}
+
+fn copy_code(c: &FuncCode, ops: Vec<Op>, strs: Vec<JsStr>, layouts: Vec<Rc<ScopeLayout>>, fn_layout: Rc<ScopeLayout>) -> FuncCode {
+    FuncCode {
+        name: c.name.clone(),
+        ops,
+        strs,
+        funcs: c.funcs.clone(),
+        layouts,
+        templates: c.templates.clone(),
+        kind: c.kind,
+        strict: c.strict,
+        param_count: c.param_count,
+        fn_layout,
+        source: c.source.clone(),
+        span: c.span,
+        is_class_constructor: c.is_class_constructor,
+        has_fields: c.has_fields,
+        this_slot: c.this_slot,
+        new_target_slot: c.new_target_slot,
+        home_slot: c.home_slot,
+        func_slot: c.func_slot,
+        args_slot: c.args_slot,
+        param_slots: c.param_slots.clone(),
+        simple_params: c.simple_params,
+        self_slot: c.self_slot,
+        lines: c.lines.clone(),
+        origin: c.origin.clone(),
+        native: Cell::new(c.native.get()),
+        fast: Cell::new(c.fast.get()),
+        ctor_cap: Cell::new(0),
+    }
+}
+
+enum Rw {
+    Drop,
+    Replace(Op),
+}
+
+pub fn expand(all: &[Rc<FuncCode>], ix: &Index, idx: usize, definable: &[bool]) -> Option<Expanded> {
+    let caller = &*all[idx];
+    let plan = plan::build(caller)?;
+    if plan.env_mode {
+        return None;
+    }
+    let n_ops = caller.ops.len();
+    let mut sites: Vec<Site> = Vec::new();
+    let mut callee_plans: HashMap<usize, Plan> = HashMap::new();
+    for pc in 0..n_ops {
+        if plan.depth[pc] < 0 || sites.len() >= MAX_SITES {
+            continue;
+        }
+        let Op::Call(n) = caller.ops[pc] else { continue };
+        let Some((kind, s)) = find_start(caller, &plan, pc, n) else { continue };
+        let Some(name) = caller.strs.get(s as usize) else { continue };
+        let key = name.units().to_vec();
+        let cands = match kind {
+            Kind::Global => {
+                if ix.assigned.contains(&key) {
+                    continue;
+                }
+                ix.globals.get(&key)
+            }
+            Kind::Method => ix.methods.get(&key),
+        };
+        let Some(cands) = cands else { continue };
+        if cands.len() != 1 {
+            continue;
+        }
+        let ci = cands[0];
+        if ci == idx || !definable[ci] {
+            continue;
+        }
+        if !callee_plans.contains_key(&ci) {
+            match callee_plan(&all[ci], caller.strict) {
+                Some(p) => {
+                    callee_plans.insert(ci, p);
+                }
+                None => continue,
+            }
+        }
+        sites.push(Site { pc, argc: n, callee: ci, absorb: None });
+    }
+
+    let mut objs: Vec<Obj> = Vec::new();
+    let mut extra: HashMap<usize, usize> = HashMap::new();
+    let base_len = |sid: usize| -> usize {
+        if sid == FN_SID {
+            caller.fn_layout.names.len()
+        } else {
+            match &caller.ops[sid] {
+                Op::PushScope(l) => caller.layouts[*l as usize].names.len(),
+                _ => 0,
+            }
+        }
+    };
+    let mut claimed: HashSet<usize> = HashSet::new();
+    let add_obj = |objs: &mut Vec<Obj>, extra: &mut HashMap<usize, usize>, claimed: &mut HashSet<usize>, local: usize, init_pc: usize, h: u32, names: Vec<JsStr>, direct: Option<Literal>| -> Option<usize> {
+        if claimed.contains(&local) {
+            return None;
+        }
+        let uses = uses_of(caller, &plan, local, init_pc, &names)?;
+        let sid = plan.locals[local].sid;
+        let cur = *extra.entry(sid).or_insert(0);
+        let slot0 = base_len(sid) + cur;
+        *extra.get_mut(&sid).unwrap() += names.len();
+        claimed.insert(local);
+        objs.push(Obj { local, sid, names, slot0, init_pc, h, direct, uses });
+        Some(objs.len() - 1)
+    };
+
+    for si in 0..sites.len() {
+        let pc = sites[si].pc;
+        let Some(Op::InitVar(h, s)) = caller.ops.get(pc + 1) else { continue };
+        if plan.leaders[pc + 1] || plan.depth[pc + 1] < 0 {
+            continue;
+        }
+        let Some(local) = local_of(&plan, pc + 1, *h, *s) else { continue };
+        let cp = &callee_plans[&sites[si].callee];
+        let callee = &*all[sites[si].callee];
+        let rets: Vec<usize> = (0..callee.ops.len()).filter(|k| cp.depth[*k] >= 0 && matches!(callee.ops[*k], Op::Return)).collect();
+        if rets.len() != 1 {
+            continue;
+        }
+        let Some(lit) = find_literal(callee, cp, rets[0]) else { continue };
+        let names: Vec<JsStr> = lit.fields.iter().map(|(_, f)| callee.strs[*f as usize].clone()).collect();
+        if let Some(oi) = add_obj(&mut objs, &mut extra, &mut claimed, local, pc + 1, *h, names, None) {
+            sites[si].absorb = Some(oi);
+        }
+    }
+
+    for pc in 0..n_ops {
+        if plan.depth[pc] < 0 {
+            continue;
+        }
+        let Op::InitVar(h, s) = &caller.ops[pc] else { continue };
+        let Some(local) = local_of(&plan, pc, *h, *s) else { continue };
+        if claimed.contains(&local) {
+            continue;
+        }
+        let Some(lit) = find_literal(caller, &plan, pc) else { continue };
+        let names: Vec<JsStr> = lit.fields.iter().map(|(_, f)| caller.strs[*f as usize].clone()).collect();
+        add_obj(&mut objs, &mut extra, &mut claimed, local, pc, *h, names, Some(lit));
+    }
+
+    if sites.is_empty() && objs.is_empty() {
+        return None;
+    }
+
+    let mut layouts: Vec<Rc<ScopeLayout>> = caller.layouts.clone();
+    let mut fn_layout = caller.fn_layout.clone();
+    let mut push_layout: HashMap<usize, u32> = HashMap::new();
+    for (sid, n) in &extra {
+        if *sid == FN_SID {
+            fn_layout = extend_layout(&caller.fn_layout, *n);
+        } else if let Op::PushScope(l) = &caller.ops[*sid] {
+            layouts.push(extend_layout(&caller.layouts[*l as usize], *n));
+            push_layout.insert(*sid, (layouts.len() - 1) as u32);
+        }
+    }
+
+    let mut rw: HashMap<usize, Rw> = HashMap::new();
+    for o in &objs {
+        if let Some(lit) = &o.direct {
+            rw.insert(lit.q, Rw::Drop);
+            for (k, f) in lit.fields.iter().enumerate() {
+                rw.insert(f.0, Rw::Replace(Op::InitVar(o.h, (o.slot0 + k) as u32)));
+            }
+            rw.insert(o.init_pc, Rw::Drop);
+        }
+        for (pc, fi) in &o.uses {
+            if let Op::GetVar(h, _) = caller.ops[*pc] {
+                rw.insert(*pc, Rw::Replace(Op::GetVar(h, (o.slot0 + fi) as u32)));
+                rw.insert(*pc + 1, Rw::Drop);
+            }
+        }
+    }
+
+    let mut strs: Vec<JsStr> = caller.strs.clone();
+    let mut out: Vec<Op> = Vec::new();
+    let mut newpc: Vec<usize> = vec![0; n_ops + 1];
+    let mut caller_jumps: Vec<usize> = Vec::new();
+    let mut targets: Vec<usize> = Vec::new();
+    let mut site_at: HashMap<usize, usize> = HashMap::new();
+    for (i, s) in sites.iter().enumerate() {
+        site_at.insert(s.pc, i);
+    }
+    let mut skip_to: usize = 0;
+    for pc in 0..n_ops {
+        newpc[pc] = out.len();
+        if pc < skip_to {
+            continue;
+        }
+        if plan.depth[pc] < 0 {
+            out.push(caller.ops[pc].clone());
+            continue;
+        }
+        if let Some(si) = site_at.get(&pc) {
+            let site = &sites[*si];
+            let callee = &*all[site.callee];
+            let cp = &callee_plans[&site.callee];
+            let absorb = site.absorb.map(|oi| &objs[oi]);
+            emit_site(&mut out, &mut layouts, &mut strs, &mut targets, site, callee, cp, absorb, caller.strs.len());
+            if site.absorb.is_some() {
+                skip_to = pc + 2;
+                newpc[pc + 1] = out.len();
+            }
+            continue;
+        }
+        match rw.get(&pc) {
+            Some(Rw::Drop) => continue,
+            Some(Rw::Replace(op)) => {
+                out.push(op.clone());
+                continue;
+            }
+            None => {}
+        }
+        let mut op = caller.ops[pc].clone();
+        if let Op::PushScope(_) = op {
+            if let Some(nl) = push_layout.get(&pc) {
+                op = Op::PushScope(*nl);
+            }
+        }
+        if plan::target_of(&op).is_some() {
+            caller_jumps.push(out.len());
+        }
+        out.push(op);
+    }
+    newpc[n_ops] = out.len();
+    for i in caller_jumps {
+        let t = match &out[i] {
+            Op::Jump(t)
+            | Op::JumpIfFalse(t)
+            | Op::JumpIfTrue(t)
+            | Op::JumpIfFalseKeep(t)
+            | Op::JumpIfTrueKeep(t)
+            | Op::JumpIfNotNullishKeep(t)
+            | Op::JumpIfNotUndefinedKeep(t) => *t,
+            _ => continue,
+        };
+        let nt = newpc[t as usize] as u32;
+        match &mut out[i] {
+            Op::Jump(x)
+            | Op::JumpIfFalse(x)
+            | Op::JumpIfTrue(x)
+            | Op::JumpIfFalseKeep(x)
+            | Op::JumpIfTrueKeep(x)
+            | Op::JumpIfNotNullishKeep(x)
+            | Op::JumpIfNotUndefinedKeep(x) => *x = nt,
+            _ => {}
+        }
+    }
+    if out.len() > MAX_TOTAL_OPS {
+        return None;
+    }
+    let code = copy_code(caller, out, strs, layouts, fn_layout);
+    if plan::build(&code).is_none() {
+        return None;
+    }
+    Some(Expanded { code, targets })
+}
+
+fn emit_site(
+    out: &mut Vec<Op>,
+    layouts: &mut Vec<Rc<ScopeLayout>>,
+    strs: &mut Vec<JsStr>,
+    targets: &mut Vec<usize>,
+    site: &Site,
+    callee: &FuncCode,
+    cp: &Plan,
+    absorb: Option<&Obj>,
+    caller_strs: usize,
+) {
+    let _ = caller_strs;
+    let n = site.argc;
+    let tidx = targets.len() as u32;
+    targets.push(site.callee);
+    let guard_at = out.len();
+    out.push(Op::GuardCall(tidx, n, 0));
+    let s_layout = ScopeLayout::new(vec![JsStr::from(""); n as usize + 1], vec![false; n as usize + 1], Vec::new());
+    layouts.push(s_layout);
+    out.push(Op::PushScope((layouts.len() - 1) as u32));
+    for k in (0..n).rev() {
+        out.push(Op::InitVar(0, k));
+    }
+    out.push(Op::InitVar(0, n));
+    out.push(Op::Pop);
+    layouts.push(callee.fn_layout.clone());
+    out.push(Op::PushScope((layouts.len() - 1) as u32));
+    if let Some(ts) = callee.this_slot {
+        out.push(Op::GetVar(1, n));
+        out.push(Op::InitVar(0, ts));
+    }
+    let cl_base = layouts.len() as u32;
+    for l in &callee.layouts {
+        layouts.push(l.clone());
+    }
+    let sb = strs.len() as u32;
+    for s in &callee.strs {
+        strs.push(s.clone());
+    }
+
+    let lit = absorb.map(|_| {
+        let rets: Vec<usize> = (0..callee.ops.len()).filter(|k| cp.depth[*k] >= 0 && matches!(callee.ops[*k], Op::Return)).collect();
+        find_literal(callee, cp, rets[0]).unwrap()
+    });
+    let mut field_of: HashMap<usize, usize> = HashMap::new();
+    if let Some(l) = &lit {
+        for (i, (k, _)) in l.fields.iter().enumerate() {
+            field_of.insert(*k, i);
+        }
+    }
+
+    let mut cmap: Vec<usize> = vec![0; callee.ops.len() + 1];
+    let mut jumps: Vec<usize> = Vec::new();
+    let mut ends: Vec<usize> = Vec::new();
+    for (k, op) in callee.ops.iter().enumerate() {
+        cmap[k] = out.len();
+        if cp.depth[k] < 0 {
+            out.push(Op::Nop);
+            continue;
+        }
+        let b = (cp.scopes[k].len() - 1) as u32;
+        if let (Some(l), Some(o)) = (&lit, absorb) {
+            if k == l.q {
+                continue;
+            }
+            if let Some(fi) = field_of.get(&k) {
+                out.push(Op::InitVar(b + 2 + o.h, (o.slot0 + fi) as u32));
+                continue;
+            }
+        }
+        match op {
+            Op::GetArg(i) => {
+                if *i < n {
+                    out.push(Op::GetVar(b + 1, *i));
+                } else {
+                    out.push(Op::Undefined);
+                }
+            }
+            Op::Return => {
+                for _ in 0..b + 2 {
+                    out.push(Op::PopScope);
+                }
+                ends.push(out.len());
+                out.push(Op::Jump(0));
+            }
+            Op::PushScope(l) => out.push(Op::PushScope(cl_base + *l)),
+            Op::Str(i) => out.push(Op::Str(sb + *i)),
+            Op::GetGlobal(i) => out.push(Op::GetGlobal(sb + *i)),
+            Op::GetProp(i) => out.push(Op::GetProp(sb + *i)),
+            Op::SetProp(i) => out.push(Op::SetProp(sb + *i)),
+            Op::InitProp(i) => out.push(Op::InitProp(sb + *i)),
+            other => {
+                if plan::target_of(other).is_some() {
+                    jumps.push(out.len());
+                }
+                out.push(other.clone());
+            }
+        }
+    }
+    cmap[callee.ops.len()] = out.len();
+    for i in jumps {
+        let t = match &out[i] {
+            Op::Jump(t)
+            | Op::JumpIfFalse(t)
+            | Op::JumpIfTrue(t)
+            | Op::JumpIfFalseKeep(t)
+            | Op::JumpIfTrueKeep(t)
+            | Op::JumpIfNotNullishKeep(t)
+            | Op::JumpIfNotUndefinedKeep(t) => *t,
+            _ => continue,
+        };
+        let nt = cmap[t as usize] as u32;
+        match &mut out[i] {
+            Op::Jump(x)
+            | Op::JumpIfFalse(x)
+            | Op::JumpIfTrue(x)
+            | Op::JumpIfFalseKeep(x)
+            | Op::JumpIfTrueKeep(x)
+            | Op::JumpIfNotNullishKeep(x)
+            | Op::JumpIfNotUndefinedKeep(x) => *x = nt,
+            _ => {}
+        }
+    }
+    let slow = out.len() as u32;
+    out.push(Op::Call(n));
+    if let (Some(o), Some(_)) = (absorb, &lit) {
+        for (fi, name) in o.names.iter().enumerate() {
+            let sidx = strs.iter().position(|s| s.units() == name.units()).unwrap_or_else(|| {
+                strs.push(name.clone());
+                strs.len() - 1
+            });
+            out.push(Op::Dup);
+            out.push(Op::GetProp(sidx as u32));
+            out.push(Op::InitVar(o.h, (o.slot0 + fi) as u32));
+        }
+        out.push(Op::Pop);
+    }
+    let end = out.len() as u32;
+    for e in ends {
+        out[e] = Op::Jump(end);
+    }
+    out[guard_at] = Op::GuardCall(tidx, n, slow);
+}
+
+pub struct Tree {
+    pub root: Rc<FuncCode>,
+    pub targets: Vec<Vec<usize>>,
+}
+
+pub fn expand_tree(root: &Rc<FuncCode>) -> Tree {
+    let all = jsc_engine::aot::flatten(root);
+    if std::env::var_os("JSC_NO_INLINE").is_some() {
+        return Tree { root: root.clone(), targets: vec![Vec::new(); all.len()] };
+    }
+    let definable: Vec<bool> = all.iter().map(|c| super::definable(c)).collect();
+    let index = Index::build(&all);
+    let mut exps: Vec<Option<Expanded>> = (0..all.len()).map(|i| if definable[i] { expand(&all, &index, i, &definable) } else { None }).collect();
+    let targets = exps.iter().map(|e| e.as_ref().map(|x| x.targets.clone()).unwrap_or_default()).collect();
+    let mut counter = 0;
+    let root = rebuild(root, &mut counter, &mut exps);
+    Tree { root, targets }
+}
+
+fn rebuild(c: &Rc<FuncCode>, counter: &mut usize, exps: &mut [Option<Expanded>]) -> Rc<FuncCode> {
+    let i = *counter;
+    *counter += 1;
+    let children: Vec<Rc<FuncCode>> = c.funcs.iter().map(|f| rebuild(f, counter, exps)).collect();
+    let changed = children.iter().zip(&c.funcs).any(|(a, b)| !Rc::ptr_eq(a, b));
+    match exps[i].take() {
+        Some(ex) => {
+            let mut code = ex.code;
+            code.funcs = children;
+            Rc::new(code)
+        }
+        None if changed => {
+            let mut code = copy_code(c, c.ops.clone(), c.strs.clone(), c.layouts.clone(), c.fn_layout.clone());
+            code.funcs = children;
+            Rc::new(code)
+        }
+        None => c.clone(),
+    }
+}

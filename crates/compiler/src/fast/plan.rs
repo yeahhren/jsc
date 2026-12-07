@@ -8,7 +8,15 @@ pub const FN_SID: usize = usize::MAX;
 pub enum Ty {
     Num,
     Bool,
+    Str,
     Any,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Use {
+    Numeric,
+    Other,
+    Unknown,
 }
 
 pub struct LocalInfo {
@@ -28,6 +36,9 @@ pub struct Plan {
     pub leaders: Vec<bool>,
     pub num_class: Vec<bool>,
     pub env_mode: bool,
+    pub spec_class: Vec<bool>,
+    pub entry_da: HashMap<usize, Vec<u64>>,
+    pub spec: bool,
 }
 
 pub fn generic_effect(op: &Op) -> Option<(usize, usize)> {
@@ -71,6 +82,7 @@ pub fn effect(op: &Op) -> Option<(usize, usize)> {
         | StrictNe | Lt | Le | Gt | Ge => (2, 1),
         Neg | Plus | Not | BitNot | Typeof | Inc | Dec | ToNumeric => (1, 1),
         Jump(_) => (0, 0),
+        GuardCall(..) => (0, 0),
         JumpIfFalse(_) | JumpIfTrue(_) => (1, 0),
         JumpIfFalseKeep(_) | JumpIfTrueKeep(_) | JumpIfNotNullishKeep(_) | JumpIfNotUndefinedKeep(_) => (1, 1),
         Call(n) => (*n as usize + 2, 1),
@@ -103,14 +115,62 @@ pub fn ty_of(op: &Op, a: Ty, b: Ty) -> Ty {
         }
         Num(_) => Ty::Num,
         True | False => Ty::Bool,
+        Str(_) => Ty::Str,
         _ => Ty::Any,
     }
+}
+
+pub fn spec_ty_of(op: &Op, a: Ty, b: Ty) -> Ty {
+    use Op::*;
+    match op {
+        Sub | Mul | Div | Mod | BitAnd | BitOr | BitXor | Shl | Shr | UShr => Ty::Num,
+        Add => {
+            if (a == Ty::Num && b != Ty::Str) || (b == Ty::Num && a != Ty::Str) {
+                Ty::Num
+            } else {
+                Ty::Any
+            }
+        }
+        Neg | Inc | Dec | ToNumeric | Plus | BitNot => Ty::Num,
+        _ => ty_of(op, a, b),
+    }
+}
+
+pub fn use_of(code: &FuncCode, pc: usize) -> Use {
+    let mut h = 0usize;
+    let mut i = pc + 1;
+    while i < code.ops.len() && i < pc + 64 {
+        let op = &code.ops[i];
+        let Some((pops, pushes)) = effect(op) else { return Use::Unknown };
+        if pops > h {
+            let idx = pops - 1 - h;
+            use Op::*;
+            return match op {
+                Sub | Mul | Div | Mod | BitAnd | BitOr | BitXor | Shl | Shr | UShr | Lt | Le | Gt | Ge | Neg | Inc | Dec
+                | BitNot | ToNumeric | Plus | Exp => Use::Numeric,
+                GetElem if idx == 1 => Use::Numeric,
+                SetElem if idx == 1 => Use::Numeric,
+                GetProp(_) | SetProp(_) if idx == 0 => Use::Other,
+                GetElem | SetElem if idx == 0 => Use::Other,
+                Call(_) if idx <= 1 => Use::Other,
+                New(_) if idx == 0 => Use::Other,
+                _ => Use::Unknown,
+            };
+        }
+        h = h - pops + pushes;
+        if matches!(op, Op::Jump(_) | Op::Return | Op::Throw) {
+            return Use::Unknown;
+        }
+        i += 1;
+    }
+    Use::Unknown
 }
 
 pub fn is_leader_boundary(op: &Op) -> bool {
     matches!(
         op,
         Op::Jump(_)
+            | Op::GuardCall(..)
             | Op::JumpIfFalse(_)
             | Op::JumpIfTrue(_)
             | Op::JumpIfFalseKeep(_)
@@ -125,6 +185,7 @@ pub fn is_leader_boundary(op: &Op) -> bool {
 pub fn target_of(op: &Op) -> Option<u32> {
     match op {
         Op::Jump(t)
+        | Op::GuardCall(_, _, t)
         | Op::JumpIfFalse(t)
         | Op::JumpIfTrue(t)
         | Op::JumpIfFalseKeep(t)
@@ -223,7 +284,7 @@ pub fn build(code: &FuncCode) -> Option<Plan> {
         match op {
             Op::Return | Op::Throw => {}
             Op::Jump(t) => succs.push((*t as usize, nd as i32)),
-            Op::JumpIfFalse(t) | Op::JumpIfTrue(t) => {
+            Op::JumpIfFalse(t) | Op::JumpIfTrue(t) | Op::GuardCall(_, _, t) => {
                 succs.push((*t as usize, nd as i32));
                 succs.push((fall, nd as i32));
             }
@@ -263,10 +324,15 @@ pub fn build(code: &FuncCode) -> Option<Plan> {
         }
     }
     let env_mode = code.ops.iter().any(|o| matches!(o, Op::Closure(_)));
-    let mut plan = Plan { depth, scopes, max_depth, locals, base, leaders, num_class, env_mode };
+    let mut plan = Plan { depth, scopes, max_depth, locals, base, leaders, num_class, env_mode, spec_class: Vec::new(), entry_da: HashMap::new(), spec: false };
     classify(code, &mut plan);
     if env_mode {
         plan.num_class.iter_mut().for_each(|c| *c = false);
+        plan.spec_class = vec![false; plan.locals.len()];
+    }
+    plan.spec = spec_useful(code, &plan);
+    if !plan.spec {
+        plan.spec_class = plan.num_class.clone();
     }
     Some(plan)
 }
@@ -275,7 +341,7 @@ fn block_starts(code: &FuncCode, plan: &Plan) -> Vec<usize> {
     (0..code.ops.len()).filter(|pc| plan.leaders[*pc] && plan.depth[*pc] >= 0).collect()
 }
 
-fn local_of(plan: &Plan, pc: usize, h: u32, s: u32) -> Option<usize> {
+pub fn local_of(plan: &Plan, pc: usize, h: u32, s: u32) -> Option<usize> {
     match resolve(&plan.scopes[pc], h) {
         Ok(sid) => Some(plan.base[&sid] + s as usize),
         Err(_) => None,
@@ -395,6 +461,8 @@ fn classify(code: &FuncCode, plan: &mut Plan) {
         }
     }
 
+    let da_ok = plan.num_class.clone();
+    plan.entry_da = entry_da;
     loop {
         let mut demoted = false;
         for &s in &starts {
@@ -415,6 +483,112 @@ fn classify(code: &FuncCode, plan: &mut Plan) {
             break;
         }
     }
+    spec_classify(code, plan, da_ok);
+}
+
+fn spec_classify(code: &FuncCode, plan: &mut Plan, da_ok: Vec<bool>) {
+    let nl = plan.locals.len();
+    let mut numeric = vec![false; nl];
+    let mut other = vec![false; nl];
+    for pc in 0..code.ops.len() {
+        if plan.depth[pc] < 0 {
+            continue;
+        }
+        if let Op::GetVar(h, s) = &code.ops[pc] {
+            if let Some(l) = local_of(plan, pc, *h, *s) {
+                match use_of(code, pc) {
+                    Use::Numeric => numeric[l] = true,
+                    Use::Other => other[l] = true,
+                    Use::Unknown => {}
+                }
+            }
+        }
+    }
+    let mut cand: Vec<bool> = (0..nl).map(|l| da_ok[l] && !plan.locals[l].special).collect();
+    let starts = block_starts(code, plan);
+    loop {
+        let mut demoted = false;
+        for &s in &starts {
+            let mut tys: Vec<Ty> = vec![Ty::Any; plan.depth[s] as usize];
+            let mut pc = s;
+            loop {
+                let op = &code.ops[pc];
+                match op {
+                    Op::GetVar(h, sl) => {
+                        let t = match local_of(plan, pc, *h, *sl) {
+                            Some(l) if cand[l] => Ty::Num,
+                            _ => Ty::Any,
+                        };
+                        tys.push(t);
+                    }
+                    Op::SetVar(h, sl) | Op::InitVar(h, sl) => {
+                        let t = tys.pop().unwrap();
+                        if let Some(l) = local_of(plan, pc, *h, *sl) {
+                            let ok = t == Ty::Num || (t == Ty::Any && numeric[l] && !other[l]);
+                            if cand[l] && !ok {
+                                cand[l] = false;
+                                demoted = true;
+                            }
+                        }
+                    }
+                    Op::Pop => {
+                        tys.pop();
+                    }
+                    Op::Dup => {
+                        let t = *tys.last().unwrap();
+                        tys.push(t);
+                    }
+                    Op::Dup2 => {
+                        let n = tys.len();
+                        let (a, b) = (tys[n - 2], tys[n - 1]);
+                        tys.push(a);
+                        tys.push(b);
+                    }
+                    Op::Swap => {
+                        let n = tys.len();
+                        tys.swap(n - 1, n - 2);
+                    }
+                    Op::JumpIfFalseKeep(_) | Op::JumpIfTrueKeep(_) | Op::JumpIfNotNullishKeep(_) | Op::JumpIfNotUndefinedKeep(_) => break,
+                    _ => {
+                        let (pops, pushes) = effect(op).unwrap_or((0, 0));
+                        let n = tys.len();
+                        let a = if pops >= 2 { tys[n - 2] } else if pops == 1 { tys[n - 1] } else { Ty::Any };
+                        let b = if pops >= 2 { tys[n - 1] } else { Ty::Any };
+                        tys.truncate(n - pops);
+                        if pushes == 1 {
+                            let t = if pops == 2 { spec_ty_of(op, a, b) } else if pops == 1 { spec_ty_of(op, a, Ty::Any) } else { spec_ty_of(op, Ty::Any, Ty::Any) };
+                            tys.push(t);
+                        } else {
+                            tys.extend(std::iter::repeat(Ty::Any).take(pushes));
+                        }
+                        if matches!(op, Op::Jump(_) | Op::GuardCall(..) | Op::JumpIfFalse(_) | Op::JumpIfTrue(_) | Op::Return) {
+                            break;
+                        }
+                    }
+                }
+                if is_leader_boundary(op) || pc + 1 >= code.ops.len() || plan.leaders[pc + 1] {
+                    break;
+                }
+                pc += 1;
+            }
+        }
+        if !demoted {
+            break;
+        }
+    }
+    for l in 0..nl {
+        cand[l] = cand[l] || plan.num_class[l];
+    }
+    plan.spec_class = cand;
+}
+
+fn spec_useful(code: &FuncCode, plan: &Plan) -> bool {
+    let extra = (0..plan.locals.len()).any(|l| plan.spec_class[l] && !plan.num_class[l]);
+    let arith = code.ops.iter().enumerate().any(|(pc, o)| {
+        plan.depth[pc] >= 0
+            && matches!(o, Op::Sub | Op::Mul | Op::Div | Op::Mod | Op::BitAnd | Op::BitOr | Op::BitXor | Op::Shl | Op::Shr | Op::UShr | Op::Lt | Op::Le | Op::Gt | Op::Ge | Op::Add | Op::Neg | Op::Inc | Op::Dec)
+    });
+    extra || arith
 }
 
 fn step_types(code: &FuncCode, plan: &mut Plan, pc: usize, op: &Op, tys: &mut Vec<Ty>, demoted: &mut bool) -> bool {
@@ -468,7 +642,7 @@ fn step_types(code: &FuncCode, plan: &mut Plan, pc: usize, op: &Op, tys: &mut Ve
             } else {
                 tys.extend(std::iter::repeat(Ty::Any).take(pushes));
             }
-            if matches!(op, Op::Jump(_) | Op::JumpIfFalse(_) | Op::JumpIfTrue(_) | Op::Return) {
+            if matches!(op, Op::Jump(_) | Op::GuardCall(..) | Op::JumpIfFalse(_) | Op::JumpIfTrue(_) | Op::Return) {
                 return false;
             }
         }
