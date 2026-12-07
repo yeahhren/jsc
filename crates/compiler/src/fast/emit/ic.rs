@@ -66,10 +66,57 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.ins().iadd(vp, off)
     }
 
+    fn is_obj_tag(&mut self, a: Value) -> Value {
+        let tag = self.load_tag(a);
+        if self.spec && !self.bclass.is_empty() {
+            let t = self.b.ins().bor_imm(tag, 8);
+            self.b.ins().icmp_imm(IntCC::Equal, t, super::BORROWED_TAG)
+        } else {
+            self.b.ins().icmp_imm(IntCC::Equal, tag, 7)
+        }
+    }
+
+    pub(super) fn emit_getelem_borrow(&mut self, n: usize, base: Value, l: usize, is_init: bool) {
+        self.materialize_ref(n - 1);
+        let layout = self.layout.unwrap();
+        let dst = self.mem_local(l);
+        if !is_init && self.plan.locals[l].tdz {
+            self.tdz_guard(l, dst);
+        }
+        let a = self.pos(n - 2);
+        let slow = self.blk();
+        let join = self.blk();
+        let o = self.guard_plain(&layout, base, slow);
+        let _ = o;
+        let key = self.num_key(n - 1, slow);
+        let el = self.elem_addr(&layout, o, key, slow);
+        let vt = self.load_tag(el);
+        let isobj = self.b.ins().icmp_imm(IntCC::Equal, vt, 7);
+        let rd = self.blk();
+        self.br(isobj, rd, slow);
+        self.b.switch_to_block(rd);
+        let p = self.b.ins().load(types::I64, TRUSTED, el, 8);
+        self.drop_at(dst);
+        self.b.ins().store(TRUSTED, p, dst, 8);
+        self.store_tag(dst, super::BORROWED_TAG);
+        self.b.ins().jump(join, &[]);
+
+        self.b.switch_to_block(slow);
+        self.spill_key(n - 1);
+        self.copy_or_clone(a, base);
+        let (vm, exc) = (self.vm, self.exc());
+        let st = self.call("jsc_f_getelem_ic", &[vm, a, exc]).unwrap();
+        self.check(st);
+        self.drop_at(dst);
+        self.copy_val(dst, a);
+        self.store_tag(a, 0);
+        self.b.ins().jump(join, &[]);
+        self.b.switch_to_block(join);
+    }
+
     fn guard_plain_shape(&mut self, l: &Layout, a: Value, cache: Value, slow: ir::Block) -> Value {
         let c1 = self.blk();
-        let tag = self.load_tag(a);
-        let isobj = self.b.ins().icmp_imm(IntCC::Equal, tag, 7);
+        let isobj = self.is_obj_tag(a);
         self.br(isobj, c1, slow);
         self.b.switch_to_block(c1);
         let o = self.b.ins().load(types::I64, TRUSTED, a, 8);
@@ -244,6 +291,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
             }
             return;
         };
+        if self.spec && self.code.strs[idx as usize].units().iter().copied().eq("length".encode_utf16()) {
+            self.kill_memos();
+        }
         let cache = self.prop_site();
         let (vm, ctx, exc) = (self.vm, self.ctx, self.exc());
         let slow = self.blk();
@@ -559,8 +609,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
 
     fn guard_plain(&mut self, l: &Layout, a: Value, slow: ir::Block) -> Value {
         let c1 = self.blk();
-        let tag = self.load_tag(a);
-        let isobj = self.b.ins().icmp_imm(IntCC::Equal, tag, 7);
+        let isobj = self.is_obj_tag(a);
         self.br(isobj, c1, slow);
         self.b.switch_to_block(c1);
         let o = self.b.ins().load(types::I64, TRUSTED, a, 8);

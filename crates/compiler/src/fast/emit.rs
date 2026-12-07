@@ -25,6 +25,8 @@ pub fn fast_sig(cc: CallConv) -> Signature {
     s
 }
 
+pub(super) const BORROWED_TAG: i64 = 15;
+
 #[derive(Clone, Copy)]
 enum Opd {
     Num(Value),
@@ -116,6 +118,9 @@ pub struct Emitter<'a, 'b> {
     flag_site: Option<ir::GlobalValue>,
     bails: usize,
     inline_refs: Vec<FuncRef>,
+    bclass: Vec<usize>,
+    nopin: bool,
+    lenmemo: HashMap<usize, (Variable, Variable)>,
 }
 
 #[derive(Clone, Copy)]
@@ -190,6 +195,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
             flag_site: None,
             bails: 0,
             inline_refs: Vec::new(),
+            bclass: Vec::new(),
+            nopin: false,
+            lenmemo: HashMap::new(),
         }
     }
 
@@ -243,7 +251,143 @@ impl<'a, 'b> Emitter<'a, 'b> {
     fn iconst32(&mut self, v: i64) -> Value {
         self.b.ins().iconst(types::I32, v)
     }
+    fn pre_call(&mut self) {
+        if !self.spec {
+            return;
+        }
+        self.kill_memos();
+        if !self.nopin && !self.bclass.is_empty() {
+            self.pin_all();
+        }
+    }
+
+    fn kill_memos(&mut self) {
+        if self.lenmemo.is_empty() {
+            return;
+        }
+        let z = self.b.ins().iconst(types::I8, 0);
+        let vars: Vec<Variable> = self.lenmemo.values().map(|v| v.0).collect();
+        for v in vars {
+            self.b.def_var(v, z);
+        }
+    }
+
+    fn kill_memo_of(&mut self, l: usize) {
+        if let Some((vv, _)) = self.lenmemo.get(&l).copied() {
+            let z = self.b.ins().iconst(types::I8, 0);
+            self.b.def_var(vv, z);
+        }
+    }
+
+    fn pin_all(&mut self) {
+        let locals = self.bclass.clone();
+        for l in locals {
+            let a = self.mem_local(l);
+            let tag = self.load_tag(a);
+            let is = self.b.ins().icmp_imm(IntCC::Equal, tag, BORROWED_TAG);
+            let pin = self.b.create_block();
+            let cont = self.b.create_block();
+            self.b.ins().brif(is, pin, &[], cont, &[]);
+            self.b.switch_to_block(pin);
+            let p = self.b.ins().load(types::I64, TRUSTED, a, 8);
+            let rc = self.b.ins().load(types::I64, TRUSTED, p, 0);
+            let n = self.b.ins().iadd_imm_s(rc, 1);
+            self.b.ins().store(TRUSTED, n, p, 0);
+            self.store_tag(a, 7);
+            self.b.ins().jump(cont, &[]);
+            self.b.switch_to_block(cont);
+        }
+    }
+
+    fn clear_borrowed(&mut self) {
+        let locals = self.bclass.clone();
+        for l in locals {
+            let a = self.mem_local(l);
+            let tag = self.load_tag(a);
+            let is = self.b.ins().icmp_imm(IntCC::Equal, tag, BORROWED_TAG);
+            let clr = self.b.create_block();
+            let cont = self.b.create_block();
+            self.b.ins().brif(is, clr, &[], cont, &[]);
+            self.b.switch_to_block(clr);
+            self.store_tag(a, 0);
+            self.b.ins().jump(cont, &[]);
+            self.b.switch_to_block(cont);
+        }
+    }
+
+    fn is_length(&self, idx: u32) -> bool {
+        self.code.strs[idx as usize].units().iter().copied().eq("length".encode_utf16())
+    }
+
+    fn getprop_ref(&mut self, idx: u32, i: usize, src: Value, l: usize, wn: bool) {
+        if wn && self.spec && self.is_length(idx) {
+            if let Some((vv, lv)) = self.lenmemo.get(&l).copied() {
+                let valid = self.b.use_var(vv);
+                let hit = self.b.create_block();
+                let miss = self.b.create_block();
+                let after = self.b.create_block();
+                self.b.append_block_param(after, types::F64);
+                self.b.ins().brif(valid, hit, &[], miss, &[]);
+                self.b.switch_to_block(hit);
+                let x = self.b.use_var(lv);
+                self.b.ins().jump(after, &[x.into()]);
+                self.b.switch_to_block(miss);
+                self.emit_getprop(idx, i, Some(src), true);
+                if let Opd::Num(y) = self.stack[i] {
+                    self.b.def_var(lv, y);
+                    let one = self.b.ins().iconst(types::I8, 1);
+                    self.b.def_var(vv, one);
+                    self.b.ins().jump(after, &[y.into()]);
+                    self.b.switch_to_block(after);
+                    let r = self.b.block_params(after)[0];
+                    self.stack[i] = Opd::Num(r);
+                    return;
+                }
+                unreachable!();
+            }
+        }
+        self.emit_getprop(idx, i, Some(src), wn);
+    }
+
+    fn find_borrow_classes(&mut self) {
+        if self.env_mode || self.layout.is_none() || self.gen_ss.is_some() {
+            return;
+        }
+        let n = self.code.ops.len();
+        for pc in 0..n {
+            if self.plan.depth[pc] < 0 {
+                continue;
+            }
+            match (&self.code.ops[pc], self.code.ops.get(pc + 1)) {
+                (Op::GetElem, Some(Op::SetVar(h, s) | Op::InitVar(h, s))) if !self.plan.leaders[pc + 1] && self.plan.depth[pc + 1] >= 0 && std::env::var_os("JSC_NO_BORROW").is_none() => {
+                    if let Ok(l) = self.local_index(pc + 1, *h, *s) {
+                        if self.mem_of[l].is_some() && self.var_s[l].is_none() && !self.bclass.contains(&l) {
+                            self.bclass.push(l);
+                        }
+                    }
+                }
+                (Op::GetVar(h, s), Some(Op::GetProp(idx))) if self.is_length(*idx as u32) && std::env::var_os("JSC_NO_MEMO").is_none() => {
+                    if let Ok(l) = self.local_index(pc, *h, *s) {
+                        if self.mem_of[l].is_some() && self.var_s[l].is_none() && !self.lenmemo.contains_key(&l) {
+                            let vv = self.b.declare_var(types::I8);
+                            let lv = self.b.declare_var(types::F64);
+                            let z8 = self.b.ins().iconst(types::I8, 0);
+                            let zf = self.b.ins().f64const(0.0);
+                            self.b.def_var(vv, z8);
+                            self.b.def_var(lv, zf);
+                            self.lenmemo.insert(l, (vv, lv));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
     fn call(&mut self, name: &'static str, args: &[Value]) -> Option<Value> {
+        if !matches!(name, "jsc_f_clone" | "jsc_f_str" | "jsc_f_numop") {
+            self.pre_call();
+        }
         let r = self.hrefs[name];
         let c = self.b.ins().call(r, args);
         self.b.inst_results(c).first().copied()
@@ -312,6 +456,31 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.switch_to_block(done);
     }
     fn copy_or_clone(&mut self, dst: Value, src: Value) {
+        if !(self.spec && !self.bclass.is_empty()) {
+            self.copy_or_clone_plain(dst, src);
+            return;
+        }
+        let t = self.load_tag(src);
+        let is = self.b.ins().icmp_imm(IntCC::Equal, t, BORROWED_TAG);
+        let b15 = self.b.create_block();
+        let norm = self.b.create_block();
+        let j = self.b.create_block();
+        self.b.ins().brif(is, b15, &[], norm, &[]);
+        self.b.switch_to_block(b15);
+        let p = self.b.ins().load(types::I64, TRUSTED, src, 8);
+        let rc = self.b.ins().load(types::I64, TRUSTED, p, 0);
+        let n = self.b.ins().iadd_imm_s(rc, 1);
+        self.b.ins().store(TRUSTED, n, p, 0);
+        self.copy_val(dst, src);
+        self.store_tag(dst, 7);
+        self.b.ins().jump(j, &[]);
+        self.b.switch_to_block(norm);
+        self.copy_or_clone_plain(dst, src);
+        self.b.ins().jump(j, &[]);
+        self.b.switch_to_block(j);
+    }
+
+    fn copy_or_clone_plain(&mut self, dst: Value, src: Value) {
         let tag = self.load_tag(src);
         let heap = self.is_heap_tag(tag);
         let cl = self.b.create_block();
@@ -515,6 +684,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.def_var(self.budget, bud);
         let zero_env = self.b.ins().iconst(types::I64, 0);
         self.b.def_var(self.cur_env, zero_env);
+        self.find_borrow_classes();
         if let Some(g) = self.gen_ss {
             let a = self.b.ins().stack_addr(types::I64, g, 0);
             let z = self.b.ins().iconst(types::I8, 0);
@@ -582,6 +752,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.emit_body();
 
         self.b.switch_to_block(self.unwind);
+        self.clear_borrowed();
         self.gen_cleanup();
         let base = self.addr(0);
         let tot = self.iconst32(self.total as i64);
@@ -1171,6 +1342,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 }
             }
         }
+        self.pin_all();
         let fa = self.flag_addr();
         let one = self.b.ins().iconst(types::I8, 1);
         self.b.ins().store(TRUSTED, one, fa, 0);
@@ -1356,6 +1528,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.store_tag(a, 0);
         let args_ptr = self.b.ins().iadd_imm_s(a, 2 * VSZ as i64);
         let argc_v = self.iconst32(argc as i64);
+        self.pre_call();
         let sig = self.b.import_signature(fast_sig(self.cc));
         let c = self.b.ins().call_indirect(sig, ff, &[vm, cx, args_ptr, argc_v, a]);
         let st = self.b.inst_results(c)[0];
@@ -1503,7 +1676,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                         if let Some(idx) = fuse {
                             self.cur_pc = pc + 1;
                             let wn = self.want_num(pc + 1);
-                            self.emit_getprop(idx, p, Some(src), wn);
+                            self.getprop_ref(idx, p, src, l, wn);
                             self.skip = Some(pc + 1);
                         } else {
                             self.stack[p] = Opd::Ref(l, src);
@@ -1540,6 +1713,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                                 self.materialize(i);
                             }
                             self.flush_refs(Some(l));
+                            self.kill_memo_of(l);
                             self.drop_at(dst);
                             match self.stack[i] {
                                 Opd::Num(x) => self.store_num(dst, x),
@@ -1652,9 +1826,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
             Op::GetProp(idx) => {
                 let i = self.stack.len() - 1;
                 let wn = self.want_num(pc);
-                if let Opd::Ref(_, src) = self.stack[i] {
+                if let Opd::Ref(rl, src) = self.stack[i] {
                     self.stack[i] = Opd::Mem;
-                    self.emit_getprop(*idx as u32, i, Some(src), wn);
+                    self.getprop_ref(*idx as u32, i, src, rl, wn);
                 } else {
                     self.materialize(i);
                     self.emit_getprop(*idx as u32, i, None, wn);
@@ -1687,6 +1861,29 @@ impl<'a, 'b> Emitter<'a, 'b> {
             }
             Op::GetElem => {
                 let n = self.stack.len();
+                if self.spec && !self.bclass.is_empty() && matches!(self.stack[n - 2], Opd::Ref(..)) {
+                    if let Some(Op::SetVar(h, s) | Op::InitVar(h, s)) = self.code.ops.get(pc + 1) {
+                        if !self.plan.leaders[pc + 1] && !self.blocks.contains_key(&(pc + 1)) && !self.gmap.contains_key(&(pc + 1)) {
+                            if let Ok(l) = self.local_index(pc + 1, *h, *s) {
+                                if self.bclass.contains(&l) {
+                                    let is_init = matches!(self.code.ops[pc + 1], Op::InitVar(..));
+                                    let Opd::Ref(bl, src) = self.stack[n - 2] else { unreachable!() };
+                                    if bl != l {
+                                        self.stack[n - 2] = Opd::Mem;
+                                        self.kill_memo_of(l);
+                                        self.emit_getelem_borrow(n, src, l, is_init);
+                                        self.stack.truncate(n - 2);
+                                        if !self.da.is_empty() {
+                                            self.da[l / 64] |= 1 << (l % 64);
+                                        }
+                                        self.skip = Some(pc + 1);
+                                        return;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 let borrowed = match self.stack[n - 2] {
                     Opd::Ref(_, src) => Some(src),
                     _ => None,
@@ -1824,17 +2021,20 @@ impl<'a, 'b> Emitter<'a, 'b> {
                         self.store_tag(src, 0);
                     }
                 }
+                self.nopin = true;
                 for j in 0..i {
                     if let Opd::Mem = self.stack[j] {
                         let a = self.pos(j);
                         self.drop_at(a);
                     }
                 }
+                self.nopin = true;
                 let mem_locals: Vec<usize> = (0..self.plan.locals.len()).filter(|l| self.mem_of[*l].is_some()).collect();
                 for l in mem_locals {
                     let a = self.mem_local(l);
                     self.drop_at(a);
                 }
+                self.nopin = false;
                 self.release_env();
                 self.gen_cleanup();
                 let z = self.iconst32(0);

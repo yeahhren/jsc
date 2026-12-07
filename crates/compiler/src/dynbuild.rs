@@ -102,6 +102,18 @@ fn site_data<M: Module>(module: &mut M, kind: &str, func: usize, n: usize, size:
     Ok(ids)
 }
 
+fn drop_completion_value(root: &mut Rc<FuncCode>) {
+    if let Some(c) = Rc::get_mut(root) {
+        for op in c.ops.iter_mut() {
+            match op {
+                jsc_engine::bytecode::Op::StashRet => *op = jsc_engine::bytecode::Op::Pop,
+                jsc_engine::bytecode::Op::UnstashRet => *op = jsc_engine::bytecode::Op::Undefined,
+                _ => {}
+            }
+        }
+    }
+}
+
 const INTL_NAMES: [&str; 2] = ["Intl", "Temporal"];
 
 fn uses_intl(code: &FuncCode) -> bool {
@@ -112,7 +124,8 @@ pub fn build_executable(src: &Path, out: &Path, opts: &CompileOptions, force_int
     let text = std::fs::read_to_string(src).map_err(|e| anyhow!("cannot read {}: {e}", src.display()))?;
     let t0 = Instant::now();
     let origin: Rc<str> = Rc::from(src.to_string_lossy().as_ref());
-    let code = jsc_engine::compiler::compile_script_in(&text, origin).map_err(|e| anyhow!("{}", e.0))?;
+    let mut code = jsc_engine::compiler::compile_script_in(&text, origin).map_err(|e| anyhow!("{}", e.0))?;
+    drop_completion_value(&mut code);
     let tree = crate::fast::inline::expand_tree(&code);
     let code = tree.root;
     let image = jsc_engine::image::encode(&code).map_err(|e| anyhow!(e))?;

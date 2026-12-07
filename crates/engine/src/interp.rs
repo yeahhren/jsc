@@ -283,6 +283,17 @@ impl Vm {
     }
 
     pub fn run_code(&mut self, code: Rc<FuncCode>) -> JsResult<Value> {
+        if let Some(ff) = code.fast.get() {
+            let this = Value::Obj(self.global.clone());
+            let func = self.global.clone();
+            let env: Option<crate::env::Env> = None;
+            let ctx = crate::fast::FastCtx { code: &*code, env: &env, this: &this, func: &func, nt: std::ptr::null() };
+            let mut out = std::mem::MaybeUninit::<Value>::uninit();
+            let none: [Value; 0] = [];
+            let st = unsafe { ff(self, &ctx, none.as_ptr(), 0, out.as_mut_ptr()) };
+            let v = unsafe { out.assume_init() };
+            return if st == 0 { Ok(Value::Undefined) } else { Err(v) };
+        }
         let mut frame = Frame {
             code,
             pc: 0,

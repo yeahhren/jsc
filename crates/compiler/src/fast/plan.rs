@@ -54,6 +54,8 @@ pub fn generic_effect(op: &Op) -> Option<(usize, usize)> {
         InitElem | InitGetterElem | InitSetterElem | DeleteElem => (3, 1),
         ToPropertyKeyOf | SetFunctionNameElem => (2, 2),
         CopyRest(n) => (*n as usize + 1, 1),
+        DeclareGlobalLex(..) | CheckGlobalLex(_) | CheckGlobalVar(_) | CheckGlobalFunc(_) | DeclareGlobalVar(_) => (0, 0),
+        InitGlobalLex(_) | DeclareGlobalFunc(_) => (1, 0),
         _ => return None,
     })
 }
