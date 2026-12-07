@@ -502,16 +502,46 @@ impl<'a, 'b> Emitter<'a, 'b> {
         })
     }
 
+    fn const_f64(&self, v: Value) -> Option<f64> {
+        match self.b.func.dfg.value_def(v) {
+            ir::ValueDef::Result(inst, _) => match self.b.func.dfg.insts[inst] {
+                ir::InstructionData::UnaryIeee64 { imm, .. } => Some(f64::from_bits(imm.bits())),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn pow2(c: f64) -> Option<u32> {
+        if c >= 1.0 && c <= 1073741824.0 && c.fract() == 0.0 && (c as u64).is_power_of_two() {
+            Some(c as u32)
+        } else {
+            None
+        }
+    }
+
     fn fcompute(&mut self, k: Kind, x: Value, y: Value) -> Value {
         match k {
             Kind::Add => self.b.ins().fadd(x, y),
             Kind::Sub => self.b.ins().fsub(x, y),
             Kind::Mul => self.b.ins().fmul(x, y),
-            Kind::Div => self.b.ins().fdiv(x, y),
+            Kind::Div => {
+                if let Some(c) = self.const_f64(y).and_then(Self::pow2) {
+                    let r = self.b.ins().f64const(1.0 / c as f64);
+                    self.b.ins().fmul(x, r)
+                } else {
+                    self.b.ins().fdiv(x, y)
+                }
+            }
             Kind::Mod => {
                 let xi = self.b.ins().fcvt_to_sint_sat(types::I64, x);
-                let yi = self.b.ins().fcvt_to_sint_sat(types::I64, y);
-                let r = self.b.ins().srem(xi, yi);
+                let r = match self.const_f64(y).and_then(Self::pow2) {
+                    Some(c) => self.b.ins().band_imm(xi, c as i64 - 1),
+                    None => {
+                        let yi = self.b.ins().fcvt_to_sint_sat(types::I64, y);
+                        self.b.ins().srem(xi, yi)
+                    }
+                };
                 self.b.ins().fcvt_from_sint(types::F64, r)
             }
             _ => {
@@ -617,7 +647,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 let mut e = self.b.ins().band(e1, e2);
                 if kind == Some(Kind::Mod) {
                     let z = self.b.ins().f64const(0.0);
-                    let xp = self.b.ins().fcmp(FloatCC::GreaterThan, x, z);
+                    let xbits = self.b.ins().bitcast(types::I64, MemFlagsData::new(), x);
+                    let xp = self.b.ins().icmp_imm(IntCC::SignedGreaterThanOrEqual, xbits, 0);
                     let yp = self.b.ins().fcmp(FloatCC::GreaterThan, y, z);
                     let p = self.b.ins().band(xp, yp);
                     e = self.b.ins().band(e, p);
