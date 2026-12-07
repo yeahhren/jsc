@@ -96,7 +96,7 @@ fn call_cb(vm: &mut Vm, cb: &Cb, v: Value, k: f64, o: &Obj) -> JsResult<Value> {
 fn pristine(a: &Obj, fresh: bool) -> bool {
     fresh && {
         let d = a.borrow();
-        matches!(d.class, Class::Array) && d.extensible && d.props.array_pristine()
+        matches!(d.class, Class::Array) && d.props.extensible && d.props.array_pristine()
     }
 }
 

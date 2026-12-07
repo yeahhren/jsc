@@ -9,7 +9,7 @@ fn create(vm: &mut Vm, target: &Value, handler: &Value) -> JsResult<Obj> {
         return vm.type_error("Cannot create proxy with a non-object as target or handler");
     };
     let data = ProxyData { target: Some(t.clone()), handler: Some(h.clone()) };
-    Ok(Obj::new(None, Class::Proxy(data)))
+    Ok(Obj::new(None, Class::Proxy(Box::new(data))))
 }
 
 fn revoke(proxy: &Obj) {

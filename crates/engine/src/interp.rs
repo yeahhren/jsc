@@ -497,11 +497,8 @@ pub fn construct_closure(vm: &mut Vm, f: &Obj, args: &[Value], nt: &Obj, caller:
     if !derived {
         let default = vm.intr.object_proto.clone();
         let proto = vm.proto_from_constructor(nt, &default)?;
-        let obj = Obj::new(Some(proto), Class::Ordinary);
         let cap = code.ctor_cap.get() as usize;
-        if cap > 0 {
-            obj.borrow_mut().props.reserve_named(cap);
-        }
+        let obj = Obj::with_inline(Some(proto), Class::Ordinary, if cap > 0 { cap } else { 4 });
         if code.has_fields {
             vm.initialize_fields(&obj, f)?;
         }

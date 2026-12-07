@@ -134,7 +134,7 @@ impl Vm {
         if current == proto {
             return Ok(true);
         }
-        if o.ptr_eq(&self.intr.object_proto) || !o.borrow().extensible {
+        if o.ptr_eq(&self.intr.object_proto) || !o.borrow().props.extensible {
             return Ok(false);
         }
         let mut p = proto.clone();
@@ -155,7 +155,7 @@ impl Vm {
         if o.is_proxy() {
             return crate::proxy::is_extensible(self, o);
         }
-        Ok(o.borrow().extensible)
+        Ok(o.borrow().props.extensible)
     }
 
     pub fn prevent_extensions(&mut self, o: &Obj) -> JsResult<bool> {
@@ -165,7 +165,7 @@ impl Vm {
         if !typed::can_prevent_extensions(o) {
             return Ok(false);
         }
-        o.borrow_mut().extensible = false;
+        o.borrow_mut().props.extensible = false;
         Ok(true)
     }
 
@@ -264,7 +264,7 @@ impl Vm {
 
     pub fn ordinary_define(&mut self, o: &Obj, key: &PropKey, desc: &Desc) -> bool {
         let current = self.ordinary_get_own(o, key);
-        let extensible = o.borrow().extensible;
+        let extensible = o.borrow().props.extensible;
         let virtual_prop = matches!(&o.borrow().class, Class::String(s) if matches!(key, PropKey::Index(i) if (*i as usize) < s.len()));
         match apply_desc(current.as_ref(), desc, extensible) {
             Some(p) => {
@@ -280,7 +280,7 @@ impl Vm {
     fn append_index(&mut self, o: &Obj, key: &PropKey, index: u32, v: &Value) -> bool {
         {
             let d = o.borrow();
-            if !matches!(d.class, Class::Array) || !d.extensible || d.props.get(key).is_some() {
+            if !matches!(d.class, Class::Array) || !d.props.extensible || d.props.get(key).is_some() {
                 return false;
             }
         }

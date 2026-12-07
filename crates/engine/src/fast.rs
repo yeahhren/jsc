@@ -484,11 +484,8 @@ unsafe fn construct_direct(vm: &mut Vm, f: &Obj, args: &[Value]) -> Option<JsRes
         Some(crate::property::Prop { slot: crate::property::Slot::Data(Value::Obj(p)), .. }) => p.clone(),
         _ => return None,
     };
-    let obj = Obj::new(Some(proto), crate::object::Class::Ordinary);
     let cap = code.ctor_cap.get() as usize;
-    if cap > 0 {
-        obj.borrow_mut().props.reserve_named(cap);
-    }
+    let obj = Obj::with_inline(Some(proto), crate::object::Class::Ordinary, if cap > 0 { cap } else { 4 });
     let this = Value::Obj(obj);
     let ctx = FastCtx { code: code as *const FuncCode, env: &c.env, this: &this, func: f, nt: f };
     let mut out = std::mem::MaybeUninit::<Value>::uninit();

@@ -121,7 +121,7 @@ unsafe extern "C" fn push(_: *mut Vm, this: *const Value, args: *const Value, ar
         return DECLINE;
     }
     let mut d = o.borrow_mut();
-    if !matches!(d.class, Class::Array) || !d.extensible || !d.props.array_push((*args).clone()) {
+    if !matches!(d.class, Class::Array) || !d.props.extensible || !d.props.array_push((*args).clone()) {
         return DECLINE;
     }
     let n = d.props.array_len().unwrap_or(0) as f64;

@@ -95,7 +95,7 @@ pub fn put_index(vm: &mut Vm, o: &Obj, i: f64, v: Value) -> JsResult<()> {
 pub fn define_index(vm: &mut Vm, o: &Obj, i: f64, v: Value) -> JsResult<()> {
     {
         let mut d = o.borrow_mut();
-        if matches!(d.class, crate::object::Class::Array) && d.extensible && d.props.array_len().is_some_and(|n| n as f64 == i) && d.props.array_push(v.clone()) {
+        if matches!(d.class, crate::object::Class::Array) && d.props.extensible && d.props.array_len().is_some_and(|n| n as f64 == i) && d.props.array_push(v.clone()) {
             return Ok(());
         }
     }

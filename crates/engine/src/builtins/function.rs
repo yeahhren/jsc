@@ -186,7 +186,7 @@ pub fn init(vm: &mut Vm) {
         for p in d.props.values_mut() {
             p.flags = 0;
         }
-        d.extensible = false;
+        d.props.extensible = false;
     }
     for name in ["caller", "arguments"] {
         let acc = crate::property::Prop::accessor(Some(thrower.clone()), Some(thrower.clone()), crate::property::CONFIGURABLE);

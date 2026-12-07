@@ -204,6 +204,9 @@ pub struct PropMap {
     dict: Option<Box<Dict>>,
     elems: Vec<Value>,
     sparse: bool,
+    pub extensible: bool,
+    pub plain: bool,
+    pub array: bool,
     gen: u32,
 }
 
@@ -230,15 +233,10 @@ thread_local! {
 }
 
 impl PropMap {
-    pub fn array(elems: Vec<Value>, len: f64) -> PropMap {
-        PropMap {
-            shape: Some(ARRAY_SHAPE.with(|s| s.clone())),
-            vals: crate::propvec::PVec::from_vec(vec![Prop::data(Value::Num(len), WRITABLE)]),
-            dict: None,
-            elems,
-            sparse: false,
-            gen: 0,
-        }
+    pub fn init_array(&mut self, elems: Vec<Value>, len: f64) {
+        self.shape = Some(ARRAY_SHAPE.with(|s| s.clone()));
+        self.vals.push(Prop::data(Value::Num(len), WRITABLE));
+        self.elems = elems;
     }
 
     pub fn array_len(&self) -> Option<u32> {

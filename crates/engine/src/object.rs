@@ -93,7 +93,7 @@ pub enum Class {
     Arguments,
     MappedArguments(Box<MappedArgs>),
     Function(Box<FuncKind>),
-    Proxy(ProxyData),
+    Proxy(Box<ProxyData>),
     RegExp(Box<crate::regexp::RegExpData>),
     Namespace(Box<crate::module::namespace::NamespaceData>),
     ArrayBuffer(Box<crate::builtins::arraybuffer::BufferData>),
@@ -106,10 +106,16 @@ pub enum Class {
 pub struct ObjData {
     pub proto: Option<Obj>,
     pub props: PropMap,
-    pub extensible: bool,
-    pub plain: bool,
-    pub array: bool,
     pub class: Class,
+}
+
+fn default_inline(c: &Class) -> usize {
+    match c {
+        Class::Ordinary | Class::Error | Class::Arguments => 2,
+        Class::Function(_) => 3,
+        Class::Array => 1,
+        _ => 0,
+    }
 }
 
 fn is_plain(c: &Class) -> bool {
@@ -118,8 +124,8 @@ fn is_plain(c: &Class) -> bool {
 
 impl ObjData {
     pub fn set_class(&mut self, class: Class) {
-        self.plain = is_plain(&class);
-        self.array = matches!(class, Class::Array);
+        self.props.plain = is_plain(&class);
+        self.props.array = matches!(class, Class::Array);
         self.class = class;
     }
 }
@@ -133,9 +139,17 @@ pub struct Obj(pub crate::objref::ObjRef);
 
 impl Obj {
     pub fn new(proto: Option<Obj>, class: Class) -> Obj {
-        let cell = crate::objref::ObjRef::new(ObjCell {
-            data: RefCell::new(ObjData { proto, props: PropMap::default(), extensible: true, plain: is_plain(&class), array: matches!(class, Class::Array), class }),
-        });
+        let n = default_inline(&class);
+        Obj::with_inline(proto, class, n)
+    }
+
+    #[inline]
+    pub fn with_inline(proto: Option<Obj>, class: Class, n: usize) -> Obj {
+        let mut props = PropMap::default();
+        props.extensible = true;
+        props.plain = is_plain(&class);
+        props.array = matches!(class, Class::Array);
+        let cell = crate::objref::ObjRef::with_inline(ObjCell { data: RefCell::new(ObjData { proto, props, class }) }, n);
         Obj(cell)
     }
 

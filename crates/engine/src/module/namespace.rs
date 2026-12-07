@@ -33,7 +33,7 @@ fn build(vm: &mut Vm, m: &Rc<Module>, deferred: bool) -> Obj {
     let ns = Obj::new(None, Class::Namespace(Box::new(data)));
     let tag = if deferred { "Deferred Module" } else { "Module" };
     let mut d = ns.borrow_mut();
-    d.extensible = false;
+    d.props.extensible = false;
     d.props.insert(PropKey::Sym(vm.sym.to_string_tag.clone()), Prop::data(Value::str(tag), 0));
     drop(d);
     ns

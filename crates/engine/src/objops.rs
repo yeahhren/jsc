@@ -61,7 +61,7 @@ impl Vm {
 
     pub fn freeze_object(&mut self, o: &Obj) {
         let mut d = o.borrow_mut();
-        d.extensible = false;
+        d.props.extensible = false;
         for p in d.props.values_mut() {
             p.flags &= !(CONFIGURABLE | if p.is_accessor() { 0 } else { WRITABLE });
         }
@@ -158,7 +158,7 @@ impl Vm {
     pub fn define_value_prop(&mut self, o: &Obj, key: &PropKey, v: Value) -> JsResult<()> {
         {
             let mut d = o.borrow_mut();
-            if matches!(d.class, Class::Ordinary) && d.extensible && !matches!(key, PropKey::Index(_)) {
+            if matches!(d.class, Class::Ordinary) && d.props.extensible && !matches!(key, PropKey::Index(_)) {
                 let replace = match d.props.get(key) {
                     None => true,
                     Some(p) => p.configurable() && !p.is_accessor(),

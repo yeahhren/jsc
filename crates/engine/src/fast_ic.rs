@@ -203,7 +203,7 @@ unsafe fn fill_add_checked(vm: &Vm, o: &Obj, key: &PropKey, before: usize, c: &m
     }
     let d = &*o.0.data.as_ptr();
     let after = d.props.shape_addr();
-    if after == 0 || after == before || !matches!(d.class, Class::Ordinary) || !d.extensible {
+    if after == 0 || after == before || !matches!(d.class, Class::Ordinary) || !d.props.extensible {
         return;
     }
     let Some(p) = &d.proto else { return };
@@ -255,7 +255,7 @@ pub unsafe extern "C" fn jsc_f_setprop_ic(vm: *mut Vm, ctx: *const FastCtx, idx:
                             return 0;
                         }
                     }
-                } else if d.extensible && chain_ok(&*vm, d, c) {
+                } else if d.props.extensible && chain_ok(&*vm, d, c) {
                     let v = take(base.add(1));
                     d.props.push_with_shape(c.to, Prop::data(v.clone(), ALL));
                     std::ptr::drop_in_place(base);
@@ -300,7 +300,7 @@ pub unsafe extern "C" fn jsc_f_initprop_ic(vm: *mut Vm, ctx: *const FastCtx, idx
     if let Value::Obj(o) = &*base {
         if c.kind == KIND_ADD_PLAIN {
             let d = &mut *o.0.data.as_ptr();
-            if d.props.shape_word() == c.shape && !d.props.has_dict() && d.extensible && matches!(d.class, Class::Ordinary) {
+            if d.props.shape_word() == c.shape && !d.props.has_dict() && d.props.extensible && matches!(d.class, Class::Ordinary) {
                 let v = take(base.add(1));
                 d.props.push_with_shape(c.to, Prop::data(v, ALL));
                 return 0;
@@ -331,8 +331,7 @@ pub unsafe extern "C" fn jsc_f_initprop_ic(vm: *mut Vm, ctx: *const FastCtx, idx
 
 #[no_mangle]
 pub unsafe extern "C" fn jsc_f_newobject(vm: *mut Vm, dst: *mut Value, cap: u32) {
-    let o = (*vm).new_object();
-    o.borrow_mut().props.reserve_named(cap as usize);
+    let o = Obj::with_inline(Some((*vm).intr.object_proto.clone()), Class::Ordinary, cap as usize);
     std::ptr::write(dst, Value::Obj(o));
 }
 
@@ -385,7 +384,7 @@ pub unsafe extern "C" fn jsc_f_setelem_ic(vm: *mut Vm, ctx: *const FastCtx, base
         let i = *n as usize;
         if i as f64 == *n {
             let d = &mut *o.0.data.as_ptr();
-            if class_ok(&d.class) && d.extensible && !d.props.is_sparse() {
+            if class_ok(&d.class) && d.props.extensible && !d.props.is_sparse() {
                 let len = d.props.dense_elems().len();
                 if i < len {
                     let slot = &mut d.props.dense_elems_mut()[i];

@@ -12,7 +12,7 @@ use crate::vm::Vm;
 fn push(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
     if let Value::Obj(o) = this {
         let mut d = o.borrow_mut();
-        if matches!(d.class, Class::Array) && d.extensible && !d.props.is_sparse() {
+        if matches!(d.class, Class::Array) && d.props.extensible && !d.props.is_sparse() {
             let mut ok = true;
             for v in args {
                 if !d.props.array_push(v.clone()) {
@@ -529,7 +529,7 @@ fn fill_dense(vm: &Vm, o: &Obj, start: usize, end: usize, v: &Value) -> bool {
     let ok = {
         let b = o.borrow();
         matches!(b.class, Class::Array)
-            && b.extensible
+            && b.props.extensible
             && b.proto.as_ref().is_some_and(|p| p.ptr_eq(&vm.intr.array_proto))
     };
     if !ok || !vm.intr.array_proto.borrow().props.no_indexed() || !vm.intr.object_proto.borrow().props.no_indexed() {

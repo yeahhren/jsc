@@ -218,7 +218,7 @@ impl Vm {
     pub fn new_array(&self, items: Vec<Value>) -> Obj {
         let arr = Obj::new(Some(self.intr.array_proto.clone()), Class::Array);
         let len = items.len() as f64;
-        arr.borrow_mut().props = crate::property::PropMap::array(items, len);
+        arr.borrow_mut().props.init_array(items, len);
         arr
     }
 

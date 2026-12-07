@@ -123,7 +123,7 @@ impl Vm {
                 let key = PropKey::from_jsstr(name.clone());
                 let g = self.global.clone();
                 if g.get_own(&key).is_none() {
-                    if !g.borrow().extensible {
+                    if !g.borrow().props.extensible {
                         return self.type_error("Cannot define global variable on a non-extensible global object");
                     }
                     g.borrow_mut().props.insert(key, Prop::data(Value::Undefined, WRITABLE | ENUMERABLE | CONFIGURABLE));
@@ -192,7 +192,7 @@ impl Vm {
                         g.borrow_mut().props.insert(key, Prop::data(value, WRITABLE | ENUMERABLE | CONFIGURABLE));
                     }
                     None => {
-                        if !g.borrow().extensible {
+                        if !g.borrow().props.extensible {
                             return self.type_error("Cannot define global function on a non-extensible global object");
                         }
                         g.borrow_mut().props.insert(key, Prop::data(value, WRITABLE | ENUMERABLE | CONFIGURABLE));
