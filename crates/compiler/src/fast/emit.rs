@@ -763,6 +763,20 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.layout = l;
     }
 
+    fn literal_width(&self, pc: usize) -> usize {
+        let d = self.plan.depth[pc];
+        let mut n = 0;
+        for k in pc + 1..self.code.ops.len() {
+            if self.plan.depth[k] >= 0 && self.plan.depth[k] <= d {
+                break;
+            }
+            if matches!(self.code.ops[k], Op::InitProp(_)) && self.plan.depth[k] == d + 2 {
+                n += 1;
+            }
+        }
+        n.min(64)
+    }
+
     fn next_is_pop(&self, pc: usize) -> bool {
         pc + 1 < self.code.ops.len() && matches!(self.code.ops[pc + 1], Op::Pop) && !self.plan.leaders[pc + 1] && self.plan.depth[pc + 1] >= 0
     }
@@ -1094,7 +1108,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 self.stack.push(Opd::Mem);
                 let dst = self.pos(p);
                 let vm = self.vm;
-                self.call("jsc_f_newobject", &[vm, dst]);
+                let cap = self.iconst32(self.literal_width(pc) as i64);
+                self.call("jsc_f_newobject", &[vm, dst, cap]);
             }
             Op::NewArray => {
                 let p = self.stack.len();
@@ -1116,19 +1131,13 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 let n = self.stack.len();
                 self.materialize(n - 1);
                 self.materialize(n - 2);
-                let a = self.pos(n - 2);
-                self.helper_ic("jsc_f_initprop_ic", *idx as u32, a);
+                self.emit_initprop(*idx as u32, n);
                 self.stack.pop();
             }
             Op::GetGlobal(idx) => {
                 let p = self.stack.len();
                 self.stack.push(Opd::Mem);
-                let dst = self.pos(p);
-                let (vm, ctx, exc) = (self.vm, self.ctx, self.exc());
-                let k = self.iconst32(*idx as i64);
-                let cache = self.site(false);
-                let st = self.call("jsc_f_getglobal_cached", &[vm, ctx, k, dst, exc, cache]).unwrap();
-                self.check(st);
+                self.emit_getglobal(*idx as u32, p);
             }
             Op::SetGlobal(idx) => {
                 let i = self.stack.len() - 1;

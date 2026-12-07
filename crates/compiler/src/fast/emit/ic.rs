@@ -1,12 +1,13 @@
 use super::{Emitter, Opd, TRUSTED, VSZ};
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::{self, types, InstBuilder, Value};
-use jsc_engine::fast_ic::{PC_HOLDER, PC_HSHAPE, PC_IDX, PC_KIND, PC_SHAPE};
+use jsc_engine::fast_ic::{PC_HOLDER, PC_HSHAPE, PC_IDX, PC_KIND, PC_SHAPE, PC_TO};
 use jsc_engine::layout::Layout;
 
 const KIND_OWN_READ: i64 = 1;
 const KIND_PROTO_READ: i64 = 2;
 const KIND_OWN_WRITE: i64 = 3;
+const KIND_ADD_PLAIN: i64 = 6;
 
 impl<'a, 'b> Emitter<'a, 'b> {
     fn blk(&mut self) -> ir::Block {
@@ -203,6 +204,118 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.drop_at(a);
             self.store_tag(a, 0);
         }
+        self.b.ins().jump(join, &[]);
+        self.b.switch_to_block(join);
+    }
+
+    pub(super) fn emit_getglobal(&mut self, idx: u32, p: usize) {
+        let dst = self.pos(p);
+        let cache = self.site(false);
+        let (vm, ctx, exc) = (self.vm, self.ctx, self.exc());
+        let Some(l) = self.layout else {
+            let k = self.iconst32(idx as i64);
+            let st = self.call("jsc_f_getglobal_cached", &[vm, ctx, k, dst, exc, cache]).unwrap();
+            self.check(st);
+            return;
+        };
+        let slow = self.blk();
+        let join = self.blk();
+        let slot = self.b.ins().load(types::I64, TRUSTED, cache, jsc_engine::fast::GC_SLOT);
+        let nz = self.b.ins().icmp_imm(IntCC::NotEqual, slot, 0);
+        let g = self.b.ins().load(types::I64, TRUSTED, vm, jsc_engine::fast::VM_GLOBAL);
+        let gg = self.b.ins().load(types::I32, TRUSTED, g, l.gen as i32);
+        let cg = self.b.ins().load(types::I32, TRUSTED, cache, jsc_engine::fast::GC_GEN);
+        let e1 = self.b.ins().icmp(IntCC::Equal, gg, cg);
+        let ep = self.b.ins().load(types::I32, TRUSTED, vm, jsc_engine::fast::VM_EPOCH);
+        let cep = self.b.ins().load(types::I32, TRUSTED, cache, jsc_engine::fast::GC_EPOCH);
+        let e2 = self.b.ins().icmp(IntCC::Equal, ep, cep);
+        let rl = self.b.ins().load(types::I32, TRUSTED, vm, jsc_engine::fast::VM_REALM);
+        let crl = self.b.ins().load(types::I32, TRUSTED, cache, jsc_engine::fast::GC_REALM);
+        let e3 = self.b.ins().icmp(IntCC::Equal, rl, crl);
+        let a1 = self.b.ins().band(e1, e2);
+        let a2 = self.b.ins().band(a1, e3);
+        let ok = self.b.ins().band(a2, nz);
+        let c1 = self.blk();
+        self.br(ok, c1, slow);
+        self.b.switch_to_block(c1);
+        let vt = self.load_tag(slot);
+        let vok = self.value_ok(vt);
+        let rd = self.blk();
+        self.br(vok, rd, slow);
+        self.b.switch_to_block(rd);
+        let w0 = self.b.ins().load(types::I64, TRUSTED, slot, 0);
+        let w1 = self.b.ins().load(types::I64, TRUSTED, slot, 8);
+        let w2 = self.b.ins().load(types::I64, TRUSTED, slot, 16);
+        self.inc_if_heap(vt, w1);
+        self.b.ins().store(TRUSTED, w0, dst, 0);
+        self.b.ins().store(TRUSTED, w1, dst, 8);
+        self.b.ins().store(TRUSTED, w2, dst, 16);
+        self.b.ins().jump(join, &[]);
+
+        self.b.switch_to_block(slow);
+        let k = self.iconst32(idx as i64);
+        let st = self.call("jsc_f_getglobal_cached", &[vm, ctx, k, dst, exc, cache]).unwrap();
+        self.check(st);
+        self.b.ins().jump(join, &[]);
+        self.b.switch_to_block(join);
+    }
+
+    pub(super) fn emit_initprop(&mut self, idx: u32, n: usize) {
+        let a = self.pos(n - 2);
+        let Some(l) = self.layout else {
+            self.helper_ic("jsc_f_initprop_ic", idx, a);
+            return;
+        };
+        let cache = self.prop_site();
+        let (vm, ctx, exc) = (self.vm, self.ctx, self.exc());
+        let slow = self.blk();
+        let join = self.blk();
+        let o = self.guard_plain_shape(&l, a, cache, slow);
+        let kind = self.b.ins().load(types::I32, TRUSTED, cache, PC_KIND);
+        let isadd = self.b.ins().icmp_imm(IntCC::Equal, kind, KIND_ADD_PLAIN);
+        let c4 = self.blk();
+        self.br(isadd, c4, slow);
+        self.b.switch_to_block(c4);
+        let dict = self.b.ins().load(types::I64, TRUSTED, o, l.dict as i32);
+        let nodict = self.b.ins().icmp_imm(IntCC::Equal, dict, 0);
+        let c5 = self.blk();
+        self.br(nodict, c5, slow);
+        self.b.switch_to_block(c5);
+        let len = self.b.ins().load(types::I64, TRUSTED, o, l.vals_len as i32);
+        let cap = self.b.ins().load(types::I64, TRUSTED, o, l.vals_cap as i32);
+        let room = self.b.ins().icmp(IntCC::UnsignedLessThan, len, cap);
+        let c6 = self.blk();
+        self.br(room, c6, slow);
+        self.b.switch_to_block(c6);
+        let ptr = self.b.ins().load(types::I64, TRUSTED, o, l.vals_ptr as i32);
+        let off = self.b.ins().imul_imm(len, l.prop_size as i64);
+        let slot = self.b.ins().iadd(ptr, off);
+        let v = self.pos(n - 1);
+        self.copy_val(slot, v);
+        let fl = self.b.ins().iconst(types::I8, jsc_engine::property::ALL as i64);
+        self.b.ins().store(TRUSTED, fl, slot, l.prop_flags as i32);
+        let nl = self.b.ins().iadd_imm_s(len, 1);
+        self.b.ins().store(TRUSTED, nl, o, l.vals_len as i32);
+        self.store_tag(v, 0);
+        let to = self.b.ins().load(types::I64, TRUSTED, cache, PC_TO);
+        let rc = self.b.ins().load(types::I64, TRUSTED, to, 0);
+        let rc1 = self.b.ins().iadd_imm_s(rc, 1);
+        self.b.ins().store(TRUSTED, rc1, to, 0);
+        let old = self.b.ins().load(types::I64, TRUSTED, o, l.shape as i32);
+        self.b.ins().store(TRUSTED, to, o, l.shape as i32);
+        let has_old = self.b.ins().icmp_imm(IntCC::NotEqual, old, 0);
+        let dec = self.blk();
+        self.br(has_old, dec, join);
+        self.b.switch_to_block(dec);
+        let orc = self.b.ins().load(types::I64, TRUSTED, old, 0);
+        let orc1 = self.b.ins().iadd_imm_s(orc, -1);
+        self.b.ins().store(TRUSTED, orc1, old, 0);
+        self.b.ins().jump(join, &[]);
+
+        self.b.switch_to_block(slow);
+        let k = self.iconst32(idx as i64);
+        let st = self.call("jsc_f_initprop_ic", &[vm, ctx, k, a, exc, cache]).unwrap();
+        self.check(st);
         self.b.ins().jump(join, &[]);
         self.b.switch_to_block(join);
     }

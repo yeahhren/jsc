@@ -8,6 +8,9 @@ pub struct Layout {
     pub shape: u32,
     pub vals_ptr: u32,
     pub vals_len: u32,
+    pub vals_cap: u32,
+    pub dict: u32,
+    pub gen: u32,
     pub elems_ptr: u32,
     pub elems_len: u32,
     pub plain: u32,
@@ -27,14 +30,14 @@ impl Layout {
     }
 }
 
-fn vec_words<T>(v: &Vec<T>) -> Option<(u32, u32)> {
+fn vec_words<T>(v: &Vec<T>) -> Option<(u32, u32, u32)> {
     let words = unsafe { std::slice::from_raw_parts(v as *const Vec<T> as *const usize, 3) };
     let ptr = words.iter().position(|w| *w == v.as_ptr() as usize)?;
     let len = words.iter().enumerate().position(|(i, w)| i != ptr && *w == v.len())?;
     if v.capacity() == v.len() {
         return None;
     }
-    Some((ptr as u32 * 8, len as u32 * 8))
+    Some((ptr as u32 * 8, len as u32 * 8, (3 - ptr - len) as u32 * 8))
 }
 
 pub fn measure() -> Option<Layout> {
@@ -56,11 +59,11 @@ pub fn measure() -> Option<Layout> {
         return None;
     }
     let hdr = cell - raw;
-    let (shape_off, vals_off, elems_off, _) = d.props.probe();
+    let (shape_off, vals_off, elems_off, dict_off, gen_off) = d.props.probe();
     let props_off = std::ptr::addr_of!(d.props) as usize - dbase;
     let (vals, elems) = d.props.probe_vecs();
-    let (vp, vl) = vec_words(vals)?;
-    let (ep, el) = vec_words(elems)?;
+    let (vp, vl, vc) = vec_words(vals)?;
+    let (ep, el, _) = vec_words(elems)?;
     let sample = Prop::data(Value::Num(1.5), ALL);
     let pb = &sample as *const Prop as usize;
     let tag = unsafe { *(pb as *const u8) };
@@ -79,6 +82,9 @@ pub fn measure() -> Option<Layout> {
         shape: base + shape_off as u32,
         vals_ptr: rel(vals_off) + vp,
         vals_len: rel(vals_off) + vl,
+        vals_cap: rel(vals_off) + vc,
+        dict: base + dict_off as u32,
+        gen: base + gen_off as u32,
         elems_ptr: rel(elems_off) + ep,
         elems_len: rel(elems_off) + el,
         plain: (hdr + std::ptr::addr_of!(d.plain) as usize - dbase) as u32,

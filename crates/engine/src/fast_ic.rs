@@ -25,6 +25,7 @@ pub struct PropCache {
 pub const PC_SHAPE: i32 = 0;
 pub const PC_HOLDER: i32 = 16;
 pub const PC_HSHAPE: i32 = 24;
+pub const PC_TO: i32 = 8;
 pub const PC_IDX: i32 = 40;
 pub const PC_KIND: i32 = 44;
 
@@ -262,7 +263,7 @@ pub unsafe extern "C" fn jsc_f_initprop_ic(vm: *mut Vm, ctx: *const FastCtx, idx
     if let Value::Obj(o) = &*base {
         if c.kind == KIND_ADD_PLAIN {
             let d = &mut *o.0.data.as_ptr();
-            if d.props.shape_addr() == c.shape && d.extensible && matches!(d.class, Class::Ordinary) {
+            if d.props.shape_word() == c.shape && !d.props.has_dict() && d.extensible && matches!(d.class, Class::Ordinary) {
                 let v = take(base.add(1));
                 d.props.push_with_shape(c.to, Prop::data(v, ALL));
                 return 0;
@@ -277,9 +278,9 @@ pub unsafe extern "C" fn jsc_f_initprop_ic(vm: *mut Vm, ctx: *const FastCtx, idx
         Ok(()) => {
             let d = &*o.0.data.as_ptr();
             let after = d.props.shape_addr();
-            if before != 0 && after != 0 && after != before && matches!(d.class, Class::Ordinary) && !matches!(key, PropKey::Index(_)) {
+            if before != 0 && after > 1 && after != before && matches!(d.class, Class::Ordinary) && !matches!(key, PropKey::Index(_)) {
                 c.kind = KIND_ADD_PLAIN;
-                c.shape = before;
+                c.shape = if before == 1 { 0 } else { before };
                 c.to = after;
             }
             0
@@ -292,8 +293,10 @@ pub unsafe extern "C" fn jsc_f_initprop_ic(vm: *mut Vm, ctx: *const FastCtx, idx
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn jsc_f_newobject(vm: *mut Vm, dst: *mut Value) {
-    std::ptr::write(dst, Value::Obj((*vm).new_object()));
+pub unsafe extern "C" fn jsc_f_newobject(vm: *mut Vm, dst: *mut Value, cap: u32) {
+    let o = (*vm).new_object();
+    o.borrow_mut().props.reserve_named(cap as usize);
+    std::ptr::write(dst, Value::Obj(o));
 }
 
 #[no_mangle]

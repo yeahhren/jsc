@@ -6,7 +6,7 @@ use rustc_hash::FxHashMap;
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 
-const MIN_THRESHOLD: usize = 200_000;
+const MIN_THRESHOLD: usize = 32_768;
 
 struct Registry {
     objects: Vec<Weak<ObjCell>>,
@@ -23,8 +23,17 @@ pub fn register(cell: &Rc<ObjCell>) {
 
 pub fn collection_due() -> bool {
     REGISTRY.with(|r| {
-        let r = r.borrow();
-        r.objects.len() >= r.threshold
+        let mut r = r.borrow_mut();
+        if r.objects.len() < r.threshold {
+            return false;
+        }
+        r.objects.retain(|w| w.strong_count() > 0);
+        let n = r.objects.len();
+        if n * 2 < r.threshold {
+            r.threshold = (n * 2).max(MIN_THRESHOLD);
+            return false;
+        }
+        true
     })
 }
 

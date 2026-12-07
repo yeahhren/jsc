@@ -174,14 +174,20 @@ pub unsafe extern "C" fn jsc_f_getglobal(vm: *mut Vm, ctx: *const FastCtx, idx: 
 
 #[repr(C)]
 pub struct GlobalCache {
+    pub slot: usize,
+    pub gen: u32,
     pub epoch: u32,
     pub realm: u32,
-    pub idx: usize,
-    pub valid: bool,
+    pub pad: u32,
 }
 
+pub const GC_SLOT: i32 = 0;
+pub const GC_GEN: i32 = 8;
+pub const GC_EPOCH: i32 = 12;
+pub const GC_REALM: i32 = 16;
+
 pub fn new_global_cache() -> usize {
-    Box::into_raw(Box::new(GlobalCache { epoch: 0, realm: 0, idx: 0, valid: false })) as usize
+    Box::into_raw(Box::new(GlobalCache { slot: 0, gen: 0, epoch: 0, realm: 0, pad: 0 })) as usize
 }
 
 #[no_mangle]
@@ -196,28 +202,27 @@ pub unsafe extern "C" fn jsc_f_getglobal_cached(
     let vm = &mut *vm;
     let name = &code(ctx).strs[idx as usize];
     let c = &mut *cache;
-    if c.valid && c.epoch == vm.lex_epoch && c.realm == vm.realm {
-        let b = vm.global.borrow();
-        if let Some((k, p)) = b.props.get_index(c.idx) {
-            if let (PropKey::Str(ks), crate::property::Slot::Data(v)) = (k, &p.slot) {
-                if ks.ptr_eq(name) || ks == name {
-                    std::ptr::write(dst, v.clone());
-                    return 0;
-                }
-            }
+    if c.slot != 0 && c.epoch == vm.lex_epoch && c.realm == vm.realm && c.gen == vm.global.borrow().props.gen_now() {
+        let tag = (c.slot as *const u8).read();
+        if tag < 8 {
+            std::ptr::write(dst, (*(c.slot as *const Value)).clone());
+            return 0;
         }
     }
     let r = vm.get_global(name, false);
-    if r.is_ok() && !vm.global_lex.contains_key(name) {
-        let key = PropKey::from_jsstr(name.clone());
-        let b = vm.global.borrow();
-        if let Some(i) = b.props.get_index_of(&key) {
-            if matches!(b.props.get_index(i).map(|(_, p)| &p.slot), Some(crate::property::Slot::Data(_))) {
-                c.epoch = vm.lex_epoch;
-                c.realm = vm.realm;
-                c.idx = i;
-                c.valid = true;
-            }
+    if r.is_ok() {
+        let gen = vm.global.borrow_mut().props.stable_gen();
+        let slot = if let Some(b) = vm.global_lex.get(name) {
+            Some(&b.value as *const Value as usize)
+        } else {
+            let key = PropKey::from_jsstr(name.clone());
+            vm.global.borrow().props.dict_value_ptr(&key)
+        };
+        if let Some(s) = slot {
+            c.slot = s;
+            c.gen = gen;
+            c.epoch = vm.lex_epoch;
+            c.realm = vm.realm;
         }
     }
     done(r, dst, exc)
@@ -298,6 +303,11 @@ pub const CC_KEEP: i32 = 40;
 pub const VM_DEPTH: i32 = 0;
 pub const VM_MAX_DEPTH: i32 = 8;
 pub const VM_REALM: i32 = 16;
+pub const VM_EPOCH: i32 = 20;
+pub const VM_GLOBAL: i32 = 24;
+
+const _: () = assert!(std::mem::offset_of!(Vm, lex_epoch) == VM_EPOCH as usize);
+const _: () = assert!(std::mem::offset_of!(Vm, global) == VM_GLOBAL as usize);
 
 pub fn new_call_cache() -> usize {
     Box::into_raw(Box::new(CallCache { obj: 0, ff: 0, code: 0, env: 0, realm: 0, pad: 0, keep: None })) as usize

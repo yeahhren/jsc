@@ -198,6 +198,19 @@ pub struct PropMap {
     dict: Option<Box<Dict>>,
     elems: Vec<Value>,
     sparse: bool,
+    gen: u32,
+}
+
+thread_local! {
+    static GEN: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+fn next_gen() -> u32 {
+    GEN.with(|g| {
+        let n = g.get().wrapping_add(1).max(1);
+        g.set(n);
+        n
+    })
 }
 
 pub const RC_HDR: usize = 2 * std::mem::size_of::<usize>();
@@ -218,6 +231,7 @@ impl PropMap {
             dict: None,
             elems,
             sparse: false,
+            gen: 0,
         }
     }
 
@@ -253,18 +267,46 @@ impl PropMap {
         }
     }
 
+    pub fn reserve_named(&mut self, n: usize) {
+        self.vals.reserve_exact(n);
+    }
+
     pub fn probe_vecs(&self) -> (&Vec<Prop>, &Vec<Value>) {
         (&self.vals, &self.elems)
     }
 
-    pub fn probe(&self) -> (usize, usize, usize, usize) {
+    pub fn gen_now(&self) -> u32 {
+        self.gen
+    }
+
+    pub fn stable_gen(&mut self) -> u32 {
+        if self.gen == 0 {
+            self.gen = next_gen();
+        }
+        self.gen
+    }
+
+    pub fn dict_value_ptr(&self, key: &PropKey) -> Option<usize> {
+        self.dict.as_ref()?.get(key).map(|p| p as *const Prop as usize)
+    }
+
+    pub fn probe(&self) -> (usize, usize, usize, usize, usize) {
         let base = self as *const PropMap as usize;
         (
             std::ptr::addr_of!(self.shape) as usize - base,
             std::ptr::addr_of!(self.vals) as usize - base,
             std::ptr::addr_of!(self.elems) as usize - base,
             std::ptr::addr_of!(self.dict) as usize - base,
+            std::ptr::addr_of!(self.gen) as usize - base,
         )
+    }
+
+    pub fn shape_word(&self) -> usize {
+        self.shape.as_ref().map_or(0, shape_raw)
+    }
+
+    pub fn has_dict(&self) -> bool {
+        self.dict.is_some()
     }
 
     pub fn val_at(&self, i: usize) -> Option<&Prop> {
@@ -414,6 +456,7 @@ impl PropMap {
 
     fn insert_stored(&mut self, key: PropKey, prop: Prop) -> Option<Prop> {
         if let Some(d) = &mut self.dict {
+            self.gen = next_gen();
             return d.insert(key, prop);
         }
         let shape = self.shape.get_or_insert_with(Shape::root);
@@ -459,6 +502,7 @@ impl PropMap {
             self.shape.as_ref()?.find(key)?;
             self.to_dict();
         }
+        self.gen = next_gen();
         self.dict.as_mut()?.shift_remove(key)
     }
 
@@ -470,6 +514,7 @@ impl PropMap {
             }
         }
         self.dict = Some(Box::new(d));
+        self.gen = next_gen();
     }
 
     pub fn index_keys(&self) -> Vec<u32> {
