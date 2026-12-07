@@ -10,6 +10,21 @@ use crate::value::{JsResult, Value};
 use crate::vm::Vm;
 
 fn push(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
+    if let Value::Obj(o) = this {
+        let mut d = o.borrow_mut();
+        if matches!(d.class, Class::Array) && d.extensible && !d.props.is_sparse() {
+            let mut ok = true;
+            for v in args {
+                if !d.props.array_push(v.clone()) {
+                    ok = false;
+                    break;
+                }
+            }
+            if ok {
+                return Ok(Value::Num(d.props.array_len().unwrap_or(0) as f64));
+            }
+        }
+    }
     let o = this_object(vm, this)?;
     let len = length_of(vm, &o)?;
     if len + args.len() as f64 > MAX_SAFE {

@@ -22,7 +22,30 @@ pub fn index_key(i: f64) -> PropKey {
     }
 }
 
+fn dense_array_len(o: &Obj) -> Option<f64> {
+    let d = o.borrow();
+    if matches!(d.class, crate::object::Class::Array) {
+        d.props.array_len().map(|n| n as f64)
+    } else {
+        None
+    }
+}
+
+fn dense_elem(o: &Obj, i: f64) -> Option<Value> {
+    if !(i >= 0.0 && i < 4294967295.0) {
+        return None;
+    }
+    let d = o.borrow();
+    if !matches!(d.class, crate::object::Class::Array) || d.props.is_sparse() {
+        return None;
+    }
+    d.props.dense_elems().get(i as usize).filter(|v| !v.is_empty()).cloned()
+}
+
 pub fn length_of(vm: &mut Vm, o: &Obj) -> JsResult<f64> {
+    if let Some(n) = dense_array_len(o) {
+        return Ok(n);
+    }
     let v = vm.get_str(o, "length")?;
     vm.to_length(&v)
 }
@@ -52,10 +75,16 @@ pub fn this_object(vm: &mut Vm, this: &Value) -> JsResult<Obj> {
 }
 
 pub fn has_index(vm: &mut Vm, o: &Obj, i: f64) -> JsResult<bool> {
+    if dense_elem(o, i).is_some() {
+        return Ok(true);
+    }
     vm.has_property(o, &index_key(i))
 }
 
 pub fn get_index(vm: &mut Vm, o: &Obj, i: f64) -> JsResult<Value> {
+    if let Some(v) = dense_elem(o, i) {
+        return Ok(v);
+    }
     vm.get(o, &index_key(i))
 }
 
@@ -64,6 +93,12 @@ pub fn put_index(vm: &mut Vm, o: &Obj, i: f64, v: Value) -> JsResult<()> {
 }
 
 pub fn define_index(vm: &mut Vm, o: &Obj, i: f64, v: Value) -> JsResult<()> {
+    {
+        let mut d = o.borrow_mut();
+        if matches!(d.class, crate::object::Class::Array) && d.extensible && d.props.array_len().is_some_and(|n| n as f64 == i) && d.props.array_push(v.clone()) {
+            return Ok(());
+        }
+    }
     if !vm.create_data_property(o, &index_key(i), v)? {
         return vm.type_error("Cannot add property to array");
     }

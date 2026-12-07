@@ -127,6 +127,7 @@ fn func_in(w: WireFunc, source: &Rc<str>, origin: &Rc<str>) -> Rc<FuncCode> {
         origin: origin.clone(),
         native: Cell::new(None),
         fast: Cell::new(None),
+        ctor_cap: Cell::new(0),
     })
 }
 

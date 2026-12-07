@@ -267,6 +267,10 @@ impl PropMap {
         }
     }
 
+    pub fn named_count(&self) -> usize {
+        self.named_len()
+    }
+
     pub fn reserve_named(&mut self, n: usize) {
         self.vals.reserve_exact(n);
     }

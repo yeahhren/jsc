@@ -117,6 +117,7 @@ pub enum Op {
     JumpIfTrueKeep(u32),
     JumpIfNotNullishKeep(u32),
     JumpIfNotUndefinedKeep(u32),
+    GuardCall(u32, u32, u32),
     OptJump(u32),
     OptJumpCall(u32),
     Call(u32),
@@ -261,6 +262,7 @@ pub struct FuncCode {
     pub origin: Rc<str>,
     pub native: Cell<Option<NativeFn>>,
     pub fast: Cell<Option<crate::fast::FastFn>>,
+    pub ctor_cap: Cell<u8>,
 }
 
 #[derive(Debug, Clone)]

@@ -151,9 +151,32 @@ impl JsStr {
     }
 }
 
+struct Interned {
+    key: Box<str>,
+    val: JsStr,
+}
+
+thread_local! {
+    static LITERALS: std::cell::RefCell<Vec<Option<Interned>>> = std::cell::RefCell::new((0..256).map(|_| None).collect());
+}
+
 impl From<&str> for JsStr {
     fn from(s: &str) -> Self {
-        Self::new(s.encode_utf16().collect::<Vec<u16>>())
+        if s.len() > 24 || s.is_empty() {
+            return Self::new(s.encode_utf16().collect::<Vec<u16>>());
+        }
+        let slot = ((s.as_ptr() as usize >> 3) ^ s.len().wrapping_mul(31)) & 255;
+        LITERALS.with(|c| {
+            let mut c = c.borrow_mut();
+            if let Some(e) = &c[slot] {
+                if &*e.key == s {
+                    return e.val.clone();
+                }
+            }
+            let v = Self::new(s.encode_utf16().collect::<Vec<u16>>());
+            c[slot] = Some(Interned { key: s.into(), val: v.clone() });
+            v
+        })
     }
 }
 

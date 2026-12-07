@@ -363,6 +363,21 @@ pub unsafe extern "C" fn jsc_f_call_cached(vm: *mut Vm, argc: u32, base: *mut Va
 }
 
 #[no_mangle]
+pub extern "C" fn jsc_f_numop(op: u32, x: f64, y: f64) -> f64 {
+    use crate::convert::{to_int32_f64, to_uint32_f64};
+    match op {
+        4 => x % y,
+        6 => (to_int32_f64(x) & to_int32_f64(y)) as f64,
+        7 => (to_int32_f64(x) | to_int32_f64(y)) as f64,
+        8 => (to_int32_f64(x) ^ to_int32_f64(y)) as f64,
+        9 => to_int32_f64(x).wrapping_shl(to_uint32_f64(y) & 31) as f64,
+        10 => to_int32_f64(x).wrapping_shr(to_uint32_f64(y) & 31) as f64,
+        11 => to_uint32_f64(x).wrapping_shr(to_uint32_f64(y) & 31) as f64,
+        _ => f64::NAN,
+    }
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn jsc_f_call(vm: *mut Vm, argc: u32, base: *mut Value, exc: *mut Value) -> u32 {
     let vm = &mut *vm;
     let func = take(base);
@@ -707,6 +722,7 @@ fn symbols_core() -> Vec<(&'static str, usize)> {
         ("jsc_f_setprop", jsc_f_setprop as usize),
         ("jsc_f_getelem", jsc_f_getelem as usize),
         ("jsc_f_setelem", jsc_f_setelem as usize),
+        ("jsc_f_numop", jsc_f_numop as usize),
         ("jsc_f_call", jsc_f_call as usize),
         ("jsc_f_call_cached", jsc_f_call_cached as usize),
         ("jsc_f_new", jsc_f_new as usize),

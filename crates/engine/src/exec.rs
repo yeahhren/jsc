@@ -315,6 +315,9 @@ pub fn step_slow(vm: &mut Vm, f: &mut Frame, code: &crate::bytecode::FuncCode) -
         Op::CopyScope => {
             f.env = f.env.as_ref().map(|e| e.copy());
         }
+        Op::GuardCall(_, _, t) => {
+            f.pc = *t as usize;
+        }
         Op::PushWith => {
             let v = f.pop();
             let o = vm.to_object(&v)?;

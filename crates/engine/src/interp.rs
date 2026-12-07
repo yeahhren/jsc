@@ -192,6 +192,23 @@ impl Vm {
     }
 
     pub fn proto_from_constructor(&mut self, nt: &Obj, default: &Obj) -> JsResult<Obj> {
+        thread_local! {
+            static PROTOTYPE: crate::property::PropKey = crate::property::PropKey::name("prototype");
+        }
+        let direct = PROTOTYPE.with(|k| {
+            let d = nt.borrow();
+            if !matches!(d.class, Class::Function(_)) {
+                return None;
+            }
+            let i = d.props.find_named(k)?;
+            match d.props.val_at(i) {
+                Some(crate::property::Prop { slot: crate::property::Slot::Data(Value::Obj(p)), .. }) => Some(p.clone()),
+                _ => None,
+            }
+        });
+        if let Some(p) = direct {
+            return Ok(p);
+        }
         match self.get_str(nt, "prototype")? {
             Value::Obj(p) => Ok(p),
             _ => {
@@ -470,6 +487,10 @@ pub fn construct_closure(vm: &mut Vm, f: &Obj, args: &[Value], nt: &Obj, caller:
         let default = vm.intr.object_proto.clone();
         let proto = vm.proto_from_constructor(nt, &default)?;
         let obj = Obj::new(Some(proto), Class::Ordinary);
+        let cap = code.ctor_cap.get() as usize;
+        if cap > 0 {
+            obj.borrow_mut().props.reserve_named(cap);
+        }
         if code.has_fields {
             vm.initialize_fields(&obj, f)?;
         }
@@ -483,6 +504,12 @@ pub fn construct_closure(vm: &mut Vm, f: &Obj, args: &[Value], nt: &Obj, caller:
             let v = unsafe { out.assume_init() };
             if st != 0 {
                 return Err(v);
+            }
+            if let Value::Obj(o) = &this {
+                let n = o.borrow().props.named_count();
+                if n > code.ctor_cap.get() as usize && n < 64 {
+                    code.ctor_cap.set(n as u8);
+                }
             }
             return Ok(if v.is_object() { v } else { this });
         }

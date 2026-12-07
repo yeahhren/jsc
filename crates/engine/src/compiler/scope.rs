@@ -610,6 +610,7 @@ impl<'s> Compiler<'s> {
             origin: self.origin.clone(),
             native: std::cell::Cell::new(None),
             fast: std::cell::Cell::new(None),
+            ctor_cap: std::cell::Cell::new(0),
         })
     }
 }
