@@ -72,25 +72,25 @@ pub unsafe fn is_marked(h: &Heap, w: usize) -> bool {
 unsafe fn drain(h: &mut Heap) {
     while let Some((s, l)) = h.marks.pop() {
         let mut p = s;
-        let e = s + (l & !7);
-        while p < e {
-            let w = *(p as *const usize);
+        let e = s + (l & !3);
+        while p + 8 <= e {
+            let w = (p as *const usize).read_unaligned();
             if w.wrapping_sub(h.base) < h.reserved {
                 mark_word(h, w);
             }
-            p += 8;
+            p += 4;
         }
     }
 }
 
 unsafe fn scan_range(h: &mut Heap, lo: usize, hi: usize) {
-    let mut p = (lo + 7) & !7;
+    let mut p = (lo + 3) & !3;
     while p + 8 <= hi {
-        let w = *(p as *const usize);
+        let w = (p as *const usize).read_unaligned();
         if w.wrapping_sub(h.base) < h.reserved {
             mark_word(h, w);
         }
-        p += 8;
+        p += 4;
     }
     drain(h);
 }

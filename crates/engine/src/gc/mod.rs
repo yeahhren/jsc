@@ -20,6 +20,7 @@ pub fn init_engine_thread() -> bool {
         if !h.ready {
             let mb = std::env::var("JSC_GC_MIN_MB").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(64).max(1);
             h.init(mb);
+            heap::TRACE.store(std::env::var_os("JSC_GC_TRACE").is_some(), Ordering::Relaxed);
         }
         if h.ready {
             h.stack_hi = sys::stack_high();

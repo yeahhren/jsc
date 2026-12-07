@@ -287,7 +287,7 @@ impl Heap {
 
     unsafe fn release_blocks(&mut self, start: usize, n: usize) {
         for b in start..start + n {
-            let m = self.meta(b);
+            let m = &mut *self.meta.add(b);
             m.kind = K_FREE;
             m.dirty = 1;
             m.marks = [0; 32];
@@ -365,7 +365,7 @@ impl Heap {
                 }
                 return std::ptr::null_mut();
             };
-            let m = self.meta(b);
+            let m = &mut *self.meta.add(b);
             let was_dirty = m.dirty != 0;
             m.kind = K_SMALL;
             m.class = ci as u8;
@@ -540,15 +540,19 @@ impl Heap {
             c.partial = NONE;
         }
         for b in 0..self.high {
-            let m = self.meta(b);
+            let m = &mut *self.meta.add(b);
             if m.kind == K_SMALL {
                 m.marks = [0; 32];
             } else if m.kind == K_HEAD {
                 m.marks[0] = 0;
             }
         }
+        let before = self.in_use;
         super::mark::run(self);
         self.sweep();
+        if TRACE.load(std::sync::atomic::Ordering::Relaxed) {
+            eprintln!("gc #{}: blocks {} -> {} (high {}, hi {:#x})", self.collections, before, self.in_use, self.high, self.stack_hi);
+        }
         self.collections += 1;
         self.in_gc = false;
     }
@@ -558,7 +562,7 @@ impl Heap {
         let mut b = self.high;
         while b > 0 {
             b -= 1;
-            let m = self.meta(b);
+            let m = &mut *self.meta.add(b);
             match m.kind {
                 K_SMALL => {
                     let mut live = 0u32;
@@ -609,3 +613,5 @@ pub fn lock_pins() {
 pub fn unlock_pins() {
     PIN_LOCK.store(false, std::sync::atomic::Ordering::Release);
 }
+
+pub static TRACE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
