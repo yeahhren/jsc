@@ -94,8 +94,10 @@ pub struct Emitter<'a, 'b> {
     unwind: ir::Block,
     stack: Vec<Opd>,
     terminated: bool,
+    gen_ss: Option<StackSlot>,
     call_sites: Option<Vec<ir::GlobalValue>>,
     global_sites: Option<Vec<ir::GlobalValue>>,
+    prop_sites: Option<Vec<ir::GlobalValue>>,
 }
 
 impl<'a, 'b> Emitter<'a, 'b> {
@@ -115,6 +117,11 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let ctx_ss = b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 40, 3));
         let unwind = b.create_block();
         let budget = b.declare_var(types::I32);
+        let gen_ss = if code.ops.iter().any(|o| crate::fast::plan::generic_effect(o).is_some()) {
+            Some(b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, jsc_engine::fast::GEN_FRAME_SIZE as u32, 3)))
+        } else {
+            None
+        };
         Emitter {
             b,
             code,
@@ -138,8 +145,10 @@ impl<'a, 'b> Emitter<'a, 'b> {
             unwind,
             stack: Vec::new(),
             terminated: false,
+            gen_ss,
             call_sites: None,
             global_sites: None,
+            prop_sites: None,
         }
     }
 
@@ -334,6 +343,11 @@ impl<'a, 'b> Emitter<'a, 'b> {
         }
         let bud = self.iconst32(1024);
         self.b.def_var(self.budget, bud);
+        if let Some(g) = self.gen_ss {
+            let a = self.b.ins().stack_addr(types::I64, g, 0);
+            let z = self.b.ins().iconst(types::I8, 0);
+            self.b.ins().store(TRUSTED, z, a, 0);
+        }
         for i in 0..self.total {
             let a = self.addr(i);
             self.store_tag(a, 0);
@@ -385,6 +399,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         }
 
         self.b.switch_to_block(self.unwind);
+        self.gen_cleanup();
         let base = self.addr(0);
         let tot = self.iconst32(self.total as i64);
         let exc = self.exc();
@@ -697,9 +712,10 @@ impl<'a, 'b> Emitter<'a, 'b> {
         }
     }
 
-    pub fn set_sites(&mut self, calls: Vec<ir::GlobalValue>, globals: Vec<ir::GlobalValue>) {
+    pub fn set_sites(&mut self, calls: Vec<ir::GlobalValue>, globals: Vec<ir::GlobalValue>, props: Vec<ir::GlobalValue>) {
         self.call_sites = Some(calls);
         self.global_sites = Some(globals);
+        self.prop_sites = Some(props);
     }
 
     fn site(&mut self, call: bool) -> Value {
@@ -713,6 +729,60 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 let addr = if call { jsc_engine::fast::new_call_cache() } else { jsc_engine::fast::new_global_cache() };
                 self.b.ins().iconst(types::I64, addr as i64)
             }
+        }
+    }
+
+    fn prop_site(&mut self) -> Value {
+        match &mut self.prop_sites {
+            Some(p) => {
+                let gv = p.pop().expect("prop cache site data exhausted");
+                self.b.ins().symbol_value(types::I64, gv)
+            }
+            None => {
+                let addr = jsc_engine::fast_ic::new_prop_cache();
+                self.b.ins().iconst(types::I64, addr as i64)
+            }
+        }
+    }
+
+    fn helper_ic(&mut self, name: &'static str, idx: u32, base: Value) {
+        let (vm, ctx, exc) = (self.vm, self.ctx, self.exc());
+        let k = self.iconst32(idx as i64);
+        let cache = self.prop_site();
+        let st = self.call(name, &[vm, ctx, k, base, exc, cache]).unwrap();
+        self.check(st);
+    }
+
+    fn gen_cleanup(&mut self) {
+        let Some(g) = self.gen_ss else { return };
+        let a = self.b.ins().stack_addr(types::I64, g, 0);
+        let live = self.b.ins().load(types::I8, TRUSTED, a, 0);
+        let drop = self.b.create_block();
+        let cont = self.b.create_block();
+        self.b.ins().brif(live, drop, &[], cont, &[]);
+        self.b.switch_to_block(drop);
+        self.call("jsc_f_gen_drop", &[a]);
+        self.b.ins().jump(cont, &[]);
+        self.b.switch_to_block(cont);
+    }
+
+    fn emit_generic(&mut self, pc: usize, pops: usize, pushes: usize) {
+        self.materialize_all();
+        let depth = self.stack.len();
+        let g = self.gen_ss.expect("generic frame slot");
+        let gf = self.b.ins().stack_addr(types::I64, g, 0);
+        let base = self.pos(0);
+        let vm = self.vm;
+        let ctx = self.ctx;
+        let d = self.iconst32(depth as i64);
+        let cap = self.iconst32(self.plan.max_depth as i64);
+        let p = self.iconst32(pc as i64);
+        let exc = self.exc();
+        let st = self.call("jsc_f_op", &[vm, ctx, gf, base, d, cap, p, exc]).unwrap();
+        self.check(st);
+        self.stack.truncate(depth - pops);
+        for _ in 0..pushes {
+            self.stack.push(Opd::Mem);
         }
     }
 
@@ -964,6 +1034,37 @@ impl<'a, 'b> Emitter<'a, 'b> {
                     }
                 }
             }
+            Op::NewObject => {
+                let p = self.stack.len();
+                self.stack.push(Opd::Mem);
+                let dst = self.pos(p);
+                let vm = self.vm;
+                self.call("jsc_f_newobject", &[vm, dst]);
+            }
+            Op::NewArray => {
+                let p = self.stack.len();
+                self.stack.push(Opd::Mem);
+                let dst = self.pos(p);
+                let vm = self.vm;
+                self.call("jsc_f_newarray", &[vm, dst]);
+            }
+            Op::ArrayPush => {
+                let n = self.stack.len();
+                self.materialize(n - 1);
+                self.materialize(n - 2);
+                let a = self.pos(n - 2);
+                let vm = self.vm;
+                self.call("jsc_f_arraypush", &[vm, a]);
+                self.stack.pop();
+            }
+            Op::InitProp(idx) => {
+                let n = self.stack.len();
+                self.materialize(n - 1);
+                self.materialize(n - 2);
+                let a = self.pos(n - 2);
+                self.helper_ic("jsc_f_initprop_ic", *idx as u32, a);
+                self.stack.pop();
+            }
             Op::GetGlobal(idx) => {
                 let p = self.stack.len();
                 self.stack.push(Opd::Mem);
@@ -985,14 +1086,14 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 let i = self.stack.len() - 1;
                 self.materialize(i);
                 let a = self.pos(i);
-                self.helper_stmt("jsc_f_getprop", &[*idx as i64], a, true);
+                self.helper_ic("jsc_f_getprop_ic", *idx as u32, a);
             }
             Op::SetProp(idx) => {
                 let n = self.stack.len();
                 self.materialize(n - 1);
                 self.materialize(n - 2);
                 let a = self.pos(n - 2);
-                self.helper_stmt("jsc_f_setprop", &[*idx as i64], a, true);
+                self.helper_ic("jsc_f_setprop_ic", *idx as u32, a);
                 self.stack.pop();
             }
             Op::GetElem => {
@@ -1000,7 +1101,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 self.materialize(n - 1);
                 self.materialize(n - 2);
                 let a = self.pos(n - 2);
-                self.helper_stmt("jsc_f_getelem", &[], a, false);
+                self.helper_stmt("jsc_f_getelem_ic", &[], a, false);
                 self.stack.pop();
             }
             Op::SetElem => {
@@ -1009,7 +1110,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                     self.materialize(n - 1 - k);
                 }
                 let a = self.pos(n - 3);
-                self.helper_stmt("jsc_f_setelem", &[], a, true);
+                self.helper_stmt("jsc_f_setelem_ic", &[], a, true);
                 self.stack.truncate(n - 2);
             }
             Op::Call(argc) => {
@@ -1127,14 +1228,29 @@ impl<'a, 'b> Emitter<'a, 'b> {
                     let a = self.mem_local(l);
                     self.drop_at(a);
                 }
+                self.gen_cleanup();
                 let z = self.iconst32(0);
                 self.b.ins().return_(&[z]);
                 self.terminated = true;
             }
-            _ => {
-                self.b.ins().trap(TrapCode::unwrap_user(3));
+            Op::Throw => {
+                let i = self.stack.len() - 1;
+                self.materialize(i);
+                let src = self.pos(i);
+                let exc = self.exc();
+                self.copy_val(exc, src);
+                self.store_tag(src, 0);
+                self.stack.pop();
+                self.b.ins().jump(self.unwind, &[]);
                 self.terminated = true;
             }
+            _ => match crate::fast::plan::generic_effect(op) {
+                Some((pops, pushes)) => self.emit_generic(pc, pops, pushes),
+                None => {
+                    self.b.ins().trap(TrapCode::unwrap_user(3));
+                    self.terminated = true;
+                }
+            },
         }
     }
 }

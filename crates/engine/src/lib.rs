@@ -15,6 +15,7 @@ pub mod dispose;
 pub mod env;
 pub mod exec;
 pub mod fast;
+pub mod fast_ic;
 pub mod exec_fast;
 pub mod generator;
 pub mod heap;

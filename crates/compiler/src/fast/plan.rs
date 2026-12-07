@@ -29,8 +29,28 @@ pub struct Plan {
     pub num_class: Vec<bool>,
 }
 
+pub fn generic_effect(op: &Op) -> Option<(usize, usize)> {
+    use Op::*;
+    Some(match op {
+        Rot3 => (3, 3),
+        Rot4 => (4, 4),
+        Bury(n) => (*n as usize + 1, *n as usize + 1),
+        Pick(n) => (*n as usize + 1, *n as usize + 2),
+        NewObject | NewArray | RegExp(..) | BigInt(_) | TemplateObject(_) | TypeofGlobal(_) => (0, 1),
+        ArrayPush | ArraySpread | InitProp(_) | InitGetter(_) | InitSetter(_) | InitProto | ObjectSpread => (2, 1),
+        ArrayHole | DeleteProp(_) | ToPropertyKey | ToStr | CheckObjectCoercible => (1, 1),
+        InitElem | InitGetterElem | InitSetterElem | DeleteElem => (3, 1),
+        ToPropertyKeyOf | SetFunctionNameElem => (2, 2),
+        CopyRest(n) => (*n as usize + 1, 1),
+        _ => return None,
+    })
+}
+
 pub fn effect(op: &Op) -> Option<(usize, usize)> {
     use Op::*;
+    if let Some(e) = generic_effect(op) {
+        return Some(e);
+    }
     Some(match op {
         Undefined | Null | True | False | Num(_) | Str(_) => (0, 1),
         Pop => (1, 0),
@@ -53,7 +73,7 @@ pub fn effect(op: &Op) -> Option<(usize, usize)> {
         JumpIfFalseKeep(_) | JumpIfTrueKeep(_) | JumpIfNotNullishKeep(_) | JumpIfNotUndefinedKeep(_) => (1, 1),
         Call(n) => (*n as usize + 2, 1),
         New(n) => (*n as usize + 1, 1),
-        Return => (1, 0),
+        Return | Throw => (1, 0),
         GetArg(_) => (0, 1),
         LoadThis => (0, 1),
         PushScope(_) | PopScope | CopyScope | Nop => (0, 0),
@@ -96,6 +116,7 @@ pub fn is_leader_boundary(op: &Op) -> bool {
             | Op::JumpIfNotNullishKeep(_)
             | Op::JumpIfNotUndefinedKeep(_)
             | Op::Return
+            | Op::Throw
     )
 }
 
@@ -198,7 +219,7 @@ pub fn build(code: &FuncCode) -> Option<Plan> {
         let fall = pc + 1;
         let mut succs: Vec<(usize, i32)> = Vec::new();
         match op {
-            Op::Return => {}
+            Op::Return | Op::Throw => {}
             Op::Jump(t) => succs.push((*t as usize, nd as i32)),
             Op::JumpIfFalse(t) | Op::JumpIfTrue(t) => {
                 succs.push((*t as usize, nd as i32));
@@ -261,7 +282,7 @@ fn successors(code: &FuncCode, pc: usize) -> Vec<usize> {
     if let Some(t) = target_of(op) {
         v.push(t as usize);
     }
-    if !matches!(op, Op::Return | Op::Jump(_)) {
+    if !matches!(op, Op::Return | Op::Throw | Op::Jump(_)) {
         v.push(pc + 1);
     }
     v

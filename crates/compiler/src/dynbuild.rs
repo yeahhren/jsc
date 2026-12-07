@@ -35,10 +35,11 @@ pub fn native_object(root: &Rc<FuncCode>, image: &[u8], opts: &CompileOptions) -
         let mut fast = None;
         if crate::fast::eligible(code) {
             let fid = module.declare_function(&format!("jsc_fast_{i}"), Linkage::Local, &crate::fast::emit::fast_sig(cc))?;
-            let (calls, globals) = crate::fast::site_counts(code);
+            let (calls, globals, props) = crate::fast::site_counts(code);
             let calls = site_data(&mut module, "call", i, calls, std::mem::size_of::<jsc_engine::fast::CallCache>())?;
             let globals = site_data(&mut module, "global", i, globals, std::mem::size_of::<jsc_engine::fast::GlobalCache>())?;
-            let sites = crate::fast::SiteData { calls, globals };
+            let props = site_data(&mut module, "prop", i, props, jsc_engine::fast_ic::PROP_CACHE_SIZE)?;
+            let sites = crate::fast::SiteData { calls, globals, props };
             if crate::fast::define(&mut module, &mut ctx, &mut fbc, fid, &helpers, code, cc, frontend, Some(&sites))? {
                 fast = Some(fid);
             }

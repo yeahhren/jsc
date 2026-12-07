@@ -25,6 +25,14 @@ pub const HELPERS: &[(&str, &str, bool)] = &[
     ("jsc_f_getglobal_cached", "ppippp", true),
     ("jsc_f_getprop", "ppipp", true),
     ("jsc_f_setprop", "ppipp", true),
+    ("jsc_f_getprop_ic", "ppippp", true),
+    ("jsc_f_setprop_ic", "ppippp", true),
+    ("jsc_f_initprop_ic", "ppippp", true),
+    ("jsc_f_newobject", "pp", false),
+    ("jsc_f_newarray", "pp", false),
+    ("jsc_f_arraypush", "pp", false),
+    ("jsc_f_getelem_ic", "ppp", true),
+    ("jsc_f_setelem_ic", "pppp", true),
     ("jsc_f_getelem", "ppp", true),
     ("jsc_f_setelem", "pppp", true),
     ("jsc_f_call", "pipp", true),
@@ -38,6 +46,8 @@ pub const HELPERS: &[(&str, &str, bool)] = &[
     ("jsc_f_tick", "pp", true),
     ("jsc_f_cleanup", "pi", false),
     ("jsc_f_unwind", "pipp", false),
+    ("jsc_f_op", "ppppiiip", true),
+    ("jsc_f_gen_drop", "p", false),
 ];
 
 fn helper_sig(cc: CallConv, params: &str, ret: bool) -> Signature {
@@ -66,12 +76,14 @@ pub fn eligible(code: &FuncCode) -> bool {
 pub struct SiteData {
     pub calls: Vec<DataId>,
     pub globals: Vec<DataId>,
+    pub props: Vec<DataId>,
 }
 
-pub fn site_counts(code: &FuncCode) -> (usize, usize) {
+pub fn site_counts(code: &FuncCode) -> (usize, usize, usize) {
     let calls = code.ops.iter().filter(|o| matches!(o, Op::Call(_))).count();
     let globals = code.ops.iter().filter(|o| matches!(o, Op::GetGlobal(_))).count();
-    (calls, globals)
+    let props = code.ops.iter().filter(|o| matches!(o, Op::GetProp(_) | Op::SetProp(_) | Op::InitProp(_))).count();
+    (calls, globals, props)
 }
 
 pub fn define<M: Module>(
@@ -98,7 +110,8 @@ pub fn define<M: Module>(
         if let Some(sd) = sites {
             let calls = sd.calls.iter().rev().map(|d| module.declare_data_in_func(*d, em.b.func)).collect();
             let globals = sd.globals.iter().rev().map(|d| module.declare_data_in_func(*d, em.b.func)).collect();
-            em.set_sites(calls, globals);
+            let props = sd.props.iter().rev().map(|d| module.declare_data_in_func(*d, em.b.func)).collect();
+            em.set_sites(calls, globals, props);
         }
         em.run(frontend);
     }

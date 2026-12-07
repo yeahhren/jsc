@@ -455,8 +455,87 @@ pub unsafe extern "C" fn jsc_f_unwind(slots: *mut Value, n: u32, exc: *mut Value
     jsc_f_cleanup(slots, n);
 }
 
+#[repr(C)]
+pub struct GenFrame {
+    pub live: u8,
+    frame: std::mem::MaybeUninit<crate::interp::Frame>,
+}
+
+pub const GEN_FRAME_SIZE: usize = std::mem::size_of::<GenFrame>();
+
+#[no_mangle]
+pub unsafe extern "C" fn jsc_f_op(
+    vm: *mut Vm,
+    ctx: *const FastCtx,
+    gf: *mut GenFrame,
+    base: *mut Value,
+    depth: u32,
+    cap: u32,
+    pc: u32,
+    exc: *mut Value,
+) -> u32 {
+    let vm = &mut *vm;
+    let gf = &mut *gf;
+    let c = &*ctx;
+    if gf.live == 0 {
+        Rc::increment_strong_count(c.code);
+        gf.frame.write(crate::interp::Frame {
+            code: Rc::from_raw(c.code),
+            pc: 0,
+            stack: Vec::from_raw_parts(base, 0, cap as usize),
+            env: (*c.env).clone(),
+            fn_env: None,
+            handlers: Vec::new(),
+            args: Vec::new(),
+            retval: Value::Undefined,
+            func: None,
+            delegate: crate::interp::Delegate::Idle,
+        });
+        gf.live = 1;
+    }
+    let f = gf.frame.assume_init_mut();
+    f.stack.set_len(depth as usize);
+    f.pc = pc as usize;
+    let r = crate::exec::step_slow(vm, f, &*c.code);
+    let after = f.stack.len();
+    for i in after..cap as usize {
+        std::ptr::write(base.add(i), Value::Undefined);
+    }
+    match r {
+        Ok(crate::interp::Flow::Next) => 0,
+        Ok(_) => {
+            let e = vm.type_error::<()>("unsupported operation in compiled code").err().unwrap_or(Value::Undefined);
+            std::ptr::write(exc, e);
+            1
+        }
+        Err(e) => {
+            std::ptr::write(exc, e);
+            1
+        }
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn jsc_f_gen_drop(gf: *mut GenFrame) {
+    let gf = &mut *gf;
+    if gf.live != 0 {
+        gf.live = 0;
+        let f = gf.frame.assume_init_mut();
+        std::mem::forget(std::mem::take(&mut f.stack));
+        std::ptr::drop_in_place(f);
+    }
+}
+
 pub fn symbols() -> Vec<(&'static str, usize)> {
+    let mut v = symbols_core();
+    v.extend(crate::fast_ic::symbols());
+    v
+}
+
+fn symbols_core() -> Vec<(&'static str, usize)> {
     vec![
+        ("jsc_f_op", jsc_f_op as *const () as usize),
+        ("jsc_f_gen_drop", jsc_f_gen_drop as *const () as usize),
         ("jsc_f_clone", jsc_f_clone as usize),
         ("jsc_f_drop", jsc_f_drop as usize),
         ("jsc_f_str", jsc_f_str as usize),
