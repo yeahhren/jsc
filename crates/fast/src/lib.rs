@@ -187,7 +187,7 @@ pub fn pure_arity(code: &FuncCode) -> Option<usize> {
 
 pub enum Mode {
     Fast,
-    Osr { pc: usize },
+    Osr { pc: usize, map: Option<emit::OsrMap> },
     Num { arity: usize, pure_target: Option<FuncId> },
     Pure { arity: usize, this_id: FuncId },
 }
@@ -219,6 +219,7 @@ pub struct SiteAddrs {
     pub globals: Vec<usize>,
     pub props: Vec<usize>,
     pub codes: Vec<usize>,
+    pub code_ptr: Option<usize>,
 }
 
 pub enum Sites<'a> {
@@ -248,8 +249,11 @@ pub fn define<M: Module>(
     frontend: TargetFrontendConfig,
     sites: Option<&Sites>,
     targets: &[FuncId],
-    mode: Mode,
+    mut mode: Mode,
 ) -> Result<bool> {
+    if std::env::var_os("JSC_DUMP_OPS").is_some() {
+        eprintln!("-- define {} kind={:?} ops={}", code.name.to_string(), code.kind, code.ops.len());
+    }
     let Some(plan) = plan::build(code) else { return Ok(false) };
     if std::env::var_os("JSC_DUMP_OPS").is_some() {
         eprintln!("== {} kind={:?} this={:?}", code.name.to_string(), code.kind, code.this_slot);
@@ -291,6 +295,9 @@ pub fn define<M: Module>(
             Some(Sites::Addrs(sa)) => {
                 em.set_sites(emit::Pool::Addrs(sa.calls.clone()), emit::Pool::Addrs(sa.globals.clone()), emit::Pool::Addrs(sa.props.clone()), None, None);
                 em.set_inline_codes(sa.codes.clone());
+                if let Some(p) = sa.code_ptr {
+                    em.set_ctx_code(p);
+                }
                 em.tier2 = true;
             }
             None => {}
@@ -298,10 +305,10 @@ pub fn define<M: Module>(
         let refs = targets.iter().map(|t| module.declare_func_in_func(*t, em.b.func)).collect();
         em.set_inline_targets(refs);
         em.set_layout(layout());
-        match &mode {
+        match &mut mode {
             Mode::Fast => em.run(frontend),
-            Mode::Osr { pc } => {
-                em.set_osr(*pc);
+            Mode::Osr { pc, map } => {
+                em.set_osr(*pc, map.take());
                 em.run(frontend);
             }
             Mode::Num { arity, pure_target } => {

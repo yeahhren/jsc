@@ -125,7 +125,7 @@ fn blacklisted_in_literal(op: &Op) -> bool {
     )
 }
 
-fn callee_plan(c: &FuncCode, caller_strict: bool) -> Option<Plan> {
+fn callee_plan(c: &FuncCode, caller_strict: bool, fb: bool) -> Option<Plan> {
     if !matches!(c.kind, ClosureKind::Normal | ClosureKind::Arrow | ClosureKind::Method) {
         return None;
     }
@@ -146,13 +146,17 @@ fn callee_plan(c: &FuncCode, caller_strict: bool) -> Option<Plan> {
         if p.depth[pc] < 0 {
             continue;
         }
-        if !allowed(op) {
+        if !allowed(op) || (fb && matches!(op, Op::GuardCall(..))) {
             return None;
         }
-        if let Op::GetVar(h, _) | Op::SetVar(h, _) | Op::InitVar(h, _) = op {
-            if resolve(&p.scopes[pc], *h).is_err() {
-                return None;
+        match op {
+            Op::GetVar(h, _) | Op::SetVar(h, _) if fb => {}
+            Op::GetVar(h, _) | Op::SetVar(h, _) | Op::InitVar(h, _) => {
+                if resolve(&p.scopes[pc], *h).is_err() {
+                    return None;
+                }
             }
+            _ => {}
         }
     }
     Some(p)
@@ -380,7 +384,7 @@ pub fn expand(all: &[Rc<FuncCode>], ix: &Index, idx: usize, definable: &[bool]) 
             continue;
         }
         if !callee_plans.contains_key(&ci) {
-            match callee_plan(&all[ci], caller.strict) {
+            match callee_plan(&all[ci], caller.strict, false) {
                 Some(p) => {
                     callee_plans.insert(ci, p);
                 }
@@ -508,7 +512,7 @@ pub fn expand(all: &[Rc<FuncCode>], ix: &Index, idx: usize, definable: &[bool]) 
             let callee = &*all[site.callee];
             let cp = &callee_plans[&site.callee];
             let absorb = site.absorb.map(|oi| &objs[oi]);
-            emit_site(&mut out, &mut layouts, &mut strs, &mut targets, site, callee, cp, absorb, caller.strs.len());
+            emit_site(&mut out, &mut layouts, &mut strs, &mut targets, site, callee, cp, absorb, caller.strs.len(), false, &mut Vec::new());
             if site.absorb.is_some() {
                 skip_to = pc + 2;
                 newpc[pc + 1] = out.len();
@@ -578,6 +582,8 @@ fn emit_site(
     cp: &Plan,
     absorb: Option<&Obj>,
     caller_strs: usize,
+    fb: bool,
+    trace: &mut Vec<(usize, usize)>,
 ) {
     let _ = caller_strs;
     let n = site.argc;
@@ -646,6 +652,14 @@ fn emit_site(
                     out.push(Op::Undefined);
                 }
             }
+            Op::GetVar(h, sl) if fb => match resolve(&cp.scopes[k], *h) {
+                Ok(_) => out.push(op.clone()),
+                Err(r) => out.push(Op::GetVarEnv(tidx, r, *sl)),
+            },
+            Op::SetVar(h, sl) if fb => match resolve(&cp.scopes[k], *h) {
+                Ok(_) => out.push(op.clone()),
+                Err(r) => out.push(Op::SetVarEnv(tidx, r, *sl)),
+            },
             Op::Return => {
                 for _ in 0..b + 2 {
                     out.push(Op::PopScope);
@@ -668,6 +682,11 @@ fn emit_site(
         }
     }
     cmap[callee.ops.len()] = out.len();
+    for k in 0..callee.ops.len() {
+        for j in cmap[k]..cmap[k + 1] {
+            trace.push((j, k));
+        }
+    }
     for i in jumps {
         let t = match &out[i] {
             Op::Jump(t)
@@ -710,6 +729,110 @@ fn emit_site(
         out[e] = Op::Jump(end);
     }
     out[guard_at] = Op::GuardCall(tidx, n, slow);
+}
+
+pub struct FbExpanded {
+    pub code: FuncCode,
+    pub targets: Vec<usize>,
+    pub newpc: Vec<usize>,
+    pub origin: Vec<Option<(usize, usize)>>,
+}
+
+fn set_target(op: &mut Op, t: u32) {
+    match op {
+        Op::Jump(x)
+        | Op::GuardCall(_, _, x)
+        | Op::GuardFn(_, x)
+        | Op::GuardProp(_, x)
+        | Op::JumpIfFalse(x)
+        | Op::JumpIfTrue(x)
+        | Op::JumpIfFalseKeep(x)
+        | Op::JumpIfTrueKeep(x)
+        | Op::JumpIfNotNullishKeep(x)
+        | Op::JumpIfNotUndefinedKeep(x) => *x = t,
+        _ => {}
+    }
+}
+
+pub fn expand_fb(all: &[Rc<FuncCode>], idx: usize, chosen: &[(usize, usize)], base_targets: &[usize]) -> Option<FbExpanded> {
+    let caller = &*all[idx];
+    let plan = plan::build(caller)?;
+    if plan.env_mode {
+        return None;
+    }
+    let n_ops = caller.ops.len();
+    let guarded: HashSet<usize> = caller
+        .ops
+        .iter()
+        .filter_map(|o| match o {
+            Op::GuardCall(_, _, t) => Some(*t as usize),
+            _ => None,
+        })
+        .collect();
+    let mut sites: Vec<Site> = Vec::new();
+    let mut cps: HashMap<usize, Plan> = HashMap::new();
+    for &(pc, ci) in chosen {
+        if sites.len() >= MAX_SITES || ci == idx || pc >= n_ops || plan.depth[pc] < 0 || guarded.contains(&pc) {
+            continue;
+        }
+        let Op::Call(n) = caller.ops[pc] else { continue };
+        if !cps.contains_key(&ci) {
+            match callee_plan(&all[ci], caller.strict, true) {
+                Some(p) => {
+                    cps.insert(ci, p);
+                }
+                None => continue,
+            }
+        }
+        sites.push(Site { pc, argc: n, callee: ci, absorb: None });
+    }
+    if sites.is_empty() {
+        return None;
+    }
+    let site_at: HashMap<usize, usize> = sites.iter().enumerate().map(|(i, s)| (s.pc, i)).collect();
+    let mut layouts: Vec<Rc<ScopeLayout>> = caller.layouts.clone();
+    let mut strs: Vec<JsStr> = caller.strs.clone();
+    let mut out: Vec<Op> = Vec::new();
+    let mut org: Vec<Option<(usize, usize)>> = Vec::new();
+    let mut newpc: Vec<usize> = vec![0; n_ops + 1];
+    let mut caller_jumps: Vec<usize> = Vec::new();
+    let mut targets: Vec<usize> = base_targets.to_vec();
+    for pc in 0..n_ops {
+        newpc[pc] = out.len();
+        if let Some(si) = site_at.get(&pc) {
+            let site = &sites[*si];
+            let callee = &*all[site.callee];
+            let start = out.len();
+            let mut trace = Vec::new();
+            emit_site(&mut out, &mut layouts, &mut strs, &mut targets, site, callee, &cps[&site.callee], None, 0, true, &mut trace);
+            org.resize(out.len(), None);
+            for (j, k) in trace {
+                org[j] = Some((site.callee, k));
+            }
+            if let Op::GuardCall(_, _, slow) = out[start] {
+                org[slow as usize] = Some((idx, pc));
+            }
+            continue;
+        }
+        let op = caller.ops[pc].clone();
+        if plan::target_of(&op).is_some() {
+            caller_jumps.push(out.len());
+        }
+        out.push(op);
+        org.push(Some((idx, pc)));
+    }
+    newpc[n_ops] = out.len();
+    for i in caller_jumps {
+        if let Some(t) = plan::target_of(&out[i]) {
+            set_target(&mut out[i], newpc[t as usize] as u32);
+        }
+    }
+    if out.len() > MAX_TOTAL_OPS {
+        return None;
+    }
+    let code = copy_code(caller, out, strs, layouts, caller.fn_layout.clone());
+    plan::build(&code)?;
+    Some(FbExpanded { code, targets, newpc, origin: org })
 }
 
 pub struct Tree {

@@ -6,7 +6,7 @@ use cranelift_codegen::Context;
 use cranelift_frontend::FunctionBuilderContext;
 use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::{default_libcall_names, FuncId, Linkage, Module};
-use jsc_engine::bytecode::FuncCode;
+use jsc_engine::bytecode::{FuncCode, Op};
 use jsc_engine::fast::{CallCache, FastFn};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -34,6 +34,7 @@ struct Manager {
     counter: usize,
     index: HashMap<usize, usize>,
     pending: Pending,
+    keep: Vec<Rc<FuncCode>>,
     _isa: OwnedTargetIsa,
 }
 
@@ -70,7 +71,7 @@ impl Manager {
             index.insert(&**c as *const FuncCode as usize, i);
         }
         let ctx = module.make_context();
-        Ok(Manager { module, helpers, cc, frontend, ctx, fbc: FunctionBuilderContext::new(), counter: 0, index, pending, _isa: isa })
+        Ok(Manager { module, helpers, cc, frontend, ctx, fbc: FunctionBuilderContext::new(), counter: 0, index, pending, keep: Vec::new(), _isa: isa })
     }
 
     fn addrs(&self, i: usize) -> SiteAddrs {
@@ -83,6 +84,7 @@ impl Manager {
             globals: list(row.globals, g, crate::GLOBAL_STRIDE),
             props: list(row.props, p, crate::PROP_STRIDE),
             codes: self.pending.targets[i].iter().map(|t| &*self.pending.codes[*t] as *const FuncCode as usize).collect(),
+            code_ptr: None,
         }
     }
 
@@ -101,23 +103,178 @@ impl Manager {
         v
     }
 
-    fn compile(&mut self, code: *const FuncCode, osr: Option<usize>) -> Result<usize> {
-        let i = *self.index.get(&(code as usize)).ok_or_else(|| anyhow!("unknown function"))?;
-        let fc = self.pending.codes[i].clone();
-        let sites = self.addrs(i);
+    fn build(&mut self, fc: &FuncCode, sites: &SiteAddrs, mode: crate::Mode) -> Result<usize> {
         self.counter += 1;
-        let (sig, mode) = match osr {
-            Some(pc) => (emit::osr_sig(self.cc), crate::Mode::Osr { pc }),
-            None => (emit::fast_sig(self.cc), crate::Mode::Fast),
+        let sig = match &mode {
+            crate::Mode::Osr { .. } => emit::osr_sig(self.cc),
+            _ => emit::fast_sig(self.cc),
         };
         let id = self.module.declare_function(&format!("jsc_t2_{}", self.counter), Linkage::Local, &sig)?;
-        let wrapped = Sites::Addrs(&sites);
-        let ok = crate::define(&mut self.module, &mut self.ctx, &mut self.fbc, id, &self.helpers, &fc, self.cc, self.frontend, Some(&wrapped), &[], mode)?;
+        let wrapped = Sites::Addrs(sites);
+        let ok = crate::define(&mut self.module, &mut self.ctx, &mut self.fbc, id, &self.helpers, fc, self.cc, self.frontend, Some(&wrapped), &[], mode)?;
         if !ok {
             return Err(anyhow!("not definable"));
         }
         self.module.finalize_definitions()?;
         Ok(self.module.get_finalized_function(id) as usize)
+    }
+
+    fn chosen(&self, i: usize) -> Vec<(usize, usize)> {
+        let code = &self.pending.codes[i];
+        let row = &self.pending.rows[i];
+        let mut v = Vec::new();
+        if row.calls == 0 {
+            return v;
+        }
+        let mut rank = 0;
+        for (pc, op) in code.ops.iter().enumerate() {
+            if !matches!(op, Op::Call(_)) {
+                continue;
+            }
+            let c = unsafe { &*((row.calls + rank * crate::CALL_STRIDE) as *const CallCache) };
+            rank += 1;
+            if c.obj == 0 || c.code == 0 || c.intr != 0 {
+                continue;
+            }
+            if let Some(&ci) = self.index.get(&c.code) {
+                v.push((pc, ci));
+            }
+        }
+        v
+    }
+
+    fn prefix(&self, f: usize) -> (Vec<usize>, Vec<usize>, Vec<usize>) {
+        let code = &self.pending.codes[f];
+        let (mut c, mut g, mut p) = (0, 0, 0);
+        let (mut cv, mut gv, mut pv) = (Vec::new(), Vec::new(), Vec::new());
+        for op in &code.ops {
+            cv.push(c);
+            gv.push(g);
+            pv.push(p);
+            match op {
+                Op::Call(_) => c += 1,
+                Op::GetGlobal(_) => g += 1,
+                Op::GetProp(_) | Op::SetProp(_) | Op::InitProp(_) => p += 1,
+                _ => {}
+            }
+        }
+        (cv, gv, pv)
+    }
+
+    fn plan_fb(&mut self, i: usize, osr: Option<usize>) -> Option<(Rc<FuncCode>, SiteAddrs, Option<(usize, emit::OsrMap)>)> {
+        if std::env::var_os("JSC_FB_INLINE").is_none() {
+            return None;
+        }
+        let chosen = self.chosen(i);
+        if chosen.is_empty() {
+            return None;
+        }
+        let ex = crate::inline::expand_fb(&self.pending.codes, i, &chosen, &self.pending.targets[i])?;
+        let code = Rc::new(ex.code);
+        let mut pre: HashMap<usize, (Vec<usize>, Vec<usize>, Vec<usize>)> = HashMap::new();
+        let (mut calls, mut globals, mut props) = (Vec::new(), Vec::new(), Vec::new());
+        for (n, op) in code.ops.iter().enumerate() {
+            let kind = match op {
+                Op::Call(_) => 0,
+                Op::GetGlobal(_) => 1,
+                Op::GetProp(_) | Op::SetProp(_) | Op::InitProp(_) => 2,
+                _ => continue,
+            };
+            let mut addr = None;
+            if let Some((f, pc)) = ex.origin[n] {
+                let row = &self.pending.rows[f];
+                let base = [row.calls, row.globals, row.props][kind];
+                if base != 0 {
+                    if !pre.contains_key(&f) {
+                        let p = self.prefix(f);
+                        pre.insert(f, p);
+                    }
+                    let p = &pre[&f];
+                    let r = [&p.0, &p.1, &p.2][kind][pc];
+                    addr = Some(base + r * [crate::CALL_STRIDE, crate::GLOBAL_STRIDE, crate::PROP_STRIDE][kind]);
+                }
+            }
+            let a = addr.unwrap_or_else(|| match kind {
+                0 => jsc_engine::fast::new_call_cache(),
+                1 => jsc_engine::fast::new_global_cache(),
+                _ => jsc_engine::fast_ic::new_prop_cache() as usize,
+            });
+            [&mut calls, &mut globals, &mut props][kind].push(a);
+        }
+        let sites = SiteAddrs {
+            calls,
+            globals,
+            props,
+            codes: ex.targets.iter().map(|t| &*self.pending.codes[*t] as *const FuncCode as usize).collect(),
+            code_ptr: Some(&*code as *const FuncCode as usize),
+        };
+        let map = match osr {
+            None => None,
+            Some(pc) => {
+                let old = crate::plan::build(&self.pending.codes[i])?;
+                let new = crate::plan::build(&code)?;
+                let mem_idx = |p: &crate::plan::Plan| -> (Vec<Option<usize>>, usize) {
+                    let mut v = vec![None; p.locals.len()];
+                    let mut n = 0;
+                    for l in 0..p.locals.len() {
+                        if !p.num_class[l] && !p.env_mode {
+                            v[l] = Some(n);
+                            n += 1;
+                        }
+                    }
+                    (v, n)
+                };
+                let (om, on) = mem_idx(&old);
+                let (nm, nn) = mem_idx(&new);
+                let mut map = emit::OsrMap { mem: Vec::new(), num: Vec::new() };
+                let mut k = 0;
+                for (l, info) in old.locals.iter().enumerate() {
+                    let nsid = if info.sid == crate::plan::FN_SID { info.sid } else { ex.newpc[info.sid] };
+                    let nb = *new.base.get(&nsid)?;
+                    let nl = nb + info.slot as usize;
+                    let ni = new.locals.get(nl)?;
+                    if ni.sid != nsid || ni.slot != info.slot || new.num_class[nl] != old.num_class[l] {
+                        return None;
+                    }
+                    if old.num_class[l] {
+                        map.num.push((k, nl));
+                        k += 1;
+                    } else {
+                        map.mem.push((om[l]?, nm[nl]?));
+                    }
+                }
+                let d = old.depth[pc];
+                if d < 0 {
+                    return None;
+                }
+                for s in 0..d as usize {
+                    map.mem.push((on + s, nn + s));
+                }
+                Some((ex.newpc[pc], map))
+            }
+        };
+        self.keep.push(code.clone());
+        Some((code, sites, map))
+    }
+
+    fn compile(&mut self, code: *const FuncCode, osr: Option<usize>) -> Result<usize> {
+        let i = *self.index.get(&(code as usize)).ok_or_else(|| anyhow!("unknown function"))?;
+        if let Some((fc, sites, map)) = self.plan_fb(i, osr) {
+            let mode = match (osr, map) {
+                (Some(_), Some((pc, m))) => crate::Mode::Osr { pc, map: Some(m) },
+                _ => crate::Mode::Fast,
+            };
+            if let Ok(f) = self.build(&fc, &sites, mode) {
+                return Ok(f);
+            }
+        }
+        let fc = self.pending.codes[i].clone();
+        let sites = self.addrs(i);
+        let mode = match osr {
+            Some(pc) => crate::Mode::Osr { pc, map: None },
+            None => crate::Mode::Fast,
+        };
+        self.build(&fc, &sites, mode)
     }
 }
 

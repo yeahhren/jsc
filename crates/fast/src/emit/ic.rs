@@ -12,11 +12,11 @@ const KIND_ADD_CHECKED: i64 = 4;
 const KIND_STR_PROTO: i64 = 7;
 
 impl<'a, 'b> Emitter<'a, 'b> {
-    fn blk(&mut self) -> ir::Block {
+    pub(super) fn blk(&mut self) -> ir::Block {
         self.b.create_block()
     }
 
-    fn br(&mut self, c: Value, t: ir::Block, f: ir::Block) {
+    pub(super) fn br(&mut self, c: Value, t: ir::Block, f: ir::Block) {
         self.b.ins().brif(c, t, &[], f, &[]);
     }
 
@@ -785,9 +785,18 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.switch_to_block(join);
     }
 
+    fn cur_env_raw(&mut self) -> Value {
+        match self.env_ovr {
+            Some(ep) => self.b.ins().load(types::I64, TRUSTED, ep, 0),
+            None => self.b.use_var(self.cur_env),
+        }
+    }
+
     fn env_at(&mut self, l: &Layout, hops: u32) -> Value {
         let mut e = if self.env_mode {
             self.b.use_var(self.cur_env)
+        } else if let Some(ep) = self.env_ovr {
+            self.b.ins().load(types::I64, TRUSTED, ep, 0)
         } else {
             let ep = self.b.ins().load(types::I64, TRUSTED, self.ctx, 8);
             self.b.ins().load(types::I64, TRUSTED, ep, 0)
@@ -808,7 +817,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.check(st);
             return;
         };
-        let cur = self.b.use_var(self.cur_env);
+        let cur = self.cur_env_raw();
         let slow = self.blk();
         let join = self.blk();
         let vars = self.env_at(&l, hops);
@@ -825,7 +834,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.ins().store(TRUSTED, w1, dst, 8);
         self.b.ins().jump(join, &[]);
         self.b.switch_to_block(slow);
-        let st = if self.env_mode {
+        let st = if self.env_mode || self.env_ovr.is_some() {
             self.call("jsc_f_getvar_env", &[vm, cur, hv, sv, dst, exc]).unwrap()
         } else {
             self.call("jsc_f_getouter", &[vm, ctx, hv, sv, dst, exc]).unwrap()
@@ -840,7 +849,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let hv = self.iconst32(hops as i64);
         let sv = self.iconst32(slot as i64);
         let l = self.layout.expect("layout");
-        let cur = self.b.use_var(self.cur_env);
+        let cur = self.cur_env_raw();
         let slow = self.blk();
         let join = self.blk();
         self.b.append_block_param(join, types::F64);
@@ -853,7 +862,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let x = self.b.ins().load(types::F64, TRUSTED, addr, 8);
         self.b.ins().jump(join, &[x.into()]);
         self.b.switch_to_block(slow);
-        let st = if self.env_mode {
+        let st = if self.env_mode || self.env_ovr.is_some() {
             self.call("jsc_f_getvar_env", &[vm, cur, hv, sv, dst, exc]).unwrap()
         } else {
             self.call("jsc_f_getouter", &[vm, ctx, hv, sv, dst, exc]).unwrap()
@@ -912,7 +921,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.check(st);
             return;
         };
-        let cur = self.b.use_var(self.cur_env);
+        let cur = self.cur_env_raw();
         let slow = self.blk();
         let join = self.blk();
         let vars = self.env_at(&l, hops);
@@ -927,7 +936,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.store_tag(src, 0);
         self.b.ins().jump(join, &[]);
         self.b.switch_to_block(slow);
-        let st = if self.env_mode {
+        let st = if self.env_mode || self.env_ovr.is_some() {
             self.call("jsc_f_setvar_env", &[vm, cur, hv, sv, src, exc]).unwrap()
         } else {
             self.call("jsc_f_setouter", &[vm, ctx, hv, sv, src, exc]).unwrap()
