@@ -162,7 +162,13 @@ impl<'a, 'b> Emitter<'a, 'b> {
             let fmiss = self.blk();
             self.br(fv, fhit, fmiss);
             self.b.switch_to_block(fhit);
-            let fx = self.b.use_var(fm.val);
+            let fslot = self.b.use_var(fm.slot);
+            let ft = self.b.ins().load(types::I8, TRUSTED, fslot, 0);
+            let fnum = self.b.ins().icmp_imm(IntCC::Equal, ft, 3);
+            let frd = self.blk();
+            self.br(fnum, frd, fmiss);
+            self.b.switch_to_block(frd);
+            let fx = self.b.ins().load(types::F64, TRUSTED, fslot, 8);
             self.b.ins().jump(join, &[fx.into()]);
             self.b.switch_to_block(fmiss);
         }
@@ -225,6 +231,11 @@ impl<'a, 'b> Emitter<'a, 'b> {
             let mix = self.b.ins().uextend(types::I64, mix);
             let moff = self.b.ins().imul_imm(mix, l.prop_size as i64);
             let mslot = self.b.ins().iadd(mvp, moff);
+            if let Some(fm) = fm {
+                let one = self.b.ins().iconst(types::I8, 1);
+                self.b.def_var(fm.valid, one);
+                self.b.def_var(fm.slot, mslot);
+            }
             self.b.ins().jump(hit, &[mslot.into()]);
         } else {
             self.b.ins().jump(full, &[]);
@@ -249,6 +260,11 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let ix = self.b.ins().uextend(types::I64, ix);
         let off = self.b.ins().imul_imm(ix, l.prop_size as i64);
         let oslot = self.b.ins().iadd(vp, off);
+        if let Some(fm) = fm {
+            let one = self.b.ins().iconst(types::I8, 1);
+            self.b.def_var(fm.valid, one);
+            self.b.def_var(fm.slot, oslot);
+        }
         self.b.ins().jump(hit, &[oslot.into()]);
         self.b.switch_to_block(notown);
         let isproto = self.b.ins().icmp_imm(IntCC::Equal, kind, KIND_PROTO_READ);
@@ -279,11 +295,6 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.br(isn, rdn, slow);
             self.b.switch_to_block(rdn);
             let x = self.b.ins().load(types::F64, TRUSTED, slot, 8);
-            if let Some(fm) = fm {
-                let one = self.b.ins().iconst(types::I8, 1);
-                self.b.def_var(fm.valid, one);
-                self.b.def_var(fm.val, x);
-            }
             if borrowed.is_none() {
                 self.drop_obj_in(a, o);
             }
@@ -413,13 +424,32 @@ impl<'a, 'b> Emitter<'a, 'b> {
         if self.spec && self.code.strs[idx as usize].units().iter().copied().eq("length".encode_utf16()) {
             self.kill_memos();
         }
-        if self.spec {
-            self.fc_kill_named(idx);
-        }
         let cache = self.prop_site();
         let (vm, ctx, exc) = (self.vm, self.ctx, self.exc());
         let slow = self.blk();
         let join = self.blk();
+        if let (Some(fm), Opd::Num(x)) = (memo_l.and_then(|rl| self.fc_key(rl, idx)), self.stack[n - 1]) {
+            let fv = self.b.use_var(fm.valid);
+            let sfast = self.blk();
+            let schk = self.blk();
+            let sdo = self.blk();
+            let sfull = self.blk();
+            self.br(fv, sfast, sfull);
+            self.b.switch_to_block(sfast);
+            let fslot = self.b.use_var(fm.slot);
+            let ft = self.b.ins().load(types::I8, TRUSTED, fslot, 0);
+            let okt = self.b.ins().icmp_imm(IntCC::UnsignedLessThan, ft, 4);
+            self.br(okt, schk, sfull);
+            self.b.switch_to_block(schk);
+            let ffl = self.b.ins().load(types::I8, TRUSTED, fslot, l.prop_flags as i32);
+            let fwr = self.b.ins().band_imm(ffl, jsc_engine::property::WRITABLE as i64);
+            self.br(fwr, sdo, sfull);
+            self.b.switch_to_block(sdo);
+            self.store_num(fslot, x);
+            self.setprop_tail(a, fslot, fslot, false, stmt);
+            self.b.ins().jump(join, &[]);
+            self.b.switch_to_block(sfull);
+        }
         let wb = self.blk();
         self.b.append_block_param(wb, types::I64);
         let full = self.blk();
@@ -485,11 +515,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.drop_at(slot);
         self.store_set_value(slot, n - 1, v);
         if let Some(fm) = memo_l.and_then(|rl| self.fc_key(rl, idx)) {
-            if let Opd::Num(x) = self.stack[n - 1] {
                 let one = self.b.ins().iconst(types::I8, 1);
                 self.b.def_var(fm.valid, one);
-                self.b.def_var(fm.val, x);
-            }
+                self.b.def_var(fm.slot, slot);
         }
         self.setprop_tail(a, o, slot, borrowed.is_none(), stmt);
         self.b.ins().jump(join, &[]);

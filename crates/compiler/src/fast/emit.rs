@@ -157,7 +157,7 @@ pub struct Emitter<'a, 'b> {
 #[derive(Clone, Copy)]
 struct FieldMemo {
     valid: Variable,
-    val: Variable,
+    slot: Variable,
 }
 
 #[derive(Clone, Copy)]
@@ -553,11 +553,6 @@ impl<'a, 'b> Emitter<'a, 'b> {
         }
     }
 
-    fn fc_kill_named(&mut self, idx: u32) {
-        let name = self.code.strs[idx as usize].units().to_vec();
-        self.fc_kill(|k| k.1 == name);
-    }
-
     fn fc_key(&self, l: usize, idx: u32) -> Option<FieldMemo> {
         self.fcache.get(&(l, self.code.strs[idx as usize].units().to_vec())).copied()
     }
@@ -678,7 +673,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         }
         if std::env::var_os("JSC_NO_FCACHE").is_none() {
             let z8 = self.b.ins().iconst(types::I8, 0);
-            let zf = self.b.ins().f64const(0.0);
+            let zi = self.b.ins().iconst(types::I64, 0);
             for pc in 0..n {
                 if self.plan.depth[pc] < 0 || self.fcache.len() >= 48 {
                     continue;
@@ -701,9 +696,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 if self.fcache.contains_key(&key) {
                     continue;
                 }
-                let m = FieldMemo { valid: self.b.declare_var(types::I8), val: self.b.declare_var(types::F64) };
+                let m = FieldMemo { valid: self.b.declare_var(types::I8), slot: self.b.declare_var(types::I64) };
                 self.b.def_var(m.valid, z8);
-                self.b.def_var(m.val, zf);
+                self.b.def_var(m.slot, zi);
                 self.fcache.insert(key, m);
             }
         }
