@@ -253,7 +253,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let slow = self.target(tgt);
         self.b.ins().brif(ok, cont, &[], stub, &[]);
         self.b.switch_to_block(stub);
-        for i in base + 2..self.stack.len() {
+        for i in 0..self.stack.len() {
             self.spill_operand(i);
         }
         self.b.ins().jump(slow, &[]);
