@@ -158,26 +158,84 @@ impl Desc {
 
 type Dict = IndexMap<PropKey, Prop, FxBuildHasher>;
 
+const DENSE_GAP: usize = 64;
+
+pub enum PropRef<'a> {
+    Stored(&'a Prop),
+    Elem(&'a Value),
+}
+
+impl PropRef<'_> {
+    pub fn to_prop(&self) -> Prop {
+        match self {
+            PropRef::Stored(p) => (*p).clone(),
+            PropRef::Elem(v) => Prop::data((*v).clone(), ALL),
+        }
+    }
+
+    pub fn flags(&self) -> u8 {
+        match self {
+            PropRef::Stored(p) => p.flags,
+            PropRef::Elem(_) => ALL,
+        }
+    }
+
+    pub fn configurable(&self) -> bool {
+        self.flags() & CONFIGURABLE != 0
+    }
+
+    pub fn is_accessor(&self) -> bool {
+        matches!(self, PropRef::Stored(p) if p.is_accessor())
+    }
+}
+
 #[derive(Default)]
 pub struct PropMap {
     shape: Option<Rc<Shape>>,
     vals: Vec<Prop>,
     dict: Option<Box<Dict>>,
+    elems: Vec<Value>,
+    sparse: bool,
 }
 
 impl PropMap {
     pub fn len(&self) -> usize {
-        match &self.dict {
-            Some(d) => d.len(),
-            None => self.vals.len(),
-        }
+        self.elems.iter().filter(|v| !v.is_empty()).count() + self.named_len()
     }
 
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
 
-    pub fn get(&self, key: &PropKey) -> Option<&Prop> {
+    fn named_len(&self) -> usize {
+        match &self.dict {
+            Some(d) => d.len(),
+            None => self.vals.len(),
+        }
+    }
+
+    pub fn dense_elems(&self) -> &[Value] {
+        &self.elems
+    }
+
+    pub fn dense_elems_mut(&mut self) -> &mut Vec<Value> {
+        &mut self.elems
+    }
+
+    pub fn is_sparse(&self) -> bool {
+        self.sparse
+    }
+
+    pub fn get(&self, key: &PropKey) -> Option<PropRef<'_>> {
+        if let PropKey::Index(i) = key {
+            if !self.sparse {
+                return self.elems.get(*i as usize).filter(|v| !v.is_empty()).map(PropRef::Elem);
+            }
+        }
+        self.stored(key).map(PropRef::Stored)
+    }
+
+    fn stored(&self, key: &PropKey) -> Option<&Prop> {
         if let Some(d) = &self.dict {
             return d.get(key);
         }
@@ -186,11 +244,35 @@ impl PropMap {
     }
 
     pub fn get_mut(&mut self, key: &PropKey) -> Option<&mut Prop> {
+        if matches!(key, PropKey::Index(_)) {
+            self.spill();
+        }
         if let Some(d) = &mut self.dict {
             return d.get_mut(key);
         }
         let i = self.shape.as_ref()?.find(key)?;
         self.vals.get_mut(i)
+    }
+
+    pub fn set_data(&mut self, key: &PropKey, v: Value) -> bool {
+        if let PropKey::Index(i) = key {
+            if !self.sparse {
+                return match self.elems.get_mut(*i as usize) {
+                    Some(slot) if !slot.is_empty() => {
+                        *slot = v;
+                        true
+                    }
+                    _ => false,
+                };
+            }
+        }
+        match self.get_mut(key) {
+            Some(Prop { slot: Slot::Data(slot), flags }) if *flags & WRITABLE != 0 => {
+                *slot = v;
+                true
+            }
+            _ => false,
+        }
     }
 
     pub fn contains_key(&self, key: &PropKey) -> bool {
@@ -212,6 +294,31 @@ impl PropMap {
     }
 
     pub fn insert(&mut self, key: PropKey, prop: Prop) -> Option<Prop> {
+        if let PropKey::Index(i) = &key {
+            if !self.sparse {
+                return self.insert_index(*i as usize, key, prop);
+            }
+        }
+        self.insert_stored(key, prop)
+    }
+
+    fn insert_index(&mut self, i: usize, key: PropKey, prop: Prop) -> Option<Prop> {
+        let dense_ok = prop.flags == ALL && matches!(prop.slot, Slot::Data(_)) && i < self.elems.len() + DENSE_GAP;
+        if !dense_ok {
+            self.spill();
+            return self.insert_stored(key, prop);
+        }
+        let Slot::Data(v) = prop.slot else { unreachable!() };
+        if i < self.elems.len() {
+            let old = std::mem::replace(&mut self.elems[i], v);
+            return if old.is_empty() { None } else { Some(Prop::data(old, ALL)) };
+        }
+        self.elems.resize(i, Value::Empty);
+        self.elems.push(v);
+        None
+    }
+
+    fn insert_stored(&mut self, key: PropKey, prop: Prop) -> Option<Prop> {
         if let Some(d) = &mut self.dict {
             return d.insert(key, prop);
         }
@@ -229,7 +336,31 @@ impl PropMap {
         None
     }
 
+    pub fn spill(&mut self) {
+        if self.sparse {
+            return;
+        }
+        self.sparse = true;
+        for (i, v) in std::mem::take(&mut self.elems).into_iter().enumerate() {
+            if !v.is_empty() {
+                self.insert_stored(PropKey::Index(i as u32), Prop::data(v, ALL));
+            }
+        }
+    }
+
     pub fn shift_remove(&mut self, key: &PropKey) -> Option<Prop> {
+        if let PropKey::Index(i) = key {
+            if !self.sparse {
+                let i = *i as usize;
+                let old = std::mem::replace(self.elems.get_mut(i)?, Value::Empty);
+                if i + 1 == self.elems.len() {
+                    while self.elems.last().is_some_and(|v| v.is_empty()) {
+                        self.elems.pop();
+                    }
+                }
+                return if old.is_empty() { None } else { Some(Prop::data(old, ALL)) };
+            }
+        }
         if self.dict.is_none() {
             self.shape.as_ref()?.find(key)?;
             self.to_dict();
@@ -247,7 +378,21 @@ impl PropMap {
         self.dict = Some(Box::new(d));
     }
 
-    pub fn keys(&self) -> Box<dyn Iterator<Item = &PropKey> + '_> {
+    pub fn index_keys(&self) -> Vec<u32> {
+        let mut out: Vec<u32> = self.elems.iter().enumerate().filter(|(_, v)| !v.is_empty()).map(|(i, _)| i as u32).collect();
+        out.extend(self.named_iter().filter_map(|(k, _)| if let PropKey::Index(i) = k { Some(*i) } else { None }));
+        out
+    }
+
+    fn named_iter(&self) -> Box<dyn Iterator<Item = (&PropKey, &Prop)> + '_> {
+        match (&self.dict, &self.shape) {
+            (Some(d), _) => Box::new(d.iter()),
+            (None, Some(s)) => Box::new(s.keys().iter().zip(self.vals.iter())),
+            (None, None) => Box::new(std::iter::empty()),
+        }
+    }
+
+    pub fn named_keys(&self) -> Box<dyn Iterator<Item = &PropKey> + '_> {
         match (&self.dict, &self.shape) {
             (Some(d), _) => Box::new(d.keys()),
             (None, Some(s)) => Box::new(s.keys().iter()),
@@ -255,25 +400,26 @@ impl PropMap {
         }
     }
 
-    pub fn values(&self) -> Box<dyn Iterator<Item = &Prop> + '_> {
-        match &self.dict {
-            Some(d) => Box::new(d.values()),
-            None => Box::new(self.vals.iter()),
-        }
-    }
-
     pub fn values_mut(&mut self) -> Box<dyn Iterator<Item = &mut Prop> + '_> {
+        self.spill();
         match &mut self.dict {
             Some(d) => Box::new(d.values_mut()),
             None => Box::new(self.vals.iter_mut()),
         }
     }
 
-    pub fn iter(&self) -> Box<dyn Iterator<Item = (&PropKey, &Prop)> + '_> {
-        match (&self.dict, &self.shape) {
-            (Some(d), _) => Box::new(d.iter()),
-            (None, Some(s)) => Box::new(s.keys().iter().zip(self.vals.iter())),
-            (None, None) => Box::new(std::iter::empty()),
+    pub fn for_each_obj(&self, f: &mut dyn FnMut(&Obj)) {
+        for v in &self.elems {
+            if let Value::Obj(o) = v {
+                f(o);
+            }
+        }
+        for (_, p) in self.named_iter() {
+            match &p.slot {
+                Slot::Data(Value::Obj(o)) => f(o),
+                Slot::Data(_) => {}
+                Slot::Accessor { get, set } => get.iter().chain(set.iter()).for_each(&mut *f),
+            }
         }
     }
 }
@@ -283,11 +429,18 @@ impl IntoIterator for PropMap {
     type IntoIter = std::vec::IntoIter<(PropKey, Prop)>;
 
     fn into_iter(self) -> Self::IntoIter {
-        let items: Vec<(PropKey, Prop)> = match (self.dict, self.shape) {
-            (Some(d), _) => d.into_iter().collect(),
-            (None, Some(s)) => s.keys().iter().cloned().zip(self.vals).collect(),
-            (None, None) => Vec::new(),
-        };
+        let mut items: Vec<(PropKey, Prop)> = self
+            .elems
+            .into_iter()
+            .enumerate()
+            .filter(|(_, v)| !v.is_empty())
+            .map(|(i, v)| (PropKey::Index(i as u32), Prop::data(v, ALL)))
+            .collect();
+        match (self.dict, self.shape) {
+            (Some(d), _) => items.extend((*d).into_iter()),
+            (None, Some(s)) => items.extend(s.keys().iter().cloned().zip(self.vals)),
+            (None, None) => {}
+        }
         items.into_iter()
     }
 }

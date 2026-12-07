@@ -17,7 +17,7 @@ impl Vm {
 
     pub fn array_len(&self, arr: &Obj) -> u32 {
         match arr.borrow().props.get(&PropKey::name("length")) {
-            Some(Prop { slot: crate::property::Slot::Data(Value::Num(n)), .. }) => *n as u32,
+            Some(crate::property::PropRef::Stored(Prop { slot: crate::property::Slot::Data(Value::Num(n)), .. })) => *n as u32,
             _ => 0,
         }
     }

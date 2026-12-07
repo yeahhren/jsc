@@ -163,6 +163,6 @@ pub fn own_keys(vm: &mut Vm, o: &Obj) -> JsResult<Vec<PropKey>> {
     if let Class::Namespace(ns) = &d.class {
         keys.extend(ns.names.iter().map(|(n, _)| PropKey::from_jsstr(n.clone())));
     }
-    keys.extend(d.props.keys().filter(|k| k.is_symbol()).cloned());
+    keys.extend(d.props.named_keys().filter(|k| k.is_symbol()).cloned());
     Ok(keys)
 }

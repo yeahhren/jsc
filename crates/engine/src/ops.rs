@@ -176,7 +176,7 @@ impl Vm {
                 return Some(Prop::data(Value::Str(ch), ENUMERABLE));
             }
         }
-        let found = d.props.get(key).cloned();
+        let found = d.props.get(key).map(|p| p.to_prop());
         if let (Class::MappedArguments(m), PropKey::Index(i), Some(Prop { slot: Slot::Data(_), flags })) =
             (&d.class, key, &found)
         {
@@ -312,7 +312,7 @@ impl Vm {
 
     fn array_length(&self, o: &Obj) -> (u32, bool) {
         match o.borrow().props.get(&length_key()) {
-            Some(Prop { slot: Slot::Data(Value::Num(n)), flags }) => (*n as u32, flags & WRITABLE != 0),
+            Some(crate::property::PropRef::Stored(Prop { slot: Slot::Data(Value::Num(n)), flags })) => (*n as u32, flags & WRITABLE != 0),
             _ => (0, true),
         }
     }
@@ -359,15 +359,7 @@ impl Vm {
         if !self.ordinary_define(o, &key, &new_desc) {
             return Ok(false);
         }
-        let mut indices: Vec<u32> = o
-            .borrow()
-            .props
-            .keys()
-            .filter_map(|k| match k {
-                PropKey::Index(i) if *i >= new_len => Some(*i),
-                _ => None,
-            })
-            .collect();
+        let mut indices: Vec<u32> = o.borrow().props.index_keys().into_iter().filter(|i| *i >= new_len).collect();
         indices.sort_unstable_by(|a, b| b.cmp(a));
         for i in indices {
             let k = PropKey::Index(i);
@@ -504,15 +496,7 @@ impl Vm {
                     let mut d = o.borrow_mut();
                     let is_array = matches!(d.class, Class::Array);
                     let mapped = matches!(d.class, Class::MappedArguments(_));
-                    match d.props.get_mut(key) {
-                        Some(Prop { slot: Slot::Data(slot), flags })
-                            if *flags & WRITABLE != 0 && !mapped && !(is_array && is_length_key(key)) =>
-                        {
-                            *slot = v.clone();
-                            true
-                        }
-                        _ => false,
-                    }
+                    !mapped && !(is_array && is_length_key(key)) && d.props.set_data(key, v.clone())
                 };
                 if fast {
                     return Ok(true);
@@ -625,19 +609,12 @@ impl Vm {
         if let Some(n) = typed::element_count(o) {
             indices.extend(0..n);
         }
-        let mut extra: Vec<u32> = d
-            .props
-            .keys()
-            .filter_map(|k| match k {
-                PropKey::Index(i) => Some(*i),
-                _ => None,
-            })
-            .collect();
+        let mut extra: Vec<u32> = d.props.index_keys();
         extra.sort_unstable();
         indices.extend(extra);
         let mut keys: Vec<PropKey> = indices.into_iter().map(PropKey::Index).collect();
-        keys.extend(d.props.keys().filter(|k| matches!(k, PropKey::Str(_))).cloned());
-        keys.extend(d.props.keys().filter(|k| matches!(k, PropKey::Sym(s) if !s.is_private())).cloned());
+        keys.extend(d.props.named_keys().filter(|k| matches!(k, PropKey::Str(_))).cloned());
+        keys.extend(d.props.named_keys().filter(|k| matches!(k, PropKey::Sym(s) if !s.is_private())).cloned());
         Ok(keys)
     }
 

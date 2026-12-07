@@ -186,7 +186,7 @@ impl Obj {
     }
 
     pub fn get_own(&self, key: &PropKey) -> Option<Prop> {
-        self.borrow().props.get(key).cloned()
+        self.borrow().props.get(key).map(|p| p.to_prop())
     }
 
     pub fn set_raw(&self, key: impl Into<PropKey>, value: Value, flags: u8) {

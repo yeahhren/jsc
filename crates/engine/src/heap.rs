@@ -40,15 +40,7 @@ fn children(obj: &Obj, visit: &mut dyn FnMut(Child)) -> bool {
     if let Some(p) = &d.proto {
         visit(Child::Obj(p));
     }
-    for p in d.props.values() {
-        match &p.slot {
-            Slot::Data(Value::Obj(o)) => visit(Child::Obj(o)),
-            Slot::Data(_) => {}
-            Slot::Accessor { get, set } => {
-                get.iter().chain(set.iter()).for_each(|o| visit(Child::Obj(o)));
-            }
-        }
-    }
+    d.props.for_each_obj(&mut |o| visit(Child::Obj(o)));
     match &d.class {
         Class::Function(k) => match &**k {
             FuncKind::Closure(c) => {
