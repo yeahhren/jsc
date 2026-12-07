@@ -1,4 +1,5 @@
 mod array;
+mod base64;
 pub(crate) mod arraybuffer;
 pub(crate) mod async_from_sync;
 mod async_generator;
@@ -142,6 +143,7 @@ pub fn init(vm: &mut Vm) {
     reflect::init(vm);
     timers::init(vm);
     uri::init(vm);
+    base64::init(vm);
     console::init(vm);
     prelude::init(vm);
     fastnative::install(vm);
