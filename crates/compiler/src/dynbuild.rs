@@ -29,7 +29,7 @@ pub fn native_object(root: &Rc<FuncCode>, image: &[u8], inline_targets: &[Vec<us
     let mut ctx = Context::new();
     let mut fbc = FunctionBuilderContext::new();
     let mut entries = Vec::with_capacity(all.len());
-    let mut site_rows: Vec<[Option<cranelift_module::DataId>; 4]> = Vec::with_capacity(all.len());
+    let mut site_rows: Vec<[Option<cranelift_module::DataId>; crate::fast::SITE_COLS]> = Vec::with_capacity(all.len());
     let definable: Vec<bool> = all.iter().map(|c| crate::fast::definable(c)).collect();
     let mut fids = Vec::with_capacity(all.len());
     let mut arities: Vec<Option<usize>> = Vec::with_capacity(all.len());
@@ -50,8 +50,9 @@ pub fn native_object(root: &Rc<FuncCode>, image: &[u8], inline_targets: &[Vec<us
             let props = site_data(&mut module, "prop", i, props, crate::fast::PROP_STRIDE)?;
             let flag = site_data(&mut module, "flag", i, 1, 8)?;
             let hot = site_data(&mut module, "hot", i, 1, jsc_engine::tier::HOT_SIZE)?;
-            site_rows.push([calls, globals, props, hot]);
-            let sd = crate::fast::SiteData { calls, globals, props, flag, hot };
+            let prof = site_data(&mut module, "prof", i, code.ops.len() * 2, 1)?;
+            site_rows.push([calls, globals, props, hot, prof]);
+            let sd = crate::fast::SiteData { calls, globals, props, flag, hot, prof };
             let sites = crate::fast::Sites::Packed(&sd);
             let done = crate::fast::define(&mut module, &mut ctx, &mut fbc, fid, &helpers, code, cc, frontend, Some(&sites), &targets, crate::fast::Mode::Fast)?;
             if done {
@@ -72,17 +73,17 @@ pub fn native_object(root: &Rc<FuncCode>, image: &[u8], inline_targets: &[Vec<us
             }
         }
         if fids[i].is_none() {
-            site_rows.push([None; 4]);
+            site_rows.push([None; crate::fast::SITE_COLS]);
         }
         entries.push((id, fast, num));
     }
     let mut d = DataDescription::new();
-    d.define(vec![0u8; site_rows.len() * 32].into_boxed_slice());
+    d.define(vec![0u8; site_rows.len() * crate::fast::SITE_COLS * 8].into_boxed_slice());
     for (i, row) in site_rows.iter().enumerate() {
         for (k, id) in row.iter().enumerate() {
             if let Some(id) = id {
                 let r = module.declare_data_in_data(*id, &mut d);
-                d.write_data_addr((i * 32 + k * 8) as u32, r, 0);
+                d.write_data_addr(((i * crate::fast::SITE_COLS + k) * 8) as u32, r, 0);
             }
         }
     }

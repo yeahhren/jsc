@@ -133,6 +133,7 @@ pub struct Emitter<'a, 'b> {
     global_sites: Option<Pool>,
     prop_sites: Option<Pool>,
     hot_site: Option<ir::GlobalValue>,
+    prof_site: Option<ir::GlobalValue>,
     inline_codes: Option<Vec<usize>>,
     pub tier2: bool,
     osr_pc: Option<usize>,
@@ -272,6 +273,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             global_sites: None,
             prop_sites: None,
             hot_site: None,
+            prof_site: None,
             inline_codes: None,
             tier2: false,
             osr_pc: None,
@@ -1587,6 +1589,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 self.b.ins().jump(fastb, &[]);
             }
             self.b.switch_to_block(fastb);
+            self.prof_exec();
             if let Some(cc) = cmp_cc {
                 let r = self.b.ins().fcmp(cc, x, y);
                 self.b.ins().jump(join, &[r.into()]);
@@ -1604,6 +1607,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.materialize(ia);
         self.materialize(ib);
         let (a, bb) = (self.pos(ia), self.pos(ib));
+        self.prof_slow(a, bb);
         let (vm, exc) = (self.vm, self.exc());
         let op = self.iconst32(helper_code);
         if is_cmp {
@@ -1800,6 +1804,32 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.prop_sites = Some(props);
         self.flag_site = flag;
         self.hot_site = hot;
+    }
+
+    pub fn set_prof(&mut self, p: Option<ir::GlobalValue>) {
+        self.prof_site = p;
+    }
+
+    fn prof_exec(&mut self) {
+        let Some(gv) = self.prof_site else { return };
+        let base = self.b.ins().symbol_value(types::I64, gv);
+        let one = self.b.ins().iconst(types::I8, 1);
+        self.b.ins().store(TRUSTED, one, base, (self.cur_pc * 2) as i32);
+    }
+
+    fn prof_slow(&mut self, a: Value, bb: Value) {
+        let Some(gv) = self.prof_site else { return };
+        let base = self.b.ins().symbol_value(types::I64, gv);
+        let ta = self.tag_eq(a, 3);
+        let tb = self.tag_eq(bb, 3);
+        let both = self.b.ins().band(ta, tb);
+        let nn = self.b.ins().bxor_imm(both, 1);
+        let off = (self.cur_pc * 2) as i32;
+        let one = self.b.ins().iconst(types::I8, 1);
+        self.b.ins().store(TRUSTED, one, base, off);
+        let old = self.b.ins().load(types::I8, TRUSTED, base, off + 1);
+        let nv = self.b.ins().bor(old, nn);
+        self.b.ins().store(TRUSTED, nv, base, off + 1);
     }
 
     pub fn set_osr(&mut self, pc: usize, map: Option<OsrMap>) {

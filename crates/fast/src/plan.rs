@@ -171,9 +171,15 @@ pub fn use_class(op: &Op, idx: usize) -> Use {
     }
 }
 
-pub fn use_of(code: &FuncCode, pc: usize) -> Use {
+pub const HINT_NUM: u8 = 1;
+pub const HINT_OTHER: u8 = 2;
+
+pub fn use_of(code: &FuncCode, pc: usize, hints: &[u8]) -> Use {
     match consumer(code, pc) {
-        Some((i, idx)) => use_class(&code.ops[i], idx),
+        Some((i, idx)) => match use_class(&code.ops[i], idx) {
+            Use::Unknown if matches!(code.ops[i], Op::Add) && hints.get(i) == Some(&HINT_NUM) => Use::Numeric,
+            u => u,
+        },
         None => Use::Unknown,
     }
 }
@@ -219,6 +225,10 @@ pub fn resolve(plan_scopes: &[usize], hops: u32) -> Result<usize, u32> {
 }
 
 pub fn build(code: &FuncCode) -> Option<Plan> {
+    build_with(code, &[])
+}
+
+pub fn build_with(code: &FuncCode, hints: &[u8]) -> Option<Plan> {
     match code.kind {
         ClosureKind::Normal | ClosureKind::Arrow | ClosureKind::Method | ClosureKind::ClassConstructor => {}
         _ => return None,
@@ -338,7 +348,7 @@ pub fn build(code: &FuncCode) -> Option<Plan> {
     }
     let env_mode = code.ops.iter().any(|o| matches!(o, Op::Closure(_)));
     let mut plan = Plan { depth, scopes, max_depth, locals, base, leaders, num_class, env_mode, spec_class: Vec::new(), entry_da: HashMap::new(), spec: false };
-    classify(code, &mut plan);
+    classify(code, &mut plan, hints);
     if env_mode {
         plan.num_class.iter_mut().for_each(|c| *c = false);
         plan.spec_class = vec![false; plan.locals.len()];
@@ -373,7 +383,7 @@ fn successors(code: &FuncCode, pc: usize) -> Vec<usize> {
     v
 }
 
-fn classify(code: &FuncCode, plan: &mut Plan) {
+fn classify(code: &FuncCode, plan: &mut Plan, hints: &[u8]) {
     let n = code.ops.len();
     let nl = plan.locals.len();
     let starts = block_starts(code, plan);
@@ -496,10 +506,10 @@ fn classify(code: &FuncCode, plan: &mut Plan) {
             break;
         }
     }
-    spec_classify(code, plan, da_ok);
+    spec_classify(code, plan, da_ok, hints);
 }
 
-fn spec_classify(code: &FuncCode, plan: &mut Plan, da_ok: Vec<bool>) {
+fn spec_classify(code: &FuncCode, plan: &mut Plan, da_ok: Vec<bool>, hints: &[u8]) {
     let nl = plan.locals.len();
     let mut numeric = vec![false; nl];
     let mut other = vec![false; nl];
@@ -509,7 +519,7 @@ fn spec_classify(code: &FuncCode, plan: &mut Plan, da_ok: Vec<bool>) {
         }
         if let Op::GetVar(h, s) = &code.ops[pc] {
             if let Some(l) = local_of(plan, pc, *h, *s) {
-                match use_of(code, pc) {
+                match use_of(code, pc, hints) {
                     Use::Numeric => numeric[l] = true,
                     Use::Other => other[l] = true,
                     Use::Unknown => {}

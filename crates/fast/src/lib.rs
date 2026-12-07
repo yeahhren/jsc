@@ -206,12 +206,15 @@ pub fn definable(code: &FuncCode) -> bool {
 pub mod inline;
 pub mod ea;
 
+pub const SITE_COLS: usize = 5;
+
 pub struct SiteData {
     pub calls: Option<DataId>,
     pub globals: Option<DataId>,
     pub props: Option<DataId>,
     pub flag: Option<DataId>,
     pub hot: Option<DataId>,
+    pub prof: Option<DataId>,
 }
 
 pub struct SiteAddrs {
@@ -220,6 +223,7 @@ pub struct SiteAddrs {
     pub props: Vec<usize>,
     pub codes: Vec<usize>,
     pub code_ptr: Option<usize>,
+    pub hints: Vec<u8>,
 }
 
 pub enum Sites<'a> {
@@ -254,7 +258,11 @@ pub fn define<M: Module>(
     if std::env::var_os("JSC_DUMP_OPS").is_some() {
         eprintln!("-- define {} kind={:?} ops={}", code.name.to_string(), code.kind, code.ops.len());
     }
-    let Some(plan) = plan::build(code) else { return Ok(false) };
+    let hints: &[u8] = match sites {
+        Some(Sites::Addrs(sa)) => &sa.hints,
+        _ => &[],
+    };
+    let Some(plan) = plan::build_with(code, hints) else { return Ok(false) };
     if std::env::var_os("JSC_DUMP_OPS").is_some() {
         eprintln!("== {} kind={:?} this={:?}", code.name.to_string(), code.kind, code.this_slot);
         for (pc, op) in code.ops.iter().enumerate() {
@@ -291,6 +299,8 @@ pub fn define<M: Module>(
                 let flag = sd.flag.map(|d| module.declare_data_in_func(d, em.b.func));
                 let hot = sd.hot.map(|d| module.declare_data_in_func(d, em.b.func));
                 em.set_sites(calls, globals, props, flag, hot);
+                let prof = sd.prof.map(|d| module.declare_data_in_func(d, em.b.func));
+                em.set_prof(prof);
             }
             Some(Sites::Addrs(sa)) => {
                 em.set_sites(emit::Pool::Addrs(sa.calls.clone()), emit::Pool::Addrs(sa.globals.clone()), emit::Pool::Addrs(sa.props.clone()), None, None);

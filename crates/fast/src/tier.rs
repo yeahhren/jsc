@@ -16,6 +16,7 @@ struct Row {
     calls: usize,
     globals: usize,
     props: usize,
+    prof: usize,
 }
 
 struct Pending {
@@ -85,7 +86,27 @@ impl Manager {
             props: list(row.props, p, crate::PROP_STRIDE),
             codes: self.pending.targets[i].iter().map(|t| &*self.pending.codes[*t] as *const FuncCode as usize).collect(),
             code_ptr: None,
+            hints: self.hints_of(i),
         }
+    }
+
+    fn hint_at(&self, f: usize, pc: usize) -> u8 {
+        let p = self.pending.rows[f].prof;
+        if p == 0 {
+            return 0;
+        }
+        let (exec, slow) = unsafe { (*((p + pc * 2) as *const u8), *((p + pc * 2 + 1) as *const u8)) };
+        if slow != 0 {
+            crate::plan::HINT_OTHER
+        } else if exec != 0 {
+            crate::plan::HINT_NUM
+        } else {
+            0
+        }
+    }
+
+    fn hints_of(&self, i: usize) -> Vec<u8> {
+        (0..self.pending.codes[i].ops.len()).map(|pc| self.hint_at(i, pc)).collect()
     }
 
     fn all_call_caches(&self) -> Vec<*mut CallCache> {
@@ -207,6 +228,7 @@ impl Manager {
             props,
             codes: ex.targets.iter().map(|t| &*self.pending.codes[*t] as *const FuncCode as usize).collect(),
             code_ptr: Some(&*code as *const FuncCode as usize),
+            hints: ex.origin.iter().map(|o| o.map(|(f, pc)| self.hint_at(f, pc)).unwrap_or(0)).collect(),
         };
         let map = match osr {
             None => None,
@@ -341,9 +363,10 @@ fn hook(code: *const FuncCode, pc: i32, normal: bool) {
 pub unsafe fn init(root: &Rc<FuncCode>, site_table: *const usize, targets: &[u8]) {
     let codes = jsc_engine::aot::flatten(root);
     let n = codes.len();
-    let table = std::slice::from_raw_parts(site_table, n * 4);
-    let rows: Vec<Row> = (0..n).map(|i| Row { calls: table[i * 4], globals: table[i * 4 + 1], props: table[i * 4 + 2] }).collect();
-    let hots: Vec<usize> = (0..n).map(|i| table[i * 4 + 3]).collect();
+    let cols = crate::SITE_COLS;
+    let table = std::slice::from_raw_parts(site_table, n * cols);
+    let rows: Vec<Row> = (0..n).map(|i| Row { calls: table[i * cols], globals: table[i * cols + 1], props: table[i * cols + 2], prof: table[i * cols + 4] }).collect();
+    let hots: Vec<usize> = (0..n).map(|i| table[i * cols + 3]).collect();
     let mut tg: Vec<Vec<usize>> = Vec::with_capacity(n);
     let mut at = 0usize;
     let rd = |at: usize| u32::from_le_bytes([targets[at], targets[at + 1], targets[at + 2], targets[at + 3]]) as usize;

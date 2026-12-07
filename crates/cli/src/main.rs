@@ -6,26 +6,24 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 const HELP: &str = "\
-jsc — ahead-of-time compiler for strict TypeScript/JavaScript (no GC, no VM)
+\x1b[31m jsc [dev]
+    > Ahead-of-time compiler for JavaScript
 
 USAGE
-  jsc build <file.ts> [-o out] [options]   compile to a native executable
-  jsc exec  <file.js> [--jit]              run any JavaScript on the dynamic engine (--jit: native code)
-  jsc run   <file.ts> [options]            compile in-memory (JIT) and run immediately
-  jsc dev   <file.ts> [options]            run with function-granular hot reload
-  jsc check <file.ts>                      type-check only
-  jsc mir   <file.ts> [--no-opt]           print the optimized mid-level IR
+  jsc build <file.ts> [-o out] [options]   Compile to a native executable
+  jsc exec  <file.js> [--jit]              Run any JavaScript on the dynamic engine (--jit: native code)
+  jsc run   <file.ts> [options]            Compile in-memory (JIT) and run immediately
+  jsc dev   <file.ts> [options]            Run with function-granular hot reload
 
 OPTIONS
-  --intl            (js) link the full Intl/Temporal runtime even if the program does not reference them
-  --no-opt          disable optimizations (fast compile)
-  --no-inline       disable the MIR inliner
-  --no-rc-opts      disable borrow inference / retain-release elision
-  --emit obj        write a relocatable object file instead of linking
-  --target <triple> cross-compile (e.g. aarch64-apple-ios, x86_64-unknown-linux-gnu)
-  --native          allow host-specific CPU features (not portable)
-  --time            print per-phase timings
-  --frames <n>      (dev) stop after n frames — for tests and CI
+  --intl            Link the full Intl/Temporal runtime even if the program does not reference them
+  --no-opt          Disable optimizations (fast compile)
+  --no-inline       Disable the MIR inliner
+  --no-rc-opts      Disable borrow inference / retain-release elision
+  --emit obj        Write a relocatable object file instead of linking
+  --target <triple> Cross-compile (e.g. aarch64-apple-ios, x86_64-unknown-linux-gnu)
+  --native          Allow host-specific CPU features (not portable)
+  --time            Print per-phase timings
 ";
 
 struct Args {
