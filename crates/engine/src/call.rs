@@ -32,6 +32,35 @@ impl Vm {
         if self.depth >= self.max_depth {
             return self.range_error("Maximum call stack size exceeded");
         }
+        let fd = unsafe { &*f.0.data.as_ptr() };
+        if let Class::Function(k) = &fd.class {
+            match &**k {
+                FuncKind::Native(n) if n.realm == self.realm => {
+                    self.depth += 1;
+                    let r = (n.call)(self, this, args, None);
+                    self.depth -= 1;
+                    return r;
+                }
+                FuncKind::Closure(c) if c.realm == self.realm && !c.code.is_class_constructor => {
+                    if let Some(ff) = c.code.fast.get() {
+                        let ctx = crate::fast::FastCtx {
+                            code: &*c.code,
+                            env: &c.env,
+                            this,
+                            func: f,
+                            nt: std::ptr::null(),
+                        };
+                        let mut out = std::mem::MaybeUninit::<Value>::uninit();
+                        self.depth += 1;
+                        let st = unsafe { ff(self, &ctx, args.as_ptr(), args.len() as u32, out.as_mut_ptr()) };
+                        self.depth -= 1;
+                        let v = unsafe { out.assume_init() };
+                        return if st == 0 { Ok(v) } else { Err(v) };
+                    }
+                }
+                _ => {}
+            }
+        }
         self.depth += 1;
         let previous = self.realm;
         let r = match self.plan(f) {
