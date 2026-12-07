@@ -45,7 +45,7 @@ fn pick_start(prog: &Prog, idx: usize) -> Option<usize> {
             Op::NewObject => true,
             _ => sites.get(&pc).is_some_and(|si| match si.kind {
                 prog::SiteKind::New => prog.resolve_start(idx, si).is_some_and(|(c, _)| prog.inlinable(c.idx(), true)),
-                prog::SiteKind::Global => prog.resolve_start(idx, si).is_some_and(|(c, _)| prog.inlinable(c.idx(), false) && prog.all[c.idx()].ops.iter().any(|o| matches!(o, Op::NewObject | Op::New(_)))),
+                prog::SiteKind::Global => prog.resolve_start(idx, si).is_some_and(|(c, _)| prog.inlinable(c.idx(), false)),
                 prog::SiteKind::Method => false,
             }),
         };

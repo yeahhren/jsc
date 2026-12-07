@@ -28,7 +28,7 @@ impl Index {
             let name = c.name.units().to_vec();
             if !name.is_empty() {
                 match c.kind {
-                    ClosureKind::Normal => ix.globals.entry(name).or_default().push(i),
+                    ClosureKind::Normal | ClosureKind::Arrow => ix.globals.entry(name).or_default().push(i),
                     ClosureKind::Method => ix.methods.entry(name).or_default().push(i),
                     _ => {}
                 }
@@ -126,7 +126,7 @@ fn blacklisted_in_literal(op: &Op) -> bool {
 }
 
 fn callee_plan(c: &FuncCode, caller_strict: bool) -> Option<Plan> {
-    if !matches!(c.kind, ClosureKind::Normal | ClosureKind::Method) {
+    if !matches!(c.kind, ClosureKind::Normal | ClosureKind::Arrow | ClosureKind::Method) {
         return None;
     }
     if c.ops.len() > MAX_CALLEE_OPS || c.strict != caller_strict {

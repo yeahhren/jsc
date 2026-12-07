@@ -60,6 +60,7 @@ pub struct Sim<'a> {
     fresh: Vec<GKey>,
     label_at: usize,
     pub allocs: u32,
+    pub inlined: u32,
 }
 
 pub fn retarget(op: &mut Op, t: u32) {
@@ -111,6 +112,7 @@ impl<'a> Sim<'a> {
             fresh: Vec::new(),
             label_at: usize::MAX,
             allocs: 0,
+            inlined: 0,
         }
     }
 
@@ -126,6 +128,7 @@ impl<'a> Sim<'a> {
         self.written.clear();
         self.fresh.clear();
         self.allocs = 0;
+        self.inlined = 0;
         self.f.changed = false;
         self.f.reads.clear();
     }
@@ -148,7 +151,7 @@ impl<'a> Sim<'a> {
             }
             self.verify_reads();
             if !self.f.changed {
-                return self.allocs > 0;
+                return self.allocs > 0 || self.inlined > 0;
             }
         }
         false
@@ -315,6 +318,9 @@ impl<'a> Sim<'a> {
                 if !self.prog.inlinable(callee.idx(), si.kind == SiteKind::New) {
                     return Ok(None);
                 }
+                if inst.key.len() >= 3 || callee.idx() == inst.idx {
+                    return Ok(None);
+                }
                 self.guard(&gname, None, callee.idx());
                 st.push(E::Callee(callee));
                 if si.kind == SiteKind::Global {
@@ -331,6 +337,9 @@ impl<'a> Sim<'a> {
                 let Some(cls) = self.f.class.get(&g).copied() else { return Ok(None) };
                 let Some(mi) = self.prog.method_named(&mname) else { return Ok(None) };
                 if !self.prog.inlinable(mi, false) {
+                    return Ok(None);
+                }
+                if inst.key.len() >= 3 || mi == inst.idx {
                     return Ok(None);
                 }
                 let cname = self.prog.all[cls].name.clone();
@@ -730,6 +739,7 @@ impl<'a> Sim<'a> {
     }
 
     fn inline_call(&mut self, inst: &Inst, st: &mut Vec<E>, pc: usize, n: usize, callee: Callee, is_new: bool) -> R<()> {
+        self.inlined += 1;
         let cidx = callee.idx();
         let ccode = self.prog.all[cidx].clone();
         let cplan = self.prog.plan(cidx).ok_or(Fail)?;

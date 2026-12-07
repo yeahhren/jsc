@@ -90,7 +90,7 @@ impl Prog {
             if !name.is_empty() {
                 match c.kind {
                     ClosureKind::ClassConstructor => classes.entry(name).or_default().push(i),
-                    ClosureKind::Normal => funcs.entry(name).or_default().push(i),
+                    ClosureKind::Normal | ClosureKind::Arrow => funcs.entry(name).or_default().push(i),
                     ClosureKind::Method => methods.entry(name).or_default().push(i),
                     _ => {}
                 }
@@ -217,7 +217,7 @@ impl Prog {
 
     pub fn inlinable(&self, idx: usize, ctor: bool) -> bool {
         let c = &*self.all[idx];
-        let kind_ok = if ctor { c.kind == ClosureKind::ClassConstructor } else { matches!(c.kind, ClosureKind::Normal | ClosureKind::Method) };
+        let kind_ok = if ctor { c.kind == ClosureKind::ClassConstructor } else { matches!(c.kind, ClosureKind::Normal | ClosureKind::Arrow | ClosureKind::Method) };
         if !kind_ok || !self.definable[idx] || c.ops.len() > MAX_CALLEE_OPS {
             return false;
         }
