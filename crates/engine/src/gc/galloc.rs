@@ -82,3 +82,17 @@ unsafe impl GlobalAlloc for GcAlloc {
         }
     }
 }
+
+#[inline]
+pub unsafe fn alloc_nz(layout: Layout) -> *mut u8 {
+    if on_engine() {
+        let h = &mut *HEAP.get();
+        if !h.in_gc {
+            let p = h.alloc_nz(layout.size(), layout.align());
+            if !p.is_null() {
+                return p;
+            }
+        }
+    }
+    std::alloc::alloc(layout)
+}

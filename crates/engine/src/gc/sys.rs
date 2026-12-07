@@ -11,6 +11,8 @@ mod imp {
         fn GetCurrentThreadStackLimits(low: *mut usize, high: *mut usize);
         fn RtlCaptureContext(ctx: *mut c_void);
         fn GetModuleHandleW(name: *const u16) -> *mut c_void;
+        fn GetWriteWatch(flags: u32, base: *mut c_void, size: usize, addrs: *mut *mut c_void, count: *mut usize, gran: *mut u32) -> u32;
+        fn ResetWriteWatch(base: *mut c_void, size: usize) -> u32;
     }
 
     #[repr(C, align(16))]
@@ -23,6 +25,37 @@ mod imp {
     }
 
     pub const SUPPORTED: bool = true;
+
+    const MEM_WRITE_WATCH: u32 = 0x0020_0000;
+
+    pub unsafe fn reserve_watch(size: usize) -> *mut u8 {
+        VirtualAlloc(std::ptr::null_mut(), size, MEM_RESERVE | MEM_WRITE_WATCH, PAGE_READWRITE) as *mut u8
+    }
+
+    pub unsafe fn reset_watch(base: usize, size: usize) {
+        ResetWriteWatch(base as *mut c_void, size);
+    }
+
+    pub unsafe fn dirty_pages(base: usize, size: usize, out: &mut dyn FnMut(usize)) -> bool {
+        let mut addrs: [*mut c_void; 1024] = [std::ptr::null_mut(); 1024];
+        let mut cur = base;
+        let end = base + size;
+        while cur < end {
+            let mut n = 1024usize;
+            let mut g = 0u32;
+            if GetWriteWatch(0, cur as *mut c_void, end - cur, addrs.as_mut_ptr(), &mut n, &mut g) != 0 {
+                return false;
+            }
+            for a in addrs.iter().take(n) {
+                out(*a as usize);
+            }
+            if n < 1024 {
+                break;
+            }
+            cur = addrs[n - 1] as usize + 4096;
+        }
+        true
+    }
 
     pub unsafe fn reserve(size: usize) -> *mut u8 {
         VirtualAlloc(std::ptr::null_mut(), size, MEM_RESERVE, PAGE_READWRITE) as *mut u8
@@ -114,6 +147,16 @@ mod imp {
     }
 
     pub const SUPPORTED: bool = false;
+
+    pub unsafe fn reserve_watch(_size: usize) -> *mut u8 {
+        std::ptr::null_mut()
+    }
+
+    pub unsafe fn reset_watch(_base: usize, _size: usize) {}
+
+    pub unsafe fn dirty_pages(_base: usize, _size: usize, _out: &mut dyn FnMut(usize)) -> bool {
+        false
+    }
 
     pub unsafe fn reserve(_size: usize) -> *mut u8 {
         std::ptr::null_mut()

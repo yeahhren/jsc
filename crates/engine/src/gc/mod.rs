@@ -1,11 +1,12 @@
 mod galloc;
 mod heap;
 mod mark;
+mod marker;
 mod raw;
 mod sys;
 pub mod weak;
 
-pub use galloc::GcAlloc;
+pub use galloc::{alloc_nz, GcAlloc};
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -18,8 +19,10 @@ pub fn init_engine_thread() -> bool {
     unsafe {
         let h = &mut *heap::HEAP.get();
         if !h.ready {
-            let mb = std::env::var("JSC_GC_MIN_MB").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(64).max(1);
-            h.init(mb);
+            let env = |k: &str, d: usize| std::env::var(k).ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(d).max(1);
+            h.init(env("JSC_GC_MIN_MB", 64), env("JSC_GC_NURSERY_MB", 16));
+            h.generational = std::env::var_os("JSC_GC_NO_GEN").is_none();
+            h.concurrent = std::env::var_os("JSC_GC_NO_CONC").is_none();
             heap::TRACE.store(std::env::var_os("JSC_GC_TRACE").is_some(), Ordering::Relaxed);
         }
         if h.ready {
