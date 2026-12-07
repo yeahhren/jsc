@@ -138,34 +138,43 @@ pub fn spec_ty_of(op: &Op, a: Ty, b: Ty) -> Ty {
     }
 }
 
-pub fn use_of(code: &FuncCode, pc: usize) -> Use {
+pub fn consumer(code: &FuncCode, pc: usize) -> Option<(usize, usize)> {
     let mut h = 0usize;
     let mut i = pc + 1;
     while i < code.ops.len() && i < pc + 64 {
         let op = &code.ops[i];
-        let Some((pops, pushes)) = effect(op) else { return Use::Unknown };
+        let (pops, pushes) = effect(op)?;
         if pops > h {
-            let idx = pops - 1 - h;
-            use Op::*;
-            return match op {
-                Sub | Mul | Div | Mod | BitAnd | BitOr | BitXor | Shl | Shr | UShr | Lt | Le | Gt | Ge | Neg | Inc | Dec
-                | BitNot | ToNumeric | Plus | Exp => Use::Numeric,
-                GetElem if idx == 1 => Use::Numeric,
-                SetElem if idx == 1 => Use::Numeric,
-                GetProp(_) | SetProp(_) if idx == 0 => Use::Other,
-                GetElem | SetElem if idx == 0 => Use::Other,
-                Call(_) if idx <= 1 => Use::Other,
-                New(_) if idx == 0 => Use::Other,
-                _ => Use::Unknown,
-            };
+            return Some((i, pops - 1 - h));
         }
         h = h - pops + pushes;
         if matches!(op, Op::Jump(_) | Op::Return | Op::Throw) {
-            return Use::Unknown;
+            return None;
         }
         i += 1;
     }
-    Use::Unknown
+    None
+}
+
+pub fn use_class(op: &Op, idx: usize) -> Use {
+    use Op::*;
+    match op {
+        Sub | Mul | Div | Mod | BitAnd | BitOr | BitXor | Shl | Shr | UShr | Lt | Le | Gt | Ge | Neg | Inc | Dec | BitNot | ToNumeric | Plus | Exp => Use::Numeric,
+        GetElem if idx == 1 => Use::Numeric,
+        SetElem if idx == 1 => Use::Numeric,
+        GetProp(_) | SetProp(_) if idx == 0 => Use::Other,
+        GetElem | SetElem if idx == 0 => Use::Other,
+        Call(_) if idx <= 1 => Use::Other,
+        New(_) if idx == 0 => Use::Other,
+        _ => Use::Unknown,
+    }
+}
+
+pub fn use_of(code: &FuncCode, pc: usize) -> Use {
+    match consumer(code, pc) {
+        Some((i, idx)) => use_class(&code.ops[i], idx),
+        None => Use::Unknown,
+    }
 }
 
 pub fn is_leader_boundary(op: &Op) -> bool {
