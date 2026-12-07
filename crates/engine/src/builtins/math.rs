@@ -14,7 +14,7 @@ fn unary(vm: &mut Vm, math: &crate::object::Obj, name: &str, f: fn(f64) -> f64) 
     vm.def_fn(math, name, 1, move |vm, _, args, _| Ok(Value::Num(f(num(vm, args, 0)?))));
 }
 
-fn js_round(x: f64) -> f64 {
+pub fn js_round(x: f64) -> f64 {
     if !x.is_finite() || x.fract() == 0.0 {
         return x;
     }
@@ -157,7 +157,7 @@ pub fn init(vm: &mut Vm) {
     vm.def_fn(&math, "hypot", 2, |vm, _, args, _| hypot(vm, args));
     let state = Cell::new(seed());
     vm.def_fn(&math, "random", 0, move |_, _, _, _| Ok(Value::Num(next_random(&state))));
-    for (name, id) in [("sqrt", 1), ("floor", 2), ("ceil", 3), ("trunc", 4), ("abs", 5), ("min", 6), ("max", 7)] {
+    for (name, id) in [("sqrt", 1), ("floor", 2), ("ceil", 3), ("trunc", 4), ("abs", 5), ("min", 6), ("max", 7), ("sin", 8), ("cos", 9), ("exp", 10), ("log", 11), ("round", 12), ("pow", 13), ("atan2", 14), ("imul", 15), ("tan", 16), ("atan", 17)] {
         if let Some(p) = math.get_own(&PropKey::from(name)) {
             if let crate::property::Slot::Data(Value::Obj(f)) = &p.slot {
                 if let crate::object::Class::Function(k) = &f.borrow().class {

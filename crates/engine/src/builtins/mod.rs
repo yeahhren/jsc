@@ -21,7 +21,7 @@ mod intl;
 mod iterator;
 mod iterator_helpers;
 mod json;
-mod math;
+pub mod math;
 mod number;
 pub(crate) mod object;
 mod prelude;
