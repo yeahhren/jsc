@@ -312,7 +312,7 @@ unsafe fn fill_cache(cache: *mut CallCache, o: &Obj) {
         return;
     }
     let cache = &mut *cache;
-    cache.obj = std::rc::Rc::as_ptr(&o.0) as usize;
+    cache.obj = *(o as *const Obj as *const usize);
     cache.ff = ff as usize;
     cache.code = &*c.code as *const FuncCode as usize;
     cache.env = &c.env as *const Option<Env> as usize;
