@@ -21,6 +21,7 @@ pub struct PropCache {
     pub h2shape: usize,
     pub idx: u32,
     pub kind: u32,
+    pub h2: usize,
 }
 
 pub const PC_SHAPE: i32 = 0;
@@ -29,11 +30,13 @@ pub const PC_HSHAPE: i32 = 24;
 pub const PC_TO: i32 = 8;
 pub const PC_IDX: i32 = 40;
 pub const PC_KIND: i32 = 44;
+pub const PC_H2: i32 = 48;
+pub const PC_H2SHAPE: i32 = 32;
 
 pub const PROP_CACHE_SIZE: usize = std::mem::size_of::<PropCache>();
 
 pub fn new_prop_cache() -> usize {
-    Box::into_raw(Box::new(PropCache { shape: 0, to: 0, holder: 0, hshape: 0, h2shape: 0, idx: 0, kind: 0 })) as usize
+    Box::into_raw(Box::new(PropCache { shape: 0, to: 0, holder: 0, hshape: 0, h2shape: 0, idx: 0, kind: 0, h2: 0 })) as usize
 }
 
 pub fn obj_raw(o: &Obj) -> usize {
@@ -206,8 +209,8 @@ unsafe fn fill_add_checked(vm: &Vm, o: &Obj, key: &PropKey, before: usize, c: &m
     if ha == 0 || !class_ok(&h.class) || h.props.find_named(key).is_some() {
         return;
     }
-    let h2 = if p.ptr_eq(op) {
-        ha
+    let (h2, h2o) = if p.ptr_eq(op) {
+        (ha, 0)
     } else {
         match &h.proto {
             Some(pp) if pp.ptr_eq(op) => {
@@ -216,11 +219,12 @@ unsafe fn fill_add_checked(vm: &Vm, o: &Obj, key: &PropKey, before: usize, c: &m
                 if oa == 0 || od.props.find_named(key).is_some() {
                     return;
                 }
-                oa
+                (oa, obj_raw(pp))
             }
             _ => return,
         }
     };
+    c.h2 = h2o;
     c.kind = KIND_ADD_CHECKED;
     c.shape = before;
     c.to = after;
