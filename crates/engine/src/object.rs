@@ -108,6 +108,7 @@ pub struct ObjData {
     pub props: PropMap,
     pub extensible: bool,
     pub plain: bool,
+    pub array: bool,
     pub class: Class,
 }
 
@@ -118,6 +119,7 @@ fn is_plain(c: &Class) -> bool {
 impl ObjData {
     pub fn set_class(&mut self, class: Class) {
         self.plain = is_plain(&class);
+        self.array = matches!(class, Class::Array);
         self.class = class;
     }
 }
@@ -139,7 +141,7 @@ pub struct Obj(pub Rc<ObjCell>);
 impl Obj {
     pub fn new(proto: Option<Obj>, class: Class) -> Obj {
         let cell = Rc::new(ObjCell {
-            data: RefCell::new(ObjData { proto, props: PropMap::default(), extensible: true, plain: is_plain(&class), class }),
+            data: RefCell::new(ObjData { proto, props: PropMap::default(), extensible: true, plain: is_plain(&class), array: matches!(class, Class::Array), class }),
             reg: std::cell::Cell::new(0),
         });
         crate::heap::register(&cell);

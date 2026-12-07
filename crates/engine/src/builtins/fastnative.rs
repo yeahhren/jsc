@@ -171,6 +171,7 @@ pub fn install(vm: &mut Vm) {
     }
     inline_id(&strings, "charCodeAt", 30);
     mark(&arrays, "push", push);
+    inline_id(&arrays, "push", 32);
     mark(&arrays, "pop", pop);
     if let Some(ctor) = vm.intr.ctors.get("String").cloned() {
         mark(&ctor, "fromCharCode", from_char_code);

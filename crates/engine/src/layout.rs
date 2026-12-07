@@ -15,6 +15,8 @@ pub struct Layout {
     pub env_parent: u32,
     pub elems_ptr: u32,
     pub elems_len: u32,
+    pub elems_cap: u32,
+    pub array: u32,
     pub plain: u32,
     pub extensible: u32,
     pub proto: u32,
@@ -88,7 +90,7 @@ pub fn measure() -> Option<Layout> {
     let props_off = std::ptr::addr_of!(d.props) as usize - dbase;
     let (vals, elems) = d.props.probe_vecs();
     let (vp, vl, vc) = vec_words(vals)?;
-    let (ep, el, _) = vec_words(elems)?;
+    let (ep, el, ec) = vec_words(elems)?;
     let env = measure_env()?;
     let sample = Prop::data(Value::Num(1.5), ALL);
     let pb = &sample as *const Prop as usize;
@@ -115,6 +117,8 @@ pub fn measure() -> Option<Layout> {
         env_parent: env.1,
         elems_ptr: rel(elems_off) + ep,
         elems_len: rel(elems_off) + el,
+        elems_cap: rel(elems_off) + ec,
+        array: (hdr + std::ptr::addr_of!(d.array) as usize - dbase) as u32,
         plain: (hdr + std::ptr::addr_of!(d.plain) as usize - dbase) as u32,
         extensible: (hdr + std::ptr::addr_of!(d.extensible) as usize - dbase) as u32,
         proto: (hdr + std::ptr::addr_of!(d.proto) as usize - dbase) as u32,

@@ -1817,6 +1817,59 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.ins().jump(join, &[]);
     }
 
+    fn inline_push(&mut self, l: &jsc_engine::layout::Layout, base: usize, a: Value, payload: Value, join: ir::Block, fail: ir::Block) {
+        let this = self.b.ins().iadd_imm_s(a, VSZ as i64);
+        let arg = self.b.ins().iadd_imm_s(a, 2 * VSZ as i64);
+        let steps: [ir::Block; 7] = std::array::from_fn(|_| self.b.create_block());
+        let isobj = self.tag_eq(this, 7);
+        self.b.ins().brif(isobj, steps[0], &[], fail, &[]);
+        self.b.switch_to_block(steps[0]);
+        let o = self.b.ins().load(types::I64, TRUSTED, this, 8);
+        let arr = self.b.ins().load(types::I8, TRUSTED, o, l.array as i32);
+        self.b.ins().brif(arr, steps[1], &[], fail, &[]);
+        self.b.switch_to_block(steps[1]);
+        let ext = self.b.ins().load(types::I8, TRUSTED, o, l.extensible as i32);
+        self.b.ins().brif(ext, steps[2], &[], fail, &[]);
+        self.b.switch_to_block(steps[2]);
+        let dict = self.b.ins().load(types::I64, TRUSTED, o, l.dict as i32);
+        self.b.ins().brif(dict, fail, &[], steps[3], &[]);
+        self.b.switch_to_block(steps[3]);
+        let vp = self.b.ins().load(types::I64, TRUSTED, o, l.vals_ptr as i32);
+        let vt = self.load_tag(vp);
+        let isnum = self.b.ins().icmp_imm(IntCC::Equal, vt, 3);
+        self.b.ins().brif(isnum, steps[4], &[], fail, &[]);
+        self.b.switch_to_block(steps[4]);
+        let fl = self.b.ins().load(types::I8, TRUSTED, vp, l.prop_flags as i32);
+        let wr = self.b.ins().band_imm(fl, jsc_engine::property::WRITABLE as i64);
+        self.b.ins().brif(wr, steps[5], &[], fail, &[]);
+        self.b.switch_to_block(steps[5]);
+        let n = self.b.ins().load(types::F64, TRUSTED, vp, 8);
+        let elen = self.b.ins().load(types::I64, TRUSTED, o, l.elems_len as i32);
+        let ecap = self.b.ins().load(types::I64, TRUSTED, o, l.elems_cap as i32);
+        let lenf = self.b.ins().fcvt_from_uint(types::F64, elen);
+        let same = self.b.ins().fcmp(FloatCC::Equal, lenf, n);
+        let room = self.b.ins().icmp(IntCC::UnsignedLessThan, elen, ecap);
+        let ok = self.b.ins().band(same, room);
+        self.b.ins().brif(ok, steps[6], &[], fail, &[]);
+        self.b.switch_to_block(steps[6]);
+        let ep = self.b.ins().load(types::I64, TRUSTED, o, l.elems_ptr as i32);
+        let off = self.b.ins().imul_imm(elen, VSZ as i64);
+        let slot = self.b.ins().iadd(ep, off);
+        self.copy_val(slot, arg);
+        self.store_tag(arg, 0);
+        let nl = self.b.ins().iadd_imm_s(elen, 1);
+        self.b.ins().store(TRUSTED, nl, o, l.elems_len as i32);
+        let one = self.b.ins().f64const(1.0);
+        let n1 = self.b.ins().fadd(n, one);
+        self.b.ins().store(TRUSTED, n1, vp, 8);
+        let rc = self.b.ins().load(types::I64, TRUSTED, payload, 0);
+        let rc1 = self.b.ins().iadd_imm_s(rc, -1);
+        self.b.ins().store(TRUSTED, rc1, payload, 0);
+        self.drop_range(base + 1, base + 3);
+        self.store_num(a, n1);
+        self.b.ins().jump(join, &[]);
+    }
+
     fn emit_intrinsic(&mut self, base: usize, argc: u32, a: Value, cache: Value, payload: Value, isobj: Value, join: ir::Block) {
         let nobj = self.b.ins().load(types::I64, TRUSTED, cache, jsc_engine::fast::CC_NOBJ);
         let same = self.b.ins().icmp(IntCC::Equal, payload, nobj);
@@ -1832,6 +1885,17 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.switch_to_block(direct);
         let nf = self.b.ins().load(types::I64, TRUSTED, cache, jsc_engine::fast::CC_NFAST);
         let dcall = self.b.create_block();
+        let chk = self.b.create_block();
+        if let (1, Some(l)) = (argc, self.layout) {
+            let is_push = self.b.ins().icmp_imm(IntCC::Equal, intr, 32);
+            let pb = self.b.create_block();
+            self.b.ins().brif(is_push, pb, &[], chk, &[]);
+            self.b.switch_to_block(pb);
+            self.inline_push(&l, base, a, payload, join, chk);
+        } else {
+            self.b.ins().jump(chk, &[]);
+        }
+        self.b.switch_to_block(chk);
         self.b.ins().brif(nf, dcall, &[], miss, &[]);
         self.b.switch_to_block(dcall);
         let this = self.b.ins().iadd_imm_s(a, VSZ as i64);
