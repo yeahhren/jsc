@@ -58,6 +58,7 @@ pub struct Sim<'a> {
     pub fn_slots0: u32,
     written: HashSet<(GKey, Name)>,
     fresh: Vec<GKey>,
+    label_at: usize,
     pub allocs: u32,
 }
 
@@ -108,6 +109,7 @@ impl<'a> Sim<'a> {
             fn_slots0: code.fn_layout.names.len() as u32,
             written: HashSet::new(),
             fresh: Vec::new(),
+            label_at: usize::MAX,
             allocs: 0,
         }
     }
@@ -258,6 +260,9 @@ impl<'a> Sim<'a> {
         let mut pc = from;
         while pc < n {
             fr.labels[pc] = self.out.len();
+            if plan.leaders[pc] {
+                self.label_at = self.out.len();
+            }
             if plan.depth[pc] < 0 {
                 self.out.push(if inst.root { code.ops[pc].clone() } else { Op::Nop });
                 pc += 1;
@@ -427,7 +432,7 @@ impl<'a> Sim<'a> {
                     return Err(Fail);
                 }
                 if st[l - 1].is_real() && st[l - 2].is_real() {
-                    self.out.push(Op::Swap);
+                    self.push_swap();
                 }
                 st.swap(l - 1, l - 2);
             }
@@ -535,6 +540,59 @@ impl<'a> Sim<'a> {
                     }
                 }
             }
+            Op::Rot3 | Op::Rot4 | Op::Bury(_) => {
+                let k = match op {
+                    Op::Rot3 => 2,
+                    Op::Rot4 => 3,
+                    Op::Bury(n) => *n as usize,
+                    _ => 0,
+                };
+                if st.len() < k + 1 {
+                    return Err(Fail);
+                }
+                let v = st.pop().unwrap();
+                let at = st.len() - k;
+                let m = st[at..].iter().filter(|e| e.is_real()).count();
+                if v.is_real() && m > 0 {
+                    if m == 1 {
+                        self.push_swap();
+                    } else {
+                    self.out.push(match m {
+                        1 => Op::Swap,
+                        2 => Op::Rot3,
+                        3 => Op::Rot4,
+                        _ => Op::Bury(m as u32),
+                    });
+                    }
+                }
+                st.insert(at, v);
+            }
+            Op::Pick(n) => {
+                let n = *n as usize;
+                if st.len() < n + 1 {
+                    return Err(Fail);
+                }
+                let e = st[st.len() - 1 - n].clone();
+                if e.is_real() {
+                    let above = st[st.len() - n..].iter().filter(|x| x.is_real()).count();
+                    self.out.push(Op::Pick(above as u32));
+                }
+                st.push(e);
+            }
+            Op::Dup2 => {
+                let l = st.len();
+                if l < 2 {
+                    return Err(Fail);
+                }
+                let (a, b) = (st[l - 2].clone(), st[l - 1].clone());
+                match (a.is_real(), b.is_real()) {
+                    (true, true) => self.out.push(Op::Dup2),
+                    (true, false) | (false, true) => self.out.push(Op::Dup),
+                    _ => {}
+                }
+                st.push(a);
+                st.push(b);
+            }
             Op::Return => self.do_return(inst, st, pc, fr)?,
             _ => {
                 let (pops, pushes) = effect(op).ok_or(Fail)?;
@@ -557,6 +615,13 @@ impl<'a> Sim<'a> {
             }
         }
         Ok(())
+    }
+
+    fn push_swap(&mut self) {
+        if matches!(self.out.last(), Some(Op::Dup)) && self.label_at != self.out.len() {
+            return;
+        }
+        self.out.push(Op::Swap);
     }
 
     fn close_block(&mut self) {
