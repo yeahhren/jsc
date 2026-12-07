@@ -198,7 +198,78 @@ pub struct PropMap {
     sparse: bool,
 }
 
+thread_local! {
+    static ARRAY_SHAPE: Rc<Shape> = Shape::root().add(&PropKey::name("length"));
+}
+
 impl PropMap {
+    pub fn array(elems: Vec<Value>, len: f64) -> PropMap {
+        PropMap {
+            shape: Some(ARRAY_SHAPE.with(|s| s.clone())),
+            vals: vec![Prop::data(Value::Num(len), WRITABLE)],
+            dict: None,
+            elems,
+            sparse: false,
+        }
+    }
+
+    pub fn array_len(&self) -> Option<u32> {
+        match (self.dict.as_ref(), self.vals.first()) {
+            (None, Some(Prop { slot: Slot::Data(Value::Num(n)), .. })) => Some(*n as u32),
+            _ => None,
+        }
+    }
+
+    pub fn array_push(&mut self, v: Value) -> bool {
+        if self.sparse || self.dict.is_some() {
+            return false;
+        }
+        match self.vals.first_mut() {
+            Some(Prop { slot: Slot::Data(Value::Num(n)), flags }) if *flags & WRITABLE != 0 && *n as usize == self.elems.len() => {
+                *n += 1.0;
+                self.elems.push(v);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub fn shape_addr(&self) -> usize {
+        if self.dict.is_some() {
+            return 0;
+        }
+        match &self.shape {
+            Some(s) if s.cacheable() => Rc::as_ptr(s) as usize,
+            Some(_) => 0,
+            None => 1,
+        }
+    }
+
+    pub fn val_at(&self, i: usize) -> Option<&Prop> {
+        self.vals.get(i)
+    }
+
+    pub fn val_at_mut(&mut self, i: usize) -> Option<&mut Prop> {
+        self.vals.get_mut(i)
+    }
+
+    pub fn find_named(&self, key: &PropKey) -> Option<usize> {
+        if self.dict.is_some() {
+            return None;
+        }
+        self.shape.as_ref()?.find(key)
+    }
+
+    pub unsafe fn push_with_shape(&mut self, to: usize, prop: Prop) {
+        Rc::increment_strong_count(to as *const Shape);
+        self.shape = Some(Rc::from_raw(to as *const Shape));
+        self.vals.push(prop);
+    }
+
+    pub fn shape_after_add(&self) -> usize {
+        self.shape_addr()
+    }
+
     pub fn len(&self) -> usize {
         self.elems.iter().filter(|v| !v.is_empty()).count() + self.named_len()
     }

@@ -16,6 +16,9 @@ impl Vm {
     }
 
     pub fn array_len(&self, arr: &Obj) -> u32 {
+        if let Some(n) = arr.borrow().props.array_len() {
+            return n;
+        }
         match arr.borrow().props.get(&PropKey::name("length")) {
             Some(crate::property::PropRef::Stored(Prop { slot: crate::property::Slot::Data(Value::Num(n)), .. })) => *n as u32,
             _ => 0,
@@ -23,6 +26,9 @@ impl Vm {
     }
 
     pub fn array_append(&mut self, arr: &Obj, v: Value) {
+        if arr.borrow_mut().props.array_push(v.clone()) {
+            return;
+        }
         let len = self.array_len(arr);
         let mut d = arr.borrow_mut();
         d.props.insert(PropKey::Index(len), Prop::data(v, ALL));
@@ -150,6 +156,19 @@ impl Vm {
     }
 
     pub fn define_value_prop(&mut self, o: &Obj, key: &PropKey, v: Value) -> JsResult<()> {
+        {
+            let mut d = o.borrow_mut();
+            if matches!(d.class, Class::Ordinary) && d.extensible && !matches!(key, PropKey::Index(_)) {
+                let replace = match d.props.get(key) {
+                    None => true,
+                    Some(p) => p.configurable() && !p.is_accessor(),
+                };
+                if replace {
+                    d.props.insert(key.clone(), Prop::data(v, ALL));
+                    return Ok(());
+                }
+            }
+        }
         if !self.create_data_property(o, key, v)? {
             return self.type_error("Cannot define property");
         }

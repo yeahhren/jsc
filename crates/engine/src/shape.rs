@@ -1,21 +1,22 @@
 use crate::property::PropKey;
 use rustc_hash::FxHashMap;
 use std::cell::{OnceCell, RefCell};
-use std::rc::{Rc, Weak};
+use std::rc::Rc;
 
 const LINEAR_LIMIT: usize = 8;
-const PRUNE_AT: usize = 64;
+const MAX_CHILDREN: usize = 256;
 
 pub const MAX_SHAPED: usize = 64;
 
 pub struct Shape {
+    cacheable: bool,
     keys: Vec<PropKey>,
     table: OnceCell<FxHashMap<PropKey, u32>>,
-    next: RefCell<FxHashMap<PropKey, Weak<Shape>>>,
+    next: RefCell<FxHashMap<PropKey, Rc<Shape>>>,
 }
 
 thread_local! {
-    static ROOT: Rc<Shape> = Rc::new(Shape { keys: Vec::new(), table: OnceCell::new(), next: RefCell::new(FxHashMap::default()) });
+    static ROOT: Rc<Shape> = Rc::new(Shape { cacheable: true, keys: Vec::new(), table: OnceCell::new(), next: RefCell::new(FxHashMap::default()) });
 }
 
 impl Shape {
@@ -25,6 +26,10 @@ impl Shape {
 
     pub fn len(&self) -> usize {
         self.keys.len()
+    }
+
+    pub fn cacheable(&self) -> bool {
+        self.cacheable
     }
 
     pub fn keys(&self) -> &[PropKey] {
@@ -40,18 +45,18 @@ impl Shape {
     }
 
     pub fn add(self: &Rc<Shape>, key: &PropKey) -> Rc<Shape> {
-        if let Some(existing) = self.next.borrow().get(key).and_then(Weak::upgrade) {
-            return existing;
+        if let Some(existing) = self.next.borrow().get(key) {
+            return existing.clone();
         }
         let mut keys = Vec::with_capacity(self.keys.len() + 1);
         keys.extend(self.keys.iter().cloned());
         keys.push(key.clone());
-        let child = Rc::new(Shape { keys, table: OnceCell::new(), next: RefCell::new(FxHashMap::default()) });
         let mut next = self.next.borrow_mut();
-        if next.len() >= PRUNE_AT {
-            next.retain(|_, w| w.strong_count() > 0);
+        let linked = next.len() < MAX_CHILDREN && self.cacheable;
+        let child = Rc::new(Shape { cacheable: linked, keys, table: OnceCell::new(), next: RefCell::new(FxHashMap::default()) });
+        if linked {
+            next.insert(key.clone(), child.clone());
         }
-        next.insert(key.clone(), Rc::downgrade(&child));
         child
     }
 }
