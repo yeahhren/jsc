@@ -123,6 +123,13 @@ impl ObjData {
 
 pub struct ObjCell {
     pub data: RefCell<ObjData>,
+    pub reg: std::cell::Cell<u32>,
+}
+
+impl Drop for ObjCell {
+    fn drop(&mut self) {
+        crate::heap::unregister(self);
+    }
 }
 
 #[derive(Clone)]
@@ -132,6 +139,7 @@ impl Obj {
     pub fn new(proto: Option<Obj>, class: Class) -> Obj {
         let cell = Rc::new(ObjCell {
             data: RefCell::new(ObjData { proto, props: PropMap::default(), extensible: true, plain: is_plain(&class), class }),
+            reg: std::cell::Cell::new(0),
         });
         crate::heap::register(&cell);
         Obj(cell)

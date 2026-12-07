@@ -4,12 +4,12 @@ use crate::property::Slot;
 use crate::value::Value;
 use rustc_hash::FxHashMap;
 use std::cell::RefCell;
-use std::rc::{Rc, Weak};
+use std::rc::Rc;
 
 const MIN_THRESHOLD: usize = 32_768;
 
 struct Registry {
-    objects: Vec<Weak<ObjCell>>,
+    objects: Vec<*const ObjCell>,
     threshold: usize,
 }
 
@@ -18,22 +18,31 @@ thread_local! {
 }
 
 pub fn register(cell: &Rc<ObjCell>) {
-    REGISTRY.with(|r| r.borrow_mut().objects.push(Rc::downgrade(cell)));
+    REGISTRY.with(|r| {
+        let mut r = r.borrow_mut();
+        cell.reg.set(r.objects.len() as u32);
+        r.objects.push(Rc::as_ptr(cell));
+    });
+}
+
+pub fn unregister(cell: &ObjCell) {
+    let _ = REGISTRY.try_with(|r| {
+        let Ok(mut r) = r.try_borrow_mut() else { return };
+        let i = cell.reg.get() as usize;
+        if i >= r.objects.len() || r.objects[i] != cell as *const ObjCell {
+            return;
+        }
+        r.objects.swap_remove(i);
+        if let Some(&moved) = r.objects.get(i) {
+            unsafe { (*moved).reg.set(i as u32) };
+        }
+    });
 }
 
 pub fn collection_due() -> bool {
     REGISTRY.with(|r| {
-        let mut r = r.borrow_mut();
-        if r.objects.len() < r.threshold {
-            return false;
-        }
-        r.objects.retain(|w| w.strong_count() > 0);
-        let n = r.objects.len();
-        if n * 2 < r.threshold {
-            r.threshold = (n * 2).max(MIN_THRESHOLD);
-            return false;
-        }
-        true
+        let r = r.borrow();
+        r.objects.len() >= r.threshold
     })
 }
 
@@ -136,13 +145,21 @@ impl Nodes {
 }
 
 fn live_objects() -> Vec<Obj> {
-    REGISTRY.with(|r| r.borrow().objects.iter().filter_map(|w| w.upgrade().map(Obj)).collect())
+    REGISTRY.with(|r| {
+        r.borrow()
+            .objects
+            .iter()
+            .map(|&p| unsafe {
+                Rc::increment_strong_count(p);
+                Obj(Rc::from_raw(p))
+            })
+            .collect()
+    })
 }
 
 fn compact(live: usize) {
     REGISTRY.with(|r| {
         let mut r = r.borrow_mut();
-        r.objects.retain(|w| w.strong_count() > 0);
         r.threshold = (live * 2).max(MIN_THRESHOLD);
     });
 }
@@ -243,8 +260,9 @@ fn discard(o: &Obj, graveyard: &mut Vec<Value>) {
     for (_, p) in std::mem::take(&mut d.props) {
         match p.slot {
             Slot::Data(v) => graveyard.push(v),
-            Slot::Accessor { get, set } => {
-                graveyard.extend(get.into_iter().chain(set).map(Value::Obj));
+            Slot::Accessor(a) => {
+                let a = *a;
+                graveyard.extend(a.get.into_iter().chain(a.set).map(Value::Obj));
             }
         }
     }
