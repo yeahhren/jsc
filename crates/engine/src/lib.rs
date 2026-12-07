@@ -26,6 +26,7 @@ pub mod native;
 pub mod object;
 pub mod objops;
 pub mod ops;
+pub mod shape;
 pub mod promise;
 pub mod property;
 pub mod proxy;

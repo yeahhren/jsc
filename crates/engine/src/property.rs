@@ -2,7 +2,9 @@ use crate::object::Obj;
 use crate::string::JsStr;
 use crate::symbol::Symbol;
 use crate::value::Value;
+use crate::shape::{Shape, MAX_SHAPED};
 use indexmap::IndexMap;
+use std::rc::Rc;
 use rustc_hash::FxBuildHasher;
 
 pub const WRITABLE: u8 = 1;
@@ -154,4 +156,138 @@ impl Desc {
     }
 }
 
-pub type PropMap = IndexMap<PropKey, Prop, FxBuildHasher>;
+type Dict = IndexMap<PropKey, Prop, FxBuildHasher>;
+
+#[derive(Default)]
+pub struct PropMap {
+    shape: Option<Rc<Shape>>,
+    vals: Vec<Prop>,
+    dict: Option<Box<Dict>>,
+}
+
+impl PropMap {
+    pub fn len(&self) -> usize {
+        match &self.dict {
+            Some(d) => d.len(),
+            None => self.vals.len(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn get(&self, key: &PropKey) -> Option<&Prop> {
+        if let Some(d) = &self.dict {
+            return d.get(key);
+        }
+        let i = self.shape.as_ref()?.find(key)?;
+        self.vals.get(i)
+    }
+
+    pub fn get_mut(&mut self, key: &PropKey) -> Option<&mut Prop> {
+        if let Some(d) = &mut self.dict {
+            return d.get_mut(key);
+        }
+        let i = self.shape.as_ref()?.find(key)?;
+        self.vals.get_mut(i)
+    }
+
+    pub fn contains_key(&self, key: &PropKey) -> bool {
+        self.get(key).is_some()
+    }
+
+    pub fn get_index_of(&self, key: &PropKey) -> Option<usize> {
+        if let Some(d) = &self.dict {
+            return d.get_index_of(key);
+        }
+        self.shape.as_ref()?.find(key)
+    }
+
+    pub fn get_index(&self, i: usize) -> Option<(&PropKey, &Prop)> {
+        if let Some(d) = &self.dict {
+            return d.get_index(i);
+        }
+        Some((self.shape.as_ref()?.keys().get(i)?, self.vals.get(i)?))
+    }
+
+    pub fn insert(&mut self, key: PropKey, prop: Prop) -> Option<Prop> {
+        if let Some(d) = &mut self.dict {
+            return d.insert(key, prop);
+        }
+        let shape = self.shape.get_or_insert_with(Shape::root);
+        if let Some(i) = shape.find(&key) {
+            return Some(std::mem::replace(&mut self.vals[i], prop));
+        }
+        if self.vals.len() >= MAX_SHAPED {
+            self.to_dict();
+            return self.dict.as_mut().and_then(|d| d.insert(key, prop));
+        }
+        let next = shape.add(&key);
+        self.shape = Some(next);
+        self.vals.push(prop);
+        None
+    }
+
+    pub fn shift_remove(&mut self, key: &PropKey) -> Option<Prop> {
+        if self.dict.is_none() {
+            self.shape.as_ref()?.find(key)?;
+            self.to_dict();
+        }
+        self.dict.as_mut()?.shift_remove(key)
+    }
+
+    fn to_dict(&mut self) {
+        let mut d = Dict::with_capacity_and_hasher(self.vals.len() + 1, FxBuildHasher);
+        if let Some(shape) = self.shape.take() {
+            for (k, v) in shape.keys().iter().zip(std::mem::take(&mut self.vals)) {
+                d.insert(k.clone(), v);
+            }
+        }
+        self.dict = Some(Box::new(d));
+    }
+
+    pub fn keys(&self) -> Box<dyn Iterator<Item = &PropKey> + '_> {
+        match (&self.dict, &self.shape) {
+            (Some(d), _) => Box::new(d.keys()),
+            (None, Some(s)) => Box::new(s.keys().iter()),
+            (None, None) => Box::new(std::iter::empty()),
+        }
+    }
+
+    pub fn values(&self) -> Box<dyn Iterator<Item = &Prop> + '_> {
+        match &self.dict {
+            Some(d) => Box::new(d.values()),
+            None => Box::new(self.vals.iter()),
+        }
+    }
+
+    pub fn values_mut(&mut self) -> Box<dyn Iterator<Item = &mut Prop> + '_> {
+        match &mut self.dict {
+            Some(d) => Box::new(d.values_mut()),
+            None => Box::new(self.vals.iter_mut()),
+        }
+    }
+
+    pub fn iter(&self) -> Box<dyn Iterator<Item = (&PropKey, &Prop)> + '_> {
+        match (&self.dict, &self.shape) {
+            (Some(d), _) => Box::new(d.iter()),
+            (None, Some(s)) => Box::new(s.keys().iter().zip(self.vals.iter())),
+            (None, None) => Box::new(std::iter::empty()),
+        }
+    }
+}
+
+impl IntoIterator for PropMap {
+    type Item = (PropKey, Prop);
+    type IntoIter = std::vec::IntoIter<(PropKey, Prop)>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        let items: Vec<(PropKey, Prop)> = match (self.dict, self.shape) {
+            (Some(d), _) => d.into_iter().collect(),
+            (None, Some(s)) => s.keys().iter().cloned().zip(self.vals).collect(),
+            (None, None) => Vec::new(),
+        };
+        items.into_iter()
+    }
+}
