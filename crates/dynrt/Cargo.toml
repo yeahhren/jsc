@@ -14,3 +14,4 @@ intl = ["jsc-engine/intl"]
 
 [dependencies]
 jsc-engine = { path = "../engine", default-features = false }
+mimalloc = "0.1.52"

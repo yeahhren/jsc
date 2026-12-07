@@ -23,3 +23,7 @@ lto = "off"
 codegen-units = 16
 panic = "unwind"
 debug = false
+
+[profile.profiling]
+inherits = "conformance"
+debug = "line-tables-only"

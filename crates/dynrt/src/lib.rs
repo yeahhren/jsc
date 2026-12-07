@@ -1,7 +1,13 @@
 use jsc_engine::builtins::inspect;
+#[cfg(windows)]
+mod prof;
+
 use jsc_engine::bytecode::NativeFn;
 use jsc_engine::fast::FastFn;
 use jsc_engine::{aot, fast, image, Vm};
+
+#[global_allocator]
+static ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 extern "C" {
     static jsc_image: u8;
@@ -31,8 +37,15 @@ fn run() -> i32 {
         }
     };
     attach_native(&code);
+    #[cfg(windows)]
+    let sampler = prof::start();
     let mut vm = Vm::new();
-    match vm.run_code(code).and_then(|_| vm.run_event_loop()) {
+    let outcome = vm.run_code(code).and_then(|_| vm.run_event_loop());
+    #[cfg(windows)]
+    if let Some(s) = sampler {
+        s.finish();
+    }
+    match outcome {
         Ok(_) => 0,
         Err(e) => {
             eprintln!("Uncaught {}", inspect(&mut vm, &e));

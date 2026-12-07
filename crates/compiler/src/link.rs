@@ -84,6 +84,7 @@ pub fn link_with(obj: &[u8], out: &Path, target: Option<&str>, runtime: Runtime)
             .arg("/SUBSYSTEM:CONSOLE")
             .arg("/OPT:REF")
             .arg("/OPT:ICF")
+            .args(if std::env::var("JSC_LINK_DEBUG").is_ok() { vec!["/DEBUG"] } else { vec![] })
             .arg(&obj_path)
             .arg(&rt)
             .args([
