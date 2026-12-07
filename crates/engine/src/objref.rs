@@ -19,7 +19,7 @@ pub struct ObjRef(NonNull<ObjBox>);
 pub struct ObjWeak(u32);
 
 impl ObjRef {
-    #[inline]
+    #[inline(always)]
     pub fn with_inline(cell: ObjCell, n: usize) -> ObjRef {
         let n = n.min(MAX_INLINE);
         unsafe {

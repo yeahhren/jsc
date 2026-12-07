@@ -138,12 +138,13 @@ pub struct ObjCell {
 pub struct Obj(pub crate::objref::ObjRef);
 
 impl Obj {
+    #[inline]
     pub fn new(proto: Option<Obj>, class: Class) -> Obj {
         let n = default_inline(&class);
         Obj::with_inline(proto, class, n)
     }
 
-    #[inline]
+    #[inline(always)]
     pub fn with_inline(proto: Option<Obj>, class: Class, n: usize) -> Obj {
         let mut props = PropMap::default();
         props.extensible = true;

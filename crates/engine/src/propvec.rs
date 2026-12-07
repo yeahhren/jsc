@@ -44,6 +44,7 @@ impl PVec {
         }
     }
 
+    #[inline(always)]
     pub unsafe fn attach_inline(&mut self, buf: *mut Prop, cap: usize) {
         if self.len == 0 && self.cap == 0 && !self.inl {
             self.ptr = buf;

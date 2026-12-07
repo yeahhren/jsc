@@ -335,6 +335,7 @@ impl PropMap {
         (&self.vals, &self.elems)
     }
 
+    #[inline(always)]
     pub unsafe fn attach_inline(&mut self, buf: *mut Prop, cap: usize) {
         self.vals.attach_inline(buf, cap);
     }
