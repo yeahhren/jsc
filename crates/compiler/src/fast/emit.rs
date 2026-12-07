@@ -144,6 +144,7 @@ pub struct Emitter<'a, 'b> {
     nopin: bool,
     lenmemo: HashMap<usize, (Variable, Variable)>,
     objmemo: HashMap<usize, ObjMemo>,
+    fcache: HashMap<(usize, Vec<u16>), FieldMemo>,
     cur_ref: Option<usize>,
     num_arity: Option<usize>,
     num_params: Vec<Value>,
@@ -151,6 +152,12 @@ pub struct Emitter<'a, 'b> {
     pure_self: Option<FuncRef>,
     pure_target: Option<FuncRef>,
     pure_fail: bool,
+}
+
+#[derive(Clone, Copy)]
+struct FieldMemo {
+    valid: Variable,
+    val: Variable,
 }
 
 #[derive(Clone, Copy)]
@@ -236,6 +243,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             nopin: false,
             lenmemo: HashMap::new(),
             objmemo: HashMap::new(),
+            fcache: HashMap::new(),
             cur_ref: None,
             num_arity: None,
             num_params: Vec::new(),
@@ -510,12 +518,13 @@ impl<'a, 'b> Emitter<'a, 'b> {
     }
 
     fn kill_memos(&mut self) {
-        if self.lenmemo.is_empty() && self.objmemo.is_empty() {
+        if self.lenmemo.is_empty() && self.objmemo.is_empty() && self.fcache.is_empty() {
             return;
         }
         let z = self.b.ins().iconst(types::I8, 0);
         let mut vars: Vec<Variable> = self.lenmemo.values().map(|v| v.0).collect();
         vars.extend(self.objmemo.values().map(|m| m.valid));
+        vars.extend(self.fcache.values().map(|m| m.valid));
         for v in vars {
             self.b.def_var(v, z);
         }
@@ -530,6 +539,27 @@ impl<'a, 'b> Emitter<'a, 'b> {
             let v = m.valid;
             self.b.def_var(v, z);
         }
+        self.fc_kill(|k| k.0 == l);
+    }
+
+    fn fc_kill(&mut self, pred: impl Fn(&(usize, Vec<u16>)) -> bool) {
+        if self.fcache.is_empty() {
+            return;
+        }
+        let z = self.b.ins().iconst(types::I8, 0);
+        let vars: Vec<Variable> = self.fcache.iter().filter(|(k, _)| pred(k)).map(|(_, m)| m.valid).collect();
+        for v in vars {
+            self.b.def_var(v, z);
+        }
+    }
+
+    fn fc_kill_named(&mut self, idx: u32) {
+        let name = self.code.strs[idx as usize].units().to_vec();
+        self.fc_kill(|k| k.1 == name);
+    }
+
+    fn fc_key(&self, l: usize, idx: u32) -> Option<FieldMemo> {
+        self.fcache.get(&(l, self.code.strs[idx as usize].units().to_vec())).copied()
     }
 
     fn obj_memo(&mut self, l: usize) -> ObjMemo {
@@ -644,6 +674,37 @@ impl<'a, 'b> Emitter<'a, 'b> {
                     }
                 }
                 _ => {}
+            }
+        }
+        if std::env::var_os("JSC_NO_FCACHE").is_none() {
+            let z8 = self.b.ins().iconst(types::I8, 0);
+            let zf = self.b.ins().f64const(0.0);
+            for pc in 0..n {
+                if self.plan.depth[pc] < 0 || self.fcache.len() >= 48 {
+                    continue;
+                }
+                let Op::GetVar(h, s) = &self.code.ops[pc] else { continue };
+                let gp = match (self.code.ops.get(pc + 1), self.code.ops.get(pc + 2)) {
+                    (Some(Op::GetProp(i)), _) => Some(*i as u32),
+                    (Some(Op::Dup), Some(Op::GetProp(i))) => Some(*i as u32),
+                    _ => None,
+                };
+                let Some(idx) = gp else { continue };
+                if self.is_length(idx) {
+                    continue;
+                }
+                let Ok(l) = self.local_index(pc, *h, *s) else { continue };
+                if self.mem_of[l].is_none() || self.var_s[l].is_some() {
+                    continue;
+                }
+                let key = (l, self.code.strs[idx as usize].units().to_vec());
+                if self.fcache.contains_key(&key) {
+                    continue;
+                }
+                let m = FieldMemo { valid: self.b.declare_var(types::I8), val: self.b.declare_var(types::F64) };
+                self.b.def_var(m.valid, z8);
+                self.b.def_var(m.val, zf);
+                self.fcache.insert(key, m);
             }
         }
         if std::env::var_os("JSC_NO_OBJMEMO").is_none() {
@@ -1575,7 +1636,16 @@ impl<'a, 'b> Emitter<'a, 'b> {
         for _ in 0..8 {
             let Some((c, idx)) = crate::fast::plan::consumer(self.code, p) else { return false };
             match &self.code.ops[c] {
-                Op::Add => p = c,
+                Op::Add => {
+                    let start = if p > 0 && matches!(self.code.ops[p], Op::GetProp(_)) && matches!(self.code.ops[p - 1], Op::GetVar(..)) { p - 1 } else { p };
+                    let partner = if idx == 0 { c.checked_sub(1) } else { start.checked_sub(1) };
+                    if let Some(q) = partner.filter(|_| p == pc) {
+                        if q != p && matches!(self.code.ops[q], Op::Num(_) | Op::Sub | Op::Mul | Op::Div | Op::Mod | Op::Exp | Op::Neg | Op::BitAnd | Op::BitOr | Op::BitXor | Op::Shl | Op::Shr | Op::UShr | Op::BitNot | Op::Inc | Op::Dec | Op::ToNumeric | Op::Plus) && !self.plan.leaders[q + 1] {
+                            return true;
+                        }
+                    }
+                    p = c;
+                }
                 Op::Dup => {
                     return matches!(self.code.ops.get(c + 1), Some(Op::SetVar(h, s) | Op::InitVar(h, s)) if matches!(self.local_index(c + 1, *h, *s), Ok(l) if self.var_s[l].is_some()));
                 }

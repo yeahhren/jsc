@@ -155,6 +155,17 @@ impl<'a, 'b> Emitter<'a, 'b> {
         }
         let hit = self.blk();
         self.b.append_block_param(hit, types::I64);
+        let fm = if want_num { memo_l.and_then(|rl| self.fc_key(rl, idx)) } else { None };
+        if let Some(fm) = fm {
+            let fv = self.b.use_var(fm.valid);
+            let fhit = self.blk();
+            let fmiss = self.blk();
+            self.br(fv, fhit, fmiss);
+            self.b.switch_to_block(fhit);
+            let fx = self.b.use_var(fm.val);
+            self.b.ins().jump(join, &[fx.into()]);
+            self.b.switch_to_block(fmiss);
+        }
         if self.code.strs[idx as usize].units().iter().copied().eq("length".encode_utf16()) {
             let strb = self.blk();
             let objb = self.blk();
@@ -268,6 +279,11 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.br(isn, rdn, slow);
             self.b.switch_to_block(rdn);
             let x = self.b.ins().load(types::F64, TRUSTED, slot, 8);
+            if let Some(fm) = fm {
+                let one = self.b.ins().iconst(types::I8, 1);
+                self.b.def_var(fm.valid, one);
+                self.b.def_var(fm.val, x);
+            }
             if borrowed.is_none() {
                 self.drop_obj_in(a, o);
             }
@@ -397,6 +413,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
         if self.spec && self.code.strs[idx as usize].units().iter().copied().eq("length".encode_utf16()) {
             self.kill_memos();
         }
+        if self.spec {
+            self.fc_kill_named(idx);
+        }
         let cache = self.prop_site();
         let (vm, ctx, exc) = (self.vm, self.ctx, self.exc());
         let slow = self.blk();
@@ -465,6 +484,13 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.switch_to_block(c6);
         self.drop_at(slot);
         self.store_set_value(slot, n - 1, v);
+        if let Some(fm) = memo_l.and_then(|rl| self.fc_key(rl, idx)) {
+            if let Opd::Num(x) = self.stack[n - 1] {
+                let one = self.b.ins().iconst(types::I8, 1);
+                self.b.def_var(fm.valid, one);
+                self.b.def_var(fm.val, x);
+            }
+        }
         self.setprop_tail(a, o, slot, borrowed.is_none(), stmt);
         self.b.ins().jump(join, &[]);
 
