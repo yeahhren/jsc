@@ -1,3 +1,4 @@
+use crate::value::View;
 use super::code::ModuleCode;
 use crate::env::Env;
 use crate::interp::Frame;
@@ -120,8 +121,8 @@ pub fn read_target(vm: &mut Vm, t: &Target) -> JsResult<Value> {
 }
 
 pub fn read_import(vm: &mut Vm, host: &Value, idx: usize) -> JsResult<Value> {
-    let target = match host {
-        Value::Obj(o) => match &o.borrow().class {
+    let target = match host.view() {
+        View::Obj(o) => match &o.borrow().class {
             Class::Host(h) => h.downcast_ref::<ImportHost>().and_then(|h| h.0.get(idx).cloned()),
             _ => None,
         },

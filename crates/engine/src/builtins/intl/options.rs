@@ -1,3 +1,4 @@
+use crate::value::View;
 use crate::object::Obj;
 use crate::property::PropKey;
 use crate::value::{JsResult, Value};
@@ -8,16 +9,16 @@ pub struct Opts(pub Option<Obj>);
 
 impl Opts {
     pub fn coerce(vm: &mut Vm, v: &Value) -> JsResult<Opts> {
-        match v {
-            Value::Undefined => Ok(Opts(None)),
-            other => Ok(Opts(Some(vm.to_object(other)?))),
+        match v.view() {
+            View::Undefined => Ok(Opts(None)),
+            other => Ok(Opts(Some(vm.to_object(&other.to_value())?))),
         }
     }
 
     pub fn object(vm: &mut Vm, v: &Value) -> JsResult<Opts> {
-        match v {
-            Value::Undefined => Ok(Opts(None)),
-            Value::Obj(o) => Ok(Opts(Some(o.clone()))),
+        match v.view() {
+            View::Undefined => Ok(Opts(None)),
+            View::Obj(o) => Ok(Opts(Some(o.clone()))),
             _ => vm.type_error("options must be an object or undefined"),
         }
     }

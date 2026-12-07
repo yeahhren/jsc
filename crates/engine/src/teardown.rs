@@ -1,3 +1,4 @@
+use crate::value::View;
 use crate::env::{Env, EnvKind};
 use crate::object::{Class, FuncKind, Obj};
 use crate::property::Slot;
@@ -6,7 +7,7 @@ use crate::vm::Vm;
 use rustc_hash::FxHashSet;
 
 fn push_value(v: &Value, out: &mut Vec<Obj>) {
-    if let Value::Obj(o) = v {
+    if let View::Obj(o) = v.view() {
         out.push(o.clone());
     }
 }
@@ -68,7 +69,7 @@ fn detach(o: &Obj, out: &mut Vec<Obj>, envs: &mut FxHashSet<usize>) {
     out.extend(proto);
     out.extend(class_children);
     for (_, p) in props {
-        match p.slot {
+        match p.into_slot() {
             Slot::Data(v) => push_value(&v, out),
             Slot::Accessor(a) => {
                 let a = *a;
@@ -84,15 +85,15 @@ impl Vm {
         self.jobs.clear();
         self.timers.pending.clear();
         let mut pending: Vec<Obj> = vec![self.global.clone()];
-        pending.extend(self.global_lex.drain().filter_map(|(_, b)| match b.value {
-            Value::Obj(o) => Some(o),
+        pending.extend(self.global_lex.drain().filter_map(|(_, b)| match b.value.view() {
+            View::Obj(o) => Some(*o),
             _ => None,
         }));
         push_intrinsics(&self.intr, &mut pending);
         for state in std::mem::take(&mut self.realms).into_iter().flatten() {
             pending.push(state.global);
-            pending.extend(state.global_lex.into_values().filter_map(|b| match b.value {
-                Value::Obj(o) => Some(o),
+            pending.extend(state.global_lex.into_values().filter_map(|b| match b.value.view() {
+                View::Obj(o) => Some(*o),
                 _ => None,
             }));
             push_intrinsics(&state.intr, &mut pending);

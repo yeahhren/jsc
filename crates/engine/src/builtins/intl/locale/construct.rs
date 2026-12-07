@@ -1,3 +1,4 @@
+use crate::value::View;
 use super::update::apply_language_options;
 use super::LocaleData;
 use crate::builtins::intl::host::{new_instance, proto_for, slot};
@@ -76,7 +77,7 @@ pub fn construct(vm: &mut Vm, args: &[Value], nt: Option<&Obj>) -> JsResult<Valu
     };
     let proto = proto_for(vm, "Intl.Locale.prototype", Some(nt))?;
     let tag = arg(args, 0);
-    if !matches!(tag, Value::Str(_) | Value::Obj(_)) {
+    if !matches!(tag.view(), View::Str(_) | View::Obj(_)) {
         return vm.type_error("First argument to Intl.Locale constructor can't be empty or missing");
     }
     let mut locale = match slot::<LocaleData>(&tag) {

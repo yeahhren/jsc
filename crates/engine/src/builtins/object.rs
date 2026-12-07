@@ -1,3 +1,4 @@
+use crate::value::View;
 use super::link_constructor;
 use crate::native::arg;
 use crate::object::{Class, Obj};
@@ -36,7 +37,7 @@ pub fn desc_to_object(vm: &mut Vm, d: &Desc) -> Value {
 }
 
 pub fn to_desc(vm: &mut Vm, v: &Value) -> JsResult<Desc> {
-    let Value::Obj(o) = v else {
+    let View::Obj(o) = v.view() else {
         return vm.type_error("Property description must be an object");
     };
     let mut d = Desc::default();
@@ -73,8 +74,8 @@ pub fn to_desc(vm: &mut Vm, v: &Value) -> JsResult<Desc> {
 }
 
 fn this_object(vm: &mut Vm, v: &Value) -> JsResult<Obj> {
-    match v {
-        Value::Obj(o) => Ok(o.clone()),
+    match v.view() {
+        View::Obj(o) => Ok(o.clone()),
         _ => vm.type_error("Object.defineProperty called on non-object"),
     }
 }
@@ -176,25 +177,27 @@ fn init_statics(vm: &mut Vm, ctor: &Obj) {
         if target.is_nullish() {
             return vm.type_error("Object.setPrototypeOf called on null or undefined");
         }
-        let proto = match arg(args, 1) {
-            Value::Obj(p) => Some(p),
-            Value::Null => None,
+        let binding = arg(args, 1);
+        let proto = match binding.view() {
+            View::Obj(p) => Some(p),
+            View::Null => None,
             _ => return vm.type_error("Object prototype may only be an Object or null"),
         };
-        if let Value::Obj(o) = &target {
-            if !vm.set_prototype_of(o, proto)? {
+        if let View::Obj(o) = (&target).view() {
+            if !vm.set_prototype_of(o, proto.copied())? {
                 return vm.type_error("Cannot set prototype of this object");
             }
         }
         Ok(target)
     });
     vm.def_fn(ctor, "create", 2, |vm, _, args, _| {
-        let proto = match arg(args, 0) {
-            Value::Obj(p) => Some(p),
-            Value::Null => None,
+        let binding = arg(args, 0);
+        let proto = match binding.view() {
+            View::Obj(p) => Some(p),
+            View::Null => None,
             _ => return vm.type_error("Object prototype may only be an Object or null"),
         };
-        let o = Obj::new(proto, Class::Ordinary);
+        let o = Obj::new(proto.copied(), Class::Ordinary);
         if !arg(args, 1).is_undefined() {
             define_properties(vm, &o, &arg(args, 1))?;
         }
@@ -282,7 +285,7 @@ fn init_statics(vm: &mut Vm, ctor: &Obj) {
     });
     vm.def_fn(ctor, "is", 2, |_, _, args, _| Ok(Value::Bool(crate::convert::same_value(&arg(args, 0), &arg(args, 1)))));
     vm.def_fn(ctor, "freeze", 1, |vm, _, args, _| {
-        if let Value::Obj(o) = &arg(args, 0) {
+        if let View::Obj(o) = (&arg(args, 0)).view() {
             if !set_integrity(vm, o, true)? {
                 return vm.type_error("Cannot freeze");
             }
@@ -290,7 +293,7 @@ fn init_statics(vm: &mut Vm, ctor: &Obj) {
         Ok(arg(args, 0))
     });
     vm.def_fn(ctor, "seal", 1, |vm, _, args, _| {
-        if let Value::Obj(o) = &arg(args, 0) {
+        if let View::Obj(o) = (&arg(args, 0)).view() {
             if !set_integrity(vm, o, false)? {
                 return vm.type_error("Cannot seal");
             }
@@ -298,23 +301,23 @@ fn init_statics(vm: &mut Vm, ctor: &Obj) {
         Ok(arg(args, 0))
     });
     vm.def_fn(ctor, "preventExtensions", 1, |vm, _, args, _| {
-        if let Value::Obj(o) = &arg(args, 0) {
+        if let View::Obj(o) = (&arg(args, 0)).view() {
             if !vm.prevent_extensions(o)? {
                 return vm.type_error("Cannot prevent extensions");
             }
         }
         Ok(arg(args, 0))
     });
-    vm.def_fn(ctor, "isFrozen", 1, |vm, _, args, _| match &arg(args, 0) {
-        Value::Obj(o) => Ok(Value::Bool(test_integrity(vm, o, true)?)),
+    vm.def_fn(ctor, "isFrozen", 1, |vm, _, args, _| match (&arg(args, 0)).view() {
+        View::Obj(o) => Ok(Value::Bool(test_integrity(vm, o, true)?)),
         _ => Ok(Value::Bool(true)),
     });
-    vm.def_fn(ctor, "isSealed", 1, |vm, _, args, _| match &arg(args, 0) {
-        Value::Obj(o) => Ok(Value::Bool(test_integrity(vm, o, false)?)),
+    vm.def_fn(ctor, "isSealed", 1, |vm, _, args, _| match (&arg(args, 0)).view() {
+        View::Obj(o) => Ok(Value::Bool(test_integrity(vm, o, false)?)),
         _ => Ok(Value::Bool(true)),
     });
-    vm.def_fn(ctor, "isExtensible", 1, |vm, _, args, _| match &arg(args, 0) {
-        Value::Obj(o) => Ok(Value::Bool(vm.is_extensible(o)?)),
+    vm.def_fn(ctor, "isExtensible", 1, |vm, _, args, _| match (&arg(args, 0)).view() {
+        View::Obj(o) => Ok(Value::Bool(vm.is_extensible(o)?)),
         _ => Ok(Value::Bool(false)),
     });
 }
@@ -338,14 +341,14 @@ fn builtin_tag(vm: &mut Vm, o: &Obj) -> JsResult<&'static str> {
 }
 
 fn object_to_string(vm: &mut Vm, this: &Value) -> JsResult<Value> {
-    let tag = match this {
-        Value::Undefined => return Ok(Value::str("[object Undefined]")),
-        Value::Null => return Ok(Value::str("[object Null]")),
+    let tag = match this.view() {
+        View::Undefined => return Ok(Value::str("[object Undefined]")),
+        View::Null => return Ok(Value::str("[object Null]")),
         other => {
-            let o = vm.to_object(other)?;
+            let o = vm.to_object(&other.to_value())?;
             let builtin = builtin_tag(vm, &o)?;
-            match vm.get(&o, &PropKey::Sym(vm.sym.to_string_tag.clone()))? {
-                Value::Str(s) => s.to_rust(),
+            match vm.get(&o, &PropKey::Sym(vm.sym.to_string_tag.clone()))?.view() {
+                View::Str(s) => s.to_rust(),
                 _ => builtin.to_string(),
             }
         }
@@ -360,7 +363,8 @@ fn init_prototype(vm: &mut Vm, proto: &Obj) {
         Ok(Value::Bool(vm.has_own_property(&o, &key)?))
     });
     vm.def_fn(proto, "isPrototypeOf", 1, |vm, this, args, _| {
-        let Value::Obj(v) = arg(args, 0) else {
+        let binding = arg(args, 0);
+        let View::Obj(v) = binding.view() else {
             return Ok(Value::Bool(false));
         };
         let o = vm.to_object(this)?;
@@ -390,13 +394,14 @@ fn init_prototype(vm: &mut Vm, proto: &Obj) {
         if this.is_nullish() {
             return vm.type_error("Object.prototype.__proto__ called on null or undefined");
         }
-        let proto = match arg(args, 0) {
-            Value::Obj(p) => Some(p),
-            Value::Null => None,
+        let binding = arg(args, 0);
+        let proto = match binding.view() {
+            View::Obj(p) => Some(p),
+            View::Null => None,
             _ => return Ok(Value::Undefined),
         };
-        if let Value::Obj(o) = this {
-            if !vm.set_prototype_of(o, proto)? {
+        if let View::Obj(o) = this.view() {
+            if !vm.set_prototype_of(o, proto.copied())? {
                 return vm.type_error("Cannot set prototype of this object");
             }
         }
@@ -419,9 +424,9 @@ pub fn init(vm: &mut Vm) {
                 return Ok(Value::Obj(Obj::new(Some(proto), Class::Ordinary)));
             }
         }
-        match arg(args, 0) {
-            Value::Undefined | Value::Null => Ok(Value::Obj(vm.new_object())),
-            v => Ok(Value::Obj(vm.to_object(&v)?)),
+        match arg(args, 0).view() {
+            View::Undefined | View::Null => Ok(Value::Obj(vm.new_object())),
+            v => Ok(Value::Obj(vm.to_object(&v.to_value())?)),
         }
     });
     link_constructor(vm, "Object", "Object.prototype", &ctor, &proto);

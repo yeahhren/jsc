@@ -15,6 +15,8 @@ pub mod dispose;
 pub mod elems;
 pub mod env;
 pub mod exec;
+#[cfg(windows)]
+pub mod crash;
 pub mod fast;
 pub mod fast_ic;
 pub mod layout;

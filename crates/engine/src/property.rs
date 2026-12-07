@@ -84,20 +84,119 @@ pub enum Slot {
     Accessor(Box<Accessor>),
 }
 
-#[derive(Clone)]
+pub enum SlotRef<'a> {
+    Data(&'a Value),
+    Accessor(&'a Accessor),
+}
+
+pub const T_ACC: u64 = 0xFFFF;
+
 #[repr(C)]
 pub struct Prop {
-    pub slot: Slot,
+    value: Value,
     pub flags: u8,
+}
+
+impl Clone for Prop {
+    fn clone(&self) -> Prop {
+        match self.slot() {
+            SlotRef::Data(v) => Prop::data(v.clone(), self.flags),
+            SlotRef::Accessor(a) => Prop::from_box(Box::new(a.clone()), self.flags),
+        }
+    }
+}
+
+impl Drop for Prop {
+    fn drop(&mut self) {
+        if let Some(p) = self.acc_ptr() {
+            drop(unsafe { Box::from_raw(p) });
+        }
+    }
 }
 
 impl Prop {
     pub fn data(value: Value, flags: u8) -> Prop {
-        Prop { slot: Slot::Data(value), flags }
+        Prop { value, flags }
     }
 
     pub fn accessor(get: Option<Obj>, set: Option<Obj>, flags: u8) -> Prop {
-        Prop { slot: Slot::Accessor(Box::new(Accessor { get, set })), flags: flags & !WRITABLE }
+        Prop::from_box(Box::new(Accessor { get, set }), flags & !WRITABLE)
+    }
+
+    fn from_box(b: Box<Accessor>, flags: u8) -> Prop {
+        let w = Box::into_raw(b) as u64 | (T_ACC << crate::value::TAG_SHIFT);
+        Prop { value: unsafe { Value::from_bits(w) }, flags }
+    }
+
+    #[inline(always)]
+    fn acc_ptr(&self) -> Option<*mut Accessor> {
+        if self.value.tag() == T_ACC {
+            Some((self.value.to_bits() & crate::value::PTR_MASK) as *mut Accessor)
+        } else {
+            None
+        }
+    }
+
+    #[inline(always)]
+    pub fn slot(&self) -> SlotRef<'_> {
+        match self.acc_ptr() {
+            Some(p) => SlotRef::Accessor(unsafe { &*p }),
+            None => SlotRef::Data(&self.value),
+        }
+    }
+
+    #[inline(always)]
+    pub fn val(&self) -> Option<&Value> {
+        if self.value.tag() == T_ACC {
+            None
+        } else {
+            Some(&self.value)
+        }
+    }
+
+    #[inline(always)]
+    pub fn val_mut(&mut self) -> Option<&mut Value> {
+        if self.value.tag() == T_ACC {
+            None
+        } else {
+            Some(&mut self.value)
+        }
+    }
+
+    #[inline(always)]
+    pub fn num(&self) -> Option<f64> {
+        self.value.as_num()
+    }
+
+    #[inline(always)]
+    pub fn num_mut(&mut self) -> Option<&mut f64> {
+        if self.value.is_num() {
+            Some(unsafe { &mut *(&mut self.value as *mut Value as *mut f64) })
+        } else {
+            None
+        }
+    }
+
+    pub fn accessor_ref(&self) -> Option<&Accessor> {
+        self.acc_ptr().map(|p| unsafe { &*p })
+    }
+
+    pub fn into_slot(self) -> Slot {
+        let me = std::mem::ManuallyDrop::new(self);
+        unsafe {
+            match me.acc_ptr() {
+                Some(p) => Slot::Accessor(Box::from_raw(p)),
+                None => Slot::Data(std::ptr::read(&me.value)),
+            }
+        }
+    }
+
+    pub fn set_slot(&mut self, s: Slot) {
+        let flags = self.flags;
+        *self = match s {
+            Slot::Data(v) => Prop::data(v, flags),
+            Slot::Accessor(a) => Prop::from_box(a, flags),
+        };
     }
 
     pub fn writable(&self) -> bool {
@@ -113,7 +212,7 @@ impl Prop {
     }
 
     pub fn is_accessor(&self) -> bool {
-        matches!(self.slot, Slot::Accessor(_))
+        self.value.tag() == T_ACC
     }
 }
 
@@ -139,9 +238,9 @@ impl Desc {
     }
 
     pub fn from_prop(p: &Prop) -> Desc {
-        match &p.slot {
-            Slot::Data(v) => Desc::data(v.clone(), p.flags),
-            Slot::Accessor(a) => Desc {
+        match p.slot() {
+            SlotRef::Data(v) => Desc::data(v.clone(), p.flags),
+            SlotRef::Accessor(a) => Desc {
                 get: Some(a.get.clone().map_or(Value::Undefined, Value::Obj)),
                 set: Some(a.set.clone().map_or(Value::Undefined, Value::Obj)),
                 enumerable: Some(p.enumerable()),
@@ -242,7 +341,7 @@ impl PropMap {
 
     pub fn array_len(&self) -> Option<u32> {
         match (self.dict.as_ref(), self.vals.first()) {
-            (None, Some(Prop { slot: Slot::Data(Value::Num(n)), .. })) => Some(*n as u32),
+            (None, Some(p)) => p.num().map(|n| n as u32),
             _ => None,
         }
     }
@@ -251,9 +350,10 @@ impl PropMap {
         if self.sparse || self.dict.is_some() {
             return false;
         }
+        let len = self.elems.len();
         match self.vals.first_mut() {
-            Some(Prop { slot: Slot::Data(Value::Num(n)), flags }) if *flags & WRITABLE != 0 && *n as usize == self.elems.len() => {
-                *n += 1.0;
+            Some(p) if p.flags & WRITABLE != 0 && p.num().is_some_and(|n| n as usize == len) => {
+                *p.num_mut().unwrap() += 1.0;
                 self.elems.push(v);
                 true
             }
@@ -265,8 +365,8 @@ impl PropMap {
         if self.sparse || self.dict.is_some() || i >= self.elems.len() + DENSE_GAP {
             return Err(v);
         }
-        match self.vals.first() {
-            Some(Prop { slot: Slot::Data(Value::Num(n)), .. }) if *n > i as f64 => {}
+        match self.vals.first().and_then(|p| p.num()) {
+            Some(n) if n > i as f64 => {}
             _ => return Err(v),
         }
         if i < self.elems.len() {
@@ -285,14 +385,14 @@ impl PropMap {
         if self.sparse || self.dict.is_some() || !self.elems.is_empty() || self.vals.len() != 1 {
             return false;
         }
-        matches!(self.vals.first(), Some(Prop { slot: Slot::Data(Value::Num(_)), flags }) if *flags & WRITABLE != 0)
+        matches!(self.vals.first(), Some(p) if p.num().is_some() && p.flags & WRITABLE != 0)
     }
 
     pub fn array_install(&mut self, elems: Vec<Value>) -> Result<(), Vec<Value>> {
         if !self.array_pristine() {
             return Err(elems);
         }
-        if let Some(Prop { slot: Slot::Data(Value::Num(n)), .. }) = self.vals.first_mut() {
+        if let Some(n) = self.vals.first_mut().and_then(|p| p.num_mut()) {
             *n = elems.len() as f64;
         }
         self.elems.install(elems);
@@ -303,7 +403,7 @@ impl PropMap {
         if !self.array_pristine() {
             return Err(e);
         }
-        if let Some(Prop { slot: Slot::Data(Value::Num(n)), .. }) = self.vals.first_mut() {
+        if let Some(n) = self.vals.first_mut().and_then(|p| p.num_mut()) {
             *n = len;
         }
         self.elems = e;
@@ -314,10 +414,11 @@ impl PropMap {
         if !self.array || self.sparse || self.dict.is_some() {
             return false;
         }
+        let len = self.elems.len();
         match self.vals.first_mut() {
-            Some(Prop { slot: Slot::Data(Value::Num(n)), flags }) if *flags & WRITABLE != 0 && *n as usize == self.elems.len() => {
+            Some(p) if p.flags & WRITABLE != 0 && p.num().is_some_and(|n| n as usize == len) => {
                 self.elems.append_range(src, s, e);
-                *n = self.elems.len() as f64;
+                *p.num_mut().unwrap() = self.elems.len() as f64;
                 true
             }
             _ => false,
@@ -328,9 +429,10 @@ impl PropMap {
         if self.sparse || self.dict.is_some() || !self.elems.last_present() {
             return None;
         }
+        let len = self.elems.len();
         match self.vals.first_mut() {
-            Some(Prop { slot: Slot::Data(Value::Num(n)), flags }) if *flags & WRITABLE != 0 && *n as usize == self.elems.len() => {
-                *n -= 1.0;
+            Some(p) if p.flags & WRITABLE != 0 && p.num().is_some_and(|n| n as usize == len) => {
+                *p.num_mut().unwrap() -= 1.0;
                 self.elems.pop()
             }
             _ => None,
@@ -364,8 +466,8 @@ impl PropMap {
         if self.sparse || self.dict.is_some() || end > (1 << 27) || start > end {
             return false;
         }
-        match self.vals.first() {
-            Some(Prop { slot: Slot::Data(Value::Num(n)), .. }) if *n >= end as f64 => {}
+        match self.vals.first().and_then(|p| p.num()) {
+            Some(n) if n >= end as f64 => {}
             _ => return false,
         }
         self.elems.fill(start, end, v);
@@ -507,8 +609,8 @@ impl PropMap {
             }
         }
         match self.get_mut(key) {
-            Some(Prop { slot: Slot::Data(slot), flags }) if *flags & WRITABLE != 0 => {
-                *slot = v;
+            Some(p) if p.flags & WRITABLE != 0 && p.val().is_some() => {
+                *p.val_mut().unwrap() = v;
                 true
             }
             _ => false,
@@ -543,12 +645,12 @@ impl PropMap {
     }
 
     fn insert_index(&mut self, i: usize, key: PropKey, prop: Prop) -> Option<Prop> {
-        let dense_ok = prop.flags == ALL && matches!(prop.slot, Slot::Data(_)) && i < self.elems.len() + DENSE_GAP;
+        let dense_ok = prop.flags == ALL && prop.val().is_some() && i < self.elems.len() + DENSE_GAP;
         if !dense_ok {
             self.spill();
             return self.insert_stored(key, prop);
         }
-        let Slot::Data(v) = prop.slot else { unreachable!() };
+        let Slot::Data(v) = prop.into_slot() else { unreachable!() };
         if i < self.elems.len() {
             let old = self.elems.replace(i, v);
             return if old.is_empty() { None } else { Some(Prop::data(old, ALL)) };
@@ -657,10 +759,13 @@ impl PropMap {
     pub fn for_each_obj(&self, f: &mut dyn FnMut(&Obj)) {
         self.elems.for_each_obj(f);
         for (_, p) in self.named_iter() {
-            match &p.slot {
-                Slot::Data(Value::Obj(o)) => f(o),
-                Slot::Data(_) => {}
-                Slot::Accessor(a) => a.get.iter().chain(a.set.iter()).for_each(&mut *f),
+            match p.slot() {
+                SlotRef::Data(v) => {
+                    if let Some(o) = v.as_object() {
+                        f(o)
+                    }
+                }
+                SlotRef::Accessor(a) => a.get.iter().chain(a.set.iter()).for_each(&mut *f),
             }
         }
     }

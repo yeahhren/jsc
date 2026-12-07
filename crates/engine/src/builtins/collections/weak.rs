@@ -1,3 +1,4 @@
+use crate::value::View;
 use crate::builtins::link_constructor;
 use crate::native::arg;
 use crate::object::{Class, Obj};
@@ -57,9 +58,9 @@ impl WeakTable {
     }
 
     fn set_value(&mut self, key: &Value, value: Value) {
-        match key {
-            Value::Obj(o) => self.set(o, value),
-            Value::Sym(s) => {
+        match key.view() {
+            View::Obj(o) => self.set(o, value),
+            View::Sym(s) => {
                 self.symbols.insert(s.clone(), value);
             }
             _ => {}
@@ -67,34 +68,34 @@ impl WeakTable {
     }
 
     fn get_value(&mut self, key: &Value) -> Option<Value> {
-        match key {
-            Value::Obj(o) => self.get(o),
-            Value::Sym(s) => self.symbols.get(s).cloned(),
+        match key.view() {
+            View::Obj(o) => self.get(o),
+            View::Sym(s) => self.symbols.get(s).cloned(),
             _ => None,
         }
     }
 
     fn has_value(&mut self, key: &Value) -> bool {
-        match key {
-            Value::Obj(o) => self.has(o),
-            Value::Sym(s) => self.symbols.contains_key(s),
+        match key.view() {
+            View::Obj(o) => self.has(o),
+            View::Sym(s) => self.symbols.contains_key(s),
             _ => false,
         }
     }
 
     fn delete_value(&mut self, key: &Value) -> bool {
-        match key {
-            Value::Obj(o) => self.delete(o),
-            Value::Sym(s) => self.symbols.remove(s).is_some(),
+        match key.view() {
+            View::Obj(o) => self.delete(o),
+            View::Sym(s) => self.symbols.remove(s).is_some(),
             _ => false,
         }
     }
 }
 
 fn holdable(v: &Value) -> bool {
-    match v {
-        Value::Obj(_) => true,
-        Value::Sym(s) => !s.0.registered,
+    match v.view() {
+        View::Obj(_) => true,
+        View::Sym(s) => !s.registered,
         _ => false,
     }
 }
@@ -116,7 +117,7 @@ fn with_weak<R>(
     method: &str,
     f: impl FnOnce(&mut WeakTable) -> R,
 ) -> JsResult<R> {
-    if let Value::Obj(o) = this {
+    if let View::Obj(o) = this.view() {
         let mut d = o.borrow_mut();
         if let Class::Host(h) = &mut d.class {
             if is_map {
@@ -270,16 +271,16 @@ fn init_weak_ref(vm: &mut Vm) {
     let ctor = vm.native_ctor("WeakRef", 1, |vm, _, args, nt| {
         let proto = proto_for(vm, nt, "WeakRef", "WeakRef.prototype")?;
         let target = weak_key(vm, &arg(args, 0), "as WeakRef target")?;
-        let data = match &target {
-            Value::Obj(o) => WeakRefData::Obj(o.0.downgrade()),
-            Value::Sym(s) => WeakRefData::Sym(s.clone()),
+        let data = match (&target).view() {
+            View::Obj(o) => WeakRefData::Obj(o.0.downgrade()),
+            View::Sym(s) => WeakRefData::Sym(s.clone()),
             _ => unreachable!("weak_key admits objects and symbols"),
         };
         Ok(Value::Obj(Obj::new(Some(proto), Class::Host(Box::new(data)))))
     });
     link_constructor(vm, "WeakRef", "WeakRef.prototype", &ctor, &proto);
     vm.def_fn(&proto, "deref", 0, |vm, this, _, _| {
-        if let Value::Obj(o) = this {
+        if let View::Obj(o) = this.view() {
             if let Class::Host(h) = &o.borrow().class {
                 if let Some(r) = h.downcast_ref::<WeakRefData>() {
                     return Ok(match r {
@@ -336,7 +337,7 @@ fn init_registry(vm: &mut Vm) {
 }
 
 fn with_registry<R>(this: &Value, f: impl FnOnce(&RegistryData) -> R) -> R {
-    let Value::Obj(o) = this else {
+    let View::Obj(o) = this.view() else {
         unreachable!("registry receiver checked")
     };
     let d = o.borrow();
@@ -347,7 +348,7 @@ fn with_registry<R>(this: &Value, f: impl FnOnce(&RegistryData) -> R) -> R {
 }
 
 fn check_registry(vm: &mut Vm, this: &Value, method: &str) -> JsResult<()> {
-    if let Value::Obj(o) = this {
+    if let View::Obj(o) = this.view() {
         if let Class::Host(h) = &o.borrow().class {
             if h.downcast_ref::<RegistryData>().is_some() {
                 return Ok(());

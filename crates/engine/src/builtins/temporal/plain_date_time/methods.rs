@@ -1,3 +1,4 @@
+use crate::value::View;
 use super::{checked, new_plain_date_time, to_plain_date_time};
 use crate::builtins::intl::hooks::{temporal_to_locale_string, Temporal};
 use crate::builtins::temporal::arith::{add_internal_date, add_time};
@@ -50,7 +51,7 @@ fn time_fields(base: &mut Fields, p: &Fields, t: &IsoTime) {
 }
 
 fn with(vm: &mut Vm, d: PlainDateTimeData, like: &Value, options: &Value) -> JsResult<Value> {
-    let Value::Obj(o) = like else {
+    let View::Obj(o) = like.view() else {
         return vm.type_error("argument must be an object");
     };
     reject_calendar_or_zone(vm, o)?;

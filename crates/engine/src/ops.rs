@@ -1,7 +1,8 @@
+use crate::value::View;
 use crate::builtins::typedarray::exotic as typed;
 use crate::convert::same_value;
 use crate::object::{Class, Obj};
-use crate::property::{Desc, Prop, PropKey, Slot, ALL, CONFIGURABLE, ENUMERABLE, WRITABLE};
+use crate::property::{Desc, Prop, PropKey, Slot, SlotRef, ALL, CONFIGURABLE, ENUMERABLE, WRITABLE};
 use crate::string::JsStr;
 use crate::value::{JsResult, Value};
 use crate::vm::Vm;
@@ -22,8 +23,7 @@ pub fn is_length_key(key: &PropKey) -> bool {
 fn accessor_fn(v: &Option<Value>) -> Option<Option<Obj>> {
     match v {
         None => None,
-        Some(Value::Obj(o)) => Some(Some(o.clone())),
-        Some(_) => Some(None),
+        Some(v) => Some(v.as_object().cloned()),
     }
 }
 
@@ -62,8 +62,8 @@ pub fn apply_desc(current: Option<&Prop>, desc: &Desc, extensible: bool) -> Opti
         if !desc.is_generic() && desc.is_accessor() != cur.is_accessor() {
             return None;
         }
-        match &cur.slot {
-            Slot::Accessor(a) => {
+        match cur.slot() {
+            SlotRef::Accessor(a) => {
                 let (get, set) = (&a.get, &a.set);
                 if let Some(g) = accessor_fn(&desc.get) {
                     if g.as_ref() != get.as_ref() {
@@ -76,7 +76,7 @@ pub fn apply_desc(current: Option<&Prop>, desc: &Desc, extensible: bool) -> Opti
                     }
                 }
             }
-            Slot::Data(v) => {
+            SlotRef::Data(v) => {
                 if !cur.writable() {
                     if desc.writable == Some(true) {
                         return None;
@@ -96,26 +96,28 @@ pub fn apply_desc(current: Option<&Prop>, desc: &Desc, extensible: bool) -> Opti
         flags = if c { flags | CONFIGURABLE } else { flags & !CONFIGURABLE };
     }
     let slot = if desc.is_accessor() {
-        let (og, os) = match &cur.slot {
-            Slot::Accessor(a) => (a.get.clone(), a.set.clone()),
-            Slot::Data(_) => (None, None),
+        let (og, os) = match cur.slot() {
+            SlotRef::Accessor(a) => (a.get.clone(), a.set.clone()),
+            SlotRef::Data(_) => (None, None),
         };
         if !cur.is_accessor() {
             flags &= !WRITABLE;
         }
         Slot::Accessor(Box::new(crate::property::Accessor { get: accessor_fn(&desc.get).unwrap_or(og), set: accessor_fn(&desc.set).unwrap_or(os) }))
     } else if desc.is_data() {
-        let (ov, ow) = match &cur.slot {
-            Slot::Data(v) => (v.clone(), cur.writable()),
-            Slot::Accessor(_) => (Value::Undefined, false),
+        let (ov, ow) = match cur.slot() {
+            SlotRef::Data(v) => (v.clone(), cur.writable()),
+            SlotRef::Accessor(_) => (Value::Undefined, false),
         };
         let writable = desc.writable.unwrap_or(ow);
         flags = if writable { flags | WRITABLE } else { flags & !WRITABLE };
         Slot::Data(desc.value.clone().unwrap_or(ov))
     } else {
-        cur.slot.clone()
+        cur.clone().into_slot()
     };
-    Some(Prop { slot, flags })
+    let mut p = Prop::data(Value::Undefined, flags);
+    p.set_slot(slot);
+    Some(p)
 }
 
 impl Vm {
@@ -178,11 +180,12 @@ impl Vm {
             }
         }
         let found = d.props.get(key).map(|p| p.to_prop());
-        if let (Class::MappedArguments(m), PropKey::Index(i), Some(Prop { slot: Slot::Data(_), flags })) =
-            (&d.class, key, &found)
-        {
+        if let (Class::MappedArguments(m), PropKey::Index(i), Some(fp)) = (&d.class, key, &found) {
+            if fp.val().is_none() {
+                return found;
+            }
             if let Some(Some(slot)) = m.slots.get(*i as usize) {
-                return Some(Prop::data(m.env.get(*slot as usize), *flags));
+                return Some(Prop::data(m.env.get(*slot as usize), fp.flags));
             }
         }
         found
@@ -305,7 +308,7 @@ impl Vm {
         d.props.insert(key.clone(), Prop::data(v.clone(), ALL));
         if index >= len {
             if let Some(p) = d.props.get_mut(&length_key()) {
-                p.slot = Slot::Data(Value::Num(index as f64 + 1.0));
+                p.set_slot(Slot::Data(Value::Num(index as f64 + 1.0)));
             }
         }
         true
@@ -313,7 +316,7 @@ impl Vm {
 
     fn array_length(&self, o: &Obj) -> (u32, bool) {
         match o.borrow().props.get(&length_key()) {
-            Some(crate::property::PropRef::Stored(Prop { slot: Slot::Data(Value::Num(n)), flags })) => (*n as u32, flags & WRITABLE != 0),
+            Some(crate::property::PropRef::Stored(p)) if p.num().is_some() => (p.num().unwrap() as u32, p.flags & WRITABLE != 0),
             _ => (0, true),
         }
     }
@@ -328,7 +331,7 @@ impl Vm {
         }
         if index >= len {
             if let Some(p) = o.borrow_mut().props.get_mut(&length_key()) {
-                p.slot = Slot::Data(Value::Num(index as f64 + 1.0));
+                p.set_slot(Slot::Data(Value::Num(index as f64 + 1.0)));
             }
         }
         Ok(true)
@@ -428,9 +431,9 @@ impl Vm {
             if let Some(index) = typed::typed_index(&cur, key) {
                 return Ok(typed::get(&cur, index));
             }
-            match self.ordinary_get_own(&cur, key) {
-                Some(Prop { slot: Slot::Data(v), .. }) => return Ok(v),
-                Some(Prop { slot: Slot::Accessor(a), .. }) => {
+            match self.ordinary_get_own(&cur, key).map(|p| p.into_slot()) {
+                Some(Slot::Data(v)) => return Ok(v),
+                Some(Slot::Accessor(a)) => {
                     return match a.get {
                         Some(g) => self.call(&Value::Obj(g), receiver, &[]),
                         None => Ok(Value::Undefined),
@@ -449,9 +452,9 @@ impl Vm {
     }
 
     pub fn get_v(&mut self, v: &Value, key: &PropKey) -> JsResult<Value> {
-        match v {
-            Value::Obj(o) => self.get(o, key),
-            Value::Str(s) => {
+        match v.view() {
+            View::Obj(o) => self.get(o, key),
+            View::Str(s) => {
                 match key {
                     PropKey::Index(i) if (*i as usize) < s.len() => {
                         return Ok(Value::Str(s.slice(*i as usize, *i as usize + 1)));
@@ -462,7 +465,7 @@ impl Vm {
                 let proto = self.intr.string_proto.clone();
                 self.get_with_receiver(&proto, key, v)
             }
-            Value::Undefined | Value::Null | Value::Empty => {
+            View::Undefined | View::Null | View::Empty => {
                 let name = match key {
                     PropKey::Sym(_) => "symbol".to_string(),
                     k => k.as_jsstr().map(|s| s.to_rust()).unwrap_or_default(),
@@ -470,20 +473,20 @@ impl Vm {
                 let what = if v.is_null() { "null" } else { "undefined" };
                 self.type_error(&format!("Cannot read properties of {what} (reading '{name}')"))
             }
-            other => {
-                let proto = self.proto_for_primitive(other);
+            _ => {
+                let proto = self.proto_for_primitive(v);
                 self.get_with_receiver(&proto, key, v)
             }
         }
     }
 
     pub fn proto_for_primitive(&self, v: &Value) -> Obj {
-        match v {
-            Value::Num(_) => self.intr.number_proto.clone(),
-            Value::Bool(_) => self.intr.boolean_proto.clone(),
-            Value::Sym(_) => self.intr.symbol_proto.clone(),
-            Value::Str(_) => self.intr.string_proto.clone(),
-            Value::BigInt(_) => {
+        match v.view() {
+            View::Num(_) => self.intr.number_proto.clone(),
+            View::Bool(_) => self.intr.boolean_proto.clone(),
+            View::Sym(_) => self.intr.symbol_proto.clone(),
+            View::Str(_) => self.intr.string_proto.clone(),
+            View::BigInt(_) => {
                 self.intr.protos.get("BigInt.prototype").cloned().unwrap_or_else(|| self.intr.object_proto.clone())
             }
             _ => self.intr.object_proto.clone(),
@@ -491,7 +494,7 @@ impl Vm {
     }
 
     pub fn set(&mut self, o: &Obj, key: &PropKey, v: Value, receiver: &Value) -> JsResult<bool> {
-        if let Value::Obj(r) = receiver {
+        if let View::Obj(r) = receiver.view() {
             if r.ptr_eq(o) && !o.is_proxy() {
                 let fast = {
                     let mut d = o.borrow_mut();
@@ -531,12 +534,13 @@ impl Vm {
                 },
             }
         };
-        match own.slot {
+        let own_writable = own.writable();
+        match own.into_slot() {
             Slot::Data(_) => {
-                if !own.writable() {
+                if !own_writable {
                     return Ok(false);
                 }
-                let Value::Obj(r) = receiver else {
+                let View::Obj(r) = receiver.view() else {
                     return Ok(false);
                 };
                 match self.get_own_property(r, key)? {

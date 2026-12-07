@@ -1,3 +1,4 @@
+use crate::value::View;
 use super::convert::{create_duration, read_duration_fields, to_duration, validated};
 use super::relative::{get_relative_to, Relative};
 use crate::builtins::temporal::arith::{add_date, add_zoned};
@@ -92,7 +93,8 @@ fn to_string(vm: &mut Vm, d: Dur, options: &Value) -> JsResult<Value> {
 
 pub fn init(vm: &mut Vm, proto: &Obj) {
     method::<DurationData>(vm, proto, "with", 1, |vm, d, args| {
-        let Value::Obj(o) = arg(args, 0) else {
+        let binding = arg(args, 0);
+        let View::Obj(o) = binding.view() else {
             return vm.type_error("duration-like must be an object");
         };
         let r = read_duration_fields(vm, &o, Some(d.0))?;

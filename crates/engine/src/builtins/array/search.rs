@@ -1,3 +1,4 @@
+use crate::value::View;
 use super::{callback, define_index, dense_elem, get_index, has_index, index_key, length_of, relative_index, species_create_ex, this_object};
 use crate::convert::{same_value_zero, strict_equals};
 use crate::native::arg;
@@ -46,7 +47,7 @@ fn present(vm: &mut Vm, o: &Obj, k: f64) -> JsResult<Option<Value>> {
 }
 
 fn cb_arity(f: &Value, max: usize) -> usize {
-    if let Value::Obj(o) = f {
+    if let View::Obj(o) = f.view() {
         if let Class::Function(k) = &o.borrow().class {
             if let FuncKind::Closure(c) = &**k {
                 if c.code.simple_params && c.code.args_slot.is_none() {
@@ -68,8 +69,8 @@ struct Cb {
 impl Cb {
     fn new(vm: &Vm, f: Value, this_arg: Value, max: usize) -> Cb {
         let n = cb_arity(&f, max);
-        let prep = match &f {
-            Value::Obj(o) => vm.prepare(o),
+        let prep = match (&f).view() {
+            View::Obj(o) => vm.prepare(o),
             _ => None,
         };
         Cb { f, this_arg, n, prep }

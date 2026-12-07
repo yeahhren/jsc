@@ -41,6 +41,7 @@ mod timers;
 pub(crate) mod typedarray;
 mod uri;
 
+use crate::value::View;
 use crate::object::{Class, FuncKind, Obj};
 use crate::property::HIDDEN;
 use crate::value::{JsResult, Value};
@@ -75,22 +76,22 @@ pub fn species_constructor(vm: &mut Vm, o: &Obj, default: &Value) -> JsResult<Va
     if c.is_undefined() {
         return Ok(default.clone());
     }
-    let Value::Obj(co) = &c else {
+    let View::Obj(co) = (&c).view() else {
         return vm.type_error("object.constructor is not an object");
     };
     let species = vm.get(co, &crate::property::PropKey::Sym(vm.sym.species.clone()))?;
     if species.is_nullish() {
         return Ok(default.clone());
     }
-    if matches!(&species, Value::Obj(s) if s.is_constructor()) {
+    if matches!((&species).view(), View::Obj(s) if s.is_constructor()) {
         return Ok(species);
     }
     vm.type_error("object.constructor[Symbol.species] is not a constructor")
 }
 
 pub fn function_name(f: &Obj) -> String {
-    match f.get_own(&crate::property::PropKey::name("name")).map(|p| p.slot) {
-        Some(crate::property::Slot::Data(Value::Str(s))) => s.to_rust(),
+    match f.get_own(&crate::property::PropKey::name("name")).map(|p| p.into_slot()) {
+        Some(crate::property::Slot::Data(v)) if v.is_str() => v.as_str().unwrap().to_rust(),
         _ => String::new(),
     }
 }

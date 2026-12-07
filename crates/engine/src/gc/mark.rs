@@ -86,7 +86,7 @@ pub unsafe fn drain(h: *mut Heap, acc: &mut usize) {
         let mut p = s;
         let e = s + (l & !3);
         while p + 8 <= e {
-            let w = (p as *const usize).read_unaligned();
+            let w = (p as *const usize).read_unaligned() & (crate::value::PTR_MASK as usize);
             if w.wrapping_sub(base) < reserved {
                 mark_word(h, w, acc);
             }
@@ -100,7 +100,7 @@ unsafe fn scan_range(h: *mut Heap, lo: usize, hi: usize, acc: &mut usize) {
     let reserved = (*h).reserved;
     let mut p = (lo + 3) & !3;
     while p + 8 <= hi {
-        let w = (p as *const usize).read_unaligned();
+        let w = (p as *const usize).read_unaligned() & (crate::value::PTR_MASK as usize);
         if w.wrapping_sub(base) < reserved {
             mark_word(h, w, acc);
         }

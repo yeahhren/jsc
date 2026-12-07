@@ -1,3 +1,4 @@
+use crate::value::View;
 use super::{create_iterator, this_collection, with_table, IterKind, SetData};
 use crate::builtins::link_constructor;
 use crate::native::arg;
@@ -65,7 +66,7 @@ struct SetRecord {
 }
 
 fn set_record(vm: &mut Vm, other: &Value) -> JsResult<SetRecord> {
-    let Value::Obj(o) = other else {
+    let View::Obj(o) = other.view() else {
         return vm.type_error("The argument must be an object");
     };
     let raw = vm.get_str(o, "size")?;
@@ -105,7 +106,7 @@ fn open_keys(vm: &mut Vm, rec: &SetRecord) -> JsResult<KeysIter> {
 fn drain_keys(vm: &mut Vm, keys: &KeysIter, mut f: impl FnMut(&mut Vm, Value) -> JsResult<bool>) -> JsResult<()> {
     loop {
         let r = vm.call(&keys.next, &keys.iter, &[])?;
-        let Value::Obj(ro) = &r else {
+        let View::Obj(ro) = (&r).view() else {
             return vm.type_error("Iterator result is not an object");
         };
         if vm.get_str(ro, "done")?.to_boolean() {

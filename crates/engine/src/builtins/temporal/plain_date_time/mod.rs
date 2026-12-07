@@ -1,5 +1,6 @@
 mod methods;
 
+use crate::value::View;
 use super::cal::Cal;
 use super::calendar::{regulate_date, regulate_time};
 use super::convert::{calendar_argument, calendar_of_item, optional_calendar};
@@ -40,8 +41,8 @@ pub fn date_time_from_parsed(vm: &mut Vm, s: &str) -> JsResult<PlainDateTimeData
 }
 
 pub fn to_plain_date_time(vm: &mut Vm, item: &Value, options: &Value) -> JsResult<PlainDateTimeData> {
-    match item {
-        Value::Obj(o) => {
+    match item.view() {
+        View::Obj(o) => {
             let existing = if let Some(dt) = brand_of::<PlainDateTimeData>(item) {
                 Some(dt)
             } else if let Some(z) = brand_of::<ZonedData>(item) {
@@ -61,7 +62,7 @@ pub fn to_plain_date_time(vm: &mut Vm, item: &Value, options: &Value) -> JsResul
             let overflow = get_overflow(vm, &opts)?;
             Ok(PlainDateTimeData(date_time_from_fields(vm, cal, &f, overflow)?, cal))
         }
-        Value::Str(s) => {
+        View::Str(s) => {
             let dt = date_time_from_parsed(vm, &s.to_rust())?;
             let opts = options_object(vm, options)?;
             get_overflow(vm, &opts)?;

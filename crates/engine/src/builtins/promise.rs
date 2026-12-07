@@ -1,3 +1,4 @@
+use crate::value::View;
 use super::error::aggregate_error;
 use super::{link_constructor, species_constructor};
 use crate::native::arg;
@@ -10,8 +11,8 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 fn this_promise(vm: &mut Vm, this: &Value) -> JsResult<Obj> {
-    match this {
-        Value::Obj(o) if is_promise(this) => Ok(o.clone()),
+    match this.view() {
+        View::Obj(o) if is_promise(this) => Ok(o.clone()),
         _ => vm.type_error("Method Promise.prototype.then called on incompatible receiver"),
     }
 }
@@ -35,7 +36,7 @@ fn then(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
 }
 
 fn finally(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
-    let Value::Obj(p) = this else {
+    let View::Obj(p) = this.view() else {
         return vm.type_error("Promise.prototype.finally called on a non-object");
     };
     let default = vm.intr_ctor("Promise");
@@ -111,7 +112,7 @@ fn element_fn(vm: &mut Vm, agg: Rc<Aggregate>, index: usize, mode: Mode, cap: Ca
 }
 
 fn combine(vm: &mut Vm, c: &Value, iterable: Value, mode: Mode, cap: &Capability) -> JsResult<()> {
-    let Value::Obj(co) = c else {
+    let View::Obj(co) = c.view() else {
         return vm.type_error("Promise combinator called on non-object");
     };
     let resolve = vm.get_str(co, "resolve")?;

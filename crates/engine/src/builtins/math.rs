@@ -159,7 +159,7 @@ pub fn init(vm: &mut Vm) {
     vm.def_fn(&math, "random", 0, move |_, _, _, _| Ok(Value::Num(next_random(&state))));
     for (name, id) in [("sqrt", 1), ("floor", 2), ("ceil", 3), ("trunc", 4), ("abs", 5), ("min", 6), ("max", 7), ("sin", 8), ("cos", 9), ("exp", 10), ("log", 11), ("round", 12), ("pow", 13), ("atan2", 14), ("imul", 15), ("tan", 16), ("atan", 17)] {
         if let Some(p) = math.get_own(&PropKey::from(name)) {
-            if let crate::property::Slot::Data(Value::Obj(f)) = &p.slot {
+            if let Some(f) = (match p.into_slot() { crate::property::Slot::Data(v) => Some(v), _ => None }).as_ref().and_then(|v| v.as_object().cloned()) {
                 if let crate::object::Class::Function(k) = &f.borrow().class {
                     if let crate::object::FuncKind::Native(n) = &**k {
                         n.intr.set(id);

@@ -1,3 +1,4 @@
+use crate::value::View;
 use crate::bytecode::ScopeLayout;
 use crate::object::Obj;
 use crate::value::Value;
@@ -83,10 +84,7 @@ impl Env {
 
     #[inline(always)]
     pub fn get(&self, slot: usize) -> Value {
-        match &self.borrow().vars[slot] {
-            Value::Num(n) => Value::Num(*n),
-            other => other.clone(),
-        }
+        self.borrow().vars[slot].clone()
     }
 
     pub fn set(&self, slot: usize, v: Value) {

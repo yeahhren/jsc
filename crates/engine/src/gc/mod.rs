@@ -16,6 +16,10 @@ pub fn init_engine_thread() -> bool {
     if OWNED.swap(true, Ordering::AcqRel) {
         return false;
     }
+    #[cfg(windows)]
+    if std::env::var_os("JSC_CRASH_TRACE").is_some() {
+        crate::crash::install();
+    }
     unsafe {
         let h = &mut *heap::HEAP.get();
         if !h.ready {

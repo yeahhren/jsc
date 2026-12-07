@@ -1,3 +1,4 @@
+use crate::value::View;
 use super::iterator::host_state;
 use crate::interp::Resume;
 use crate::iter::IterRecord;
@@ -21,7 +22,7 @@ fn rejected(vm: &mut Vm, e: Value) -> Value {
 }
 
 fn settle(vm: &mut Vm, result: Value, sync_iter: &Value, close_on_reject: bool) -> JsResult<Value> {
-    let Value::Obj(ro) = &result else {
+    let View::Obj(ro) = (&result).view() else {
         return vm.type_error("Iterator result is not an object");
     };
     let done = vm.get_str(ro, "done")?.to_boolean();
@@ -50,7 +51,7 @@ fn settle(vm: &mut Vm, result: Value, sync_iter: &Value, close_on_reject: bool) 
         Handler::Pass
     };
     let promise = cap.promise.clone();
-    if let Value::Obj(w) = &wrapped {
+    if let View::Obj(w) = (&wrapped).view() {
         vm.perform_then(w, on_ok, on_err, Some(cap));
     }
     Ok(promise)

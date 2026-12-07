@@ -1,3 +1,4 @@
+use crate::value::View;
 use crate::bytecode::{FuncCode, Op};
 use crate::env::Env;
 use crate::object::{Class, ClassField, Closure, ClosureKind, FieldKind, FuncKind, Obj};
@@ -199,15 +200,15 @@ impl Vm {
             }
             let i = d.props.find_named(k)?;
             match d.props.val_at(i) {
-                Some(crate::property::Prop { slot: crate::property::Slot::Data(Value::Obj(p)), .. }) => Some(p.clone()),
+                Some(p) if p.val().is_some_and(|v| v.is_object()) => Some(p.val().unwrap().as_object().unwrap().clone()),
                 _ => None,
             }
         });
         if let Some(p) = direct {
             return Ok(p);
         }
-        match self.get_str(nt, "prototype")? {
-            Value::Obj(p) => Ok(p),
+        match self.get_str(nt, "prototype")?.view() {
+            View::Obj(p) => Ok(*p),
             _ => {
                 let Some(realm) = self.checked_function_realm(nt) else {
                     return self.type_error("Cannot get the realm of a revoked proxy");
@@ -233,10 +234,10 @@ impl Vm {
                 let t = if code.strict {
                     this.clone()
                 } else {
-                    match this {
-                        Value::Undefined | Value::Null | Value::Empty => Value::Obj(self.global.clone()),
-                        Value::Obj(_) => this.clone(),
-                        other => Value::Obj(self.to_object(other)?),
+                    match this.view() {
+                        View::Undefined | View::Null | View::Empty => Value::Obj(self.global.clone()),
+                        View::Obj(_) => this.clone(),
+                        _ => Value::Obj(self.to_object(this)?),
                     }
                 };
                 fn_env.set(s as usize, t);
@@ -354,7 +355,7 @@ impl Vm {
                     }
                 }
                 let existing = obj.get_own(&field.key);
-                let (mut g, mut s) = match existing.map(|p| p.slot) {
+                let (mut g, mut s) = match existing.map(|p| p.into_slot()) {
                     Some(crate::property::Slot::Accessor(a)) => {
                         let a = *a;
                         (a.get, a.set)
@@ -451,7 +452,7 @@ pub fn call_closure(vm: &mut Vm, f: &Obj, this: &Value, args: &[Value], nt: Opti
 }
 
 fn plain_closure(f: &Value) -> Option<(Obj, Rc<FuncCode>, Option<Env>, Option<Obj>, u32)> {
-    let Value::Obj(o) = f else { return None };
+    let View::Obj(o) = f.view() else { return None };
     match &o.borrow().class {
         Class::Function(k) => match &**k {
             FuncKind::Closure(c)
@@ -513,7 +514,7 @@ pub fn construct_closure(vm: &mut Vm, f: &Obj, args: &[Value], nt: &Obj, caller:
             if st != 0 {
                 return Err(v);
             }
-            if let Value::Obj(o) = &this {
+            if let View::Obj(o) = (&this).view() {
                 let n = o.borrow().props.named_count();
                 if n > code.ctor_cap.get() as usize && n < 64 {
                     code.ctor_cap.set(n as u8);

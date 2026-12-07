@@ -1,5 +1,6 @@
 mod methods;
 
+use crate::value::View;
 use super::cal::{year_month_reference, Cal};
 use super::calendar::regulate_date_unbounded;
 use super::convert::{calendar_argument, calendar_of_item, optional_calendar};
@@ -42,8 +43,8 @@ pub fn year_month_from_parsed(vm: &mut Vm, s: &str) -> JsResult<PlainYearMonthDa
 }
 
 pub fn to_plain_year_month(vm: &mut Vm, item: &Value, options: &Value) -> JsResult<PlainYearMonthData> {
-    match item {
-        Value::Obj(o) => {
+    match item.view() {
+        View::Obj(o) => {
             if let Some(ym) = brand_of::<PlainYearMonthData>(item) {
                 let opts = options_object(vm, options)?;
                 get_overflow(vm, &opts)?;
@@ -55,7 +56,7 @@ pub fn to_plain_year_month(vm: &mut Vm, item: &Value, options: &Value) -> JsResu
             let overflow = get_overflow(vm, &opts)?;
             Ok(PlainYearMonthData(year_month_from_fields(vm, cal, &f, overflow)?, cal))
         }
-        Value::Str(s) => {
+        View::Str(s) => {
             let d = year_month_from_parsed(vm, &s.to_rust())?;
             let opts = options_object(vm, options)?;
             get_overflow(vm, &opts)?;
@@ -74,9 +75,9 @@ pub fn init(vm: &mut Vm, ns: &Obj) {
         let y = to_integer_with_truncation(vm, &arg(args, 0))?;
         let m = to_integer_with_truncation(vm, &arg(args, 1))?;
         let cal = calendar_argument(vm, &arg(args, 2))?;
-        let day = match arg(args, 3) {
-            Value::Undefined => 1,
-            v => to_integer_with_truncation(vm, &v)?,
+        let day = match arg(args, 3).view() {
+            View::Undefined => 1,
+            v => to_integer_with_truncation(vm, &v.to_value())?,
         };
         let date = regulate_date_unbounded(vm, y, m, day, Overflow::Reject)?;
         check_year_month(vm, date)?;

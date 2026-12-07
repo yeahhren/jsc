@@ -1,3 +1,4 @@
+use crate::value::View;
 use super::cal::Cal;
 use super::host::{
     brand_of, DurationData, InstantData, PlainDateData, PlainDateTimeData, PlainMonthDayData, PlainTimeData,
@@ -36,7 +37,7 @@ pub fn time_zone_from_value(vm: &mut Vm, v: &Value) -> JsResult<TimeZone> {
     if let Some(z) = brand_of::<ZonedData>(v) {
         return Ok(z.tz);
     }
-    let Value::Str(s) = v else {
+    let View::Str(s) = v.view() else {
         return vm.type_error("time zone must be a string");
     };
     match parse_zone_identifier(&s.to_rust()) {
@@ -60,9 +61,9 @@ pub fn optional_calendar(vm: &mut Vm, id: &Option<String>) -> JsResult<Cal> {
 }
 
 pub fn calendar_argument(vm: &mut Vm, v: &Value) -> JsResult<Cal> {
-    match v {
-        Value::Undefined => Ok(Cal::Iso),
-        Value::Str(s) => check_calendar_id(vm, &s.to_rust()),
+    match v.view() {
+        View::Undefined => Ok(Cal::Iso),
+        View::Str(s) => check_calendar_id(vm, &s.to_rust()),
         _ => vm.type_error("calendar must be a string"),
     }
 }
@@ -71,7 +72,7 @@ pub fn calendar_from_value(vm: &mut Vm, v: &Value) -> JsResult<Cal> {
     if let Some(cal) = calendar_slot(v) {
         return Ok(cal);
     }
-    let Value::Str(s) = v else {
+    let View::Str(s) = v.view() else {
         return vm.type_error("calendar must be a string");
     };
     match parse_calendar_string(&s.to_rust()) {

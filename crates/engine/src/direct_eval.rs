@@ -1,3 +1,4 @@
+use crate::value::View;
 use crate::bytecode::FuncCode;
 use crate::compiler::compile_eval;
 use crate::env::{Env, EnvKind};
@@ -205,8 +206,8 @@ impl Vm {
 }
 
 pub fn is_direct_eval(vm: &Vm, func: &Value) -> bool {
-    match (func, vm.intr.protos.get("eval")) {
-        (Value::Obj(o), Some(e)) => o.ptr_eq(e),
+    match (func.view(), vm.intr.protos.get("eval")) {
+        (View::Obj(o), Some(e)) => o.ptr_eq(e),
         _ => false,
     }
 }

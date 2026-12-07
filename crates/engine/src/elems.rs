@@ -1,3 +1,4 @@
+use crate::value::View;
 use crate::value::Value;
 use std::mem::ManuallyDrop;
 
@@ -80,12 +81,12 @@ impl Elems {
 
     pub fn install(&mut self, v: Vec<Value>) {
         *self = Elems::default();
-        if !v.is_empty() && v.iter().all(|x| matches!(x, Value::Num(_) | Value::Empty)) {
-            let out: Vec<f64> = v.iter().map(|x| if let Value::Num(n) = x { canon(*n) } else { f64::from_bits(HOLE_BITS) }).collect();
+        if !v.is_empty() && v.iter().all(|x| matches!(x.view(), View::Num(_) | View::Empty)) {
+            let out: Vec<f64> = v.iter().map(|x| if let View::Num(n) = x.view() { canon(*n) } else { f64::from_bits(HOLE_BITS) }).collect();
             self.put_vec(out);
             self.kind = DBL;
-        } else if !v.is_empty() && v.iter().all(|x| matches!(x, Value::Bool(_) | Value::Empty)) {
-            let out: Vec<u8> = v.iter().map(|x| if let Value::Bool(b) = x { *b as u8 } else { HOLE_BOOL }).collect();
+        } else if !v.is_empty() && v.iter().all(|x| matches!(x.view(), View::Bool(_) | View::Empty)) {
+            let out: Vec<u8> = v.iter().map(|x| if let View::Bool(b) = x.view() { *b as u8 } else { HOLE_BOOL }).collect();
             self.put_vec(out);
             self.kind = BOOL;
         } else {
@@ -183,17 +184,17 @@ impl Elems {
     fn fits(&self, v: &Value) -> bool {
         match self.kind {
             VAL => true,
-            DBL => matches!(v, Value::Num(_) | Value::Empty),
-            _ => matches!(v, Value::Bool(_) | Value::Empty),
+            DBL => matches!(v.view(), View::Num(_) | View::Empty),
+            _ => matches!(v.view(), View::Bool(_) | View::Empty),
         }
     }
 
     #[inline]
     fn adapt(&mut self, v: &Value) {
         if self.len == 0 && self.cap == 0 {
-            self.kind = match v {
-                Value::Num(_) => DBL,
-                Value::Bool(_) => BOOL,
+            self.kind = match v.view() {
+                View::Num(_) => DBL,
+                View::Bool(_) => BOOL,
                 _ => VAL,
             };
         } else if !self.fits(v) {
@@ -209,8 +210,8 @@ impl Elems {
                 DBL => {
                     let p = (self.ptr as *mut f64).add(i);
                     let old = *p;
-                    *p = match v {
-                        Value::Num(x) => canon(x),
+                    *p = match v.view() {
+                        View::Num(x) => canon(*x),
                         _ => f64::from_bits(HOLE_BITS),
                     };
                     if old.to_bits() == HOLE_BITS {
@@ -222,8 +223,8 @@ impl Elems {
                 _ => {
                     let p = self.ptr.add(i);
                     let old = *p;
-                    *p = match v {
-                        Value::Bool(b) => b as u8,
+                    *p = match v.view() {
+                        View::Bool(b) => *b as u8,
                         _ => HOLE_BOOL,
                     };
                     if old == HOLE_BOOL {
@@ -254,14 +255,14 @@ impl Elems {
         match self.kind {
             VAL => self.with::<Value, _>(|x| x.push(v)),
             DBL => self.with::<f64, _>(|x| {
-                x.push(match v {
-                    Value::Num(n) => canon(n),
+                x.push(match v.view() {
+                    View::Num(n) => canon(*n),
                     _ => f64::from_bits(HOLE_BITS),
                 })
             }),
             _ => self.with::<u8, _>(|x| {
-                x.push(match v {
-                    Value::Bool(b) => b as u8,
+                x.push(match v.view() {
+                    View::Bool(b) => *b as u8,
                     _ => HOLE_BOOL,
                 })
             }),
@@ -303,12 +304,12 @@ impl Elems {
         }
         self.resize_holes(end);
         unsafe {
-            match (self.kind, v) {
-                (DBL, Value::Num(x)) => {
+            match (self.kind, v.view()) {
+                (DBL, View::Num(x)) => {
                     let x = canon(*x);
                     std::slice::from_raw_parts_mut((self.ptr as *mut f64).add(start), end - start).fill(x);
                 }
-                (BOOL, Value::Bool(b)) => {
+                (BOOL, View::Bool(b)) => {
                     std::ptr::write_bytes(self.ptr.add(start), *b as u8, end - start);
                 }
                 _ => {
@@ -336,7 +337,7 @@ impl Elems {
     pub fn for_each_obj(&self, f: &mut dyn FnMut(&crate::object::Obj)) {
         if let Some(vs) = self.vals() {
             for v in vs {
-                if let Value::Obj(o) = v {
+                if let View::Obj(o) = v.view() {
                     f(o);
                 }
             }

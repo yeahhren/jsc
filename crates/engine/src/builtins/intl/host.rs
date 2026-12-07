@@ -1,10 +1,11 @@
+use crate::value::View;
 use crate::object::{Class, Obj};
 use crate::value::{JsResult, Value};
 use crate::vm::Vm;
 use std::rc::Rc;
 
 pub fn slot<T: 'static>(v: &Value) -> Option<Rc<T>> {
-    let Value::Obj(o) = v else {
+    let View::Obj(o) = v.view() else {
         return None;
     };
     match &o.borrow().class {

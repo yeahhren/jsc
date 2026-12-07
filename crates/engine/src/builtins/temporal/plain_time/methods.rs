@@ -1,3 +1,4 @@
+use crate::value::View;
 use super::{new_plain_time, to_plain_time};
 use crate::builtins::temporal::arith::{add_time, time_difference};
 use crate::builtins::temporal::calendar::regulate_time;
@@ -34,7 +35,7 @@ fn add_duration(vm: &mut Vm, t: IsoTime, d: &Value, negate: bool) -> JsResult<Va
 }
 
 fn with(vm: &mut Vm, t: IsoTime, like: &Value, options: &Value) -> JsResult<Value> {
-    let Value::Obj(o) = like else {
+    let View::Obj(o) = like.view() else {
         return vm.type_error("argument must be an object");
     };
     reject_calendar_or_zone(vm, o)?;

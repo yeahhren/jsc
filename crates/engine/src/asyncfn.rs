@@ -20,7 +20,7 @@ pub fn await_value(vm: &mut Vm, v: Value, on_ok: NativeHandler, on_err: NativeHa
         }
     };
     match promise {
-        Ok(Value::Obj(p)) => vm.perform_then(&p, Handler::Native(on_ok), Handler::Native(on_err), None),
+        Ok(p) if p.is_object() => vm.perform_then(p.as_object().unwrap(), Handler::Native(on_ok), Handler::Native(on_err), None),
         Ok(_) => {}
         Err(e) => vm.enqueue(Box::new(move |vm| on_err(vm, e).map(|_| ()))),
     }

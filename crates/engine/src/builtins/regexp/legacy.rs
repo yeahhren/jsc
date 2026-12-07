@@ -1,3 +1,4 @@
+use crate::value::View;
 use crate::object::{Class, Obj};
 use crate::property::{Prop, PropKey, CONFIGURABLE};
 use crate::regexp::UNSET;
@@ -40,8 +41,8 @@ fn capture(input: &JsStr, caps: &[usize], group: usize) -> JsStr {
 }
 
 fn read(vm: &mut Vm, this: &Value, field: Field) -> JsResult<Value> {
-    let is_constructor = match (this, vm.intr.ctors.get("RegExp")) {
-        (Value::Obj(o), Some(c)) => o.ptr_eq(c),
+    let is_constructor = match (this.view(), vm.intr.ctors.get("RegExp")) {
+        (View::Obj(o), Some(c)) => o.ptr_eq(c),
         _ => false,
     };
     if !is_constructor {
@@ -81,8 +82,8 @@ fn define(vm: &mut Vm, ctor: &Obj, names: &[&str], field: Field, settable: bool)
         let getter = vm.native_fn(&format!("get {name}"), 0, move |vm, this, _, _| read(vm, this, field));
         let setter = settable.then(|| {
             vm.native_fn(&format!("set {name}"), 1, |vm, this, args, _| {
-                let is_constructor = match (this, vm.intr.ctors.get("RegExp")) {
-                    (Value::Obj(o), Some(c)) => o.ptr_eq(c),
+                let is_constructor = match (this.view(), vm.intr.ctors.get("RegExp")) {
+                    (View::Obj(o), Some(c)) => o.ptr_eq(c),
                     _ => false,
                 };
                 if !is_constructor {

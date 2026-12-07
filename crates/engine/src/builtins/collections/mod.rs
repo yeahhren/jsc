@@ -5,6 +5,7 @@ mod weak;
 
 pub use table::Table;
 
+use crate::value::View;
 use crate::builtins::iterator::{define_iterator_proto, host_state};
 use crate::object::{Class, Obj};
 use crate::value::{JsResult, Value};
@@ -56,7 +57,7 @@ pub fn snapshot_entries(o: &Obj) -> Option<(bool, Vec<(Value, Value)>)> {
 }
 
 pub fn this_collection(vm: &mut Vm, this: &Value, is_map: bool, method: &str) -> JsResult<Obj> {
-    if let Value::Obj(o) = this {
+    if let View::Obj(o) = this.view() {
         if with_table(o, is_map, |_| ()).is_some() {
             return Ok(o.clone());
         }

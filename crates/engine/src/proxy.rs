@@ -1,7 +1,8 @@
+use crate::value::View;
 use crate::builtins::object::{desc_to_object, to_desc};
 use crate::object::{Class, Obj};
 use crate::ops::apply_desc;
-use crate::property::{Desc, Prop, PropKey, Slot};
+use crate::property::{Desc, Prop, PropKey, SlotRef};
 use crate::value::{JsResult, Value};
 use crate::vm::Vm;
 
@@ -37,19 +38,19 @@ pub fn get_prototype_of(vm: &mut Vm, o: &Obj) -> JsResult<Option<Obj>> {
         return vm.get_prototype_of(&p.target);
     };
     let r = vm.call(&trap, &Value::Obj(p.handler), &[Value::Obj(p.target.clone())])?;
-    let proto = match r {
-        Value::Obj(x) => Some(x),
-        Value::Null => None,
+    let proto = match r.view() {
+        View::Obj(x) => Some(x),
+        View::Null => None,
         _ => return vm.type_error("'getPrototypeOf' on proxy: trap returned neither object nor null"),
     };
     if vm.is_extensible(&p.target)? {
-        return Ok(proto);
+        return Ok(proto.copied());
     }
     let actual = vm.get_prototype_of(&p.target)?;
-    if actual != proto {
+    if actual != proto.copied() {
         return vm.type_error("'getPrototypeOf' on proxy: proxy target is non-extensible but the trap did not return its actual prototype");
     }
-    Ok(proto)
+    Ok(proto.copied())
 }
 
 pub fn set_prototype_of(vm: &mut Vm, o: &Obj, proto: Option<Obj>) -> JsResult<bool> {
@@ -222,11 +223,11 @@ pub fn get(vm: &mut Vm, o: &Obj, k: &PropKey, receiver: &Value) -> JsResult<Valu
     let v = vm.call(&trap, &Value::Obj(p.handler), &[Value::Obj(p.target.clone()), k.to_value(), receiver.clone()])?;
     if let Some(td) = vm.get_own_property(&p.target, k)? {
         if !td.configurable() {
-            match &td.slot {
-                Slot::Data(tv) if !td.writable() && !same_prop_value(tv, &v) => {
+            match td.slot() {
+                SlotRef::Data(tv) if !td.writable() && !same_prop_value(tv, &v) => {
                     return vm.type_error("'get' on proxy: property is a read-only and non-configurable data property on the proxy target but the proxy did not return its actual value");
                 }
-                Slot::Accessor(a) if a.get.is_none() && !v.is_undefined() => {
+                SlotRef::Accessor(a) if a.get.is_none() && !v.is_undefined() => {
                     return vm.type_error("'get' on proxy: property is a non-configurable accessor property on the proxy target and does not have a getter function, but the trap did not return 'undefined'");
                 }
                 _ => {}
@@ -248,11 +249,11 @@ pub fn set(vm: &mut Vm, o: &Obj, k: &PropKey, v: Value, receiver: &Value) -> JsR
     }
     if let Some(td) = vm.get_own_property(&p.target, k)? {
         if !td.configurable() {
-            match &td.slot {
-                Slot::Data(tv) if !td.writable() && !same_prop_value(tv, &v) => {
+            match td.slot() {
+                SlotRef::Data(tv) if !td.writable() && !same_prop_value(tv, &v) => {
                     return vm.type_error("'set' on proxy: trap returned truish for property which exists in the proxy target as a non-configurable and non-writable data property with a different value");
                 }
-                Slot::Accessor(a) if a.set.is_none() => {
+                SlotRef::Accessor(a) if a.set.is_none() => {
                     return vm.type_error("'set' on proxy: trap returned truish for property which exists in the proxy target as a non-configurable and non-writable accessor property without a setter");
                 }
                 _ => {}
@@ -290,13 +291,13 @@ pub fn own_keys(vm: &mut Vm, o: &Obj) -> JsResult<Vec<PropKey>> {
         return vm.own_keys(&p.target);
     };
     let r = vm.call(&trap, &Value::Obj(p.handler), &[Value::Obj(p.target.clone())])?;
-    let Value::Obj(ro) = &r else {
+    let View::Obj(ro) = (&r).view() else {
         return vm.type_error("CreateListFromArrayLike called on non-object");
     };
     let items = vm.array_like_to_vec(ro)?;
     let mut keys: Vec<PropKey> = Vec::with_capacity(items.len());
     for item in &items {
-        if !matches!(item, Value::Str(_) | Value::Sym(_)) {
+        if !matches!(item.view(), View::Str(_) | View::Sym(_)) {
             return vm
                 .type_error("proxy [[OwnPropertyKeys]] must return an array with only string and symbol elements");
         }

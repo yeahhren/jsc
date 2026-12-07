@@ -1,5 +1,6 @@
 mod methods;
 
+use crate::value::View;
 use super::convert::time_zone_from_value;
 use super::host::{brand_of, create, create_from_new_target, define_class, def_value_of, getter, InstantData, ZonedData};
 use super::iso::{date_epoch_days, IsoDate, NS_PER_DAY, NS_PER_MS};
@@ -56,7 +57,7 @@ pub fn to_instant(vm: &mut Vm, item: &Value) -> JsResult<i128> {
         return Ok(z.ns);
     }
     let prim = vm.to_primitive(item, Hint::String)?;
-    let Value::Str(s) = prim else {
+    let View::Str(s) = prim.view() else {
         return vm.type_error("Instant argument must be a string or Temporal object");
     };
     parse_instant_string(vm, &s.to_rust())

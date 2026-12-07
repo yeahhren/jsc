@@ -1,3 +1,4 @@
+use crate::value::View;
 use super::{get_element, is_valid_index, validate};
 use crate::convert::{same_value_zero, strict_equals};
 use crate::native::arg;
@@ -74,9 +75,9 @@ fn includes(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
 
 fn join(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
     let (_, v, len) = validate(vm, this, "join")?;
-    let sep = match arg(args, 0) {
-        Value::Undefined => JsStr::from(","),
-        s => vm.to_string(&s)?,
+    let sep = match arg(args, 0).view() {
+        View::Undefined => JsStr::from(","),
+        s => vm.to_string(&s.to_value())?,
     };
     let mut out: Vec<u16> = Vec::new();
     for k in 0..len {
@@ -116,7 +117,7 @@ pub fn init(vm: &mut Vm, proto: &Obj) {
     vm.def_fn(proto, "join", 1, |vm, this, args, _| join(vm, this, args));
     vm.def_fn(proto, "toLocaleString", 0, |vm, this, args, _| to_locale_string(vm, this, args));
     if let Some(p) = vm.intr.array_proto.get_own(&PropKey::name("toString")) {
-        if let crate::property::Slot::Data(f) = p.slot {
+        if let crate::property::Slot::Data(f) = p.into_slot() {
             proto.set_raw("toString", f, HIDDEN);
         }
     }

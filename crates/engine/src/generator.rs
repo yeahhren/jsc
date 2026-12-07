@@ -1,3 +1,4 @@
+use crate::value::View;
 use crate::interp::{resume, run, Flow, Frame, Resume};
 use crate::object::{Class, Obj};
 use crate::value::{JsResult, Value};
@@ -23,12 +24,13 @@ pub fn start_generator(vm: &mut Vm, f: &Obj, mut frame: Frame) -> JsResult<Value
     }
     let fallback = vm.intr.protos.get("Generator.prototype").cloned().unwrap_or_else(|| vm.intr.object_proto.clone());
     let proto = vm.proto_from_constructor(f, &fallback)?;
-    let proto = match vm.get_str(f, "prototype")? {
-        Value::Obj(p) => p,
-        _ => proto,
+    let binding = vm.get_str(f, "prototype")?;
+    let proto = match binding.view() {
+        View::Obj(p) => p,
+        _ => &proto,
     };
     let state = GenState { frame: Some(frame), status: GenStatus::Start };
-    Ok(Value::Obj(Obj::new(Some(proto), Class::Host(Box::new(state)))))
+    Ok(Value::Obj(Obj::new(Some(*proto), Class::Host(Box::new(state)))))
 }
 
 pub fn start_async(vm: &mut Vm, frame: Frame) -> JsResult<Value> {
@@ -48,14 +50,14 @@ fn with_state<R>(o: &Obj, f: impl FnOnce(&mut GenState) -> R) -> Option<R> {
 }
 
 pub fn is_generator(v: &Value) -> bool {
-    match v {
-        Value::Obj(o) => with_state(o, |_| ()).is_some(),
+    match v.view() {
+        View::Obj(o) => with_state(o, |_| ()).is_some(),
         _ => false,
     }
 }
 
 pub fn generator_resume(vm: &mut Vm, this: &Value, mode: Resume) -> JsResult<Value> {
-    let Value::Obj(o) = this else {
+    let View::Obj(o) = this.view() else {
         return vm.type_error("next method called on incompatible receiver");
     };
     let Some((status, frame)) = with_state(o, |s| (s.status, s.frame.take())) else {

@@ -135,6 +135,7 @@ pub struct ObjCell {
 }
 
 #[derive(Clone, Copy)]
+#[repr(transparent)]
 pub struct Obj(pub crate::objref::ObjRef);
 
 impl Obj {

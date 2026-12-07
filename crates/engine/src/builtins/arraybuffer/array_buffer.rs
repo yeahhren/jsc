@@ -1,3 +1,4 @@
+use crate::value::View;
 use super::{
     allocate, buffer_proto, byte_length, create_bytes, def_getter, def_species, def_tag, detach, is_immutable,
     read_bytes, to_index, with_buffer, write_bytes, MAX_BYTE_LENGTH,
@@ -11,7 +12,7 @@ use crate::value::{JsResult, Value};
 use crate::vm::Vm;
 
 pub fn this_buffer(vm: &mut Vm, this: &Value, shared: bool, method: &str) -> JsResult<Obj> {
-    if let Value::Obj(o) = this {
+    if let View::Obj(o) = this.view() {
         if with_buffer(o, |b| b.shared == shared).unwrap_or(false) {
             return Ok(o.clone());
         }
@@ -21,7 +22,7 @@ pub fn this_buffer(vm: &mut Vm, this: &Value, shared: bool, method: &str) -> JsR
 }
 
 pub fn max_length_option(vm: &mut Vm, options: &Value) -> JsResult<Option<usize>> {
-    let Value::Obj(o) = options else {
+    let View::Obj(o) = options.view() else {
         return Ok(None);
     };
     let max = vm.get_str(o, "maxByteLength")?;
@@ -84,7 +85,7 @@ pub fn slice_buffer(vm: &mut Vm, this: &Value, args: &[Value], shared: bool) -> 
     let default = vm.intr_ctor(name);
     let ctor = species_constructor(vm, &o, &default)?;
     let created = vm.construct(&ctor, &[Value::Num(new_len as f64)], None)?;
-    let Value::Obj(new) = &created else {
+    let View::Obj(new) = (&created).view() else {
         return vm.type_error("Species constructor did not return an ArrayBuffer");
     };
     if with_buffer(new, |b| b.shared != shared).unwrap_or(true) {
@@ -133,9 +134,9 @@ fn copy_and_detach(vm: &mut Vm, this: &Value, args: &[Value], mode: Mode) -> JsR
         Mode::Immutable => "transferToImmutable",
     };
     let o = this_buffer(vm, this, false, method)?;
-    let new_len = match arg(args, 0) {
-        Value::Undefined => byte_length(&o).unwrap_or(0),
-        v => to_index(vm, &v)?,
+    let new_len = match arg(args, 0).view() {
+        View::Undefined => byte_length(&o).unwrap_or(0),
+        v => to_index(vm, &v.to_value())?,
     };
     let Some(old_len) = byte_length(&o) else {
         return vm.type_error(&format!("Cannot perform ArrayBuffer.prototype.{method} on a detached ArrayBuffer"));
@@ -208,8 +209,8 @@ pub fn init(vm: &mut Vm) {
     });
     link_constructor(vm, "ArrayBuffer", "ArrayBuffer.prototype", &ctor, &proto);
     vm.def_fn(&ctor, "isView", 1, |_, _, args, _| {
-        let is_view = match arg(args, 0) {
-            Value::Obj(o) => matches!(o.borrow().class, Class::TypedArray(_) | Class::DataView(_)),
+        let is_view = match arg(args, 0).view() {
+            View::Obj(o) => matches!(o.borrow().class, Class::TypedArray(_) | Class::DataView(_)),
             _ => false,
         };
         Ok(Value::Bool(is_view))

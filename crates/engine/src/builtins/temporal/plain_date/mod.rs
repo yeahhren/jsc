@@ -1,5 +1,6 @@
 mod methods;
 
+use crate::value::View;
 use super::cal::Cal;
 use super::convert::{calendar_argument, calendar_of_item, optional_calendar};
 use super::fields::{date_fields, read_fields};
@@ -33,8 +34,8 @@ pub fn date_from_parsed(vm: &mut Vm, s: &str) -> JsResult<PlainDateData> {
 }
 
 pub fn to_plain_date(vm: &mut Vm, item: &Value, options: &Value) -> JsResult<PlainDateData> {
-    match item {
-        Value::Obj(o) => {
+    match item.view() {
+        View::Obj(o) => {
             let existing = if let Some(d) = brand_of::<PlainDateData>(item) {
                 Some(d)
             } else if let Some(dt) = brand_of::<PlainDateTimeData>(item) {
@@ -53,7 +54,7 @@ pub fn to_plain_date(vm: &mut Vm, item: &Value, options: &Value) -> JsResult<Pla
             let overflow = get_overflow(vm, &opts)?;
             Ok(PlainDateData(date_from_fields(vm, cal, &f, overflow)?, cal))
         }
-        Value::Str(s) => {
+        View::Str(s) => {
             let d = date_from_parsed(vm, &s.to_rust())?;
             let opts = options_object(vm, options)?;
             get_overflow(vm, &opts)?;

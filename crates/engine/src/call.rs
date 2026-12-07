@@ -1,3 +1,4 @@
+use crate::value::View;
 use crate::object::{Class, FuncKind, NativeFn, Obj};
 use crate::value::{JsResult, Value};
 use crate::vm::Vm;
@@ -22,8 +23,8 @@ impl Vm {
     }
 
     pub fn call(&mut self, f: &Value, this: &Value, args: &[Value]) -> JsResult<Value> {
-        match f {
-            Value::Obj(o) => self.call_obj(o, this, args),
+        match f.view() {
+            View::Obj(o) => self.call_obj(o, this, args),
             _ => self.type_error("value is not a function"),
         }
     }
@@ -90,7 +91,7 @@ impl Vm {
     }
 
     pub fn construct(&mut self, f: &Value, args: &[Value], new_target: Option<&Obj>) -> JsResult<Value> {
-        let Value::Obj(fo) = f else {
+        let View::Obj(fo) = f.view() else {
             return self.type_error("value is not a constructor");
         };
         if !fo.is_constructor() {

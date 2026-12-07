@@ -11,11 +11,14 @@ fn run_body(vm: &mut Vm, m: &Rc<Module>) -> Outcome {
         return Outcome::Done;
     };
     match crate::generator::start_async(vm, frame) {
-        Ok(Value::Obj(p)) => match promise_state(&p) {
-            Some(State::Fulfilled(_)) => Outcome::Done,
-            Some(State::Rejected(e)) => Outcome::Failed(e),
-            _ => Outcome::Pending(p),
-        },
+        Ok(pv) if pv.is_object() => {
+            let p = pv.as_object().unwrap().clone();
+            match promise_state(&p) {
+                Some(State::Fulfilled(_)) => Outcome::Done,
+                Some(State::Rejected(e)) => Outcome::Failed(e),
+                _ => Outcome::Pending(p),
+            }
+        }
         Ok(_) => Outcome::Done,
         Err(e) => Outcome::Failed(e),
     }

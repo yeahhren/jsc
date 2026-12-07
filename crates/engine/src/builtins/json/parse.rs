@@ -1,3 +1,4 @@
+use crate::value::View;
 use crate::native::arg;
 use crate::object::Obj;
 use crate::property::PropKey;
@@ -247,14 +248,14 @@ impl<'a> Parser<'a> {
 fn internalize(vm: &mut Vm, holder: &Obj, key: PropKey, reviver: &Value, rec: &Rec) -> JsResult<Value> {
     let val = vm.get(holder, &key)?;
     let context = vm.new_object();
-    let matches = rec.source.is_some() || !matches!(rec.value, Value::Empty);
+    let matches = rec.source.is_some() || !matches!(rec.value.view(), View::Empty);
     let live = matches && crate::convert::same_value(&rec.value, &val);
     if live && !val.is_object() {
         if let Some(src) = &rec.source {
             context.set_raw("source", Value::Str(src.clone()), crate::property::ALL);
         }
     }
-    if let Value::Obj(o) = &val {
+    if let View::Obj(o) = (&val).view() {
         if super::super::array::is_array(vm, &val)? {
             let len_v = vm.get_str(o, "length")?;
             let len = vm.to_length(&len_v)? as u32;

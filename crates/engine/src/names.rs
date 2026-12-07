@@ -1,3 +1,4 @@
+use crate::value::View;
 use crate::env::{Env, EnvKind};
 use crate::object::Obj;
 use crate::property::{Prop, PropKey, ENUMERABLE, WRITABLE};
@@ -157,8 +158,8 @@ impl Vm {
                 let key = PropKey::from_jsstr(name.clone());
                 if self.has_property(&o, &key)? {
                     let uk = PropKey::Sym(self.sym.unscopables.clone());
-                    let blocked = match self.get(&o, &uk)? {
-                        Value::Obj(u) => self.get(&u, &key)?.to_boolean(),
+                    let blocked = match self.get(&o, &uk)?.view() {
+                        View::Obj(u) => self.get(&u, &key)?.to_boolean(),
                         _ => false,
                     };
                     if !blocked {

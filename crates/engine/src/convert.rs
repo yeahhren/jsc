@@ -1,3 +1,4 @@
+use crate::value::View;
 use crate::object::{Class, Obj};
 use crate::property::PropKey;
 use crate::string::JsStr;
@@ -12,8 +13,8 @@ pub enum Hint {
 }
 
 pub fn same_value(a: &Value, b: &Value) -> bool {
-    match (a, b) {
-        (Value::Num(x), Value::Num(y)) => {
+    match (a.view(), b.view()) {
+        (View::Num(x), View::Num(y)) => {
             if x.is_nan() && y.is_nan() {
                 true
             } else {
@@ -25,21 +26,21 @@ pub fn same_value(a: &Value, b: &Value) -> bool {
 }
 
 pub fn same_value_zero(a: &Value, b: &Value) -> bool {
-    match (a, b) {
-        (Value::Num(x), Value::Num(y)) => (x.is_nan() && y.is_nan()) || x == y,
+    match (a.view(), b.view()) {
+        (View::Num(x), View::Num(y)) => (x.is_nan() && y.is_nan()) || x == y,
         _ => strict_equals(a, b),
     }
 }
 
 pub fn strict_equals(a: &Value, b: &Value) -> bool {
-    match (a, b) {
-        (Value::Undefined, Value::Undefined) | (Value::Null, Value::Null) => true,
-        (Value::Bool(x), Value::Bool(y)) => x == y,
-        (Value::Num(x), Value::Num(y)) => x == y,
-        (Value::BigInt(x), Value::BigInt(y)) => x == y,
-        (Value::Str(x), Value::Str(y)) => x == y,
-        (Value::Sym(x), Value::Sym(y)) => x == y,
-        (Value::Obj(x), Value::Obj(y)) => x.ptr_eq(y),
+    match (a.view(), b.view()) {
+        (View::Undefined, View::Undefined) | (View::Null, View::Null) => true,
+        (View::Bool(x), View::Bool(y)) => x == y,
+        (View::Num(x), View::Num(y)) => x == y,
+        (View::BigInt(x), View::BigInt(y)) => x == y,
+        (View::Str(x), View::Str(y)) => x == y,
+        (View::Sym(x), View::Sym(y)) => x == y,
+        (View::Obj(x), View::Obj(y)) => x.ptr_eq(y),
         _ => false,
     }
 }
@@ -159,7 +160,7 @@ pub fn to_uint32_f64(n: f64) -> u32 {
 
 impl Vm {
     pub fn to_primitive(&mut self, v: &Value, hint: Hint) -> JsResult<Value> {
-        let Value::Obj(o) = v else {
+        let View::Obj(o) = v.view() else {
             return Ok(v.clone());
         };
         let key = PropKey::Sym(self.sym.to_primitive.clone());
@@ -193,15 +194,15 @@ impl Vm {
     }
 
     pub fn to_number(&mut self, v: &Value) -> JsResult<f64> {
-        match v {
-            Value::Num(n) => Ok(*n),
-            Value::Undefined | Value::Empty => Ok(f64::NAN),
-            Value::Null => Ok(0.0),
-            Value::Bool(b) => Ok(*b as u8 as f64),
-            Value::Str(s) => Ok(string_to_number(s)),
-            Value::Sym(_) => self.type_error("Cannot convert a Symbol value to a number"),
-            Value::BigInt(_) => self.type_error("Cannot convert a BigInt value to a number"),
-            Value::Obj(_) => {
+        match v.view() {
+            View::Num(n) => Ok(*n),
+            View::Undefined | View::Empty => Ok(f64::NAN),
+            View::Null => Ok(0.0),
+            View::Bool(b) => Ok(*b as u8 as f64),
+            View::Str(s) => Ok(string_to_number(s)),
+            View::Sym(_) => self.type_error("Cannot convert a Symbol value to a number"),
+            View::BigInt(_) => self.type_error("Cannot convert a BigInt value to a number"),
+            View::Obj(_) => {
                 let p = self.to_primitive(v, Hint::Number)?;
                 self.to_number(&p)
             }
@@ -210,22 +211,22 @@ impl Vm {
 
     pub fn to_numeric(&mut self, v: &Value) -> JsResult<Value> {
         let p = self.to_primitive(v, Hint::Number)?;
-        if matches!(p, Value::BigInt(_)) {
+        if matches!(p.view(), View::BigInt(_)) {
             return Ok(p);
         }
         Ok(Value::Num(self.to_number(&p)?))
     }
 
     pub fn to_string(&mut self, v: &Value) -> JsResult<JsStr> {
-        match v {
-            Value::Str(s) => Ok(s.clone()),
-            Value::Num(n) => Ok(number_to_jsstr(*n)),
-            Value::Undefined | Value::Empty => Ok(JsStr::from("undefined")),
-            Value::Null => Ok(JsStr::from("null")),
-            Value::Bool(b) => Ok(JsStr::from(if *b { "true" } else { "false" })),
-            Value::Sym(_) => self.type_error("Cannot convert a Symbol value to a string"),
-            Value::BigInt(b) => Ok(JsStr::from(b.to_string())),
-            Value::Obj(_) => {
+        match v.view() {
+            View::Str(s) => Ok(s.clone()),
+            View::Num(n) => Ok(number_to_jsstr(*n)),
+            View::Undefined | View::Empty => Ok(JsStr::from("undefined")),
+            View::Null => Ok(JsStr::from("null")),
+            View::Bool(b) => Ok(JsStr::from(if *b { "true" } else { "false" })),
+            View::Sym(_) => self.type_error("Cannot convert a Symbol value to a string"),
+            View::BigInt(b) => Ok(JsStr::from(b.to_string())),
+            View::Obj(_) => {
                 let p = self.to_primitive(v, Hint::String)?;
                 self.to_string(&p)
             }
@@ -233,36 +234,36 @@ impl Vm {
     }
 
     pub fn to_property_key(&mut self, v: &Value) -> JsResult<PropKey> {
-        match v {
-            Value::Str(s) => Ok(PropKey::from_jsstr(s.clone())),
-            Value::Sym(s) => Ok(PropKey::Sym(s.clone())),
-            Value::Num(n) if *n >= 0.0 && *n < 4294967295.0 && n.fract() == 0.0 => Ok(PropKey::Index(*n as u32)),
-            Value::Obj(_) => {
+        match v.view() {
+            View::Str(s) => Ok(PropKey::from_jsstr(s.clone())),
+            View::Sym(s) => Ok(PropKey::Sym(s.clone())),
+            View::Num(n) if *n >= 0.0 && *n < 4294967295.0 && n.fract() == 0.0 => Ok(PropKey::Index(*n as u32)),
+            View::Obj(_) => {
                 let p = self.to_primitive(v, Hint::String)?;
                 self.to_property_key(&p)
             }
-            other => {
-                let s = self.to_string(other)?;
+            _ => {
+                let s = self.to_string(v)?;
                 Ok(PropKey::from_jsstr(s))
             }
         }
     }
 
     pub fn to_object(&mut self, v: &Value) -> JsResult<Obj> {
-        match v {
-            Value::Obj(o) => Ok(o.clone()),
-            Value::Undefined | Value::Null | Value::Empty => {
+        match v.view() {
+            View::Obj(o) => Ok(o.clone()),
+            View::Undefined | View::Null | View::Empty => {
                 self.type_error("Cannot convert undefined or null to object")
             }
-            Value::Bool(b) => Ok(Obj::new(Some(self.intr.boolean_proto.clone()), Class::Boolean(*b))),
-            Value::Num(n) => Ok(Obj::new(Some(self.intr.number_proto.clone()), Class::Number(*n))),
-            Value::BigInt(b) => {
+            View::Bool(b) => Ok(Obj::new(Some(self.intr.boolean_proto.clone()), Class::Boolean(*b))),
+            View::Num(n) => Ok(Obj::new(Some(self.intr.number_proto.clone()), Class::Number(*n))),
+            View::BigInt(b) => {
                 let proto =
                     self.intr.protos.get("BigInt.prototype").cloned().unwrap_or_else(|| self.intr.object_proto.clone());
-                Ok(Obj::new(Some(proto), Class::BigInt(b.clone())))
+                Ok(Obj::new(Some(proto), Class::BigInt(std::rc::Rc::new(b.clone()))))
             }
-            Value::Sym(s) => Ok(Obj::new(Some(self.intr.symbol_proto.clone()), Class::Symbol(s.clone()))),
-            Value::Str(s) => {
+            View::Sym(s) => Ok(Obj::new(Some(self.intr.symbol_proto.clone()), Class::Symbol(s.clone()))),
+            View::Str(s) => {
                 let o = Obj::new(Some(self.intr.string_proto.clone()), Class::String(s.clone()));
                 o.set_raw("length", Value::Num(s.len() as f64), 0);
                 Ok(o)
@@ -295,15 +296,15 @@ impl Vm {
     }
 
     pub fn typeof_value(&self, v: &Value) -> &'static str {
-        match v {
-            Value::Undefined | Value::Empty => "undefined",
-            Value::Null => "object",
-            Value::Bool(_) => "boolean",
-            Value::Num(_) => "number",
-            Value::BigInt(_) => "bigint",
-            Value::Str(_) => "string",
-            Value::Sym(_) => "symbol",
-            Value::Obj(o) => {
+        match v.view() {
+            View::Undefined | View::Empty => "undefined",
+            View::Null => "object",
+            View::Bool(_) => "boolean",
+            View::Num(_) => "number",
+            View::BigInt(_) => "bigint",
+            View::Str(_) => "string",
+            View::Sym(_) => "symbol",
+            View::Obj(o) => {
                 if o.is_html_dda() {
                     "undefined"
                 } else if o.is_callable() {
@@ -316,27 +317,27 @@ impl Vm {
     }
 
     pub fn loose_equals(&mut self, a: &Value, b: &Value) -> JsResult<bool> {
-        match (a, b) {
-            (Value::Undefined | Value::Null, Value::Undefined | Value::Null) => Ok(true),
-            (Value::Undefined | Value::Null, Value::Obj(o)) | (Value::Obj(o), Value::Undefined | Value::Null) => {
+        match (a.view(), b.view()) {
+            (View::Undefined | View::Null, View::Undefined | View::Null) => Ok(true),
+            (View::Undefined | View::Null, View::Obj(o)) | (View::Obj(o), View::Undefined | View::Null) => {
                 Ok(o.is_html_dda())
             }
-            (Value::Undefined | Value::Null, _) | (_, Value::Undefined | Value::Null) => Ok(false),
-            (Value::Num(_), Value::Str(s)) => Ok(strict_equals(a, &Value::Num(string_to_number(s)))),
-            (Value::Str(s), Value::Num(_)) => Ok(strict_equals(&Value::Num(string_to_number(s)), b)),
-            (Value::BigInt(x), Value::Num(n)) | (Value::Num(n), Value::BigInt(x)) => {
+            (View::Undefined | View::Null, _) | (_, View::Undefined | View::Null) => Ok(false),
+            (View::Num(_), View::Str(s)) => Ok(strict_equals(a, &Value::Num(string_to_number(s)))),
+            (View::Str(s), View::Num(_)) => Ok(strict_equals(&Value::Num(string_to_number(s)), b)),
+            (View::BigInt(x), View::Num(n)) | (View::Num(n), View::BigInt(x)) => {
                 Ok(crate::bigint::compare_f64(x, *n) == Some(std::cmp::Ordering::Equal))
             }
-            (Value::BigInt(x), Value::Str(s)) | (Value::Str(s), Value::BigInt(x)) => {
-                Ok(crate::bigint::string_to_bigint(s.units()).is_some_and(|y| **x == y))
+            (View::BigInt(x), View::Str(s)) | (View::Str(s), View::BigInt(x)) => {
+                Ok(crate::bigint::string_to_bigint(s.units()).is_some_and(|y| *x == y))
             }
-            (Value::Bool(x), _) => self.loose_equals(&Value::Num(*x as u8 as f64), b),
-            (_, Value::Bool(y)) => self.loose_equals(a, &Value::Num(*y as u8 as f64)),
-            (Value::Obj(_), Value::Num(_) | Value::Str(_) | Value::Sym(_) | Value::BigInt(_)) => {
+            (View::Bool(x), _) => self.loose_equals(&Value::Num(*x as u8 as f64), b),
+            (_, View::Bool(y)) => self.loose_equals(a, &Value::Num(*y as u8 as f64)),
+            (View::Obj(_), View::Num(_) | View::Str(_) | View::Sym(_) | View::BigInt(_)) => {
                 let p = self.to_primitive(a, Hint::Default)?;
                 self.loose_equals(&p, b)
             }
-            (Value::Num(_) | Value::Str(_) | Value::Sym(_) | Value::BigInt(_), Value::Obj(_)) => {
+            (View::Num(_) | View::Str(_) | View::Sym(_) | View::BigInt(_), View::Obj(_)) => {
                 let p = self.to_primitive(b, Hint::Default)?;
                 self.loose_equals(a, &p)
             }
@@ -345,7 +346,7 @@ impl Vm {
     }
 
     pub fn instance_of(&mut self, v: &Value, target: &Value) -> JsResult<bool> {
-        let Value::Obj(t) = target else {
+        let View::Obj(t) = target.view() else {
             return self.type_error("Right-hand side of 'instanceof' is not an object");
         };
         let key = PropKey::Sym(self.sym.has_instance.clone());
@@ -361,7 +362,7 @@ impl Vm {
     }
 
     pub fn ordinary_has_instance(&mut self, c: &Value, v: &Value) -> JsResult<bool> {
-        let Value::Obj(co) = c else {
+        let View::Obj(co) = c.view() else {
             return Ok(false);
         };
         if !co.is_callable() {
@@ -377,11 +378,11 @@ impl Vm {
         if let Some(target) = bound {
             return self.instance_of(v, &Value::Obj(target));
         }
-        let Value::Obj(o) = v else {
+        let View::Obj(o) = v.view() else {
             return Ok(false);
         };
         let proto = self.get_str(co, "prototype")?;
-        let Value::Obj(proto) = proto else {
+        let View::Obj(proto) = proto.view() else {
             return self.type_error("Function has non-object prototype in instanceof check");
         };
         let mut cur = self.get_prototype_of(o)?;

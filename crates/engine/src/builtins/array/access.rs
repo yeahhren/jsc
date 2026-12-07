@@ -1,3 +1,4 @@
+use crate::value::View;
 use super::{
     array_with_length, define_index, delete_index, get_index, has_index, is_array, length_of, put_index,
     relative_index, set_length, species_create, this_object, MAX_SAFE,
@@ -10,7 +11,7 @@ use crate::value::{JsResult, Value};
 use crate::vm::Vm;
 
 fn push(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
-    if let Value::Obj(o) = this {
+    if let View::Obj(o) = this.view() {
         let mut d = o.borrow_mut();
         if matches!(d.class, Class::Array) && d.props.extensible && !d.props.is_sparse() {
             let mut ok = true;
@@ -194,7 +195,7 @@ fn move_element(vm: &mut Vm, o: &Obj, from: f64, to: f64) -> JsResult<()> {
 }
 
 fn is_concat_spreadable(vm: &mut Vm, v: &Value) -> JsResult<bool> {
-    let Value::Obj(o) = v else {
+    let View::Obj(o) = v.view() else {
         return Ok(false);
     };
     let key = PropKey::Sym(vm.sym.is_concat_spreadable.clone());
@@ -212,7 +213,7 @@ fn concat(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
     let items = std::iter::once(Value::Obj(o)).chain(args.iter().cloned());
     for item in items {
         if is_concat_spreadable(vm, &item)? {
-            let Value::Obj(e) = &item else { continue };
+            let View::Obj(e) = (&item).view() else { continue };
             let len = length_of(vm, e)?;
             if n + len > MAX_SAFE {
                 return vm.type_error("Invalid array length");
@@ -251,9 +252,9 @@ fn concat(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
 fn join(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
     let o = this_object(vm, this)?;
     let len = length_of(vm, &o)?;
-    let sep = match arg(args, 0) {
-        Value::Undefined => JsStr::from(","),
-        v => vm.to_string(&v)?,
+    let sep = match arg(args, 0).view() {
+        View::Undefined => JsStr::from(","),
+        v => vm.to_string(&v.to_value())?,
     };
     if vm.cycle_guard.contains(&o.id()) {
         return Ok(Value::str(""));
@@ -408,7 +409,7 @@ fn flatten(
                 element = vm.call(f, this_arg, &[element, Value::Num(k), Value::Obj(source.clone())])?;
             }
             if depth > 0.0 && is_array(vm, &element)? {
-                let Value::Obj(inner) = &element else { continue };
+                let View::Obj(inner) = (&element).view() else { continue };
                 let inner_len = length_of(vm, inner)?;
                 target_index = flatten(vm, target, inner, inner_len, target_index, depth - 1.0, None)?;
             } else {
@@ -427,9 +428,9 @@ fn flatten(
 fn flat(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
     let o = this_object(vm, this)?;
     let len = length_of(vm, &o)?;
-    let depth = match arg(args, 0) {
-        Value::Undefined => 1.0,
-        v => vm.to_integer_or_infinity(&v)?.max(0.0),
+    let depth = match arg(args, 0).view() {
+        View::Undefined => 1.0,
+        v => vm.to_integer_or_infinity(&v.to_value())?.max(0.0),
     };
     let a = species_create(vm, &o, 0.0)?;
     flatten(vm, &a, &o, len, 0.0, depth, None)?;
@@ -541,7 +542,7 @@ pub fn init(vm: &mut Vm, proto: &Obj) {
     vm.def_fn(proto, "toSpliced", 2, |vm, this, args, _| to_spliced(vm, this, args));
     vm.def_fn(proto, "with", 2, |vm, this, args, _| with(vm, this, args));
     let object_proto = vm.intr.object_proto.clone();
-    let fallback = match object_proto.get_own(&PropKey::name("toString")).map(|p| p.slot) {
+    let fallback = match object_proto.get_own(&PropKey::name("toString")).map(|p| p.into_slot()) {
         Some(crate::property::Slot::Data(v)) => v,
         _ => Value::Undefined,
     };

@@ -1,3 +1,4 @@
+use crate::value::View;
 use super::numeric::to_integer_with_truncation;
 use super::timezone::Disambiguation;
 use super::units::{RoundingMode, Unit, UnitGroup, UnitOpt};
@@ -24,17 +25,17 @@ impl Opts {
 }
 
 pub fn options_object(vm: &mut Vm, v: &Value) -> JsResult<Opts> {
-    match v {
-        Value::Undefined => Ok(Opts(None)),
-        Value::Obj(o) => Ok(Opts(Some(o.clone()))),
+    match v.view() {
+        View::Undefined => Ok(Opts(None)),
+        View::Obj(o) => Ok(Opts(Some(o.clone()))),
         _ => vm.type_error("options must be an object or undefined"),
     }
 }
 
 pub fn round_to_options(vm: &mut Vm, v: &Value) -> JsResult<Opts> {
-    match v {
-        Value::Undefined => vm.type_error("round requires an options argument"),
-        Value::Str(_) => Ok(Opts::with_key("smallestUnit", v.clone())),
+    match v.view() {
+        View::Undefined => vm.type_error("round requires an options argument"),
+        View::Str(_) => Ok(Opts::with_key("smallestUnit", v.clone())),
         _ => options_object(vm, v),
     }
 }
@@ -188,7 +189,7 @@ pub fn get_fractional_digits(vm: &mut Vm, opts: &Opts) -> JsResult<Option<u8>> {
     if v.is_undefined() {
         return Ok(None);
     }
-    if !matches!(v, Value::Num(_)) {
+    if !matches!(v.view(), View::Num(_)) {
         let s = vm.to_string(&v)?.to_rust();
         if s != "auto" {
             return vm.range_error("invalid fractionalSecondDigits");

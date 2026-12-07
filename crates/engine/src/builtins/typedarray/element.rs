@@ -1,3 +1,4 @@
+use crate::value::View;
 use crate::bigint::{as_int_n, as_uint_n};
 use crate::builtins::bigint::to_bigint;
 use crate::convert::to_int32_f64;
@@ -152,11 +153,11 @@ fn bigint_bits(b: &BigInt) -> u64 {
 }
 
 pub fn to_bits(kind: Kind, v: &Value) -> u64 {
-    if let Value::BigInt(b) = v {
+    if let View::BigInt(b) = v.view() {
         return bigint_bits(b);
     }
-    let n = match v {
-        Value::Num(n) => *n,
+    let n = match v.view() {
+        View::Num(n) => *n,
         _ => f64::NAN,
     };
     match kind {

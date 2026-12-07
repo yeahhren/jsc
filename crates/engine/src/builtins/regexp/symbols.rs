@@ -1,3 +1,4 @@
+use crate::value::View;
 use super::{advance_index, expand_replacement, regexp_exec};
 use crate::builtins::iterator::{define_iterator_proto, host_state};
 use crate::builtins::species_constructor;
@@ -18,8 +19,8 @@ struct MatchIter {
 }
 
 fn receiver(vm: &mut Vm, this: &Value) -> JsResult<Obj> {
-    match this {
-        Value::Obj(o) => Ok(o.clone()),
+    match this.view() {
+        View::Obj(o) => Ok(o.clone()),
         _ => vm.type_error("RegExp method called on incompatible receiver"),
     }
 }
@@ -79,13 +80,13 @@ fn symbol_match_all(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value
     let c = species_constructor(vm, &rx, &default)?;
     let flags = flags_of(vm, &rx)?;
     let matcher = vm.construct(&c, &[this.clone(), Value::str(&flags)], None)?;
-    let Value::Obj(matcher) = matcher else {
+    let View::Obj(matcher) = matcher.view() else {
         return vm.type_error("species constructor did not return an object");
     };
     let li = last_index_of(vm, &rx)?;
     vm.put(&matcher, "lastIndex", Value::Num(li))?;
     let state = MatchIter {
-        matcher,
+        matcher: *matcher,
         input: s,
         global: flags.contains('g'),
         unicode: flags.contains('u') || flags.contains('v'),
@@ -151,7 +152,7 @@ fn symbol_replace(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> 
     let mut out: Vec<u16> = Vec::new();
     let mut next = 0usize;
     for result in results {
-        let Value::Obj(ro) = &result else { continue };
+        let View::Obj(ro) = (&result).view() else { continue };
         let len_v = vm.get_str(ro, "length")?;
         let n_captures = (vm.to_length(&len_v)? as usize).saturating_sub(1);
         let matched = match_string(vm, &result)?;
@@ -191,8 +192,8 @@ fn symbol_search(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
     if !same_value(&current, &previous) {
         vm.put(&rx, "lastIndex", previous)?;
     }
-    match result {
-        Value::Obj(r) => vm.get_str(&r, "index"),
+    match result.view() {
+        View::Obj(r) => vm.get_str(&r, "index"),
         _ => Ok(Value::Num(-1.0)),
     }
 }
@@ -206,12 +207,12 @@ fn symbol_split(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
     let unicode = flags.contains('u') || flags.contains('v');
     let new_flags = if flags.contains('y') { flags } else { format!("{flags}y") };
     let splitter = vm.construct(&c, &[this.clone(), Value::str(&new_flags)], None)?;
-    let Value::Obj(splitter) = splitter else {
+    let View::Obj(splitter) = splitter.view() else {
         return vm.type_error("species constructor did not return an object");
     };
-    let lim = match arg(args, 1) {
-        Value::Undefined => u32::MAX,
-        v => vm.to_uint32(&v)?,
+    let lim = match arg(args, 1).view() {
+        View::Undefined => u32::MAX,
+        v => vm.to_uint32(&v.to_value())?,
     };
     let mut parts: Vec<Value> = Vec::new();
     if lim == 0 {
@@ -228,7 +229,7 @@ fn symbol_split(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
     while q < size {
         vm.put(&splitter, "lastIndex", Value::Num(q as f64))?;
         let z = regexp_exec(vm, &splitter, &s)?;
-        let Value::Obj(zo) = &z else {
+        let View::Obj(zo) = (&z).view() else {
             q = advance_index(&s, q as f64, unicode) as usize;
             continue;
         };

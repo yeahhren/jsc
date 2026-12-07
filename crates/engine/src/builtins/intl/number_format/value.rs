@@ -1,3 +1,4 @@
+use crate::value::View;
 use crate::convert::{is_js_whitespace, string_to_number};
 use crate::value::{JsResult, Value};
 use crate::vm::Vm;
@@ -100,11 +101,11 @@ pub fn parse_string(s: &str) -> Num {
 
 pub fn to_num(vm: &mut Vm, v: &Value) -> JsResult<Num> {
     let prim = vm.to_primitive(v, crate::convert::Hint::Number)?;
-    match &prim {
-        Value::BigInt(b) => Ok(Num::Fin(Decimal::try_from_str(&b.to_string()).unwrap_or_default())),
-        Value::Str(s) => Ok(parse_string(&s.to_rust())),
+    match (&prim).view() {
+        View::BigInt(b) => Ok(Num::Fin(Decimal::try_from_str(&b.to_string()).unwrap_or_default())),
+        View::Str(s) => Ok(parse_string(&s.to_rust())),
         other => {
-            let n = vm.to_number(other)?;
+            let n = vm.to_number(&other.to_value())?;
             Ok(from_f64(n))
         }
     }

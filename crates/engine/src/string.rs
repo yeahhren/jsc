@@ -20,10 +20,61 @@ thread_local! {
     static SINGLES: Vec<JsStr> = (0..256u16).map(|u| JsStr::from_slice(&[u])).collect();
 }
 
-#[repr(C, packed(4))]
-pub struct JsStr {
+#[repr(C)]
+struct Handle {
+    rc: Cell<usize>,
     len: u32,
-    ptr: NonNull<Header>,
+    buf: NonNull<Header>,
+}
+
+use crate::value::{PTR_MASK, T_STR, TAG_SHIFT};
+
+thread_local! {
+    static FREE: Cell<*mut Handle> = const { Cell::new(std::ptr::null_mut()) };
+}
+
+fn new_handle(len: u32, buf: NonNull<Header>) -> NonNull<Handle> {
+    let p = new_handle_raw(len, buf);
+    unsafe { NonNull::new_unchecked((p.as_ptr() as u64 | (T_STR << TAG_SHIFT)) as *mut Handle) }
+}
+
+fn new_handle_raw(len: u32, buf: NonNull<Header>) -> NonNull<Handle> {
+    let h = Handle { rc: Cell::new(1), len, buf };
+    let head = FREE.with(|f| f.get());
+    unsafe {
+        if head.is_null() {
+            NonNull::new_unchecked(Box::into_raw(Box::new(h)))
+        } else {
+            FREE.with(|f| f.set(*(head as *mut *mut Handle)));
+            std::ptr::write(head, h);
+            NonNull::new_unchecked(head)
+        }
+    }
+}
+
+fn free_handle(h: NonNull<Handle>) {
+    let p = h.as_ptr();
+    FREE.with(|f| unsafe {
+        *(p as *mut *mut Handle) = f.get();
+        f.set(p);
+    });
+}
+
+fn release_buf(b: NonNull<Header>) {
+    unsafe {
+        let h = b.as_ref();
+        let n = h.rc.get() - 1;
+        if n == 0 {
+            dealloc(b.as_ptr() as *mut u8, layout_for(h.cap as usize));
+        } else {
+            h.rc.set(n);
+        }
+    }
+}
+
+#[repr(transparent)]
+pub struct JsStr {
+    ptr: NonNull<Handle>,
 }
 
 fn layout_for(cap: usize) -> Layout {
@@ -31,12 +82,33 @@ fn layout_for(cap: usize) -> Layout {
 }
 
 impl JsStr {
-    fn raw(&self) -> NonNull<Header> {
-        self.ptr
+    #[inline(always)]
+    fn h(&self) -> &Handle {
+        unsafe { &*((self.ptr.as_ptr() as u64 & PTR_MASK) as *const Handle) }
     }
 
+    #[inline(always)]
+    pub fn word(&self) -> u64 {
+        self.ptr.as_ptr() as u64
+    }
+
+    #[inline(always)]
+    fn raw(&self) -> NonNull<Header> {
+        self.h().buf
+    }
+
+    #[inline(always)]
     fn hdr(&self) -> &Header {
         unsafe { &*self.raw().as_ptr() }
+    }
+
+    #[inline(always)]
+    fn n(&self) -> u32 {
+        self.h().len
+    }
+
+    fn from_buf(buf: NonNull<Header>, len: u32) -> JsStr {
+        JsStr { ptr: new_handle(len, buf) }
     }
 
     fn alloc(cap: usize) -> NonNull<Header> {
@@ -65,7 +137,7 @@ impl JsStr {
             }
             ptr.as_ref().used.set(n as u32);
         }
-        JsStr { ptr, len: n as u32 }
+        Self::from_buf(ptr, n as u32)
     }
 
     pub fn new(units: Vec<u16>) -> Self {
@@ -89,32 +161,34 @@ impl JsStr {
     }
 
     pub fn units(&self) -> &[u16] {
-        unsafe { std::slice::from_raw_parts(self.data(), self.len as usize) }
+        unsafe { std::slice::from_raw_parts(self.data(), self.n() as usize) }
     }
 
+    #[inline(always)]
     pub fn len(&self) -> usize {
-        self.len as usize
+        self.n() as usize
     }
 
+    #[inline(always)]
     pub fn is_empty(&self) -> bool {
-        self.len == 0
+        self.n() == 0
     }
 
     pub fn concat(&self, other: &JsStr) -> JsStr {
-        if other.len == 0 {
+        if other.n() == 0 {
             return self.clone();
         }
-        if self.len == 0 {
+        if self.n() == 0 {
             return other.clone();
         }
         let total = self.len() + other.len();
         unsafe {
             let h = self.hdr();
-            if h.used.get() == self.len && total <= h.cap as usize {
+            if h.used.get() == self.n() && total <= h.cap as usize {
                 std::ptr::copy_nonoverlapping(other.data(), self.data().add(self.len()), other.len());
                 h.used.set(total as u32);
                 h.rc.set(h.rc.get() + 1);
-                return JsStr { ptr: self.ptr, len: total as u32 };
+                return Self::from_buf(self.raw(), total as u32);
             }
         }
         let cap = if total >= GROW_MIN && other.len() * 8 <= self.len() { total + total / 2 } else { total };
@@ -155,7 +229,7 @@ impl JsStr {
     }
 
     pub fn ptr_eq(&self, other: &JsStr) -> bool {
-        self.raw() == other.raw() && self.len == other.len
+        self.raw() == other.raw() && self.n() == other.n()
     }
 }
 
@@ -233,24 +307,25 @@ impl fmt::Debug for JsStr {
 }
 
 impl Clone for JsStr {
+    #[inline(always)]
     fn clone(&self) -> Self {
-        let h = self.hdr();
+        let h = self.h();
         h.rc.set(h.rc.get() + 1);
-        JsStr { ptr: self.ptr, len: self.len }
+        JsStr { ptr: self.ptr }
     }
 }
 
 impl Drop for JsStr {
+    #[inline]
     fn drop(&mut self) {
-        unsafe {
-            let h = self.hdr();
-            let n = h.rc.get() - 1;
-            if n == 0 {
-                let cap = h.cap as usize;
-                dealloc(self.raw().as_ptr() as *mut u8, layout_for(cap));
-            } else {
-                h.rc.set(n);
-            }
+        let h = self.h();
+        let n = h.rc.get() - 1;
+        if n == 0 {
+            let buf = h.buf;
+            free_handle(unsafe { NonNull::new_unchecked((self.ptr.as_ptr() as u64 & PTR_MASK) as *mut Handle) });
+            release_buf(buf);
+        } else {
+            h.rc.set(n);
         }
     }
 }

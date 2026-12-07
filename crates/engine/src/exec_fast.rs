@@ -1,3 +1,4 @@
+use crate::value::View;
 use crate::bytecode::{FuncCode, Op};
 use crate::convert::strict_equals;
 use crate::interp::Frame;
@@ -8,7 +9,7 @@ const BACKEDGE_BUDGET: u32 = 64;
 macro_rules! num_binary {
     ($f:expr, $pc:expr, |$a:ident, $b:ident| $body:expr) => {{
         let n = $f.stack.len();
-        if let (Value::Num($a), Value::Num($b)) = (&$f.stack[n - 2], &$f.stack[n - 1]) {
+        if let (View::Num($a), View::Num($b)) = ((&$f.stack[n - 2]).view(), (&$f.stack[n - 1]).view()) {
             let ($a, $b) = (*$a, *$b);
             let r = $body;
             $f.stack.pop();
@@ -98,7 +99,7 @@ pub fn run_fast(f: &mut Frame, code: &FuncCode) {
                 f.env.as_ref().expect("scope chain").ancestor(*h as usize).set(*s as usize, v);
             }
             Op::ToNumeric => {
-                if !matches!(f.stack.last(), Some(Value::Num(_))) {
+                if !f.stack.last().is_some_and(|v| v.is_num()) {
                     break;
                 }
             }
@@ -125,7 +126,7 @@ pub fn run_fast(f: &mut Frame, code: &FuncCode) {
             Op::Inc | Op::Dec => {
                 let delta = if matches!(code.ops[pc], Op::Inc) { 1.0 } else { -1.0 };
                 let n = f.stack.len();
-                if let Value::Num(x) = &f.stack[n - 1] {
+                if let View::Num(x) = (&f.stack[n - 1]).view() {
                     f.stack[n - 1] = Value::Num(*x + delta);
                 } else {
                     break;

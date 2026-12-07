@@ -1,3 +1,4 @@
+use crate::value::View;
 use super::link_constructor;
 use crate::native::arg;
 use crate::object::{Class, Obj};
@@ -5,9 +6,9 @@ use crate::value::{JsResult, Value};
 use crate::vm::Vm;
 
 fn this_boolean(vm: &mut Vm, this: &Value) -> JsResult<bool> {
-    match this {
-        Value::Bool(b) => return Ok(*b),
-        Value::Obj(o) => {
+    match this.view() {
+        View::Bool(b) => return Ok(*b),
+        View::Obj(o) => {
             if let Class::Boolean(b) = &o.borrow().class {
                 return Ok(*b);
             }

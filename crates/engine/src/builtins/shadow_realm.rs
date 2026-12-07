@@ -1,3 +1,4 @@
+use crate::value::View;
 use super::link_constructor;
 use crate::native::arg;
 use crate::object::{Class, Obj};
@@ -12,7 +13,7 @@ struct ShadowRealmData {
 }
 
 fn realm_of(vm: &mut Vm, this: &Value) -> JsResult<u32> {
-    if let Value::Obj(o) = this {
+    if let View::Obj(o) = this.view() {
         if let Class::Host(h) = &o.borrow().class {
             if let Some(data) = h.downcast_ref::<ShadowRealmData>() {
                 return Ok(data.realm);
@@ -23,31 +24,31 @@ fn realm_of(vm: &mut Vm, this: &Value) -> JsResult<u32> {
 }
 
 fn wrap_into(vm: &mut Vm, destination: u32, source: u32, value: Value) -> JsResult<Value> {
-    match value {
-        Value::Obj(o) if o.is_callable() => {
-            let wrapper = vm.in_realm(destination, |vm| wrap_function(vm, o, source));
+    match value.view() {
+        View::Obj(o) if o.is_callable() => {
+            let wrapper = vm.in_realm(destination, |vm| wrap_function(vm, *o, source));
             wrapper.map(Value::Obj)
         }
-        Value::Obj(_) => vm.type_error("ShadowRealm values must be primitives or callable"),
-        other => Ok(other),
+        View::Obj(_) => vm.type_error("ShadowRealm values must be primitives or callable"),
+        other => Ok(other.to_value()),
     }
 }
 
 fn copy_name_and_length(vm: &mut Vm, wrapper: &Obj, target: &Obj) -> JsResult<()> {
     let mut length = 0.0;
     if vm.has_own_property(target, &PropKey::name("length"))? {
-        if let Value::Num(n) = vm.get_str(target, "length")? {
-            length = if n == f64::INFINITY {
-                n
-            } else if n == f64::NEG_INFINITY {
+        if let View::Num(n) = vm.get_str(target, "length")?.view() {
+            length = if *n == f64::INFINITY {
+                *n
+            } else if *n == f64::NEG_INFINITY {
                 0.0
             } else {
                 n.trunc().max(0.0)
             };
         }
     }
-    let name = match vm.get_str(target, "name")? {
-        Value::Str(s) => Value::Str(s),
+    let name = match vm.get_str(target, "name")?.view() {
+        View::Str(s) => Value::Str(s.clone()),
         _ => Value::str(""),
     };
     wrapper.set_raw("length", Value::Num(length), CONFIGURABLE);
@@ -77,7 +78,8 @@ fn wrap_function(vm: &mut Vm, target: Obj, target_realm: u32) -> JsResult<Obj> {
 
 fn evaluate(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
     let realm = realm_of(vm, this)?;
-    let Value::Str(source) = arg(args, 0) else {
+    let binding = arg(args, 0);
+    let View::Str(source) = binding.view() else {
         return vm.type_error("evaluate requires a string");
     };
     let caller = vm.realm;
@@ -87,12 +89,12 @@ fn evaluate(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
     });
     match outcome {
         Err(syntax) => {
-            let message = match &syntax {
-                Value::Obj(o) => vm.in_realm(realm, |vm| vm.get_str(o, "message")).ok(),
+            let message = match (&syntax).view() {
+                View::Obj(o) => vm.in_realm(realm, |vm| vm.get_str(o, "message")).ok(),
                 _ => None,
             };
             let text = match message {
-                Some(Value::Str(s)) => s.to_rust(),
+                Some(v) if v.is_str() => v.as_str().unwrap().to_rust(),
                 _ => String::new(),
             };
             vm.throw(ErrorKind::Syntax, &text)
@@ -105,14 +107,16 @@ fn evaluate(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
 fn import_value(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
     let realm = realm_of(vm, this)?;
     let specifier = vm.to_string(&arg(args, 0))?;
-    let Value::Str(export) = arg(args, 1) else {
+    let export_v = arg(args, 1);
+    let View::Str(export) = export_v.view() else {
         return vm.type_error("exportName must be a string");
     };
+    let export = export.clone();
     let caller = vm.realm;
     let origin = vm.script_origin.clone();
     let result = vm.new_promise();
     let inner = vm.in_realm(realm, |vm| crate::module::dynamic_import(vm, Value::Str(specifier), Value::Undefined, origin, crate::module::Phase::Evaluation));
-    let Value::Obj(inner) = inner else {
+    let View::Obj(inner) = inner.view() else {
         return Ok(Value::Obj(result));
     };
     let fulfilled_target = result.clone();
@@ -139,7 +143,7 @@ fn import_value(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
 }
 
 fn fetch_export(vm: &mut Vm, namespace: &Value, export: &crate::string::JsStr, caller: u32, realm: u32) -> JsResult<Value> {
-    let Value::Obj(ns) = namespace else {
+    let View::Obj(ns) = namespace.view() else {
         return vm.type_error("module namespace is not an object");
     };
     let key = PropKey::from_jsstr(export.clone());

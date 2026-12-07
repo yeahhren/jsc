@@ -1,3 +1,4 @@
+use crate::value::View;
 use super::interpret::{interpret_offset, start_of_day, Behaviour, Interpret, MatchMode};
 use crate::builtins::temporal::convert::{calendar_of_item, optional_calendar, time_zone_from_id};
 use crate::builtins::temporal::fields::{date_fields, read_fields, OFFSET, TIME_FIELDS, TIME_ZONE};
@@ -30,8 +31,8 @@ pub fn to_zoned(vm: &mut Vm, item: &Value, options: &Value) -> JsResult<ZonedDat
         get_overflow(vm, &opts)?;
         return Ok(z);
     }
-    match item {
-        Value::Obj(o) => {
+    match item.view() {
+        View::Obj(o) => {
             let cal = calendar_of_item(vm, o)?;
             let want = date_fields(cal) | TIME_FIELDS | OFFSET | TIME_ZONE;
             let f = read_fields(vm, o, want, TIME_ZONE, false)?;
@@ -54,7 +55,7 @@ pub fn to_zoned(vm: &mut Vm, item: &Value, options: &Value) -> JsResult<ZonedDat
             let ns = interpret_offset(vm, &dt, &tz, &i)?;
             Ok(ZonedData { ns, tz, cal })
         }
-        Value::Str(s) => from_string(vm, &s.to_rust(), options),
+        View::Str(s) => from_string(vm, &s.to_rust(), options),
         _ => vm.type_error("ZonedDateTime argument must be an object or string"),
     }
 }

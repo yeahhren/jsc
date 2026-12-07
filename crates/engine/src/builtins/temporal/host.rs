@@ -1,3 +1,4 @@
+use crate::value::View;
 use super::cal::Cal;
 use super::dur::Dur;
 use super::iso::{IsoDate, IsoDateTime, IsoTime};
@@ -55,7 +56,7 @@ brand!(ZonedData, "ZonedDateTime");
 brand!(DurationData, "Duration");
 
 pub fn brand_of<T: Brand>(v: &Value) -> Option<T> {
-    let Value::Obj(o) = v else {
+    let View::Obj(o) = v.view() else {
         return None;
     };
     match &o.borrow().class {

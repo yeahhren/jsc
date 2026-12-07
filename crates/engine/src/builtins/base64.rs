@@ -1,3 +1,4 @@
+use crate::value::View;
 use super::install_global;
 use crate::native::arg;
 use crate::string::JsStr;
@@ -61,7 +62,7 @@ fn decode(units: &[u16]) -> Option<Vec<u16>> {
 
 fn invalid(vm: &mut Vm, msg: &str) -> JsResult<Value> {
     let e = vm.make_error(ErrorKind::Error, msg);
-    if let Value::Obj(o) = &e {
+    if let View::Obj(o) = (&e).view() {
         o.set_raw("name", Value::str("InvalidCharacterError"), HIDDEN);
     }
     Err(e)

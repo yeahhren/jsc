@@ -1,3 +1,4 @@
+use crate::value::View;
 use crate::string::JsStr;
 use crate::symbol::Symbol;
 use crate::value::Value;
@@ -17,15 +18,15 @@ pub enum HashKey {
 
 impl HashKey {
     pub fn of(v: &Value) -> HashKey {
-        match v {
-            Value::Undefined | Value::Empty => HashKey::Undefined,
-            Value::Null => HashKey::Null,
-            Value::Bool(b) => HashKey::Bool(*b),
-            Value::Num(n) => HashKey::Num(canonical_bits(*n)),
-            Value::Str(s) => HashKey::Str(s.clone()),
-            Value::BigInt(b) => HashKey::BigInt((**b).clone()),
-            Value::Sym(s) => HashKey::Sym(s.clone()),
-            Value::Obj(o) => HashKey::Obj(o.id()),
+        match v.view() {
+            View::Undefined | View::Empty => HashKey::Undefined,
+            View::Null => HashKey::Null,
+            View::Bool(b) => HashKey::Bool(*b),
+            View::Num(n) => HashKey::Num(canonical_bits(*n)),
+            View::Str(s) => HashKey::Str(s.clone()),
+            View::BigInt(b) => HashKey::BigInt(b.clone()),
+            View::Sym(s) => HashKey::Sym(s.clone()),
+            View::Obj(o) => HashKey::Obj(o.id()),
         }
     }
 }
@@ -41,9 +42,9 @@ fn canonical_bits(n: f64) -> u64 {
 }
 
 pub fn normalize_key(v: &Value) -> Value {
-    match v {
-        Value::Num(n) if *n == 0.0 => Value::Num(0.0),
-        other => other.clone(),
+    match v.view() {
+        View::Num(n) if *n == 0.0 => Value::Num(0.0),
+        other => other.to_value(),
     }
 }
 

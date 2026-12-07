@@ -1,5 +1,6 @@
 mod access;
 
+use crate::value::View;
 use crate::builtins::arraybuffer::{byte_length, def_getter, def_tag, is_buffer, is_fixed_length, to_index, ViewData};
 use crate::builtins::link_constructor;
 use crate::builtins::typedarray::Kind;
@@ -10,7 +11,7 @@ use crate::value::{JsResult, Value};
 use crate::vm::Vm;
 
 pub fn this_view(vm: &mut Vm, this: &Value, method: &str) -> JsResult<ViewData> {
-    if let Value::Obj(o) = this {
+    if let View::Obj(o) = this.view() {
         if let Class::DataView(v) = &o.borrow().class {
             return Ok((**v).clone());
         }
@@ -30,7 +31,7 @@ fn construct(vm: &mut Vm, args: &[Value], nt: Option<&Obj>) -> JsResult<Value> {
         return vm.type_error("Constructor DataView requires 'new'");
     };
     let buffer_arg = arg(args, 0);
-    let Value::Obj(buffer) = &buffer_arg else {
+    let View::Obj(buffer) = (&buffer_arg).view() else {
         return vm.type_error("First argument to DataView constructor must be an ArrayBuffer");
     };
     if !is_buffer(&buffer_arg) {

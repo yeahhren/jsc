@@ -1,3 +1,4 @@
+use crate::value::View;
 use crate::bigint;
 use crate::convert::{strict_equals, to_int32_f64, to_uint32_f64, Hint};
 use crate::string::JsStr;
@@ -53,23 +54,23 @@ fn apply(op: Arith, a: f64, b: f64) -> f64 {
 
 impl Vm {
     pub fn op_add(&mut self, a: Value, b: Value) -> JsResult<Value> {
-        match (&a, &b) {
-            (Value::Num(x), Value::Num(y)) => return Ok(Value::Num(x + y)),
-            (Value::Str(x), Value::Str(y)) => return Ok(Value::Str(x.concat(y))),
+        match ((&a).view(), (&b).view()) {
+            (View::Num(x), View::Num(y)) => return Ok(Value::Num(x + y)),
+            (View::Str(x), View::Str(y)) => return Ok(Value::Str(x.concat(y))),
             _ => {}
         }
         let pa = self.to_primitive(&a, Hint::Default)?;
         let pb = self.to_primitive(&b, Hint::Default)?;
-        if matches!(pa, Value::Str(_)) || matches!(pb, Value::Str(_)) {
+        if matches!(pa.view(), View::Str(_)) || matches!(pb.view(), View::Str(_)) {
             let sa = self.to_string(&pa)?;
             let sb = self.to_string(&pb)?;
             return Ok(Value::Str(sa.concat(&sb)));
         }
         let x = self.to_numeric(&pa)?;
         let y = self.to_numeric(&pb)?;
-        match (x, y) {
-            (Value::Num(x), Value::Num(y)) => Ok(Value::Num(x + y)),
-            (Value::BigInt(x), Value::BigInt(y)) => Ok(Value::BigInt(Rc::new(&*x + &*y))),
+        match (x.view(), y.view()) {
+            (View::Num(x), View::Num(y)) => Ok(Value::Num(x + y)),
+            (View::BigInt(x), View::BigInt(y)) => Ok(Value::BigInt(Rc::new(&*x + &*y))),
             _ => self.type_error("Cannot mix BigInt and other types, use explicit conversions"),
         }
     }
@@ -107,14 +108,14 @@ impl Vm {
     }
 
     pub fn op_arith(&mut self, op: Arith, a: Value, b: Value) -> JsResult<Value> {
-        if let (Value::Num(x), Value::Num(y)) = (&a, &b) {
+        if let (View::Num(x), View::Num(y)) = ((&a).view(), (&b).view()) {
             return Ok(Value::Num(apply(op, *x, *y)));
         }
         let x = self.to_numeric(&a)?;
         let y = self.to_numeric(&b)?;
-        match (x, y) {
-            (Value::Num(x), Value::Num(y)) => Ok(Value::Num(apply(op, x, y))),
-            (Value::BigInt(x), Value::BigInt(y)) => self.big_arith(op, &x, &y),
+        match (x.view(), y.view()) {
+            (View::Num(x), View::Num(y)) => Ok(Value::Num(apply(op, *x, *y))),
+            (View::BigInt(x), View::BigInt(y)) => self.big_arith(op, x, y),
             _ => self.type_error("Cannot mix BigInt and other types, use explicit conversions"),
         }
     }
@@ -129,52 +130,52 @@ impl Vm {
             let x = self.to_primitive(a, Hint::Number)?;
             (x, y)
         };
-        if let (Value::Str(x), Value::Str(y)) = (&px, &py) {
+        if let (View::Str(x), View::Str(y)) = ((&px).view(), (&py).view()) {
             return Ok(Some(x < y));
         }
-        match (&px, &py) {
-            (Value::BigInt(x), Value::Str(s)) => {
-                return Ok(bigint::string_to_bigint(s.units()).map(|y| **x < y));
+        match ((&px).view(), (&py).view()) {
+            (View::BigInt(x), View::Str(s)) => {
+                return Ok(bigint::string_to_bigint(s.units()).map(|y| *x < y));
             }
-            (Value::Str(s), Value::BigInt(y)) => {
-                return Ok(bigint::string_to_bigint(s.units()).map(|x| x < **y));
+            (View::Str(s), View::BigInt(y)) => {
+                return Ok(bigint::string_to_bigint(s.units()).map(|x| x < *y));
             }
             _ => {}
         }
         let nx = self.to_numeric(&px)?;
         let ny = self.to_numeric(&py)?;
-        Ok(match (&nx, &ny) {
-            (Value::Num(x), Value::Num(y)) => (!x.is_nan() && !y.is_nan()).then_some(x < y),
-            (Value::BigInt(x), Value::BigInt(y)) => Some(x < y),
-            (Value::BigInt(x), Value::Num(y)) => bigint::compare_f64(x, *y).map(|o| o == Ordering::Less),
-            (Value::Num(x), Value::BigInt(y)) => bigint::compare_f64(y, *x).map(|o| o == Ordering::Greater),
+        Ok(match ((&nx).view(), (&ny).view()) {
+            (View::Num(x), View::Num(y)) => (!x.is_nan() && !y.is_nan()).then_some(x < y),
+            (View::BigInt(x), View::BigInt(y)) => Some(x < y),
+            (View::BigInt(x), View::Num(y)) => bigint::compare_f64(x, *y).map(|o| o == Ordering::Less),
+            (View::Num(x), View::BigInt(y)) => bigint::compare_f64(y, *x).map(|o| o == Ordering::Greater),
             _ => None,
         })
     }
 
     pub fn op_lt(&mut self, a: &Value, b: &Value) -> JsResult<bool> {
-        if let (Value::Num(x), Value::Num(y)) = (a, b) {
+        if let (View::Num(x), View::Num(y)) = (a.view(), b.view()) {
             return Ok(x < y);
         }
         Ok(self.less_than(a, b, true)? == Some(true))
     }
 
     pub fn op_gt(&mut self, a: &Value, b: &Value) -> JsResult<bool> {
-        if let (Value::Num(x), Value::Num(y)) = (a, b) {
+        if let (View::Num(x), View::Num(y)) = (a.view(), b.view()) {
             return Ok(x > y);
         }
         Ok(self.less_than(b, a, false)? == Some(true))
     }
 
     pub fn op_le(&mut self, a: &Value, b: &Value) -> JsResult<bool> {
-        if let (Value::Num(x), Value::Num(y)) = (a, b) {
+        if let (View::Num(x), View::Num(y)) = (a.view(), b.view()) {
             return Ok(x <= y);
         }
         Ok(self.less_than(b, a, false)? == Some(false))
     }
 
     pub fn op_ge(&mut self, a: &Value, b: &Value) -> JsResult<bool> {
-        if let (Value::Num(x), Value::Num(y)) = (a, b) {
+        if let (View::Num(x), View::Num(y)) = (a.view(), b.view()) {
             return Ok(x >= y);
         }
         Ok(self.less_than(a, b, true)? == Some(false))
@@ -185,7 +186,7 @@ impl Vm {
     }
 
     pub fn op_in(&mut self, key: &Value, obj: &Value) -> JsResult<bool> {
-        let Value::Obj(o) = obj else {
+        let View::Obj(o) = obj.view() else {
             return self.type_error("Cannot use 'in' operator to search for a key in a non-object");
         };
         let k = self.to_property_key(key)?;
@@ -193,26 +194,29 @@ impl Vm {
     }
 
     pub fn op_neg(&mut self, v: Value) -> JsResult<Value> {
-        match self.to_numeric(&v)? {
-            Value::BigInt(b) => Ok(Value::BigInt(Rc::new(-&*b))),
-            other => Ok(Value::Num(-self.to_number(&other)?)),
+        let n = self.to_numeric(&v)?;
+        match n.view() {
+            View::BigInt(b) => Ok(Value::BigInt(Rc::new(-b))),
+            _ => Ok(Value::Num(-self.to_number(&n)?)),
         }
     }
 
     pub fn op_bitnot(&mut self, v: Value) -> JsResult<Value> {
-        match self.to_numeric(&v)? {
-            Value::BigInt(b) => Ok(Value::BigInt(Rc::new(!&*b))),
-            other => Ok(Value::Num(!to_int32_f64(self.to_number(&other)?) as f64)),
+        let n = self.to_numeric(&v)?;
+        match n.view() {
+            View::BigInt(b) => Ok(Value::BigInt(Rc::new(!b))),
+            _ => Ok(Value::Num(!to_int32_f64(self.to_number(&n)?) as f64)),
         }
     }
 
     pub fn op_inc(&mut self, v: Value, delta: f64) -> JsResult<Value> {
-        if let Value::Num(x) = v {
+        if let View::Num(x) = v.view() {
             return Ok(Value::Num(x + delta));
         }
-        match self.to_numeric(&v)? {
-            Value::BigInt(b) => Ok(Value::BigInt(Rc::new(&*b + delta as i64))),
-            other => Ok(Value::Num(self.to_number(&other)? + delta)),
+        let n = self.to_numeric(&v)?;
+        match n.view() {
+            View::BigInt(b) => Ok(Value::BigInt(Rc::new(b + delta as i64))),
+            _ => Ok(Value::Num(self.to_number(&n)? + delta)),
         }
     }
 

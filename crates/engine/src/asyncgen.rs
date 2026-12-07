@@ -1,3 +1,4 @@
+use crate::value::View;
 use crate::asyncfn::await_value;
 use crate::interp::{resume, run, Flow, Frame, Resume};
 use crate::object::{Class, Obj};
@@ -43,8 +44,8 @@ pub fn start_async_generator(vm: &mut Vm, f: &Obj, mut frame: Frame) -> JsResult
     }
     let fallback =
         vm.intr.protos.get("AsyncGenerator.prototype").cloned().unwrap_or_else(|| vm.intr.object_proto.clone());
-    let proto = match vm.get_str(f, "prototype")? {
-        Value::Obj(p) => p,
+    let proto = match vm.get_str(f, "prototype")?.view() {
+        View::Obj(p) => p.clone(),
         _ => fallback,
     };
     let state =
@@ -54,8 +55,8 @@ pub fn start_async_generator(vm: &mut Vm, f: &Obj, mut frame: Frame) -> JsResult
 
 pub fn enqueue(vm: &mut Vm, this: &Value, mode: Resume) -> Value {
     let promise = vm.new_promise();
-    let gen = match this {
-        Value::Obj(o) if with_state(o, |_| ()).is_some() => o.clone(),
+    let gen = match this.view() {
+        View::Obj(o) if with_state(o, |_| ()).is_some() => o.clone(),
         _ => {
             let e = vm.make_error(ErrorKind::Type, "AsyncGenerator method called on incompatible receiver");
             vm.reject_promise(&promise, e);

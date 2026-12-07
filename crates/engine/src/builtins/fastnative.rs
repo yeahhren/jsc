@@ -1,3 +1,4 @@
+use crate::value::View;
 use crate::object::{Class, FuncKind, Obj};
 use crate::property::{PropKey, Slot};
 use crate::string::JsStr;
@@ -13,10 +14,10 @@ unsafe fn int_arg(args: *const Value, argc: u32, i: u32, default: f64) -> Option
     if i >= argc {
         return Some(default);
     }
-    match &*args.add(i as usize) {
-        Value::Undefined => Some(default),
-        Value::Num(n) if n.is_nan() => Some(0.0),
-        Value::Num(n) => Some(n.trunc()),
+    match (&*args.add(i as usize)).view() {
+        View::Undefined => Some(default),
+        View::Num(n) if n.is_nan() => Some(0.0),
+        View::Num(n) => Some(n.trunc()),
         _ => None,
     }
 }
@@ -27,14 +28,14 @@ unsafe fn put(out: *mut Value, v: Value) -> u32 {
 }
 
 unsafe extern "C" fn char_code_at(_: *mut Vm, this: *const Value, args: *const Value, argc: u32, out: *mut Value) -> u32 {
-    let Value::Str(s) = &*this else { return DECLINE };
+    let View::Str(s) = (&*this).view() else { return DECLINE };
     let Some(i) = int_arg(args, argc, 0, 0.0) else { return DECLINE };
     let v = if i >= 0.0 && i < s.len() as f64 { s.units()[i as usize] as f64 } else { f64::NAN };
     put(out, Value::Num(v))
 }
 
 unsafe extern "C" fn code_point_at(_: *mut Vm, this: *const Value, args: *const Value, argc: u32, out: *mut Value) -> u32 {
-    let Value::Str(s) = &*this else { return DECLINE };
+    let View::Str(s) = (&*this).view() else { return DECLINE };
     let Some(i) = int_arg(args, argc, 0, 0.0) else { return DECLINE };
     if i >= 0.0 && i < s.len() as f64 {
         put(out, Value::Num(super::string::code_point_at(s.units(), i as usize).0 as f64))
@@ -44,14 +45,14 @@ unsafe extern "C" fn code_point_at(_: *mut Vm, this: *const Value, args: *const 
 }
 
 unsafe extern "C" fn char_at(_: *mut Vm, this: *const Value, args: *const Value, argc: u32, out: *mut Value) -> u32 {
-    let Value::Str(s) = &*this else { return DECLINE };
+    let View::Str(s) = (&*this).view() else { return DECLINE };
     let Some(i) = int_arg(args, argc, 0, 0.0) else { return DECLINE };
     let v = if i >= 0.0 && i < s.len() as f64 { JsStr::single(s.units()[i as usize]) } else { JsStr::empty() };
     put(out, Value::Str(v))
 }
 
 unsafe extern "C" fn slice(_: *mut Vm, this: *const Value, args: *const Value, argc: u32, out: *mut Value) -> u32 {
-    let Value::Str(s) = &*this else { return DECLINE };
+    let View::Str(s) = (&*this).view() else { return DECLINE };
     let len = s.len() as f64;
     let Some(a) = int_arg(args, argc, 0, 0.0) else { return DECLINE };
     let Some(b) = int_arg(args, argc, 1, len) else { return DECLINE };
@@ -68,7 +69,7 @@ unsafe extern "C" fn slice(_: *mut Vm, this: *const Value, args: *const Value, a
 }
 
 unsafe extern "C" fn substring(_: *mut Vm, this: *const Value, args: *const Value, argc: u32, out: *mut Value) -> u32 {
-    let Value::Str(s) = &*this else { return DECLINE };
+    let View::Str(s) = (&*this).view() else { return DECLINE };
     let len = s.len() as f64;
     let Some(a) = int_arg(args, argc, 0, 0.0) else { return DECLINE };
     let Some(b) = int_arg(args, argc, 1, len) else { return DECLINE };
@@ -85,11 +86,11 @@ unsafe extern "C" fn substring(_: *mut Vm, this: *const Value, args: *const Valu
 }
 
 unsafe extern "C" fn index_of(_: *mut Vm, this: *const Value, args: *const Value, argc: u32, out: *mut Value) -> u32 {
-    let Value::Str(s) = &*this else { return DECLINE };
+    let View::Str(s) = (&*this).view() else { return DECLINE };
     if argc == 0 {
         return DECLINE;
     }
-    let Value::Str(needle) = &*args else { return DECLINE };
+    let View::Str(needle) = (&*args).view() else { return DECLINE };
     let Some(pos) = int_arg(args, argc, 1, 0.0) else { return DECLINE };
     let (h, n) = (s.units(), needle.units());
     let from = pos.max(0.0).min(h.len() as f64) as usize;
@@ -109,14 +110,14 @@ unsafe extern "C" fn from_char_code(_: *mut Vm, _: *const Value, args: *const Va
     if argc != 1 {
         return DECLINE;
     }
-    match &*args {
-        Value::Num(n) if *n >= 0.0 && *n < 65536.0 && n.fract() == 0.0 => put(out, Value::Str(JsStr::single(*n as u16))),
+    match (&*args).view() {
+        View::Num(n) if *n >= 0.0 && *n < 65536.0 && n.fract() == 0.0 => put(out, Value::Str(JsStr::single(*n as u16))),
         _ => DECLINE,
     }
 }
 
 unsafe extern "C" fn push(_: *mut Vm, this: *const Value, args: *const Value, argc: u32, out: *mut Value) -> u32 {
-    let Value::Obj(o) = &*this else { return DECLINE };
+    let View::Obj(o) = (&*this).view() else { return DECLINE };
     if argc != 1 {
         return DECLINE;
     }
@@ -130,7 +131,7 @@ unsafe extern "C" fn push(_: *mut Vm, this: *const Value, args: *const Value, ar
 }
 
 unsafe extern "C" fn pop(_: *mut Vm, this: *const Value, _: *const Value, _: u32, out: *mut Value) -> u32 {
-    let Value::Obj(o) = &*this else { return DECLINE };
+    let View::Obj(o) = (&*this).view() else { return DECLINE };
     let mut d = o.borrow_mut();
     if !matches!(d.class, Class::Array) {
         return DECLINE;
@@ -146,7 +147,8 @@ unsafe extern "C" fn pop(_: *mut Vm, this: *const Value, _: *const Value, _: u32
 
 fn mark(obj: &Obj, name: &str, f: Fast) {
     let Some(p) = obj.get_own(&PropKey::from(name)) else { return };
-    let Slot::Data(Value::Obj(fo)) = &p.slot else { return };
+    let Slot::Data(fv) = p.into_slot() else { return };
+    let Some(fo) = fv.as_object() else { return };
     let b = fo.borrow();
     if let Class::Function(k) = &b.class {
         if let FuncKind::Native(n) = &**k {
@@ -181,7 +183,8 @@ pub fn install(vm: &mut Vm) {
 
 fn inline_id(obj: &Obj, name: &str, id: u8) {
     let Some(p) = obj.get_own(&PropKey::from(name)) else { return };
-    let Slot::Data(Value::Obj(fo)) = &p.slot else { return };
+    let Slot::Data(fv) = p.into_slot() else { return };
+    let Some(fo) = fv.as_object() else { return };
     let b = fo.borrow();
     if let Class::Function(k) = &b.class {
         if let FuncKind::Native(n) = &**k {

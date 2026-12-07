@@ -1,3 +1,4 @@
+use crate::value::View;
 use super::cal::month_day_reference;
 use super::calendar::{regulate_date, REFERENCE_YEAR};
 use super::convert::{calendar_argument, calendar_of_item, optional_calendar, reject_calendar_or_zone};
@@ -41,8 +42,8 @@ fn month_day_from_parsed(vm: &mut Vm, s: &str) -> JsResult<PlainMonthDayData> {
 }
 
 pub fn to_plain_month_day(vm: &mut Vm, item: &Value, options: &Value) -> JsResult<PlainMonthDayData> {
-    match item {
-        Value::Obj(o) => {
+    match item.view() {
+        View::Obj(o) => {
             if let Some(md) = brand_of::<PlainMonthDayData>(item) {
                 let opts = options_object(vm, options)?;
                 get_overflow(vm, &opts)?;
@@ -54,7 +55,7 @@ pub fn to_plain_month_day(vm: &mut Vm, item: &Value, options: &Value) -> JsResul
             let overflow = get_overflow(vm, &opts)?;
             Ok(PlainMonthDayData(month_day_from_fields(vm, cal, &f, overflow)?, cal))
         }
-        Value::Str(s) => {
+        View::Str(s) => {
             let d = month_day_from_parsed(vm, &s.to_rust())?;
             let opts = options_object(vm, options)?;
             get_overflow(vm, &opts)?;
@@ -65,7 +66,7 @@ pub fn to_plain_month_day(vm: &mut Vm, item: &Value, options: &Value) -> JsResul
 }
 
 fn with(vm: &mut Vm, md: PlainMonthDayData, like: &Value, options: &Value) -> JsResult<Value> {
-    let Value::Obj(o) = like else {
+    let View::Obj(o) = like.view() else {
         return vm.type_error("argument must be an object");
     };
     reject_calendar_or_zone(vm, o)?;
@@ -86,7 +87,7 @@ fn to_string(vm: &mut Vm, md: PlainMonthDayData, options: &Value) -> JsResult<Va
 }
 
 fn to_plain_date(vm: &mut Vm, md: PlainMonthDayData, item: &Value) -> JsResult<Value> {
-    let Value::Obj(o) = item else {
+    let View::Obj(o) = item.view() else {
         return vm.type_error("argument must be an object");
     };
     let input = read_fields(vm, o, YEAR | era_bits(md.1), 0, false)?;
@@ -100,9 +101,9 @@ pub fn init(vm: &mut Vm, ns: &Obj) {
         let m = to_integer_with_truncation(vm, &arg(args, 0))?;
         let d = to_integer_with_truncation(vm, &arg(args, 1))?;
         let cal = calendar_argument(vm, &arg(args, 2))?;
-        let year = match arg(args, 3) {
-            Value::Undefined => REFERENCE_YEAR as i128,
-            v => to_integer_with_truncation(vm, &v)?,
+        let year = match arg(args, 3).view() {
+            View::Undefined => REFERENCE_YEAR as i128,
+            v => to_integer_with_truncation(vm, &v.to_value())?,
         };
         let date = regulate_date(vm, year, m, d, Overflow::Reject)?;
         create_from_new_target(vm, PlainMonthDayData(date, cal), nt)

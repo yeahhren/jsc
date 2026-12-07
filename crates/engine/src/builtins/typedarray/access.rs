@@ -1,3 +1,4 @@
+use crate::value::View;
 use super::{
     create_same_type, get_element, is_valid_index, this_view, to_numeric_for, validate, validate_view, validate_write,
     view_of, write,
@@ -116,8 +117,8 @@ fn init_getters(vm: &mut Vm, proto: &Obj) {
     });
     let tag = PropKey::Sym(vm.sym.to_string_tag.clone());
     def_getter(vm, proto, tag, "[Symbol.toStringTag]", |_, this| {
-        Ok(match this {
-            Value::Obj(o) => view_of(o).map_or(Value::Undefined, |v| Value::str(v.kind.name())),
+        Ok(match this.view() {
+            View::Obj(o) => view_of(o).map_or(Value::Undefined, |v| Value::str(v.kind.name())),
             _ => Value::Undefined,
         })
     });

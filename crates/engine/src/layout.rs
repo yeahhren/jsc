@@ -1,5 +1,5 @@
 use crate::object::{Class, Obj};
-use crate::property::{Prop, PropKey, Slot, ALL};
+use crate::property::{Prop, PropKey, ALL};
 use crate::value::Value;
 
 #[repr(C)]
@@ -79,7 +79,7 @@ pub fn measure() -> Option<Layout> {
             d.props.insert(PropKey::Index(i), Prop::data(Value::Num(i as f64), ALL));
         }
     }
-    let raw = unsafe { *(&o as *const Obj as *const usize) };
+    let raw = unsafe { *(&o as *const Obj as *const usize) } & crate::value::PTR_MASK as usize;
     let d = o.borrow();
     let dbase = &*d as *const _ as usize;
     let cell = o.0.data.as_ptr() as usize;
@@ -97,14 +97,12 @@ pub fn measure() -> Option<Layout> {
     let env = measure_env()?;
     let sample = Prop::data(Value::Num(1.5), ALL);
     let pb = &sample as *const Prop as usize;
-    let tag = unsafe { *(pb as *const u8) };
-    let num = unsafe { *((pb + 8) as *const f64) };
-    if tag != 3 || num != 1.5 || !matches!(sample.slot, Slot::Data(_)) {
+    let word = unsafe { *(pb as *const u64) };
+    if word != Value::Num(1.5).to_bits() || sample.val().is_none() {
         return None;
     }
-    let acc = Slot::Accessor(Box::new(crate::property::Accessor { get: None, set: None }));
-    let acc_tag = unsafe { *(&acc as *const Slot as *const u8) };
-    if acc_tag < 9 {
+    let acc = Prop::accessor(None, None, 0);
+    if unsafe { *(&acc as *const Prop as *const u64) } >> 48 != crate::property::T_ACC {
         return None;
     }
     let base = (hdr + props_off) as u32;

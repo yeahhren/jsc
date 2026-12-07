@@ -1,3 +1,4 @@
+use jsc_engine::value::View;
 use crate::meta::{self, Meta};
 use jsc_engine::{Value, Vm};
 use std::cell::RefCell;
@@ -37,13 +38,13 @@ impl Harness {
 const TIMEOUT: Duration = Duration::from_secs(40);
 
 fn error_name(vm: &mut Vm, e: &Value) -> String {
-    if let Value::Obj(o) = e {
-        if let Ok(Value::Str(s)) = vm.get_str(o, "name") {
-            return s.to_rust();
+    if let View::Obj(o) = e.view() {
+        if let Some(s) = vm.get_str(o, "name").ok().and_then(|v| v.as_str().map(|s| s.to_rust())) {
+            return s;
         }
-        if let Ok(Value::Obj(c)) = vm.get_str(o, "constructor") {
-            if let Ok(Value::Str(s)) = vm.get_str(&c, "name") {
-                return s.to_rust();
+        if let Some(c) = vm.get_str(o, "constructor").ok().and_then(|v| v.as_object().cloned()) {
+            if let Some(s) = vm.get_str(&c, "name").ok().and_then(|v| v.as_str().map(|s| s.to_rust())) {
+                return s;
             }
         }
     }
@@ -52,12 +53,12 @@ fn error_name(vm: &mut Vm, e: &Value) -> String {
 
 fn describe(vm: &mut Vm, e: &Value) -> String {
     let name = error_name(vm, e);
-    let message = match e {
-        Value::Obj(o) => match vm.get_str(o, "message") {
-            Ok(Value::Str(s)) => s.to_rust(),
+    let message = match e.view() {
+        View::Obj(o) => match vm.get_str(o, "message") {
+            Ok(v) if v.is_str() => v.as_str().unwrap().to_rust(),
             _ => String::new(),
         },
-        other => jsc_engine::builtins::inspect(vm, other),
+        _ => jsc_engine::builtins::inspect(vm, e),
     };
     format!("{name}: {message}")
 }

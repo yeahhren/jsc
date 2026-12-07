@@ -1,3 +1,4 @@
+use crate::value::View;
 use crate::convert::strict_equals;
 use crate::native::arg;
 use crate::object::{Class, Obj};
@@ -51,7 +52,7 @@ fn with_data<R>(o: &Obj, f: impl FnOnce(&mut PromiseData) -> R) -> Option<R> {
 }
 
 pub fn is_promise(v: &Value) -> bool {
-    matches!(v, Value::Obj(o) if with_data(o, |_| ()).is_some())
+    matches!(v.view(), View::Obj(o) if with_data(o, |_| ()).is_some())
 }
 
 pub fn promise_state(o: &Obj) -> Option<State> {
@@ -126,7 +127,7 @@ impl Vm {
     }
 
     pub fn resolve_promise(&mut self, p: &Obj, resolution: Value) {
-        let Value::Obj(r) = &resolution else {
+        let View::Obj(r) = (&resolution).view() else {
             return self.fulfill_promise(p, resolution);
         };
         if r.ptr_eq(p) {
@@ -193,7 +194,7 @@ impl Vm {
 
     pub fn new_capability(&mut self, c: &Value) -> JsResult<Capability> {
         let intrinsic = self.intr.ctors.get("Promise").cloned();
-        if let (Some(ic), Value::Obj(co)) = (&intrinsic, c) {
+        if let (Some(ic), View::Obj(co)) = (&intrinsic, c.view()) {
             if ic.ptr_eq(co) {
                 let p = self.new_promise();
                 let (resolve, reject) = self.resolving_functions(&p);
@@ -204,7 +205,7 @@ impl Vm {
                 });
             }
         }
-        if !matches!(c, Value::Obj(o) if o.is_constructor()) {
+        if !matches!(c.view(), View::Obj(o) if o.is_constructor()) {
             return self.type_error("Promise capability constructor is not a constructor");
         }
         let slots: Rc<RefCell<(Value, Value)>> = Rc::new(RefCell::new((Value::Undefined, Value::Undefined)));
@@ -227,7 +228,7 @@ impl Vm {
     }
 
     pub fn promise_resolve(&mut self, c: &Value, x: Value) -> JsResult<Value> {
-        if let Value::Obj(o) = &x {
+        if let View::Obj(o) = (&x).view() {
             if is_promise(&x) {
                 let ctor = self.get_str(o, "constructor")?;
                 if strict_equals(&ctor, c) {

@@ -1,3 +1,4 @@
+use crate::value::View;
 use super::install_global;
 use crate::native::arg;
 use crate::object::{Class, Obj, ProxyData};
@@ -5,7 +6,7 @@ use crate::value::{JsResult, Value};
 use crate::vm::Vm;
 
 fn create(vm: &mut Vm, target: &Value, handler: &Value) -> JsResult<Obj> {
-    let (Value::Obj(t), Value::Obj(h)) = (target, handler) else {
+    let (View::Obj(t), View::Obj(h)) = (target.view(), handler.view()) else {
         return vm.type_error("Cannot create proxy with a non-object as target or handler");
     };
     let data = ProxyData { target: Some(t.clone()), handler: Some(h.clone()) };

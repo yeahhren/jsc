@@ -1,5 +1,6 @@
 mod methods;
 
+use crate::value::View;
 use super::calendar::regulate_time;
 use super::fields::{read_fields, TIME_FIELDS};
 use super::host::{
@@ -29,8 +30,8 @@ pub fn time_from_string(vm: &mut Vm, s: &str) -> JsResult<IsoTime> {
 }
 
 pub fn to_plain_time(vm: &mut Vm, item: &Value, options: &Value) -> JsResult<IsoTime> {
-    match item {
-        Value::Obj(o) => {
+    match item.view() {
+        View::Obj(o) => {
             let existing = if let Some(t) = brand_of::<PlainTimeData>(item) {
                 Some(t.0)
             } else if let Some(dt) = brand_of::<PlainDateTimeData>(item) {
@@ -48,7 +49,7 @@ pub fn to_plain_time(vm: &mut Vm, item: &Value, options: &Value) -> JsResult<Iso
             let overflow = get_overflow(vm, &opts)?;
             regulate_time(vm, f.time_parts(), overflow)
         }
-        Value::Str(s) => {
+        View::Str(s) => {
             let t = time_from_string(vm, &s.to_rust())?;
             let opts = options_object(vm, options)?;
             get_overflow(vm, &opts)?;

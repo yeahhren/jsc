@@ -1,3 +1,4 @@
+use crate::value::View;
 use super::{create_same_type, get_element, is_valid_index, validate, write};
 use crate::native::arg;
 use crate::object::Obj;
@@ -6,9 +7,9 @@ use crate::vm::Vm;
 use std::cmp::Ordering;
 
 fn default_compare(a: &Value, b: &Value) -> Ordering {
-    match (a, b) {
-        (Value::BigInt(x), Value::BigInt(y)) => x.cmp(y),
-        (Value::Num(x), Value::Num(y)) => match (x.is_nan(), y.is_nan()) {
+    match (a.view(), b.view()) {
+        (View::BigInt(x), View::BigInt(y)) => x.cmp(y),
+        (View::Num(x), View::Num(y)) => match (x.is_nan(), y.is_nan()) {
             (true, true) => Ordering::Equal,
             (true, false) => Ordering::Greater,
             (false, true) => Ordering::Less,

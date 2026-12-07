@@ -1,3 +1,4 @@
+use crate::value::View;
 use super::{allocate_typed, proto_for, view_of, Kind};
 use crate::builtins::arraybuffer::{read_bytes, write_bytes, ViewData};
 use crate::native::arg;
@@ -24,7 +25,7 @@ pub struct Decoded {
 }
 
 pub fn validate_uint8(vm: &mut Vm, this: &Value, method: &str) -> JsResult<(Obj, ViewData)> {
-    if let Value::Obj(o) = this {
+    if let View::Obj(o) = this.view() {
         if let Some(v) = view_of(o) {
             if v.kind == Kind::Uint8 {
                 return Ok((o.clone(), v));
@@ -35,16 +36,16 @@ pub fn validate_uint8(vm: &mut Vm, this: &Value, method: &str) -> JsResult<(Obj,
 }
 
 pub fn input_string(vm: &mut Vm, v: &Value) -> JsResult<JsStr> {
-    match v {
-        Value::Str(s) => Ok(s.clone()),
+    match v.view() {
+        View::Str(s) => Ok(s.clone()),
         _ => vm.type_error("input must be a string"),
     }
 }
 
 fn options_object(vm: &mut Vm, v: &Value) -> JsResult<Option<Obj>> {
-    match v {
-        Value::Undefined => Ok(None),
-        Value::Obj(o) => Ok(Some(o.clone())),
+    match v.view() {
+        View::Undefined => Ok(None),
+        View::Obj(o) => Ok(Some(o.clone())),
         _ => vm.type_error("options must be an object"),
     }
 }
@@ -57,7 +58,7 @@ fn string_option(vm: &mut Vm, opts: &Option<Obj>, name: &str, allowed: &[&str]) 
     if v.is_undefined() {
         return Ok(0);
     }
-    if let Value::Str(s) = &v {
+    if let View::Str(s) = (&v).view() {
         let text = s.to_rust();
         if let Some(i) = allowed.iter().position(|a| *a == text) {
             return Ok(i);

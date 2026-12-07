@@ -1,3 +1,4 @@
+use crate::value::View;
 use crate::interp::{CallKind, Delegate, DelegateInput, Flow, Frame, Resume};
 use crate::iter::IterRecord;
 use crate::object::ClosureKind;
@@ -61,7 +62,7 @@ pub fn yield_delegate(vm: &mut Vm, f: &mut Frame) -> JsResult<Flow> {
             (kind, r)
         }
     };
-    let Value::Obj(ro) = &result else {
+    let View::Obj(ro) = (&result).view() else {
         return vm.type_error("Iterator result is not an object");
     };
     if vm.get_str(ro, "done")?.to_boolean() {
@@ -94,7 +95,7 @@ pub fn for_await_next(vm: &mut Vm, f: &mut Frame) -> JsResult<()> {
 
 pub fn for_await_result(vm: &mut Vm, f: &mut Frame, target: u32) -> JsResult<()> {
     let result = f.pop();
-    let Value::Obj(ro) = &result else {
+    let View::Obj(ro) = (&result).view() else {
         return vm.type_error("Iterator result is not an object");
     };
     if vm.get_str(ro, "done")?.to_boolean() {

@@ -14,7 +14,20 @@ pub struct ObjBox {
 pub const HEADER: usize = std::mem::offset_of!(ObjBox, cell);
 
 #[derive(Clone, Copy)]
+#[repr(transparent)]
 pub struct ObjRef(NonNull<ObjBox>);
+
+const TAG: u64 = crate::value::T_OBJ << crate::value::TAG_SHIFT;
+
+#[inline(always)]
+fn tagged(p: *mut ObjBox) -> NonNull<ObjBox> {
+    unsafe { NonNull::new_unchecked((p as u64 | TAG) as *mut ObjBox) }
+}
+
+#[inline(always)]
+fn plain(p: NonNull<ObjBox>) -> *mut ObjBox {
+    (p.as_ptr() as u64 & crate::value::PTR_MASK) as *mut ObjBox
+}
 
 pub struct ObjWeak(u32);
 
@@ -38,13 +51,23 @@ impl ObjRef {
                 let d = (*p).cell.data.as_ptr();
                 (*d).props.attach_inline(buf, n);
             }
-            ObjRef(NonNull::new_unchecked(p))
+            ObjRef(tagged(p))
         }
     }
 
     #[inline]
     pub fn as_ptr(&self) -> *const ObjCell {
-        unsafe { &(*self.0.as_ptr()).cell as *const ObjCell }
+        unsafe { &(*plain(self.0)).cell as *const ObjCell }
+    }
+
+    #[inline(always)]
+    pub fn word(&self) -> u64 {
+        self.0.as_ptr() as u64
+    }
+
+    #[inline(always)]
+    pub fn raw_addr(&self) -> usize {
+        plain(self.0) as usize
     }
 
     #[inline]
@@ -53,11 +76,11 @@ impl ObjRef {
     }
 
     pub fn downgrade(&self) -> ObjWeak {
-        ObjWeak(crate::gc::weak::new(self.0.as_ptr() as usize))
+        ObjWeak(crate::gc::weak::new(plain(self.0) as usize))
     }
 
     pub unsafe fn from_raw(cell: *const ObjCell) -> ObjRef {
-        ObjRef(NonNull::new_unchecked((cell as *mut u8).sub(HEADER) as *mut ObjBox))
+        ObjRef(tagged((cell as *mut u8).sub(HEADER) as *mut ObjBox))
     }
 }
 
@@ -66,14 +89,14 @@ impl Deref for ObjRef {
 
     #[inline]
     fn deref(&self) -> &ObjCell {
-        unsafe { &self.0.as_ref().cell }
+        unsafe { &(*plain(self.0)).cell }
     }
 }
 
 impl ObjWeak {
     pub fn upgrade(&self) -> Option<ObjRef> {
         let a = crate::gc::weak::get(self.0);
-        NonNull::new(a as *mut ObjBox).map(ObjRef)
+        NonNull::new(a as *mut ObjBox).map(|p| ObjRef(tagged(p.as_ptr())))
     }
 
     pub fn is_alive(&self) -> bool {

@@ -1,3 +1,4 @@
+use crate::value::View;
 use super::install_global;
 use super::iterator::host_state;
 use crate::native::arg;
@@ -9,9 +10,9 @@ use crate::vm::Vm;
 struct TimerHandle(u32);
 
 fn handle_id(v: &Value) -> Option<u32> {
-    match v {
-        Value::Num(n) if *n >= 0.0 => Some(*n as u32),
-        Value::Obj(_) => host_state::<TimerHandle, _>(v, |h| h.0),
+    match v.view() {
+        View::Num(n) if *n >= 0.0 => Some(*n as u32),
+        View::Obj(_) => host_state::<TimerHandle, _>(v, |h| h.0),
         _ => None,
     }
 }

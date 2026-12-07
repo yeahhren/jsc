@@ -1,3 +1,4 @@
+use crate::value::View;
 use crate::builtins::temporal::cal::Cal;
 use crate::builtins::temporal::convert::{calendar_of_item, optional_calendar, time_zone_from_id};
 use crate::builtins::temporal::fields::{date_fields, read_fields, OFFSET, TIME_FIELDS, TIME_ZONE};
@@ -19,9 +20,9 @@ pub enum Relative {
 
 pub fn get_relative_to(vm: &mut Vm, opts: &Opts) -> JsResult<Relative> {
     let v = opts.get(vm, "relativeTo")?;
-    match &v {
-        Value::Undefined => Ok(Relative::None),
-        Value::Obj(o) => {
+    match (&v).view() {
+        View::Undefined => Ok(Relative::None),
+        View::Obj(o) => {
             if let Some(z) = brand_of::<ZonedData>(&v) {
                 return Ok(Relative::Zoned(z));
             }
@@ -54,7 +55,7 @@ pub fn get_relative_to(vm: &mut Vm, opts: &Opts) -> JsResult<Relative> {
             let ns = interpret_offset(vm, &dt, &tz, &i)?;
             Ok(Relative::Zoned(ZonedData { ns, tz, cal }))
         }
-        Value::Str(s) => from_string(vm, &s.to_rust()),
+        View::Str(s) => from_string(vm, &s.to_rust()),
         _ => vm.type_error("relativeTo must be an object or string"),
     }
 }

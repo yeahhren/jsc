@@ -1,3 +1,4 @@
+use crate::value::View;
 use super::components::{Defaults, Kind, Required};
 use super::format::{built_for, text};
 use super::input::{at_instant, check_calendar, plain, FormatInput, EPOCH_DATE, EPOCH_TIME};
@@ -49,9 +50,9 @@ const FORMAT_KEYS: &[&str] = &[
 ];
 
 fn zoned_options(vm: &mut Vm, options: &Value, tz: &TimeZone) -> JsResult<Value> {
-    let source = match options {
-        Value::Undefined => None,
-        other => Some(vm.to_object(other)?),
+    let source = match options.view() {
+        View::Undefined => None,
+        other => Some(vm.to_object(&other.to_value())?),
     };
     let read = |vm: &mut Vm, key: &str| -> JsResult<Value> {
         match &source {

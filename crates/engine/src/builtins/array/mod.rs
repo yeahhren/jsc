@@ -5,6 +5,7 @@ mod sort;
 
 pub use iter::{create_array_iterator, Kind as ArrayIterKind};
 
+use crate::value::View;
 use super::link_constructor;
 use crate::native::arg;
 use crate::object::Obj;
@@ -131,39 +132,40 @@ pub fn species_create_ex(vm: &mut Vm, original: &Obj, len: f64) -> JsResult<(Obj
         return Ok((array_with_length(vm, len)?, true));
     }
     let mut c = vm.get_str(original, "constructor")?;
-    if matches!(&c, Value::Obj(co) if vm.is_foreign_array_ctor(co)) {
+    if matches!((&c).view(), View::Obj(co) if vm.is_foreign_array_ctor(co)) {
         c = Value::Undefined;
     }
-    if let Value::Obj(co) = &c {
+    if let View::Obj(co) = (&c).view() {
         let species = PropKey::Sym(vm.sym.species.clone());
         c = vm.get(co, &species)?;
         if c.is_null() {
             c = Value::Undefined;
         }
     }
-    if c.is_undefined() || matches!(&c, Value::Obj(co) if vm.intr.ctors.get("Array").is_some_and(|a| a.ptr_eq(co))) {
+    if c.is_undefined() || matches!((&c).view(), View::Obj(co) if vm.intr.ctors.get("Array").is_some_and(|a| a.ptr_eq(co))) {
         return Ok((array_with_length(vm, len)?, true));
     }
-    if !matches!(&c, Value::Obj(o) if o.is_constructor()) {
+    if !matches!((&c).view(), View::Obj(o) if o.is_constructor()) {
         return vm.type_error("object.constructor[Symbol.species] is not a constructor");
     }
-    match vm.construct(&c, &[Value::Num(len)], None)? {
-        Value::Obj(o) => Ok((o, false)),
+    match (vm.construct(&c, &[Value::Num(len)], None)?).view() {
+        View::Obj(o) => Ok((*o, false)),
         _ => vm.type_error("species constructor did not return an object"),
     }
 }
 
 pub fn is_array(vm: &mut Vm, v: &Value) -> JsResult<bool> {
-    match v {
-        Value::Obj(o) if o.is_array() => Ok(true),
-        Value::Obj(o) if o.is_proxy() => crate::proxy::is_array(vm, o),
+    match v.view() {
+        View::Obj(o) if o.is_array() => Ok(true),
+        View::Obj(o) if o.is_proxy() => crate::proxy::is_array(vm, o),
         _ => Ok(false),
     }
 }
 
 fn construct_array(vm: &mut Vm, args: &[Value], nt: Option<&Obj>) -> JsResult<Value> {
     let a = match args {
-        [Value::Num(n)] => {
+        [v] if v.is_num() => {
+            let n = &v.as_num().unwrap();
             if *n < 0.0 || n.fract() != 0.0 || *n > 4294967295.0 {
                 return vm.range_error("Invalid array length");
             }
@@ -186,7 +188,7 @@ fn array_from(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
     if !map_fn.is_undefined() && !map_fn.is_callable() {
         return vm.type_error("Array.from: when provided, the second argument must be a function");
     }
-    let is_ctor = matches!(this, Value::Obj(o) if o.is_constructor());
+    let is_ctor = matches!(this.view(), View::Obj(o) if o.is_constructor());
     let iter_key = PropKey::Sym(vm.sym.iterator.clone());
     let using_iterator = if items.is_nullish() { None } else { vm.get_method(&items, &iter_key)? };
     let map_value = |vm: &mut Vm, v: Value, i: f64| -> JsResult<Value> {
@@ -198,7 +200,7 @@ fn array_from(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
     };
     if let Some(method) = using_iterator {
         let target = if is_ctor { vm.construct(this, &[], None)? } else { Value::Obj(vm.new_array(Vec::new())) };
-        let Value::Obj(target) = target else {
+        let View::Obj(target) = target.view() else {
             return vm.type_error("constructor did not return an object");
         };
         let rec = vm.iterator_from_method(&items, &method)?;
@@ -218,13 +220,13 @@ fn array_from(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
             k += 1.0;
         }
         set_length(vm, &target, k)?;
-        return Ok(Value::Obj(target));
+        return Ok(Value::Obj(*target));
     }
     let src = vm.to_object(&items)?;
     let len = length_of(vm, &src)?;
     let target =
         if is_ctor { vm.construct(this, &[Value::Num(len)], None)? } else { Value::Obj(array_with_length(vm, len)?) };
-    let Value::Obj(target) = target else {
+    let View::Obj(target) = target.view() else {
         return vm.type_error("constructor did not return an object");
     };
     let mut k = 0.0;
@@ -235,24 +237,24 @@ fn array_from(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
         k += 1.0;
     }
     set_length(vm, &target, len)?;
-    Ok(Value::Obj(target))
+    Ok(Value::Obj(*target))
 }
 
 fn array_of(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
     let len = args.len() as f64;
-    let target = if matches!(this, Value::Obj(o) if o.is_constructor()) {
+    let target = if matches!(this.view(), View::Obj(o) if o.is_constructor()) {
         vm.construct(this, &[Value::Num(len)], None)?
     } else {
         Value::Obj(array_with_length(vm, len)?)
     };
-    let Value::Obj(target) = target else {
+    let View::Obj(target) = target.view() else {
         return vm.type_error("constructor did not return an object");
     };
     for (i, v) in args.iter().enumerate() {
         define_index(vm, &target, i as f64, v.clone())?;
     }
     set_length(vm, &target, len)?;
-    Ok(Value::Obj(target))
+    Ok(Value::Obj(*target))
 }
 
 pub fn init(vm: &mut Vm) {

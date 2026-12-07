@@ -1,3 +1,4 @@
+use crate::value::View;
 use super::eval::evaluate_promise;
 use super::link::link;
 use super::loader::{referrer_or_script, resolve_path};
@@ -12,14 +13,14 @@ fn validate_options(vm: &mut Vm, options: &Value) -> JsResult<Option<String>> {
     if options.is_undefined() {
         return Ok(None);
     }
-    let Value::Obj(o) = options else {
+    let View::Obj(o) = options.view() else {
         return vm.type_error("The second argument of import() must be an object");
     };
     let with = vm.get(o, &PropKey::name("with"))?;
     if with.is_undefined() {
         return Ok(None);
     }
-    let Value::Obj(w) = &with else {
+    let View::Obj(w) = (&with).view() else {
         return vm.type_error("The 'with' option must be an object");
     };
     let mut ty = None;
@@ -31,7 +32,8 @@ fn validate_options(vm: &mut Vm, options: &Value) -> JsResult<Option<String>> {
         if !p.enumerable() {
             continue;
         }
-        let Value::Str(value) = vm.get(w, &key)? else {
+        let value_v = vm.get(w, &key)?;
+        let View::Str(value) = value_v.view() else {
             return vm.type_error("Import attribute values must be strings");
         };
         if key.as_jsstr().is_some_and(|k| k.to_rust() == "type") {
