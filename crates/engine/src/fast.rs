@@ -874,3 +874,31 @@ pub fn attach_fast(root: &Rc<FuncCode>, fns: &[Option<FastFn>]) {
         }
     }
 }
+
+#[no_mangle]
+pub unsafe extern "C" fn jsc_f_guardfn(vm: *mut Vm, v: *const Value, want: usize) -> u32 {
+    use crate::object::{Class, FuncKind};
+    let Value::Obj(o) = &*v else { return 0 };
+    let d = &*o.0.data.as_ptr();
+    let Class::Function(k) = &d.class else { return 0 };
+    let FuncKind::Closure(c) = &**k else { return 0 };
+    (c.realm == (*vm).realm && c.code.fast.get().map(|f| f as usize) == Some(want)) as u32
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn jsc_f_guardprop(_vm: *mut Vm, ctx: *const FastCtx, idx: u32, v: *const Value) -> u32 {
+    use crate::object::Class;
+    let key = PropKey::from_jsstr(code(ctx).strs[idx as usize].clone());
+    let Value::Obj(o) = &*v else { return 0 };
+    let mut cur = *o;
+    loop {
+        if matches!(cur.borrow().class, Class::Proxy(_)) || cur.get_own(&key).is_some() {
+            return 0;
+        }
+        let p = cur.borrow().proto;
+        match p {
+            Some(p) => cur = p,
+            None => return 1,
+        }
+    }
+}

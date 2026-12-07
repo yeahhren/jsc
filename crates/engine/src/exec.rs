@@ -318,6 +318,10 @@ pub fn step_slow(vm: &mut Vm, f: &mut Frame, code: &crate::bytecode::FuncCode) -
         Op::GuardCall(_, _, t) => {
             f.pc = *t as usize;
         }
+        Op::GuardFn(_, t) | Op::GuardProp(_, t) => {
+            f.pop();
+            f.pc = *t as usize;
+        }
         Op::PushWith => {
             let v = f.pop();
             let o = vm.to_object(&v)?;

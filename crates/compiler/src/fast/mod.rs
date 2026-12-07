@@ -58,6 +58,8 @@ pub const HELPERS: &[(&str, &str, bool)] = &[
     ("jsc_f_gen_drop", "p", false),
     ("jsc_f_numop", "iff:", false),
     ("jsc_f_overflow", "p", false),
+    ("jsc_f_guardfn", "ppp", true),
+    ("jsc_f_guardprop", "ppip", true),
 ];
 
 fn helper_sig(cc: CallConv, params: &str, ret: bool) -> Signature {
@@ -194,6 +196,7 @@ pub fn definable(code: &FuncCode) -> bool {
 }
 
 pub mod inline;
+pub mod ea;
 
 pub struct SiteData {
     pub calls: Vec<DataId>,
@@ -223,6 +226,12 @@ pub fn define<M: Module>(
     mode: Mode,
 ) -> Result<bool> {
     let Some(plan) = plan::build(code) else { return Ok(false) };
+    if std::env::var_os("JSC_DUMP_OPS").is_some() {
+        eprintln!("== {} kind={:?} this={:?}", code.name.to_string(), code.kind, code.this_slot);
+        for (pc, op) in code.ops.iter().enumerate() {
+            eprintln!("{pc:4} d={:2} {op:?}", plan.depth[pc]);
+        }
+    }
     if plan.env_mode && layout().is_none() {
         return Ok(false);
     }

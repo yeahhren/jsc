@@ -495,6 +495,33 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.switch_to_block(cont);
     }
 
+    fn emit_guard_value(&mut self, is_fn: bool, arg: u32, tgt: u32) {
+        let i = self.stack.len() - 1;
+        self.materialize(i);
+        let a = self.pos(i);
+        let vm = self.vm;
+        let ok = if is_fn {
+            let fref = self.inline_refs[arg as usize];
+            let want = self.b.ins().func_addr(types::I64, fref);
+            self.call("jsc_f_guardfn", &[vm, a, want]).unwrap()
+        } else {
+            let (ctx, k) = (self.ctx, self.iconst32(arg as i64));
+            self.call("jsc_f_guardprop", &[vm, ctx, k, a]).unwrap()
+        };
+        self.drop_at(a);
+        self.stack.pop();
+        let cont = self.b.create_block();
+        let stub = self.b.create_block();
+        let slow = self.target(tgt);
+        self.b.ins().brif(ok, cont, &[], stub, &[]);
+        self.b.switch_to_block(stub);
+        for k in 0..self.stack.len() {
+            self.spill_operand(k);
+        }
+        self.b.ins().jump(slow, &[]);
+        self.b.switch_to_block(cont);
+    }
+
     fn addr(&mut self, idx: usize) -> Value {
         self.b.ins().stack_addr(types::I64, self.ss, (idx as i32) * VSZ)
     }
@@ -2271,6 +2298,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
             }
             Op::Call(argc) if self.pure_self.is_some() => self.pure_call(*argc),
             Op::GuardCall(t, n, g) => self.emit_guard_call(pc, *t, *n, *g),
+            Op::GuardFn(t, g) => self.emit_guard_value(true, *t, *g),
+            Op::GuardProp(i, g) => self.emit_guard_value(false, *i, *g),
             Op::Undefined | Op::Null => {
                 let i = self.stack.len();
                 self.stack.push(Opd::Mem);

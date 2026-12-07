@@ -85,6 +85,7 @@ pub fn effect(op: &Op) -> Option<(usize, usize)> {
         Neg | Plus | Not | BitNot | Typeof | Inc | Dec | ToNumeric => (1, 1),
         Jump(_) => (0, 0),
         GuardCall(..) => (0, 0),
+        GuardFn(..) | GuardProp(..) => (1, 0),
         JumpIfFalse(_) | JumpIfTrue(_) => (1, 0),
         JumpIfFalseKeep(_) | JumpIfTrueKeep(_) | JumpIfNotNullishKeep(_) | JumpIfNotUndefinedKeep(_) => (1, 1),
         Call(n) => (*n as usize + 2, 1),
@@ -196,6 +197,8 @@ pub fn target_of(op: &Op) -> Option<u32> {
     match op {
         Op::Jump(t)
         | Op::GuardCall(_, _, t)
+        | Op::GuardFn(_, t)
+        | Op::GuardProp(_, t)
         | Op::JumpIfFalse(t)
         | Op::JumpIfTrue(t)
         | Op::JumpIfFalseKeep(t)
@@ -294,7 +297,7 @@ pub fn build(code: &FuncCode) -> Option<Plan> {
         match op {
             Op::Return | Op::Throw => {}
             Op::Jump(t) => succs.push((*t as usize, nd as i32)),
-            Op::JumpIfFalse(t) | Op::JumpIfTrue(t) | Op::GuardCall(_, _, t) => {
+            Op::JumpIfFalse(t) | Op::JumpIfTrue(t) | Op::GuardCall(_, _, t) | Op::GuardFn(_, t) | Op::GuardProp(_, t) => {
                 succs.push((*t as usize, nd as i32));
                 succs.push((fall, nd as i32));
             }

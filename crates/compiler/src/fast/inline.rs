@@ -296,7 +296,7 @@ fn uses_of(code: &FuncCode, plan: &Plan, local: usize, init_pc: usize, names: &[
     Some(uses)
 }
 
-fn extend_layout(base: &ScopeLayout, extra: usize) -> Rc<ScopeLayout> {
+pub(super) fn extend_layout(base: &ScopeLayout, extra: usize) -> Rc<ScopeLayout> {
     let mut names = base.names.clone();
     let mut tdz = base.tdz.clone();
     for _ in 0..extra {
@@ -306,7 +306,7 @@ fn extend_layout(base: &ScopeLayout, extra: usize) -> Rc<ScopeLayout> {
     Rc::new(ScopeLayout { konst: base.konst.clone(), names, tdz, var_scope: base.var_scope })
 }
 
-fn copy_code(c: &FuncCode, ops: Vec<Op>, strs: Vec<JsStr>, layouts: Vec<Rc<ScopeLayout>>, fn_layout: Rc<ScopeLayout>) -> FuncCode {
+pub(super) fn copy_code(c: &FuncCode, ops: Vec<Op>, strs: Vec<JsStr>, layouts: Vec<Rc<ScopeLayout>>, fn_layout: Rc<ScopeLayout>) -> FuncCode {
     FuncCode {
         name: c.name.clone(),
         ops,
@@ -723,7 +723,21 @@ pub fn expand_tree(root: &Rc<FuncCode>) -> Tree {
     }
     let definable: Vec<bool> = all.iter().map(|c| super::definable(c)).collect();
     let index = Index::build(&all);
-    let mut exps: Vec<Option<Expanded>> = (0..all.len()).map(|i| if definable[i] { expand(&all, &index, i, &definable) } else { None }).collect();
+    let prog = super::ea::Prog::build(&all, &definable);
+    let use_ea = std::env::var_os("JSC_NO_EA").is_none();
+    let mut exps: Vec<Option<Expanded>> = (0..all.len())
+        .map(|i| {
+            if !definable[i] {
+                return None;
+            }
+            if use_ea {
+                if let Some(e) = super::ea::run(&prog, i) {
+                    return Some(e);
+                }
+            }
+            expand(&all, &index, i, &definable)
+        })
+        .collect();
     let targets = exps.iter().map(|e| e.as_ref().map(|x| x.targets.clone()).unwrap_or_default()).collect();
     let mut counter = 0;
     let root = rebuild(root, &mut counter, &mut exps);
