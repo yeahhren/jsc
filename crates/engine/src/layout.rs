@@ -97,7 +97,7 @@ pub fn measure() -> Option<Layout> {
     if tag != 3 || num != 1.5 || !matches!(sample.slot, Slot::Data(_)) {
         return None;
     }
-    let acc = Slot::Accessor { get: None, set: None };
+    let acc = Slot::Accessor(Box::new(crate::property::Accessor { get: None, set: None }));
     let acc_tag = unsafe { *(&acc as *const Slot as *const u8) };
     if acc_tag < 9 {
         return None;

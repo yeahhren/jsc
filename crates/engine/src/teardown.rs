@@ -70,9 +70,10 @@ fn detach(o: &Obj, out: &mut Vec<Obj>, envs: &mut FxHashSet<usize>) {
     for (_, p) in props {
         match p.slot {
             Slot::Data(v) => push_value(&v, out),
-            Slot::Accessor { get, set } => {
-                out.extend(get);
-                out.extend(set);
+            Slot::Accessor(a) => {
+                let a = *a;
+                out.extend(a.get);
+                out.extend(a.set);
             }
         }
     }

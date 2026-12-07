@@ -358,7 +358,10 @@ impl Vm {
                 }
                 let existing = obj.get_own(&field.key);
                 let (mut g, mut s) = match existing.map(|p| p.slot) {
-                    Some(crate::property::Slot::Accessor { get, set }) => (get, set),
+                    Some(crate::property::Slot::Accessor(a)) => {
+                        let a = *a;
+                        (a.get, a.set)
+                    }
                     _ => (None, None),
                 };
                 if field.kind == FieldKind::Getter {

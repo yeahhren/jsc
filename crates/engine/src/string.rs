@@ -20,10 +20,10 @@ thread_local! {
     static SINGLES: Vec<JsStr> = (0..256u16).map(|u| JsStr::from_slice(&[u])).collect();
 }
 
-#[repr(C)]
+#[repr(C, packed(4))]
 pub struct JsStr {
-    ptr: NonNull<Header>,
     len: u32,
+    ptr: NonNull<Header>,
 }
 
 fn layout_for(cap: usize) -> Layout {
@@ -31,6 +31,14 @@ fn layout_for(cap: usize) -> Layout {
 }
 
 impl JsStr {
+    fn raw(&self) -> NonNull<Header> {
+        self.ptr
+    }
+
+    fn hdr(&self) -> &Header {
+        unsafe { &*self.raw().as_ptr() }
+    }
+
     fn alloc(cap: usize) -> NonNull<Header> {
         assert!(cap <= u32::MAX as usize, "string too large");
         let layout = layout_for(cap);
@@ -43,7 +51,7 @@ impl JsStr {
     }
 
     fn data(&self) -> *mut u16 {
-        unsafe { (self.ptr.as_ptr() as *mut u8).add(HEADER) as *mut u16 }
+        unsafe { (self.raw().as_ptr() as *mut u8).add(HEADER) as *mut u16 }
     }
 
     fn with_capacity(parts: &[&[u16]], cap: usize) -> JsStr {
@@ -101,7 +109,7 @@ impl JsStr {
         }
         let total = self.len() + other.len();
         unsafe {
-            let h = self.ptr.as_ref();
+            let h = self.hdr();
             if h.used.get() == self.len && total <= h.cap as usize {
                 std::ptr::copy_nonoverlapping(other.data(), self.data().add(self.len()), other.len());
                 h.used.set(total as u32);
@@ -147,7 +155,7 @@ impl JsStr {
     }
 
     pub fn ptr_eq(&self, other: &JsStr) -> bool {
-        self.ptr == other.ptr && self.len == other.len
+        self.raw() == other.raw() && self.len == other.len
     }
 }
 
@@ -226,7 +234,7 @@ impl fmt::Debug for JsStr {
 
 impl Clone for JsStr {
     fn clone(&self) -> Self {
-        let h = unsafe { self.ptr.as_ref() };
+        let h = self.hdr();
         h.rc.set(h.rc.get() + 1);
         JsStr { ptr: self.ptr, len: self.len }
     }
@@ -235,11 +243,11 @@ impl Clone for JsStr {
 impl Drop for JsStr {
     fn drop(&mut self) {
         unsafe {
-            let h = self.ptr.as_ref();
+            let h = self.hdr();
             let n = h.rc.get() - 1;
             if n == 0 {
                 let cap = h.cap as usize;
-                dealloc(self.ptr.as_ptr() as *mut u8, layout_for(cap));
+                dealloc(self.raw().as_ptr() as *mut u8, layout_for(cap));
             } else {
                 h.rc.set(n);
             }

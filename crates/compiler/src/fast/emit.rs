@@ -12,7 +12,7 @@ use std::collections::HashMap;
 mod ic;
 
 const TRUSTED: MemFlagsData = MemFlagsData::trusted();
-const VSZ: i32 = 24;
+const VSZ: i32 = 16;
 
 pub fn fast_sig(cc: CallConv) -> Signature {
     let mut s = Signature::new(cc);
@@ -430,7 +430,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.ins().icmp_imm(IntCC::Equal, tag, t)
     }
     fn copy_val(&mut self, dst: Value, src: Value) {
-        for off in [0, 8, 16] {
+        for off in [0, 8] {
             let w = self.b.ins().load(types::I64, TRUSTED, src, off);
             self.b.ins().store(TRUSTED, w, dst, off);
         }
@@ -1473,7 +1473,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         };
         let fin = self.b.create_block();
         self.b.append_block_param(fin, types::F64);
-        let ids: &[i64] = if argc == 1 { &[1, 2, 3, 4, 5] } else { &[6, 7] };
+        let ids: &[i64] = if argc == 1 { &[1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 16, 17] } else { &[6, 7, 13, 14, 15] };
         for id in ids {
             let is = self.b.ins().icmp_imm(IntCC::Equal, intr, *id);
             let run = self.b.create_block();
@@ -1487,7 +1487,27 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 4 => self.b.ins().trunc(x),
                 5 => self.b.ins().fabs(x),
                 6 => self.b.ins().fmin(x, y.unwrap()),
-                _ => self.b.ins().fmax(x, y.unwrap()),
+                7 => self.b.ins().fmax(x, y.unwrap()),
+                _ => {
+                    let code = match id {
+                        8 => 20,
+                        9 => 21,
+                        10 => 22,
+                        11 => 23,
+                        12 => 24,
+                        13 => 25,
+                        14 => 26,
+                        15 => 27,
+                        16 => 28,
+                        _ => 29,
+                    };
+                    let op = self.iconst32(code);
+                    let yv = match y {
+                        Some(v) => v,
+                        None => self.b.ins().f64const(0.0),
+                    };
+                    self.call("jsc_f_numop", &[op, x, yv]).unwrap()
+                }
             };
             self.b.ins().jump(fin, &[r.into()]);
             self.b.switch_to_block(next);
@@ -1646,7 +1666,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 self.materialize(n - 1);
                 self.materialize(n - 2);
                 let (a, b2) = (self.pos(n - 1), self.pos(n - 2));
-                for off in [0, 8, 16] {
+                for off in [0, 8] {
                     let x = self.b.ins().load(types::I64, TRUSTED, a, off);
                     let y = self.b.ins().load(types::I64, TRUSTED, b2, off);
                     self.b.ins().store(TRUSTED, y, a, off);

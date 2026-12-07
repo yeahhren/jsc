@@ -72,9 +72,15 @@ impl From<Symbol> for PropKey {
 }
 
 #[derive(Clone)]
+pub struct Accessor {
+    pub get: Option<Obj>,
+    pub set: Option<Obj>,
+}
+
+#[derive(Clone)]
 pub enum Slot {
     Data(Value),
-    Accessor { get: Option<Obj>, set: Option<Obj> },
+    Accessor(Box<Accessor>),
 }
 
 #[derive(Clone)]
@@ -90,7 +96,7 @@ impl Prop {
     }
 
     pub fn accessor(get: Option<Obj>, set: Option<Obj>, flags: u8) -> Prop {
-        Prop { slot: Slot::Accessor { get, set }, flags: flags & !WRITABLE }
+        Prop { slot: Slot::Accessor(Box::new(Accessor { get, set })), flags: flags & !WRITABLE }
     }
 
     pub fn writable(&self) -> bool {
@@ -106,7 +112,7 @@ impl Prop {
     }
 
     pub fn is_accessor(&self) -> bool {
-        matches!(self.slot, Slot::Accessor { .. })
+        matches!(self.slot, Slot::Accessor(_))
     }
 }
 
@@ -134,9 +140,9 @@ impl Desc {
     pub fn from_prop(p: &Prop) -> Desc {
         match &p.slot {
             Slot::Data(v) => Desc::data(v.clone(), p.flags),
-            Slot::Accessor { get, set } => Desc {
-                get: Some(get.clone().map_or(Value::Undefined, Value::Obj)),
-                set: Some(set.clone().map_or(Value::Undefined, Value::Obj)),
+            Slot::Accessor(a) => Desc {
+                get: Some(a.get.clone().map_or(Value::Undefined, Value::Obj)),
+                set: Some(a.set.clone().map_or(Value::Undefined, Value::Obj)),
                 enumerable: Some(p.enumerable()),
                 configurable: Some(p.configurable()),
                 ..Desc::default()
@@ -582,7 +588,7 @@ impl PropMap {
             match &p.slot {
                 Slot::Data(Value::Obj(o)) => f(o),
                 Slot::Data(_) => {}
-                Slot::Accessor { get, set } => get.iter().chain(set.iter()).for_each(&mut *f),
+                Slot::Accessor(a) => a.get.iter().chain(a.set.iter()).for_each(&mut *f),
             }
         }
     }

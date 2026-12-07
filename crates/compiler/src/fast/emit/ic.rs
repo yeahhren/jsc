@@ -159,7 +159,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             let isstr = self.tag_eq(a, 5);
             self.br(isstr, strb, objb);
             self.b.switch_to_block(strb);
-            let len = self.b.ins().load(types::I32, TRUSTED, a, 16);
+            let len = self.b.ins().load(types::I32, TRUSTED, a, 4);
             let lenf = self.b.ins().fcvt_from_uint(types::F64, len);
             if borrowed.is_none() {
                 let sp = self.b.ins().load(types::I64, TRUSTED, a, 8);
@@ -237,14 +237,12 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.switch_to_block(rd);
         let w0 = self.b.ins().load(types::I64, TRUSTED, slot, 0);
         let w1 = self.b.ins().load(types::I64, TRUSTED, slot, 8);
-        let w2 = self.b.ins().load(types::I64, TRUSTED, slot, 16);
         self.inc_if_heap(vt, w1);
         if borrowed.is_none() {
             self.drop_obj_in(a, o);
         }
         self.b.ins().store(TRUSTED, w0, dst, 0);
         self.b.ins().store(TRUSTED, w1, dst, 8);
-        self.b.ins().store(TRUSTED, w2, dst, 16);
         self.b.ins().jump(join, &[]);
 
         self.emit_getprop_slow(idx, dst, a, borrowed, cache, slow, join, false);
@@ -464,11 +462,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.switch_to_block(rd);
         let w0 = self.b.ins().load(types::I64, TRUSTED, addr, 0);
         let w1 = self.b.ins().load(types::I64, TRUSTED, addr, 8);
-        let w2 = self.b.ins().load(types::I64, TRUSTED, addr, 16);
         self.inc_if_heap(vt, w1);
         self.b.ins().store(TRUSTED, w0, dst, 0);
         self.b.ins().store(TRUSTED, w1, dst, 8);
-        self.b.ins().store(TRUSTED, w2, dst, 16);
         self.b.ins().jump(join, &[]);
         self.b.switch_to_block(slow);
         let st = if self.env_mode {
@@ -562,11 +558,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.switch_to_block(rd);
         let w0 = self.b.ins().load(types::I64, TRUSTED, slot, 0);
         let w1 = self.b.ins().load(types::I64, TRUSTED, slot, 8);
-        let w2 = self.b.ins().load(types::I64, TRUSTED, slot, 16);
         self.inc_if_heap(vt, w1);
         self.b.ins().store(TRUSTED, w0, dst, 0);
         self.b.ins().store(TRUSTED, w1, dst, 8);
-        self.b.ins().store(TRUSTED, w2, dst, 16);
         self.b.ins().jump(join, &[]);
 
         self.b.switch_to_block(slow);
@@ -722,14 +716,12 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.switch_to_block(rd);
         let w0 = self.b.ins().load(types::I64, TRUSTED, el, 0);
         let w1 = self.b.ins().load(types::I64, TRUSTED, el, 8);
-        let w2 = self.b.ins().load(types::I64, TRUSTED, el, 16);
         self.inc_if_heap(vt, w1);
         if borrowed.is_none() {
             self.drop_obj_in(a, o);
         }
         self.b.ins().store(TRUSTED, w0, a, 0);
         self.b.ins().store(TRUSTED, w1, a, 8);
-        self.b.ins().store(TRUSTED, w2, a, 16);
         self.b.ins().jump(join, &[]);
 
         self.b.switch_to_block(slow);

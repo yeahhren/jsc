@@ -258,10 +258,12 @@ fn format_property(vm: &mut Vm, ctx: &mut Ctx, o: &Obj, key: &PropKey, level: us
             ctx.indentation -= 2;
             s
         }
-        Slot::Accessor { get: Some(_), set: Some(_) } => "[Getter/Setter]".into(),
-        Slot::Accessor { get: Some(_), set: None } => "[Getter]".into(),
-        Slot::Accessor { get: None, set: Some(_) } => "[Setter]".into(),
-        Slot::Accessor { get: None, set: None } => "undefined".into(),
+        Slot::Accessor(a) => match (&a.get, &a.set) {
+            (Some(_), Some(_)) => "[Getter/Setter]".into(),
+            (Some(_), None) => "[Getter]".into(),
+            (None, Some(_)) => "[Setter]".into(),
+            (None, None) => "undefined".into(),
+        },
     };
     if array_item {
         return value_text;

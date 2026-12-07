@@ -34,7 +34,7 @@ pub fn layout_ok() -> bool {
         let pn = &n as *const Value as *const u8;
         let pb = &b as *const Value as *const u8;
         let pe = &e as *const Value as *const u8;
-        VALUE_SIZE == 24
+        VALUE_SIZE == 16
             && *pn == TAG_NUM
             && *(pn.add(8) as *const f64) == 1.5
             && *pb == TAG_BOOL
@@ -254,6 +254,13 @@ pub unsafe extern "C" fn jsc_f_setprop(vm: *mut Vm, ctx: *const FastCtx, idx: u3
 
 #[no_mangle]
 pub unsafe extern "C" fn jsc_f_getelem(vm: *mut Vm, base: *mut Value, exc: *mut Value) -> u32 {
+    if let (Value::Obj(o), Value::Num(i)) = (&*base, &*base.add(1)) {
+        if let Some(x) = crate::builtins::typedarray::direct::get(o, *i) {
+            drop(take(base));
+            std::ptr::write(base, Value::Num(x));
+            return 0;
+        }
+    }
     let vm = &mut *vm;
     let o = take(base);
     let k = take(base.add(1));
@@ -267,6 +274,14 @@ pub unsafe extern "C" fn jsc_f_getelem(vm: *mut Vm, base: *mut Value, exc: *mut 
 
 #[no_mangle]
 pub unsafe extern "C" fn jsc_f_setelem(vm: *mut Vm, ctx: *const FastCtx, base: *mut Value, exc: *mut Value) -> u32 {
+    if let (Value::Obj(o), Value::Num(i), Value::Num(x)) = (&*base, &*base.add(1), &*base.add(2)) {
+        if crate::builtins::typedarray::direct::set(o, *i, *x) {
+            let x = *x;
+            drop(take(base));
+            std::ptr::write(base, Value::Num(x));
+            return 0;
+        }
+    }
     let vm = &mut *vm;
     let strict = code(ctx).strict;
     let o = take(base);
@@ -373,6 +388,16 @@ pub extern "C" fn jsc_f_numop(op: u32, x: f64, y: f64) -> f64 {
         9 => to_int32_f64(x).wrapping_shl(to_uint32_f64(y) & 31) as f64,
         10 => to_int32_f64(x).wrapping_shr(to_uint32_f64(y) & 31) as f64,
         11 => to_uint32_f64(x).wrapping_shr(to_uint32_f64(y) & 31) as f64,
+        20 => x.sin(),
+        21 => x.cos(),
+        22 => x.exp(),
+        23 => x.ln(),
+        24 => crate::builtins::math::js_round(x),
+        25 => crate::arith::js_pow(x, y),
+        26 => x.atan2(y),
+        27 => to_int32_f64(x).wrapping_mul(to_int32_f64(y)) as f64,
+        28 => x.tan(),
+        29 => x.atan(),
         _ => f64::NAN,
     }
 }

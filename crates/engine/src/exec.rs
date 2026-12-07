@@ -1205,8 +1205,10 @@ fn private_get(vm: &mut Vm, o: &Value, sym: &Value) -> JsResult<Value> {
     };
     match obj.get_own(&key).map(|p| p.slot) {
         Some(crate::property::Slot::Data(v)) => Ok(v),
-        Some(crate::property::Slot::Accessor { get: Some(g), .. }) => vm.call_obj(&g, o, &[]),
-        Some(_) => vm.type_error("'#x' was defined without a getter"),
+        Some(crate::property::Slot::Accessor(a)) => match &a.get {
+            Some(g) => vm.call_obj(g, o, &[]),
+            None => vm.type_error("'#x' was defined without a getter"),
+        },
         None => vm.type_error("Cannot read private member from an object whose class did not declare it"),
     }
 }
@@ -1227,7 +1229,8 @@ fn private_set(vm: &mut Vm, o: &Value, sym: &Value, v: Value) -> JsResult<()> {
             obj.borrow_mut().props.insert(key, Prop::data(v, WRITABLE));
             Ok(())
         }
-        crate::property::Slot::Accessor { set: Some(s), .. } => {
+        crate::property::Slot::Accessor(a) if a.set.is_some() => {
+            let s = a.set.clone().unwrap();
             vm.call_obj(&s, o, &[v])?;
             Ok(())
         }

@@ -226,7 +226,7 @@ pub fn get(vm: &mut Vm, o: &Obj, k: &PropKey, receiver: &Value) -> JsResult<Valu
                 Slot::Data(tv) if !td.writable() && !same_prop_value(tv, &v) => {
                     return vm.type_error("'get' on proxy: property is a read-only and non-configurable data property on the proxy target but the proxy did not return its actual value");
                 }
-                Slot::Accessor { get: None, .. } if !v.is_undefined() => {
+                Slot::Accessor(a) if a.get.is_none() && !v.is_undefined() => {
                     return vm.type_error("'get' on proxy: property is a non-configurable accessor property on the proxy target and does not have a getter function, but the trap did not return 'undefined'");
                 }
                 _ => {}
@@ -252,7 +252,7 @@ pub fn set(vm: &mut Vm, o: &Obj, k: &PropKey, v: Value, receiver: &Value) -> JsR
                 Slot::Data(tv) if !td.writable() && !same_prop_value(tv, &v) => {
                     return vm.type_error("'set' on proxy: trap returned truish for property which exists in the proxy target as a non-configurable and non-writable data property with a different value");
                 }
-                Slot::Accessor { set: None, .. } => {
+                Slot::Accessor(a) if a.set.is_none() => {
                     return vm.type_error("'set' on proxy: trap returned truish for property which exists in the proxy target as a non-configurable and non-writable accessor property without a setter");
                 }
                 _ => {}

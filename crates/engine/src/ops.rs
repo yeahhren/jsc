@@ -63,7 +63,8 @@ pub fn apply_desc(current: Option<&Prop>, desc: &Desc, extensible: bool) -> Opti
             return None;
         }
         match &cur.slot {
-            Slot::Accessor { get, set } => {
+            Slot::Accessor(a) => {
+                let (get, set) = (&a.get, &a.set);
                 if let Some(g) = accessor_fn(&desc.get) {
                     if g.as_ref() != get.as_ref() {
                         return None;
@@ -96,17 +97,17 @@ pub fn apply_desc(current: Option<&Prop>, desc: &Desc, extensible: bool) -> Opti
     }
     let slot = if desc.is_accessor() {
         let (og, os) = match &cur.slot {
-            Slot::Accessor { get, set } => (get.clone(), set.clone()),
+            Slot::Accessor(a) => (a.get.clone(), a.set.clone()),
             Slot::Data(_) => (None, None),
         };
         if !cur.is_accessor() {
             flags &= !WRITABLE;
         }
-        Slot::Accessor { get: accessor_fn(&desc.get).unwrap_or(og), set: accessor_fn(&desc.set).unwrap_or(os) }
+        Slot::Accessor(Box::new(crate::property::Accessor { get: accessor_fn(&desc.get).unwrap_or(og), set: accessor_fn(&desc.set).unwrap_or(os) }))
     } else if desc.is_data() {
         let (ov, ow) = match &cur.slot {
             Slot::Data(v) => (v.clone(), cur.writable()),
-            Slot::Accessor { .. } => (Value::Undefined, false),
+            Slot::Accessor(_) => (Value::Undefined, false),
         };
         let writable = desc.writable.unwrap_or(ow);
         flags = if writable { flags | WRITABLE } else { flags & !WRITABLE };
@@ -429,8 +430,8 @@ impl Vm {
             }
             match self.ordinary_get_own(&cur, key) {
                 Some(Prop { slot: Slot::Data(v), .. }) => return Ok(v),
-                Some(Prop { slot: Slot::Accessor { get, .. }, .. }) => {
-                    return match get {
+                Some(Prop { slot: Slot::Accessor(a), .. }) => {
+                    return match a.get {
                         Some(g) => self.call(&Value::Obj(g), receiver, &[]),
                         None => Ok(Value::Undefined),
                     };
@@ -549,7 +550,7 @@ impl Vm {
                     None => self.define_own_property(r, key, &Desc::data(v, ALL)),
                 }
             }
-            Slot::Accessor { set, .. } => match set {
+            Slot::Accessor(a) => match a.set {
                 Some(s) => {
                     self.call(&Value::Obj(s), receiver, &[v])?;
                     Ok(true)

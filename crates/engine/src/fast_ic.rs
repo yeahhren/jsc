@@ -3,7 +3,6 @@ use crate::object::{Class, Obj};
 use crate::property::{Prop, PropKey, Slot, ALL, WRITABLE};
 use crate::value::{JsResult, Value};
 use crate::vm::Vm;
-use std::rc::Rc;
 
 pub const KIND_OWN_READ: u32 = 1;
 pub const KIND_PROTO_READ: u32 = 2;
