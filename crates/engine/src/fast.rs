@@ -717,14 +717,19 @@ pub unsafe extern "C" fn jsc_f_loadthis(vm: *mut Vm, dst: *mut Value) {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn jsc_f_tick(vm: *mut Vm, exc: *mut Value) -> u32 {
+pub unsafe extern "C" fn jsc_f_tick(vm: *mut Vm, exc: *mut Value, ctx: *const FastCtx, pc: u32) -> u32 {
+    let osr = crate::tier::tick((*ctx).code, pc);
     let vm = &mut *vm;
     vm.ticks = vm.ticks.wrapping_add(1024);
     if vm.deadline_exceeded() {
         let r: JsResult<()> = vm.range_error("Execution time limit exceeded");
         return done_unit(r, exc);
     }
-    0
+    if osr {
+        2
+    } else {
+        0
+    }
 }
 
 #[no_mangle]
@@ -856,6 +861,10 @@ fn symbols_core() -> Vec<(&'static str, usize)> {
         ("jsc_f_special", jsc_f_special as usize),
         ("jsc_f_loadthis", jsc_f_loadthis as usize),
         ("jsc_f_tick", jsc_f_tick as usize),
+        ("jsc_f_hot", crate::tier::jsc_f_hot as usize),
+        ("jsc_f_guardcode", jsc_f_guardcode as usize),
+        ("jsc_f_guardfn", jsc_f_guardfn as usize),
+        ("jsc_f_guardprop", jsc_f_guardprop as usize),
         ("jsc_f_cleanup", jsc_f_cleanup as usize),
         ("jsc_f_unwind", jsc_f_unwind as usize),
     ]
@@ -883,6 +892,16 @@ pub unsafe extern "C" fn jsc_f_guardfn(vm: *mut Vm, v: *const Value, want: usize
     let Class::Function(k) = &d.class else { return 0 };
     let FuncKind::Closure(c) = &**k else { return 0 };
     (c.realm == (*vm).realm && c.code.fast.get().map(|f| f as usize) == Some(want)) as u32
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn jsc_f_guardcode(vm: *mut Vm, v: *const Value, want: usize) -> u32 {
+    use crate::object::{Class, FuncKind};
+    let Value::Obj(o) = &*v else { return 0 };
+    let d = &*o.0.data.as_ptr();
+    let Class::Function(k) = &d.class else { return 0 };
+    let FuncKind::Closure(c) = &**k else { return 0 };
+    (c.realm == (*vm).realm && &*c.code as *const FuncCode as usize == want) as u32
 }
 
 #[no_mangle]

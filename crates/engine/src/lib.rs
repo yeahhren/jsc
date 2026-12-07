@@ -40,6 +40,7 @@ pub mod regexp;
 pub mod string;
 pub mod symbol;
 pub mod teardown;
+pub mod tier;
 pub mod timers;
 pub mod value;
 pub mod vm;

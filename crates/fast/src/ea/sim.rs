@@ -1,6 +1,6 @@
 use super::facts::{Facts, GKey, Key, LKey, Site, E};
 use super::prog::{name_of, Callee, Name, Prog, SiteInfo, SiteKind};
-use crate::fast::plan::{effect, local_of, target_of, Plan, FN_SID};
+use crate::plan::{effect, local_of, target_of, Plan, FN_SID};
 use jsc_engine::bytecode::{FuncCode, Op, ScopeLayout};
 use jsc_engine::string::JsStr;
 use std::collections::{HashMap, HashSet};

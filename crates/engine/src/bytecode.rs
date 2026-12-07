@@ -266,6 +266,7 @@ pub struct FuncCode {
     pub fast: Cell<Option<crate::fast::FastFn>>,
     pub num: Cell<usize>,
     pub ctor_cap: Cell<u8>,
+    pub hot: Cell<usize>,
 }
 
 #[derive(Debug, Clone)]

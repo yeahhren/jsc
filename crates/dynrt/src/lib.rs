@@ -16,6 +16,9 @@ extern "C" {
     static jsc_layout_len: u64;
     static jsc_native_table: usize;
     static jsc_native_count: u64;
+    static jsc_site_table: usize;
+    static jsc_target_table: u8;
+    static jsc_target_table_len: u64;
 }
 
 const STACK_BYTES: usize = 256 * 1024 * 1024;
@@ -29,6 +32,10 @@ fn attach_native(code: &std::rc::Rc<jsc_engine::bytecode::FuncCode>) {
     aot::attach(code, &natives);
     fast::attach_fast(code, &fasts);
     fast::attach_num(code, &nums);
+    unsafe {
+        let targets = std::slice::from_raw_parts(&jsc_target_table as *const u8, jsc_target_table_len as usize);
+        jsc_fast::tier::init(code, &jsc_site_table as *const usize, targets);
+    }
 }
 
 fn layout_matches() -> bool {

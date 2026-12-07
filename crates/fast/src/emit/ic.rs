@@ -101,15 +101,148 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.switch_to_block(join);
     }
 
-    fn guard_plain_shape(&mut self, l: &Layout, a: Value, cache: Value, slow: ir::Block) -> (Value, Value) {
+    fn fb_own(&self, want: u32) -> Option<(u64, u32)> {
+        if !self.tier2 {
+            return None;
+        }
+        let Some(super::Site::Addr(a)) = self.memo.get(&(2u8, self.cur_pc)).copied() else { return None };
+        let (shape, kind, idx) = unsafe {
+            let p = a as usize;
+            (*((p + PC_SHAPE as usize) as *const u64), *((p + PC_KIND as usize) as *const u32), *((p + PC_IDX as usize) as *const u32))
+        };
+        if shape == 0 || kind != want {
+            return None;
+        }
+        Some((shape, idx))
+    }
+
+    fn t2_bail_block(&mut self, dst: Value, src: Value) -> ir::Block {
+        let cur = self.b.current_block().unwrap();
+        let bb = self.blk();
+        self.b.switch_to_block(bb);
+        self.copy_or_clone(dst, src);
+        let resume = self.cur_pc;
+        self.emit_bail_ex(resume, false);
+        self.b.switch_to_block(cur);
+        bb
+    }
+
+    fn t2_known_vp(&mut self, rl: usize, shape: u64, a: Value, dst: Value, l: &Layout) -> Value {
+        if let Some((k, vp)) = self.known.get(&rl).copied() {
+            if k == shape {
+                return vp;
+            }
+        }
+        let bb = self.blk();
+        let c1 = self.blk();
+        let isobj = self.is_obj_tag(a);
+        self.br(isobj, c1, bb);
+        self.b.switch_to_block(c1);
+        let o = self.b.ins().load(types::I64, TRUSTED, a, 8);
+        let sh = self.b.ins().load(types::I64, TRUSTED, o, l.shape as i32);
+        let eq = self.b.ins().icmp_imm(IntCC::Equal, sh, shape as i64);
+        let c2 = self.blk();
+        self.br(eq, c2, bb);
+        self.b.switch_to_block(c2);
+        let plain = self.b.ins().load(types::I8, TRUSTED, o, l.plain as i32);
+        let c3 = self.blk();
+        self.br(plain, c3, bb);
+        self.b.switch_to_block(bb);
+        self.copy_or_clone(dst, a);
+        let resume = self.cur_pc;
+        self.emit_bail_ex(resume, false);
+        self.b.switch_to_block(c3);
+        let vp = self.b.ins().load(types::I64, TRUSTED, o, l.vals_ptr as i32);
+        let m = self.obj_memo(rl);
+        let one = self.b.ins().iconst(types::I8, 1);
+        self.b.def_var(m.valid, one);
+        self.b.def_var(m.sh, sh);
+        self.b.def_var(m.vp, vp);
+        self.known.insert(rl, (shape, vp));
+        vp
+    }
+
+    fn try_getprop_t2(&mut self, idx: u32, i: usize, borrowed: Option<Value>, want_num: bool) -> bool {
+        if !self.tier2 || !self.spec || self.is_length(idx) {
+            return false;
+        }
+        let (Some(a), Some(rl), Some(l)) = (borrowed, self.cur_ref, self.layout) else { return false };
+        let _ = self.prop_site();
+        let Some((shape, ix)) = self.fb_own(KIND_OWN_READ as u32) else { return false };
+        self.cur_ref = None;
+        let dst = self.pos(i);
+        let vp = self.t2_known_vp(rl, shape, a, dst, &l);
+        let off = (ix as i64 * l.prop_size as i64) as i32;
+        let tag = self.b.ins().load(types::I8, TRUSTED, vp, off);
+        if want_num {
+            let isn = self.b.ins().icmp_imm(IntCC::Equal, tag, 3);
+            let ok = self.blk();
+            let bb = self.t2_bail_block(dst, a);
+            self.br(isn, ok, bb);
+            self.b.switch_to_block(ok);
+            let x = self.b.ins().load(types::F64, TRUSTED, vp, off + 8);
+            self.stack[i] = Opd::Num(x);
+        } else {
+            let okv = self.value_ok(tag);
+            let ok = self.blk();
+            let bb = self.t2_bail_block(dst, a);
+            self.br(okv, ok, bb);
+            self.b.switch_to_block(ok);
+            let w0 = self.b.ins().load(types::I64, TRUSTED, vp, off);
+            let w1 = self.b.ins().load(types::I64, TRUSTED, vp, off + 8);
+            self.inc_if_heap(tag, w1);
+            self.b.ins().store(TRUSTED, w0, dst, 0);
+            self.b.ins().store(TRUSTED, w1, dst, 8);
+        }
+        true
+    }
+
+    fn try_setprop_t2(&mut self, idx: u32, n: usize, stmt: bool, borrowed: Option<Value>) -> bool {
+        if !self.tier2 || !self.spec || self.is_length(idx) {
+            return false;
+        }
+        let (Some(ab), Some(rl), Some(l)) = (borrowed, self.cur_ref, self.layout) else { return false };
+        let Opd::Num(x) = self.stack[n - 1] else { return false };
+        let _ = self.prop_site();
+        let Some((shape, ix)) = self.fb_own(KIND_OWN_WRITE as u32) else { return false };
+        self.cur_ref = None;
+        let a = self.pos(n - 2);
+        let vp = self.t2_known_vp(rl, shape, ab, a, &l);
+        let off = (ix as i64 * l.prop_size as i64) as i32;
+        let tag = self.b.ins().load(types::I8, TRUSTED, vp, off);
+        let isn = self.b.ins().icmp_imm(IntCC::Equal, tag, 3);
+        let c1 = self.blk();
+        let bb = self.t2_bail_block(a, ab);
+        self.br(isn, c1, bb);
+        self.b.switch_to_block(c1);
+        let fl = self.b.ins().load(types::I8, TRUSTED, vp, off + l.prop_flags as i32);
+        let wr = self.b.ins().band_imm(fl, jsc_engine::property::WRITABLE as i64);
+        let c2 = self.blk();
+        self.br(wr, c2, bb);
+        self.b.switch_to_block(c2);
+        let slot = self.b.ins().iadd_imm_s(vp, off as i64);
+        self.store_num(slot, x);
+        self.setprop_tail(a, slot, slot, false, stmt);
+        true
+    }
+
+    fn guard_plain_shape(&mut self, l: &Layout, a: Value, cache: Value, slow: ir::Block, fb: Option<(u64, u32)>) -> (Value, Value) {
         let c1 = self.blk();
         let isobj = self.is_obj_tag(a);
         self.br(isobj, c1, slow);
         self.b.switch_to_block(c1);
         let o = self.b.ins().load(types::I64, TRUSTED, a, 8);
         let sh = self.b.ins().load(types::I64, TRUSTED, o, l.shape as i32);
-        let cs = self.b.ins().load(types::I64, TRUSTED, cache, PC_SHAPE);
-        let eq = self.b.ins().icmp(IntCC::Equal, sh, cs);
+        let eq = match fb {
+            Some((k, _)) => {
+                let kc = self.b.ins().iconst(types::I64, k as i64);
+                self.b.ins().icmp(IntCC::Equal, sh, kc)
+            }
+            None => {
+                let cs = self.b.ins().load(types::I64, TRUSTED, cache, PC_SHAPE);
+                self.b.ins().icmp(IntCC::Equal, sh, cs)
+            }
+        };
         let c2 = self.blk();
         self.br(eq, c2, slow);
         self.b.switch_to_block(c2);
@@ -121,6 +254,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
     }
 
     pub(super) fn emit_getprop(&mut self, idx: u32, i: usize, borrowed: Option<Value>, want_num: bool) {
+        if self.try_getprop_t2(idx, i, borrowed, want_num) {
+            return;
+        }
         let dst = self.pos(i);
         let a = borrowed.unwrap_or(dst);
         let memo_l = self.cur_ref.take().filter(|r| self.spec && borrowed.is_some() && self.layout.is_some() && self.objmemo.contains_key(r));
@@ -132,6 +268,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             return;
         };
         let cache = self.prop_site();
+        let fb = self.fb_own(KIND_OWN_READ as u32);
         let (vm, ctx, exc) = (self.vm, self.ctx, self.exc());
         let slow = self.blk();
         let join = self.blk();
@@ -201,21 +338,35 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.br(valid, mh, full);
             self.b.switch_to_block(mh);
             let msh = self.b.use_var(m.sh);
-            let mcs = self.b.ins().load(types::I64, TRUSTED, cache, PC_SHAPE);
-            let meq = self.b.ins().icmp(IntCC::Equal, msh, mcs);
+            let meq = match fb {
+                Some((k, _)) => self.b.ins().icmp_imm(IntCC::Equal, msh, k as i64),
+                None => {
+                    let mcs = self.b.ins().load(types::I64, TRUSTED, cache, PC_SHAPE);
+                    self.b.ins().icmp(IntCC::Equal, msh, mcs)
+                }
+            };
             let m2 = self.blk();
             self.br(meq, m2, full);
             self.b.switch_to_block(m2);
-            let mk = self.b.ins().load(types::I32, TRUSTED, cache, PC_KIND);
-            let mown = self.b.ins().icmp_imm(IntCC::Equal, mk, KIND_OWN_READ);
             let m3 = self.blk();
-            self.br(mown, m3, full);
+            if fb.is_some() {
+                self.b.ins().jump(m3, &[]);
+            } else {
+                let mk = self.b.ins().load(types::I32, TRUSTED, cache, PC_KIND);
+                let mown = self.b.ins().icmp_imm(IntCC::Equal, mk, KIND_OWN_READ);
+                self.br(mown, m3, full);
+            }
             self.b.switch_to_block(m3);
             let mvp = self.b.use_var(m.vp);
-            let mix = self.b.ins().load(types::I32, TRUSTED, cache, PC_IDX);
-            let mix = self.b.ins().uextend(types::I64, mix);
-            let moff = self.b.ins().imul_imm(mix, l.prop_size as i64);
-            let mslot = self.b.ins().iadd(mvp, moff);
+            let mslot = match fb {
+                Some((_, idx)) => self.b.ins().iadd_imm_s(mvp, idx as i64 * l.prop_size as i64),
+                None => {
+                    let mix = self.b.ins().load(types::I32, TRUSTED, cache, PC_IDX);
+                    let mix = self.b.ins().uextend(types::I64, mix);
+                    let moff = self.b.ins().imul_imm(mix, l.prop_size as i64);
+                    self.b.ins().iadd(mvp, moff)
+                }
+            };
             if let Some(fm) = fm {
                 let one = self.b.ins().iconst(types::I8, 1);
                 self.b.def_var(fm.valid, one);
@@ -226,8 +377,11 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.b.ins().jump(full, &[]);
         }
         self.b.switch_to_block(full);
-        let (o, osh) = self.guard_plain_shape(&l, a, cache, slow);
-        let kind = self.b.ins().load(types::I32, TRUSTED, cache, PC_KIND);
+        let (o, osh) = self.guard_plain_shape(&l, a, cache, slow, fb);
+        let kind = match fb {
+            Some(_) => self.b.ins().iconst(types::I32, KIND_OWN_READ),
+            None => self.b.ins().load(types::I32, TRUSTED, cache, PC_KIND),
+        };
         let own = self.b.ins().icmp_imm(IntCC::Equal, kind, KIND_OWN_READ);
         let ownb = self.blk();
         let notown = self.blk();
@@ -241,10 +395,15 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.b.def_var(m.sh, osh);
             self.b.def_var(m.vp, vp);
         }
-        let ix = self.b.ins().load(types::I32, TRUSTED, cache, PC_IDX);
-        let ix = self.b.ins().uextend(types::I64, ix);
-        let off = self.b.ins().imul_imm(ix, l.prop_size as i64);
-        let oslot = self.b.ins().iadd(vp, off);
+        let oslot = match fb {
+            Some((_, idx)) => self.b.ins().iadd_imm_s(vp, idx as i64 * l.prop_size as i64),
+            None => {
+                let ix = self.b.ins().load(types::I32, TRUSTED, cache, PC_IDX);
+                let ix = self.b.ins().uextend(types::I64, ix);
+                let off = self.b.ins().imul_imm(ix, l.prop_size as i64);
+                self.b.ins().iadd(vp, off)
+            }
+        };
         if let Some(fm) = fm {
             let one = self.b.ins().iconst(types::I8, 1);
             self.b.def_var(fm.valid, one);
@@ -390,6 +549,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
     }
 
     pub(super) fn emit_setprop(&mut self, idx: u32, n: usize, stmt: bool, borrowed: Option<Value>) {
+        if self.try_setprop_t2(idx, n, stmt, borrowed) {
+            return;
+        }
         let a = self.pos(n - 2);
         let v = self.pos(n - 1);
         let ab = borrowed.unwrap_or(a);
@@ -410,6 +572,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.kill_memos();
         }
         let cache = self.prop_site();
+        let fb = self.fb_own(KIND_OWN_WRITE as u32);
         let (vm, ctx, exc) = (self.vm, self.ctx, self.exc());
         let slow = self.blk();
         let join = self.blk();
@@ -445,28 +608,45 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.br(valid, mh, full);
             self.b.switch_to_block(mh);
             let msh = self.b.use_var(m.sh);
-            let mcs = self.b.ins().load(types::I64, TRUSTED, cache, PC_SHAPE);
-            let meq = self.b.ins().icmp(IntCC::Equal, msh, mcs);
+            let meq = match fb {
+                Some((k, _)) => self.b.ins().icmp_imm(IntCC::Equal, msh, k as i64),
+                None => {
+                    let mcs = self.b.ins().load(types::I64, TRUSTED, cache, PC_SHAPE);
+                    self.b.ins().icmp(IntCC::Equal, msh, mcs)
+                }
+            };
             let m2 = self.blk();
             self.br(meq, m2, full);
             self.b.switch_to_block(m2);
-            let mk = self.b.ins().load(types::I32, TRUSTED, cache, PC_KIND);
-            let mown = self.b.ins().icmp_imm(IntCC::Equal, mk, KIND_OWN_WRITE);
             let m3 = self.blk();
-            self.br(mown, m3, full);
+            if fb.is_some() {
+                self.b.ins().jump(m3, &[]);
+            } else {
+                let mk = self.b.ins().load(types::I32, TRUSTED, cache, PC_KIND);
+                let mown = self.b.ins().icmp_imm(IntCC::Equal, mk, KIND_OWN_WRITE);
+                self.br(mown, m3, full);
+            }
             self.b.switch_to_block(m3);
             let mvp = self.b.use_var(m.vp);
-            let mix = self.b.ins().load(types::I32, TRUSTED, cache, PC_IDX);
-            let mix = self.b.ins().uextend(types::I64, mix);
-            let moff = self.b.ins().imul_imm(mix, l.prop_size as i64);
-            let mslot = self.b.ins().iadd(mvp, moff);
+            let mslot = match fb {
+                Some((_, idx)) => self.b.ins().iadd_imm_s(mvp, idx as i64 * l.prop_size as i64),
+                None => {
+                    let mix = self.b.ins().load(types::I32, TRUSTED, cache, PC_IDX);
+                    let mix = self.b.ins().uextend(types::I64, mix);
+                    let moff = self.b.ins().imul_imm(mix, l.prop_size as i64);
+                    self.b.ins().iadd(mvp, moff)
+                }
+            };
             self.b.ins().jump(wb, &[mslot.into()]);
         } else {
             self.b.ins().jump(full, &[]);
         }
         self.b.switch_to_block(full);
-        let (o, osh) = self.guard_plain_shape(&l, ab, cache, slow);
-        let kind = self.b.ins().load(types::I32, TRUSTED, cache, PC_KIND);
+        let (o, osh) = self.guard_plain_shape(&l, ab, cache, slow, fb);
+        let kind = match fb {
+            Some(_) => self.b.ins().iconst(types::I32, KIND_OWN_WRITE),
+            None => self.b.ins().load(types::I32, TRUSTED, cache, PC_KIND),
+        };
         let own = self.b.ins().icmp_imm(IntCC::Equal, kind, KIND_OWN_WRITE);
         let c4 = self.blk();
         let addb = self.blk();
@@ -480,10 +660,15 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.b.def_var(m.sh, osh);
             self.b.def_var(m.vp, vp);
         }
-        let ix = self.b.ins().load(types::I32, TRUSTED, cache, PC_IDX);
-        let ix = self.b.ins().uextend(types::I64, ix);
-        let off = self.b.ins().imul_imm(ix, l.prop_size as i64);
-        let cslot = self.b.ins().iadd(vp, off);
+        let cslot = match fb {
+            Some((_, idx)) => self.b.ins().iadd_imm_s(vp, idx as i64 * l.prop_size as i64),
+            None => {
+                let ix = self.b.ins().load(types::I32, TRUSTED, cache, PC_IDX);
+                let ix = self.b.ins().uextend(types::I64, ix);
+                let off = self.b.ins().imul_imm(ix, l.prop_size as i64);
+                self.b.ins().iadd(vp, off)
+            }
+        };
         self.b.ins().jump(wb, &[cslot.into()]);
         self.b.switch_to_block(wb);
         let slot = self.b.block_params(wb)[0];
@@ -812,7 +997,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let (vm, ctx, exc) = (self.vm, self.ctx, self.exc());
         let slow = self.blk();
         let join = self.blk();
-        let (o, osh) = self.guard_plain_shape(&l, a, cache, slow);
+        let (o, osh) = self.guard_plain_shape(&l, a, cache, slow, None);
         let kind = self.b.ins().load(types::I32, TRUSTED, cache, PC_KIND);
         let isadd = self.b.ins().icmp_imm(IntCC::Equal, kind, KIND_ADD_PLAIN);
         let c4 = self.blk();

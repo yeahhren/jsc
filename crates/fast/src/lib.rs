@@ -1,4 +1,5 @@
 pub mod emit;
+pub mod tier;
 pub mod plan;
 
 use anyhow::{anyhow, Result};
@@ -51,7 +52,9 @@ pub const HELPERS: &[(&str, &str, bool)] = &[
     ("jsc_f_setouter", "ppiipp", true),
     ("jsc_f_special", "ppipp", true),
     ("jsc_f_loadthis", "pp", false),
-    ("jsc_f_tick", "pp", true),
+    ("jsc_f_tick", "pppi", true),
+    ("jsc_f_hot", "pp;", false),
+    ("jsc_f_guardcode", "ppp", true),
     ("jsc_f_cleanup", "pi", false),
     ("jsc_f_unwind", "pipp", false),
     ("jsc_f_op", "ppppiiip", true),
@@ -65,15 +68,19 @@ pub const HELPERS: &[(&str, &str, bool)] = &[
 fn helper_sig(cc: CallConv, params: &str, ret: bool) -> Signature {
     let mut s = Signature::new(cc);
     let mut fret = false;
+    let mut pret = false;
     for c in params.chars() {
         match c {
             'p' => s.params.push(AbiParam::new(types::I64)),
             'f' => s.params.push(AbiParam::new(types::F64)),
             ':' => fret = true,
+            ';' => pret = true,
             _ => s.params.push(AbiParam::new(types::I32)),
         }
     }
-    if fret {
+    if pret {
+        s.returns.push(AbiParam::new(types::I64));
+    } else if fret {
         s.returns.push(AbiParam::new(types::F64));
     } else if ret {
         s.returns.push(AbiParam::new(types::I32));
@@ -180,6 +187,7 @@ pub fn pure_arity(code: &FuncCode) -> Option<usize> {
 
 pub enum Mode {
     Fast,
+    Osr { pc: usize },
     Num { arity: usize, pure_target: Option<FuncId> },
     Pure { arity: usize, this_id: FuncId },
 }
@@ -199,11 +207,28 @@ pub mod inline;
 pub mod ea;
 
 pub struct SiteData {
-    pub calls: Vec<DataId>,
-    pub globals: Vec<DataId>,
-    pub props: Vec<DataId>,
+    pub calls: Option<DataId>,
+    pub globals: Option<DataId>,
+    pub props: Option<DataId>,
     pub flag: Option<DataId>,
+    pub hot: Option<DataId>,
 }
+
+pub struct SiteAddrs {
+    pub calls: Vec<usize>,
+    pub globals: Vec<usize>,
+    pub props: Vec<usize>,
+    pub codes: Vec<usize>,
+}
+
+pub enum Sites<'a> {
+    Packed(&'a SiteData),
+    Addrs(&'a SiteAddrs),
+}
+
+pub const CALL_STRIDE: usize = std::mem::size_of::<jsc_engine::fast::CallCache>();
+pub const GLOBAL_STRIDE: usize = std::mem::size_of::<jsc_engine::fast::GlobalCache>();
+pub const PROP_STRIDE: usize = jsc_engine::fast_ic::PROP_CACHE_SIZE;
 
 pub fn site_counts(code: &FuncCode) -> (usize, usize, usize) {
     let calls = code.ops.iter().filter(|o| matches!(o, Op::Call(_))).count();
@@ -221,7 +246,7 @@ pub fn define<M: Module>(
     code: &FuncCode,
     cc: CallConv,
     frontend: TargetFrontendConfig,
-    sites: Option<&SiteData>,
+    sites: Option<&Sites>,
     targets: &[FuncId],
     mode: Mode,
 ) -> Result<bool> {
@@ -240,6 +265,7 @@ pub fn define<M: Module>(
         Mode::Num { arity, .. } => emit::num_sig(cc, *arity),
         Mode::Pure { arity, .. } => emit::pure_sig(cc, *arity),
         Mode::Fast => emit::fast_sig(cc),
+        Mode::Osr { .. } => emit::osr_sig(cc),
     };
     let mut pure_ok = true;
     {
@@ -249,18 +275,35 @@ pub fn define<M: Module>(
             hrefs.insert(*name, module.declare_func_in_func(*fid, b.func));
         }
         let mut em = emit::Emitter::new(b, code, &plan, hrefs);
-        if let Some(sd) = sites {
-            let calls = sd.calls.iter().map(|d| module.declare_data_in_func(*d, em.b.func)).collect();
-            let globals = sd.globals.iter().map(|d| module.declare_data_in_func(*d, em.b.func)).collect();
-            let props = sd.props.iter().map(|d| module.declare_data_in_func(*d, em.b.func)).collect();
-            let flag = sd.flag.map(|d| module.declare_data_in_func(d, em.b.func));
-            em.set_sites(calls, globals, props, flag);
+        match sites {
+            Some(Sites::Packed(sd)) => {
+                let mut pool = |d: Option<DataId>, stride: usize, f: &mut emit::Emitter| match d {
+                    Some(d) => emit::Pool::Packed(module.declare_data_in_func(d, f.b.func), stride as i32),
+                    None => emit::Pool::Addrs(Vec::new()),
+                };
+                let calls = pool(sd.calls, CALL_STRIDE, &mut em);
+                let globals = pool(sd.globals, GLOBAL_STRIDE, &mut em);
+                let props = pool(sd.props, PROP_STRIDE, &mut em);
+                let flag = sd.flag.map(|d| module.declare_data_in_func(d, em.b.func));
+                let hot = sd.hot.map(|d| module.declare_data_in_func(d, em.b.func));
+                em.set_sites(calls, globals, props, flag, hot);
+            }
+            Some(Sites::Addrs(sa)) => {
+                em.set_sites(emit::Pool::Addrs(sa.calls.clone()), emit::Pool::Addrs(sa.globals.clone()), emit::Pool::Addrs(sa.props.clone()), None, None);
+                em.set_inline_codes(sa.codes.clone());
+                em.tier2 = true;
+            }
+            None => {}
         }
         let refs = targets.iter().map(|t| module.declare_func_in_func(*t, em.b.func)).collect();
         em.set_inline_targets(refs);
         em.set_layout(layout());
         match &mode {
             Mode::Fast => em.run(frontend),
+            Mode::Osr { pc } => {
+                em.set_osr(*pc);
+                em.run(frontend);
+            }
             Mode::Num { arity, pure_target } => {
                 em.set_numeric(*arity);
                 if let Some(pt) = pure_target {

@@ -29,6 +29,7 @@ pub fn native_object(root: &Rc<FuncCode>, image: &[u8], inline_targets: &[Vec<us
     let mut ctx = Context::new();
     let mut fbc = FunctionBuilderContext::new();
     let mut entries = Vec::with_capacity(all.len());
+    let mut site_rows: Vec<[Option<cranelift_module::DataId>; 4]> = Vec::with_capacity(all.len());
     let definable: Vec<bool> = all.iter().map(|c| crate::fast::definable(c)).collect();
     let mut fids = Vec::with_capacity(all.len());
     let mut arities: Vec<Option<usize>> = Vec::with_capacity(all.len());
@@ -44,11 +45,14 @@ pub fn native_object(root: &Rc<FuncCode>, image: &[u8], inline_targets: &[Vec<us
         if let Some(fid) = fids[i] {
             let targets: Vec<_> = inline_targets[i].iter().map(|t| fids[*t].ok_or_else(|| anyhow!("inline target not definable"))).collect::<Result<_>>()?;
             let (calls, globals, props) = crate::fast::site_counts(code);
-            let calls = site_data(&mut module, "call", i, calls, std::mem::size_of::<jsc_engine::fast::CallCache>())?;
-            let globals = site_data(&mut module, "global", i, globals, std::mem::size_of::<jsc_engine::fast::GlobalCache>())?;
-            let props = site_data(&mut module, "prop", i, props, jsc_engine::fast_ic::PROP_CACHE_SIZE)?;
-            let flag = site_data(&mut module, "flag", i, 1, 8)?.pop();
-            let sites = crate::fast::SiteData { calls, globals, props, flag };
+            let calls = site_data(&mut module, "call", i, calls, crate::fast::CALL_STRIDE)?;
+            let globals = site_data(&mut module, "global", i, globals, crate::fast::GLOBAL_STRIDE)?;
+            let props = site_data(&mut module, "prop", i, props, crate::fast::PROP_STRIDE)?;
+            let flag = site_data(&mut module, "flag", i, 1, 8)?;
+            let hot = site_data(&mut module, "hot", i, 1, jsc_engine::tier::HOT_SIZE)?;
+            site_rows.push([calls, globals, props, hot]);
+            let sd = crate::fast::SiteData { calls, globals, props, flag, hot };
+            let sites = crate::fast::Sites::Packed(&sd);
             let done = crate::fast::define(&mut module, &mut ctx, &mut fbc, fid, &helpers, code, cc, frontend, Some(&sites), &targets, crate::fast::Mode::Fast)?;
             if done {
                 fast = Some(fid);
@@ -67,8 +71,38 @@ pub fn native_object(root: &Rc<FuncCode>, image: &[u8], inline_targets: &[Vec<us
                 }
             }
         }
+        if fids[i].is_none() {
+            site_rows.push([None; 4]);
+        }
         entries.push((id, fast, num));
     }
+    let mut d = DataDescription::new();
+    d.define(vec![0u8; site_rows.len() * 32].into_boxed_slice());
+    for (i, row) in site_rows.iter().enumerate() {
+        for (k, id) in row.iter().enumerate() {
+            if let Some(id) = id {
+                let r = module.declare_data_in_data(*id, &mut d);
+                d.write_data_addr((i * 32 + k * 8) as u32, r, 0);
+            }
+        }
+    }
+    let st = module.declare_data("jsc_site_table", Linkage::Export, false, false)?;
+    module.define_data(st, &d)?;
+    let mut blob: Vec<u8> = Vec::new();
+    for t in inline_targets {
+        blob.extend_from_slice(&(t.len() as u32).to_le_bytes());
+        for x in t {
+            blob.extend_from_slice(&(*x as u32).to_le_bytes());
+        }
+    }
+    let tt = module.declare_data("jsc_target_table", Linkage::Export, false, false)?;
+    let mut d = DataDescription::new();
+    d.define(blob.clone().into_boxed_slice());
+    module.define_data(tt, &d)?;
+    let ttl = module.declare_data("jsc_target_table_len", Linkage::Export, false, false)?;
+    let mut d = DataDescription::new();
+    d.define((blob.len() as u64).to_le_bytes().to_vec().into_boxed_slice());
+    module.define_data(ttl, &d)?;
     let mut d = DataDescription::new();
     d.define(vec![0u8; entries.len() * 24].into_boxed_slice());
     for (i, (id, fast, num)) in entries.iter().enumerate() {
@@ -109,17 +143,16 @@ pub fn native_object(root: &Rc<FuncCode>, image: &[u8], inline_targets: &[Vec<us
     module.finish().emit().map_err(|e| anyhow!("object emission failed: {e}"))
 }
 
-fn site_data<M: Module>(module: &mut M, kind: &str, func: usize, n: usize, size: usize) -> Result<Vec<cranelift_module::DataId>> {
-    let mut ids = Vec::with_capacity(n);
-    for k in 0..n {
-        let id = module.declare_data(&format!("jsc_{kind}_cache_{func}_{k}"), Linkage::Local, true, false)?;
-        let mut d = DataDescription::new();
-        d.define_zeroinit(size);
-        d.set_align(8);
-        module.define_data(id, &d)?;
-        ids.push(id);
+fn site_data<M: Module>(module: &mut M, kind: &str, func: usize, n: usize, size: usize) -> Result<Option<cranelift_module::DataId>> {
+    if n == 0 {
+        return Ok(None);
     }
-    Ok(ids)
+    let id = module.declare_data(&format!("jsc_{kind}_cache_{func}"), Linkage::Local, true, false)?;
+    let mut d = DataDescription::new();
+    d.define_zeroinit(n * size);
+    d.set_align(8);
+    module.define_data(id, &d)?;
+    Ok(Some(id))
 }
 
 fn drop_completion_value(root: &mut Rc<FuncCode>) {

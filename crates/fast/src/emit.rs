@@ -25,6 +25,13 @@ pub fn fast_sig(cc: CallConv) -> Signature {
     s
 }
 
+pub fn osr_sig(cc: CallConv) -> Signature {
+    let mut s = fast_sig(cc);
+    s.params.push(AbiParam::new(types::I64));
+    s.params.push(AbiParam::new(types::I64));
+    s
+}
+
 pub fn num_sig(cc: CallConv, k: usize) -> Signature {
     let mut s = Signature::new(cc);
     for _ in 0..4 {
@@ -122,9 +129,18 @@ pub struct Emitter<'a, 'b> {
     stack: Vec<Opd>,
     terminated: bool,
     gen_ss: Option<StackSlot>,
-    call_sites: Option<Vec<ir::GlobalValue>>,
-    global_sites: Option<Vec<ir::GlobalValue>>,
-    prop_sites: Option<Vec<ir::GlobalValue>>,
+    call_sites: Option<Pool>,
+    global_sites: Option<Pool>,
+    prop_sites: Option<Pool>,
+    hot_site: Option<ir::GlobalValue>,
+    inline_codes: Option<Vec<usize>>,
+    pub tier2: bool,
+    osr_pc: Option<usize>,
+    osr_frame: Value,
+    osr_xfer: Value,
+    osr_ss: Option<StackSlot>,
+    osr_list: Vec<usize>,
+    known: HashMap<usize, (u64, Value)>,
     layout: Option<jsc_engine::layout::Layout>,
     skip: Option<usize>,
     env_mode: bool,
@@ -168,9 +184,24 @@ struct ObjMemo {
 }
 
 #[derive(Clone, Copy)]
-enum Site {
+pub(crate) enum Site {
     Gv(ir::GlobalValue),
+    GvOff(ir::GlobalValue, i32),
     Addr(i64),
+}
+
+pub enum Pool {
+    Packed(ir::GlobalValue, i32),
+    Addrs(Vec<usize>),
+}
+
+impl Pool {
+    fn at(&self, rank: usize, what: &str) -> Site {
+        match self {
+            Pool::Packed(gv, stride) => Site::GvOff(*gv, rank as i32 * *stride),
+            Pool::Addrs(v) => Site::Addr(*v.get(rank).unwrap_or_else(|| panic!("{what} site data exhausted")) as i64),
+        }
+    }
 }
 
 impl<'a, 'b> Emitter<'a, 'b> {
@@ -192,8 +223,15 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let budget = b.declare_var(types::I32);
         let cur_env = b.declare_var(types::I64);
         let env_ss = b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 16, 3));
-        let gen_ss = if code.ops.iter().any(|o| crate::fast::plan::generic_effect(o).is_some()) {
+        let gen_ss = if code.ops.iter().any(|o| crate::plan::generic_effect(o).is_some()) {
             Some(b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, jsc_engine::fast::GEN_FRAME_SIZE as u32, 3)))
+        } else {
+            None
+        };
+        let osr_list: Vec<usize> = (0..plan.locals.len()).filter(|l| plan.num_class[*l]).collect();
+        let has_loop = code.ops.iter().enumerate().any(|(pc, o)| matches!(o, Op::Jump(t) if *t as usize <= pc));
+        let osr_ss = if has_loop {
+            Some(b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, (osr_list.len().max(1) as u32) * 8, 3)))
         } else {
             None
         };
@@ -224,6 +262,15 @@ impl<'a, 'b> Emitter<'a, 'b> {
             call_sites: None,
             global_sites: None,
             prop_sites: None,
+            hot_site: None,
+            inline_codes: None,
+            tier2: false,
+            osr_pc: None,
+            osr_frame: dummy,
+            osr_xfer: dummy,
+            osr_ss,
+            osr_list,
+            known: HashMap::new(),
             layout: None,
             skip: None,
             env_mode: plan.env_mode,
@@ -476,10 +523,16 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let realm = self.b.ins().load(types::I32, TRUSTED, vm, jsc_engine::fast::VM_REALM);
         let crealm = self.b.ins().load(types::I32, TRUSTED, cache, jsc_engine::fast::CC_REALM);
         let sr = self.b.ins().icmp(IntCC::Equal, realm, crealm);
-        let ff = self.b.ins().load(types::I64, TRUSTED, cache, jsc_engine::fast::CC_FF);
-        let fref = self.inline_refs[tidx as usize];
-        let want = self.b.ins().func_addr(types::I64, fref);
-        let sf = self.b.ins().icmp(IntCC::Equal, ff, want);
+        let sf = if let Some(codes) = &self.inline_codes {
+            let cc = self.b.ins().load(types::I64, TRUSTED, cache, jsc_engine::fast::CC_CODE);
+            let want = self.b.ins().iconst(types::I64, codes[tidx as usize] as i64);
+            self.b.ins().icmp(IntCC::Equal, cc, want)
+        } else {
+            let ff = self.b.ins().load(types::I64, TRUSTED, cache, jsc_engine::fast::CC_FF);
+            let fref = self.inline_refs[tidx as usize];
+            let want = self.b.ins().func_addr(types::I64, fref);
+            self.b.ins().icmp(IntCC::Equal, ff, want)
+        };
         let c1 = self.b.ins().band(isobj, same);
         let c2 = self.b.ins().band(sr, sf);
         let ok = self.b.ins().band(c1, c2);
@@ -501,9 +554,14 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let a = self.pos(i);
         let vm = self.vm;
         let ok = if is_fn {
-            let fref = self.inline_refs[arg as usize];
-            let want = self.b.ins().func_addr(types::I64, fref);
-            self.call("jsc_f_guardfn", &[vm, a, want]).unwrap()
+            if let Some(codes) = &self.inline_codes {
+                let want = self.b.ins().iconst(types::I64, codes[arg as usize] as i64);
+                self.call("jsc_f_guardcode", &[vm, a, want]).unwrap()
+            } else {
+                let fref = self.inline_refs[arg as usize];
+                let want = self.b.ins().func_addr(types::I64, fref);
+                self.call("jsc_f_guardfn", &[vm, a, want]).unwrap()
+            }
         } else {
             let (ctx, k) = (self.ctx, self.iconst32(arg as i64));
             self.call("jsc_f_guardprop", &[vm, ctx, k, a]).unwrap()
@@ -545,6 +603,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
     }
 
     fn kill_memos(&mut self) {
+        self.known.clear();
         if self.lenmemo.is_empty() && self.objmemo.is_empty() && self.fcache.is_empty() {
             return;
         }
@@ -558,6 +617,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
     }
 
     fn kill_memo_of(&mut self, l: usize) {
+        self.known.remove(&l);
         let z = self.b.ins().iconst(types::I8, 0);
         if let Some((vv, _)) = self.lenmemo.get(&l).copied() {
             self.b.def_var(vv, z);
@@ -1045,6 +1105,11 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.args = p[2];
             self.argc = p[3];
             self.out = p[4];
+            if self.osr_pc.is_some() {
+                self.osr_frame = p[5];
+                self.osr_xfer = p[6];
+            }
+            self.emit_hot_entry();
         }
 
         self.var_g = vec![None; self.plan.locals.len()];
@@ -1065,6 +1130,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let zero_env = self.b.ins().iconst(types::I64, 0);
         self.b.def_var(self.cur_env, zero_env);
         self.find_borrow_classes();
+        if self.osr_pc.is_some() {
+            self.emit_osr_entry(&smap);
+        } else {
         if let Some(g) = self.gen_ss {
             let a = self.b.ins().stack_addr(types::I64, g, 0);
             let z = self.b.ins().iconst(types::I8, 0);
@@ -1121,6 +1189,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         } else {
             self.b.ins().jump(g0, &[]);
         }
+        }
         self.terminated = true;
 
         if self.plan.spec {
@@ -1165,6 +1234,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 continue;
             }
             if let Some(blk) = self.blocks.get(&pc).copied() {
+                self.known.clear();
                 if !self.terminated {
                     self.materialize_all();
                     self.b.ins().jump(blk, &[]);
@@ -1230,7 +1300,19 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.b.switch_to_block(tick);
             let vm = self.vm;
             let exc = self.exc();
-            let st = self.call("jsc_f_tick", &[vm, exc]).unwrap();
+            let ctx = self.ctx;
+            let osr = self.osr_ok();
+            let pcv = self.iconst32(if osr { t as i64 } else { -1 });
+            let st = self.call("jsc_f_tick", &[vm, exc, ctx, pcv]).unwrap();
+            if osr {
+                let is2 = self.b.ins().icmp_imm(IntCC::Equal, st, 2);
+                let ob = self.b.create_block();
+                let cb = self.b.create_block();
+                self.b.ins().brif(is2, ob, &[], cb, &[]);
+                self.b.switch_to_block(ob);
+                self.emit_osr_exit();
+                self.b.switch_to_block(cb);
+            }
             self.check(st);
             let r = self.iconst32(1024);
             self.b.def_var(self.budget, r);
@@ -1656,7 +1738,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         }
         let mut p = pc;
         for _ in 0..8 {
-            let Some((c, idx)) = crate::fast::plan::consumer(self.code, p) else { return false };
+            let Some((c, idx)) = crate::plan::consumer(self.code, p) else { return false };
             match &self.code.ops[c] {
                 Op::Add => {
                     let start = if p > 0 && matches!(self.code.ops[p], Op::GetProp(_)) && matches!(self.code.ops[p - 1], Op::GetVar(..)) { p - 1 } else { p };
@@ -1674,22 +1756,149 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 Op::SetVar(h, s) | Op::InitVar(h, s) => {
                     return matches!(self.local_index(c, *h, *s), Ok(l) if self.var_s[l].is_some());
                 }
-                op => return crate::fast::plan::use_class(op, idx) == crate::fast::plan::Use::Numeric,
+                op => return crate::plan::use_class(op, idx) == crate::plan::Use::Numeric,
             }
         }
         false
     }
 
-    pub fn set_sites(&mut self, calls: Vec<ir::GlobalValue>, globals: Vec<ir::GlobalValue>, props: Vec<ir::GlobalValue>, flag: Option<ir::GlobalValue>) {
+    pub fn set_sites(&mut self, calls: Pool, globals: Pool, props: Pool, flag: Option<ir::GlobalValue>, hot: Option<ir::GlobalValue>) {
         self.call_sites = Some(calls);
         self.global_sites = Some(globals);
         self.prop_sites = Some(props);
         self.flag_site = flag;
+        self.hot_site = hot;
+    }
+
+    pub fn set_osr(&mut self, pc: usize) {
+        self.osr_pc = Some(pc);
+    }
+
+    fn osr_ok(&self) -> bool {
+        self.num_arity.is_none()
+            && !self.env_mode
+            && self.gen_ss.is_none()
+            && self.hot_site.is_some()
+            && self.osr_ss.is_some()
+            && self.pure_self.is_none()
+            && self.osr_pc.is_none()
+    }
+
+    fn emit_osr_exit(&mut self) {
+        let saved = self.stack.clone();
+        self.materialize_all();
+        for l in 0..self.plan.locals.len() {
+            if self.plan.spec_class[l] && !self.plan.num_class[l] && !self.env_mode && self.da[l / 64] >> (l % 64) & 1 == 1 {
+                if let (Some(v), Some(_)) = (self.var_of[l], self.mem_of[l]) {
+                    let x = self.b.use_var(v);
+                    let a = self.mem_local(l);
+                    self.store_num(a, x);
+                }
+            }
+        }
+        self.pin_all();
+        let xs = self.b.ins().stack_addr(types::I64, self.osr_ss.unwrap(), 0);
+        let list = self.osr_list.clone();
+        for (k, l) in list.iter().enumerate() {
+            let v = self.var_g[*l].unwrap();
+            let x = self.b.use_var(v);
+            self.b.ins().store(TRUSTED, x, xs, (k * 8) as i32);
+        }
+        let hot = self.b.ins().symbol_value(types::I64, self.hot_site.unwrap());
+        let fnp = self.b.ins().load(types::I64, TRUSTED, hot, jsc_engine::tier::HOT_OSR);
+        let sig = self.b.import_signature(osr_sig(self.cc));
+        let frame = self.addr(0);
+        let (vm, ctx, args, argc, out) = (self.vm, self.ctx, self.args, self.argc, self.out);
+        let call = self.b.ins().call_indirect(sig, fnp, &[vm, ctx, args, argc, out, frame, xs]);
+        let r = self.b.inst_results(call)[0];
+        self.b.ins().return_(&[r]);
+        self.stack = saved;
+    }
+
+    fn emit_osr_entry(&mut self, smap: &HashMap<usize, ir::Block>) {
+        let pc = self.osr_pc.unwrap();
+        let (frame, xfer) = (self.osr_frame, self.osr_xfer);
+        for i in 0..self.total {
+            let w0 = self.b.ins().load(types::I64, TRUSTED, frame, (i as i32) * VSZ);
+            let w1 = self.b.ins().load(types::I64, TRUSTED, frame, (i as i32) * VSZ + 8);
+            let a = self.addr(i);
+            self.b.ins().store(TRUSTED, w0, a, 0);
+            self.b.ins().store(TRUSTED, w1, a, 8);
+        }
+        let list = self.osr_list.clone();
+        for (k, l) in list.iter().enumerate() {
+            let x = self.b.ins().load(types::F64, TRUSTED, xfer, (k * 8) as i32);
+            let v = self.var_g[*l].unwrap();
+            self.b.def_var(v, x);
+        }
+        let g = self.gmap[&pc];
+        if self.plan.spec {
+            let s = smap[&pc];
+            self.da = self.plan.entry_da.get(&pc).cloned().unwrap_or_default();
+            if !self.da.is_empty() {
+                for l in 0..self.plan.locals.len() {
+                    if self.plan.spec_class[l] && !self.plan.num_class[l] && !self.env_mode && self.da[l / 64] >> (l % 64) & 1 == 1 {
+                        if let (Some(v), Some(_)) = (self.var_s[l], self.mem_of[l]) {
+                            let a = self.mem_local(l);
+                            let t = self.tag_eq(a, 3);
+                            let ok = self.b.create_block();
+                            self.b.ins().brif(t, ok, &[], g, &[]);
+                            self.b.switch_to_block(ok);
+                            let x = self.b.ins().load(types::F64, TRUSTED, a, 8);
+                            self.b.def_var(v, x);
+                        }
+                    }
+                }
+            }
+            self.b.ins().jump(s, &[]);
+        } else {
+            self.b.ins().jump(g, &[]);
+        }
+    }
+
+    pub fn set_inline_codes(&mut self, codes: Vec<usize>) {
+        self.inline_codes = Some(codes);
+    }
+
+    fn emit_hot_entry(&mut self) {
+        let Some(gv) = self.hot_site else { return };
+        let (vm, ctx) = (self.vm, self.ctx);
+        let h = self.b.ins().symbol_value(types::I64, gv);
+        let c = self.b.ins().load(types::I32, TRUSTED, h, jsc_engine::tier::HOT_COUNT);
+        let n = self.b.ins().iadd_imm_s(c, -1);
+        self.b.ins().store(TRUSTED, n, h, jsc_engine::tier::HOT_COUNT);
+        let zero = self.b.ins().icmp_imm(IntCC::Equal, n, 0);
+        let fire = self.b.create_block();
+        let chk = self.b.create_block();
+        self.b.ins().brif(zero, fire, &[], chk, &[]);
+        self.b.switch_to_block(fire);
+        self.call("jsc_f_hot", &[vm, ctx]);
+        self.b.ins().jump(chk, &[]);
+        self.b.switch_to_block(chk);
+        let t2 = self.b.ins().load(types::I64, TRUSTED, h, jsc_engine::tier::HOT_TIER2);
+        let fwd = self.b.create_block();
+        let cont = self.b.create_block();
+        self.b.ins().brif(t2, fwd, &[], cont, &[]);
+        self.b.switch_to_block(fwd);
+        let sig = self.b.import_signature(fast_sig(self.cc));
+        let (args, argc, out) = (self.args, self.argc, self.out);
+        let call = self.b.ins().call_indirect(sig, t2, &[vm, ctx, args, argc, out]);
+        let r = self.b.inst_results(call)[0];
+        self.b.ins().return_(&[r]);
+        self.b.switch_to_block(cont);
     }
 
     fn site_value(&mut self, s: Site) -> Value {
         match s {
             Site::Gv(gv) => self.b.ins().symbol_value(types::I64, gv),
+            Site::GvOff(gv, off) => {
+                let base = self.b.ins().symbol_value(types::I64, gv);
+                if off == 0 {
+                    base
+                } else {
+                    self.b.ins().iadd_imm_s(base, off as i64)
+                }
+            }
             Site::Addr(a) => self.b.ins().iconst(types::I64, a),
         }
     }
@@ -1705,7 +1914,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             .count();
         let pool = if call { &self.call_sites } else { &self.global_sites };
         let s = match pool {
-            Some(p) => Site::Gv(*p.get(rank).expect("cache site data exhausted")),
+            Some(p) => p.at(rank, "cache"),
             None => Site::Addr(if call { jsc_engine::fast::new_call_cache() } else { jsc_engine::fast::new_global_cache() } as i64),
         };
         self.memo.insert(key, s);
@@ -1722,7 +1931,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             .filter(|o| matches!(o, Op::GetProp(_) | Op::SetProp(_) | Op::InitProp(_)))
             .count();
         let s = match &self.prop_sites {
-            Some(p) => Site::Gv(*p.get(rank).expect("prop cache site data exhausted")),
+            Some(p) => p.at(rank, "prop cache"),
             None => Site::Addr(jsc_engine::fast_ic::new_prop_cache() as i64),
         };
         self.memo.insert(key, s);
@@ -1757,6 +1966,10 @@ impl<'a, 'b> Emitter<'a, 'b> {
     }
 
     fn emit_bail(&mut self, resume: usize) {
+        self.emit_bail_ex(resume, true);
+    }
+
+    fn emit_bail_ex(&mut self, resume: usize, set_flag: bool) {
         let saved = self.stack.clone();
         self.materialize_all();
         for l in 0..self.plan.locals.len() {
@@ -1772,9 +1985,11 @@ impl<'a, 'b> Emitter<'a, 'b> {
         if self.num_arity.is_some() {
             self.fill_args();
         }
-        let fa = self.flag_addr();
-        let one = self.b.ins().iconst(types::I8, 1);
-        self.b.ins().store(TRUSTED, one, fa, 0);
+        if set_flag {
+            let fa = self.flag_addr();
+            let one = self.b.ins().iconst(types::I8, 1);
+            self.b.ins().store(TRUSTED, one, fa, 0);
+        }
         let g = self.gblock(resume);
         self.b.ins().jump(g, &[]);
         self.stack = saved;
@@ -2875,7 +3090,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 self.b.ins().jump(self.unwind, &[]);
                 self.terminated = true;
             }
-            _ => match crate::fast::plan::generic_effect(op) {
+            _ => match crate::plan::generic_effect(op) {
                 Some((pops, pushes)) => self.emit_generic(pc, pops, pushes),
                 None => {
                     self.b.ins().trap(TrapCode::unwrap_user(3));

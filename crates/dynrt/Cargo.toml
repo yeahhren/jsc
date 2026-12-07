@@ -14,4 +14,5 @@ intl = ["jsc-engine/intl"]
 
 [dependencies]
 jsc-engine = { path = "../engine", default-features = false }
+jsc-fast = { path = "../fast" }
 mimalloc = "0.1.52"

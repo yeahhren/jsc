@@ -1,7 +1,7 @@
 pub mod bc;
 pub mod codegen;
 pub mod dynbuild;
-pub mod fast;
+pub use jsc_fast as fast;
 pub mod jit;
 pub mod link;
 pub mod lower;
