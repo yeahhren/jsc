@@ -1,5 +1,6 @@
 mod child;
 mod net;
+mod sqlite;
 mod ops;
 
 use crate::builtins::arraybuffer::{byte_length, read_bytes, write_bytes};
