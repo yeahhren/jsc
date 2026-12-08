@@ -266,6 +266,7 @@ pub fn define<M: Module>(
     let Some(plan) = plan::build_with(code, hints) else { return Ok(false) };
     if std::env::var_os("JSC_DUMP_OPS").is_some() {
         eprintln!("== {} kind={:?} this={:?}", code.name.to_string(), code.kind, code.this_slot);
+        eprintln!("num={:?} spec={:?} int={:?} spec_on={} hints={:?}", plan.num_class, plan.spec_class, plan.int_class, plan.spec, hints);
         for (pc, op) in code.ops.iter().enumerate() {
             eprintln!("{pc:4} d={:2} {op:?}", plan.depth[pc]);
         }

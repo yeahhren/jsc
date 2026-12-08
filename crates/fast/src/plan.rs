@@ -38,6 +38,7 @@ pub struct Plan {
     pub env_mode: bool,
     pub spec_class: Vec<bool>,
     pub int_class: Vec<bool>,
+    pub unread: Vec<bool>,
     pub entry_da: HashMap<usize, Vec<u64>>,
     pub spec: bool,
 }
@@ -145,6 +146,19 @@ pub fn consumer(code: &FuncCode, pc: usize) -> Option<(usize, usize)> {
     let mut i = pc + 1;
     while i < code.ops.len() && i < pc + 64 {
         let op = &code.ops[i];
+        if let Op::GuardCall(_, n, g) = op {
+            let g = *g as usize;
+            let diamond = g >= 1 && matches!(code.ops.get(g - 1), Some(Op::Jump(j)) if *j as usize == g + 1) && matches!(code.ops.get(g), Some(Op::Call(_)));
+            if diamond {
+                let pops = *n as usize + 2;
+                if pops > h {
+                    return Some((g, pops - 1 - h));
+                }
+                h = h - pops + 1;
+                i = g + 1;
+                continue;
+            }
+        }
         let (pops, pushes) = effect(op)?;
         if pops > h {
             return Some((i, pops - 1 - h));
@@ -348,7 +362,7 @@ pub fn build_with(code: &FuncCode, hints: &[u8]) -> Option<Plan> {
         }
     }
     let env_mode = code.ops.iter().enumerate().any(|(pc, o)| matches!(o, Op::Closure(i) if depth[pc] >= 0 && captures(&code.funcs[*i as usize])));
-    let mut plan = Plan { depth, scopes, max_depth, locals, base, leaders, num_class, env_mode, spec_class: Vec::new(), int_class: Vec::new(), entry_da: HashMap::new(), spec: false };
+    let mut plan = Plan { depth, scopes, max_depth, locals, base, leaders, num_class, env_mode, spec_class: Vec::new(), int_class: Vec::new(), unread: Vec::new(), entry_da: HashMap::new(), spec: false };
     classify(code, &mut plan, hints);
     if env_mode {
         plan.num_class.iter_mut().for_each(|c| *c = false);
@@ -359,7 +373,30 @@ pub fn build_with(code: &FuncCode, hints: &[u8]) -> Option<Plan> {
         plan.spec_class = plan.num_class.clone();
     }
     plan.int_class = if plan.spec { int_classify(code, &plan) } else { vec![false; plan.locals.len()] };
+    plan.unread = unread_locals(code, &plan);
     Some(plan)
+}
+
+fn unread_locals(code: &FuncCode, plan: &Plan) -> Vec<bool> {
+    let nl = plan.locals.len();
+    let opaque = plan.env_mode
+        || code.ops.iter().any(|o| matches!(o, Op::BindThis(..) | Op::DirectEval(..) | Op::TailDirectEval(..) | Op::CheckEvalVar(_) | Op::DeclareEvalVar(_) | Op::SetEvalVar(_)));
+    if opaque {
+        return vec![false; nl];
+    }
+    let mut unread: Vec<bool> = plan.locals.iter().map(|l| !l.special).collect();
+    for (pc, op) in code.ops.iter().enumerate() {
+        if plan.depth[pc] < 0 {
+            continue;
+        }
+        if let Op::GetVar(h, s) = op {
+            match local_of(plan, pc, *h, *s) {
+                Some(l) => unread[l] = false,
+                None => {}
+            }
+        }
+    }
+    unread
 }
 
 fn captures(code: &FuncCode) -> bool {

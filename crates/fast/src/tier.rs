@@ -201,7 +201,13 @@ impl Main {
     }
 
     fn hints_of(&self, i: usize) -> Vec<u8> {
-        (0..self.pending.codes[i].ops.len()).map(|pc| self.hint_at(i, pc)).collect()
+        let v: Vec<u8> = (0..self.pending.codes[i].ops.len()).map(|pc| self.hint_at(i, pc)).collect();
+        if std::env::var_os("JSC_DBG_HINTS").is_some() {
+            let p = self.pending.rows[i].prof;
+            let raw: Vec<u8> = if p == 0 { Vec::new() } else { (0..self.pending.codes[i].ops.len() * 2).map(|k| unsafe { *((p + k) as *const u8) }).collect() };
+            eprintln!("hints fn#{i} prof={p:#x} hints={v:?} raw={raw:?}");
+        }
+        v
     }
 
     fn all_call_caches(&self) -> Vec<*mut CallCache> {
