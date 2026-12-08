@@ -1,31 +1,13 @@
+mod config;
 mod dynamic;
+mod init;
+mod ui;
 
 use anyhow::{anyhow, bail, Result};
+use overture_base::term::{self, Mode};
 use overture_compiler::{jit::HotSession, CompileOptions};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
-
-const HELP: &str = "\
-\x1b[31m overture [dev]
-    > Ahead-of-time compiler for JavaScript
-
-USAGE
-  overture build <file.ts> [-o out] [options]   Compile to a native executable
-  overture exec  <file.js> [--jit]              Run any JavaScript on the dynamic engine (--jit: native code)
-  overture run   <file.ts> [options]            Compile in-memory (JIT) and run immediately
-  overture dev   <file.ts> [options]            Run with function-granular hot reload
-
-OPTIONS
-  --intl            Link the full Intl/Temporal runtime even if the program does not reference them
-  --no-opt          Disable optimizations (fast compile)
-  --no-inline       Disable the MIR inliner
-  --lto <mode>      Whole-program optimisation: off, thin (default) or aggressive (closed world)
-  --no-rc-opts      Disable borrow inference / retain-release elision
-  --emit obj        Write a relocatable object file instead of linking
-  --target <triple> Cross-compile (e.g. aarch64-apple-ios, x86_64-unknown-linux-gnu)
-  --native          Allow host-specific CPU features (not portable)
-  --time            Print per-phase timings
-";
 
 struct Args {
     cmd: String,
@@ -35,40 +17,63 @@ struct Args {
     time: bool,
     jit: bool,
     intl: bool,
+    quiet: bool,
+    color: Option<Mode>,
+    option_flags: Vec<String>,
+    lto_set: bool,
+    target_set: bool,
     frames: Option<u64>,
     opts: CompileOptions,
     rest: Vec<String>,
 }
 
+fn parse_lto(v: &str) -> Result<overture_compiler::fast::inline::Lto> {
+    use overture_compiler::fast::inline::Lto;
+    Ok(match v {
+        "off" => Lto::Off,
+        "thin" => Lto::Thin,
+        "aggressive" | "full" => Lto::Aggressive,
+        _ => bail!("lto takes off, thin or aggressive, not `{v}`"),
+    })
+}
+
 fn parse_args() -> Result<Args> {
-    let mut it = std::env::args().skip(1);
-    let cmd = it.next().unwrap_or_default();
+    let mut it = std::env::args().skip(1).peekable();
     let mut a = Args {
-        cmd,
+        cmd: String::new(),
         file: None,
         out: None,
         emit_obj: false,
         time: false,
         jit: false,
         intl: false,
+        quiet: false,
+        color: None,
+        option_flags: vec![],
+        lto_set: false,
+        target_set: false,
         frames: None,
         opts: CompileOptions::default(),
         rest: vec![],
     };
+    let mut cmd_seen = false;
     while let Some(x) = it.next() {
         match x.as_str() {
             "-o" => a.out = Some(it.next().ok_or_else(|| anyhow!("-o needs a path"))?.into()),
+            "-O" | "--option" => a.option_flags.push(it.next().ok_or_else(|| anyhow!("{x} needs key=value"))?),
+            "-q" | "--quiet" => a.quiet = true,
+            "-h" | "--help" => a.cmd = "help".to_string(),
+            "-V" | "--version" => a.cmd = "version".to_string(),
+            "--color" => {
+                let v = it.next().unwrap_or_default();
+                a.color = Some(Mode::parse(&v).ok_or_else(|| anyhow!("--color takes auto, always or never, not `{v}`"))?);
+            }
             "--no-opt" => a.opts.optimize = false,
             "--no-inline" => a.opts.inline = false,
             "--no-rc-opts" => a.opts.rc_opts = false,
             "--lto" => {
-                let v = it.next().unwrap_or_default();
-                a.opts.lto = match v.as_str() {
-                    "off" => overture_compiler::fast::inline::Lto::Off,
-                    "thin" => overture_compiler::fast::inline::Lto::Thin,
-                    "aggressive" | "full" => overture_compiler::fast::inline::Lto::Aggressive,
-                    _ => bail!("--lto takes off, thin or aggressive"),
-                };
+                a.opts.lto = parse_lto(&it.next().unwrap_or_default())?;
+                a.lto_set = true;
             }
             "--native" => a.opts.native_cpu = true,
             "--verify" => a.opts.verify = true,
@@ -83,14 +88,21 @@ fn parse_args() -> Result<Args> {
                     bail!("--emit supports only `obj`");
                 }
             }
-            "--target" => a.opts.target = Some(it.next().ok_or_else(|| anyhow!("--target needs a triple"))?),
+            "--target" => {
+                a.opts.target = Some(it.next().ok_or_else(|| anyhow!("--target needs a triple"))?);
+                a.target_set = true;
+            }
             "--frames" => {
                 a.frames =
                     Some(it.next().and_then(|s| s.parse().ok()).ok_or_else(|| anyhow!("--frames needs a number"))?)
             }
-            s if s.starts_with('-') => bail!("unknown option `{s}`\n\n{HELP}"),
+            s if s.starts_with("-O") && s.len() > 2 => a.option_flags.push(s[2..].to_string()),
+            s if s.starts_with('-') => bail!("unknown flag `{s}`; run `overture help` for the list"),
             s => {
-                if a.file.is_none() {
+                if !cmd_seen && a.cmd.is_empty() {
+                    a.cmd = s.to_string();
+                    cmd_seen = true;
+                } else if a.file.is_none() {
                     a.file = Some(s.into());
                 } else {
                     a.rest.push(s.to_string());
@@ -105,35 +117,155 @@ fn parse_args() -> Result<Args> {
 static ALLOC: overture_engine::gc::GcAlloc = overture_engine::gc::GcAlloc;
 
 fn ms(d: Duration) -> String {
-    format!("{:.1}ms", d.as_secs_f64() * 1000.0)
+    ui::ms(d)
 }
 
 const STACK_BYTES: usize = 256 * 1024 * 1024;
 
 fn main() {
+    overture_base::crash::install("overture", ui::VERSION);
     let h = std::thread::Builder::new().stack_size(STACK_BYTES).spawn(real_main);
     let r = match h {
         Ok(h) => h.join().unwrap_or_else(|_| std::process::exit(70)),
         Err(_) => real_main(),
     };
     if let Err(e) = r {
-        eprintln!("{e}");
+        ui::fail(&e);
         std::process::exit(1);
     }
 }
 
-fn real_main() -> Result<()> {
-    let a = parse_args()?;
-    if a.cmd.is_empty() || a.cmd == "help" || a.cmd == "--help" || a.cmd == "-h" {
-        print!("{HELP}");
-        return Ok(());
+fn setup_options(a: &Args, cfg: &config::Config) -> Result<()> {
+    let mut o = overture_base::Options::default();
+    for (k, v) in &cfg.options {
+        o.set(k, v).map_err(|e| anyhow!("overture.toml: {e}"))?;
     }
-    let file = a.file.clone().ok_or_else(|| anyhow!("missing input file\n\n{HELP}"))?;
+    if let Ok(v) = std::env::var("OVERTURE_OPTIONS") {
+        o.apply(&v).map_err(|e| anyhow!("OVERTURE_OPTIONS: {e}"))?;
+    }
+    for f in &a.option_flags {
+        o.apply(f).map_err(|e| anyhow!("-O {f}: {e}"))?;
+    }
+    if a.color.is_none() {
+        if let Some(m) = Mode::parse(&o.log_color) {
+            term::set_mode(m);
+        }
+    }
+    overture_base::options::init(o);
+    Ok(())
+}
+
+fn apply_config(a: &mut Args, cfg: &config::Config) -> Result<()> {
+    if let Some(v) = cfg.optimize {
+        if a.opts.optimize {
+            a.opts.optimize = v;
+        }
+    }
+    if let Some(v) = cfg.inline {
+        if a.opts.inline {
+            a.opts.inline = v;
+        }
+    }
+    if let Some(v) = cfg.native {
+        a.opts.native_cpu |= v;
+    }
+    if let Some(v) = cfg.intl {
+        a.intl |= v;
+    }
+    if !a.lto_set {
+        if let Some(l) = &cfg.lto {
+            a.opts.lto = parse_lto(l).map_err(|e| anyhow!("overture.toml [build]: {e}"))?;
+        }
+    }
+    if !a.target_set {
+        if let Some(t) = &cfg.target {
+            a.opts.target = Some(t.clone());
+        }
+    }
+    if a.out.is_none() {
+        if let (Some(o), Some(root)) = (&cfg.out, &cfg.root) {
+            a.out = Some(root.join(o));
+        }
+    }
+    Ok(())
+}
+
+fn run_script(cfg: &config::Config, name: &str, script: &str, extra: &[String]) -> Result<()> {
+    let root = cfg.root.clone().unwrap_or_else(|| PathBuf::from("."));
+    let p = ui::err();
+    eprintln!(" {} {} {}", p.accent("›"), p.bold(name), p.dim(script));
+    let mut line = script.to_string();
+    for e in extra {
+        line.push(' ');
+        line.push_str(e);
+    }
+    let exe = std::env::current_exe()?;
+    let mut path = std::env::var_os("PATH").unwrap_or_default();
+    if let Some(dir) = exe.parent() {
+        let mut paths = vec![dir.to_path_buf()];
+        paths.extend(std::env::split_paths(&path));
+        path = std::env::join_paths(paths)?;
+    }
+    let mut cmd = if cfg!(windows) {
+        let mut c = std::process::Command::new("cmd");
+        c.arg("/C").arg(&line);
+        c
+    } else {
+        let mut c = std::process::Command::new("sh");
+        c.arg("-c").arg(&line);
+        c
+    };
+    let status = cmd.current_dir(root).env("PATH", path).status().map_err(|e| anyhow!("cannot start `{line}`: {e}"))?;
+    if !status.success() {
+        std::process::exit(status.code().unwrap_or(1));
+    }
+    Ok(())
+}
+
+fn real_main() -> Result<()> {
+    let mut a = parse_args()?;
+    if let Some(m) = a.color {
+        term::set_mode(m);
+    }
+    let cwd = std::env::current_dir()?;
+    let cfg = config::load(&cwd)?;
+    setup_options(&a, &cfg)?;
+    apply_config(&mut a, &cfg)?;
+    match a.cmd.as_str() {
+        "" | "help" => {
+            print!("{}", ui::help());
+            return Ok(());
+        }
+        "version" => {
+            println!("overture {}", ui::VERSION);
+            return Ok(());
+        }
+        "options" => {
+            print!("{}", ui::options_table(a.file.as_ref().and_then(|f| f.to_str())));
+            return Ok(());
+        }
+        "init" => return init::run(a.file.as_ref().and_then(|f| f.to_str())),
+        _ => {}
+    }
+    let file = match a.file.clone() {
+        Some(f) if f.exists() || a.cmd != "run" => f,
+        Some(f) => {
+            let name = f.to_string_lossy().to_string();
+            return match cfg.script(&name) {
+                Some(s) => run_script(&cfg, &name, s, &a.rest),
+                None => bail!("no such file or script `{name}`"),
+            };
+        }
+        None => match cfg.entry_path() {
+            Some(p) => p,
+            None => bail!("no input file; pass one, or set `entry` under [project] in overture.toml"),
+        },
+    };
     match a.cmd.as_str() {
         "check" => {
             let src = read(&file)?;
             let fe = overture_compiler::frontend(&src, &file.to_string_lossy(), &a.opts)?;
-            println!("ok: {} functions", fe.module.funcs.len());
+            ui::success("checked", &file.display().to_string(), &format!("{} functions", fe.module.funcs.len()));
             if a.time {
                 print_timings(&fe.timings);
             }
@@ -160,8 +292,16 @@ fn real_main() -> Result<()> {
                     },
                 );
                 std::fs::write(&path, &obj)?;
-                println!("wrote {} ({} bytes) in {}", path.display(), obj.len(), ms(fe.timings.total() + t.elapsed()));
+                ui::success("wrote", &path.display().to_string(), &format!("{} in {}", ui::bytes(obj.len() as u64), ms(fe.timings.total() + t.elapsed())));
                 return Ok(());
+            }
+            if let Some(dir) = out.parent() {
+                if !dir.as_os_str().is_empty() {
+                    std::fs::create_dir_all(dir)?;
+                }
+            }
+            if !a.quiet {
+                ui::step("building", &file.display().to_string());
             }
             let dynamic = matches!(file.extension().and_then(|e| e.to_str()), Some("js" | "cjs"));
             let rep = if dynamic {
@@ -169,18 +309,19 @@ fn real_main() -> Result<()> {
             } else {
                 overture_compiler::build_executable(&file, &out, &a.opts)?
             };
-            println!("built {} in {}", rep.exe.display(), ms(rep.timings.total()));
+            let size = std::fs::metadata(&rep.exe).map(|m| ui::bytes(m.len())).unwrap_or_default();
+            if !a.quiet {
+                ui::success("built", &rep.exe.display().to_string(), &format!("{size} in {}", ms(rep.timings.total())));
+            }
             if a.time {
                 print_timings(&rep.timings);
             }
             Ok(())
         }
-        "exec" => {
-            std::process::exit(dynamic::run(&file, a.jit)?)
-        }
+        "exec" => std::process::exit(dynamic::run(&file, a.jit)?),
         "run" => run_jit(&file, &a),
         "dev" => dev(&file, &a),
-        other => bail!("unknown command `{other}`\n\n{HELP}"),
+        other => bail!("unknown command `{other}`; run `overture help` for the list"),
     }
 }
 
@@ -189,15 +330,10 @@ fn read(p: &Path) -> Result<String> {
 }
 
 fn print_timings(t: &overture_compiler::Timings) {
-    eprintln!(
-        "  parse {}  lower {}  optimize {}  codegen {}  link {}  total {}",
-        ms(t.parse),
-        ms(t.lower),
-        ms(t.optimize),
-        ms(t.codegen),
-        ms(t.link),
-        ms(t.total())
-    );
+    let p = ui::err();
+    let parts = [("parse", t.parse), ("lower", t.lower), ("optimize", t.optimize), ("codegen", t.codegen), ("link", t.link)];
+    let line: Vec<String> = parts.iter().map(|(n, d)| format!("{} {}", p.dim(n), ms(*d))).collect();
+    eprintln!("   {}  {} {}", line.join("  "), p.dim("total"), p.bold(ms(t.total())));
 }
 
 fn run_jit(file: &Path, a: &Args) -> Result<()> {
@@ -208,7 +344,7 @@ fn run_jit(file: &Path, a: &Args) -> Result<()> {
     let t = Instant::now();
     let rep = s.load(&src, &file.to_string_lossy())?;
     if a.time {
-        eprintln!("[jit] compiled {} functions in {}", rep.total_functions, ms(t.elapsed()));
+        ui::note(&format!("compiled {} functions in {}", rep.total_functions, ms(t.elapsed())));
         print_timings(&rep.timings);
     }
     s.run_main()?;
@@ -228,14 +364,14 @@ fn dev(file: &Path, a: &Args) -> Result<()> {
     let src = read(file)?;
     let t = Instant::now();
     let rep = s.load(&src, &file.to_string_lossy())?;
-    eprintln!("[dev] compiled {} functions in {} — watching {}", rep.total_functions, ms(t.elapsed()), file.display());
+    ui::step("dev", &format!("{} functions in {}, watching {}", rep.total_functions, ms(t.elapsed()), file.display()));
     s.run_main()?;
     overture_rt::flush_out();
     let has_update = s.has_function("update");
     if has_update {
-        eprintln!("[dev] `update(dt)` found: calling it every frame; edits are swapped in between frames");
+        ui::note("`update(dt)` found: called every frame, edits are swapped in between frames");
     } else {
-        eprintln!("[dev] no `update(dt)` export: the program re-runs on every change");
+        ui::note("no `update(dt)` export: the program re-runs on every change");
     }
     let mut last = mtime(file);
     let mut frame = 0u64;
@@ -256,8 +392,8 @@ fn dev(file: &Path, a: &Args) -> Result<()> {
             let t = Instant::now();
             match read(file).and_then(|src| s.load(&src, &file.to_string_lossy())) {
                 Ok(rep) => {
-                    eprintln!(
-                        "[hot] {} of {} functions recompiled in {} (frontend {}, codegen {}){}: {}",
+                    ui::note(&format!(
+                        "hot: {} of {} functions recompiled in {} (frontend {}, codegen {}){}: {}",
                         rep.changed.len(),
                         rep.total_functions,
                         ms(t.elapsed()),
@@ -265,7 +401,7 @@ fn dev(file: &Path, a: &Args) -> Result<()> {
                         ms(rep.timings.codegen),
                         if rep.needs_restart { " — layout changed, state reset" } else { "" },
                         rep.changed.join(", ")
-                    );
+                    ));
                     if rep.needs_restart || !has_update {
                         s.reset_state();
                         s.run_main()?;
