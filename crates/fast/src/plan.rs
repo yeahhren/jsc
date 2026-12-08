@@ -38,6 +38,7 @@ pub struct Plan {
     pub env_mode: bool,
     pub spec_class: Vec<bool>,
     pub int_class: Vec<bool>,
+    pub idx_class: Vec<bool>,
     pub unread: Vec<bool>,
     pub entry_da: HashMap<usize, Vec<u64>>,
     pub spec: bool,
@@ -423,7 +424,7 @@ pub fn build_with(code: &FuncCode, hints: &[u8]) -> Option<Plan> {
     if env_mode && has_try {
         return None;
     }
-    let mut plan = Plan { depth, scopes, max_depth, locals, base, leaders, num_class, env_mode, spec_class: Vec::new(), int_class: Vec::new(), unread: Vec::new(), entry_da: HashMap::new(), spec: false, try_at, da_ok: Vec::new() };
+    let mut plan = Plan { depth, scopes, max_depth, locals, base, leaders, num_class, env_mode, spec_class: Vec::new(), int_class: Vec::new(), idx_class: Vec::new(), unread: Vec::new(), entry_da: HashMap::new(), spec: false, try_at, da_ok: Vec::new() };
     classify(code, &mut plan, hints);
     if env_mode {
         plan.num_class.iter_mut().for_each(|c| *c = false);
@@ -433,7 +434,8 @@ pub fn build_with(code: &FuncCode, hints: &[u8]) -> Option<Plan> {
     if !plan.spec {
         plan.spec_class = plan.num_class.clone();
     }
-    plan.int_class = if plan.spec { int_classify(code, &plan) } else { vec![false; plan.locals.len()] };
+    plan.int_class = if plan.spec { int_classify(code, &plan, false) } else { vec![false; plan.locals.len()] };
+    plan.idx_class = if plan.spec { int_classify(code, &plan, true) } else { vec![false; plan.locals.len()] };
     plan.unread = unread_locals(code, &plan);
     refine_tdz(code, &mut plan);
     Some(plan)
@@ -822,7 +824,7 @@ fn int_literal(x: f64) -> bool {
     x.fract() == 0.0 && x.abs() < 2147483648.0 && !(x == 0.0 && x.is_sign_negative())
 }
 
-fn int_classify(code: &FuncCode, plan: &Plan) -> Vec<bool> {
+fn int_classify(code: &FuncCode, plan: &Plan, strict: bool) -> Vec<bool> {
     let nl = plan.locals.len();
     let mut cand: Vec<bool> = (0..nl).map(|l| plan.spec_class[l] && !plan.locals[l].special).collect();
     let starts = block_starts(code, plan);
@@ -830,18 +832,18 @@ fn int_classify(code: &FuncCode, plan: &Plan) -> Vec<bool> {
     loop {
         let mut demoted = false;
         for &s in &starts {
-            let mut tys: Vec<bool> = vec![false; plan.depth[s] as usize];
+            let mut tys: Vec<u8> = vec![0; plan.depth[s] as usize];
             let mut pc = s;
             loop {
                 let op = &code.ops[pc];
                 let mut stop = false;
                 match op {
-                    Op::Num(x) => tys.push(int_literal(*x)),
-                    Op::GetVar(h, sl) => tys.push(matches!(local_of(plan, pc, *h, *sl), Some(l) if cand[l])),
+                    Op::Num(x) => tys.push(if int_literal(*x) { 2 } else { 0 }),
+                    Op::GetVar(h, sl) => tys.push(if matches!(local_of(plan, pc, *h, *sl), Some(l) if cand[l]) { 1 } else { 0 }),
                     Op::SetVar(h, sl) | Op::InitVar(h, sl) => {
-                        let t = tys.pop().unwrap_or(false);
+                        let t = tys.pop().unwrap_or(0);
                         if let Some(l) = local_of(plan, pc, *h, *sl) {
-                            if cand[l] && !t {
+                            if cand[l] && t == 0 {
                                 cand[l] = false;
                                 demoted = true;
                             }
@@ -851,7 +853,7 @@ fn int_classify(code: &FuncCode, plan: &Plan) -> Vec<bool> {
                         tys.pop();
                     }
                     Op::Dup => {
-                        let t = tys.last().copied().unwrap_or(false);
+                        let t = tys.last().copied().unwrap_or(0);
                         tys.push(t);
                     }
                     Op::Dup2 => {
@@ -868,19 +870,27 @@ fn int_classify(code: &FuncCode, plan: &Plan) -> Vec<bool> {
                     _ => {
                         let (pops, pushes) = effect(op).unwrap_or((0, 0));
                         let k = tys.len();
-                        let a = if pops >= 2 { tys[k - 2] } else if pops == 1 { tys[k - 1] } else { false };
-                        let b = if pops >= 2 { tys[k - 1] } else { false };
+                        let a = if pops >= 2 { tys[k - 2] } else if pops == 1 { tys[k - 1] } else { 0 };
+                        let b = if pops >= 2 { tys[k - 1] } else { 0 };
                         tys.truncate(k - pops);
                         if pushes == 1 {
-                            let t = match op {
-                                Op::Add | Op::Sub | Op::Mul | Op::Mod => a && b,
-                                Op::Inc | Op::Dec | Op::ToNumeric | Op::Plus => a,
-                                Op::BitAnd | Op::BitOr | Op::BitXor | Op::Shl | Op::Shr | Op::UShr => true,
-                                _ => false,
+                            let t: u8 = match op {
+                                Op::Add | Op::Sub if strict => {
+                                    if a > 0 && b > 0 && (a == 2 || b == 2) {
+                                        1
+                                    } else {
+                                        0
+                                    }
+                                }
+                                Op::Mul | Op::Mod if strict => 0,
+                                Op::Add | Op::Sub | Op::Mul | Op::Mod => (a > 0 && b > 0) as u8,
+                                Op::Inc | Op::Dec | Op::ToNumeric | Op::Plus => a.min(1),
+                                Op::BitAnd | Op::BitOr | Op::BitXor | Op::Shl | Op::Shr | Op::UShr => 1,
+                                _ => 0,
                             };
                             tys.push(t);
                         } else {
-                            tys.extend(std::iter::repeat(false).take(pushes));
+                            tys.extend(std::iter::repeat(0u8).take(pushes));
                         }
                         if matches!(op, Op::Jump(_) | Op::JumpIfFalse(_) | Op::JumpIfTrue(_) | Op::Return) {
                             stop = true;
