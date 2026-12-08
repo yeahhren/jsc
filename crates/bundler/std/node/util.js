@@ -7,13 +7,18 @@ const utf8decode = H.op("text.utf8decode");
 const customInspect = Symbol.for("nodejs.util.inspect.custom");
 const customPromisify = Symbol.for("nodejs.util.promisify.custom");
 
-function inspect(value, opts) {
+function inspect(value, opts, legacyDepth) {
+  if (typeof opts !== "object" || opts === null) opts = typeof opts === "boolean" ? { showHidden: opts, depth: legacyDepth } : {};
+  const dflt = inspect.defaultOptions;
+  const depth = opts.depth === undefined ? dflt.depth : opts.depth === null ? Infinity : opts.depth;
+  const breakLength = opts.breakLength === undefined ? dflt.breakLength : opts.breakLength;
+  const maxArrayLength = opts.maxArrayLength === undefined ? 100 : opts.maxArrayLength === null ? Infinity : opts.maxArrayLength;
   if (typeof value === "object" && value !== null && typeof value[customInspect] === "function") {
-    const r = value[customInspect](2, { depth: 2, colors: false, stylize: (s) => s }, inspect);
+    const r = value[customInspect](depth, { ...opts, depth, colors: false, stylize: (s) => s }, inspect);
     if (typeof r === "string") return r;
-    return H.inspect(r);
+    return H.inspect(r, depth, breakLength, maxArrayLength);
   }
-  return H.inspect(value);
+  return H.inspect(value, depth, breakLength, maxArrayLength);
 }
 inspect.custom = customInspect;
 inspect.defaultOptions = { depth: 2, colors: false, showHidden: false, breakLength: 80, compact: 3 };

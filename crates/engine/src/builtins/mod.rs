@@ -49,7 +49,7 @@ use crate::value::{JsResult, Value};
 use crate::vm::Vm;
 
 pub use arraybuffer::detach as detach_array_buffer;
-pub use inspect::inspect;
+pub use inspect::{inspect, inspect_with};
 pub use inspect::format_args as format_log;
 pub use regexp::legacy::LegacyRegExp;
 

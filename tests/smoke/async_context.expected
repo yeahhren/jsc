@@ -1,0 +1,9 @@
+sync { id: 1 }
+outside undefined
+xn--maana-pta.com true
+after await { id: 1 }
+then2 { id: 2 }
+timer { id: 1 }
+after timer { id: 1 }
+fs cb { id: 1 }
+after fsp { id: 1 }

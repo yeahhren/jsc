@@ -7,10 +7,30 @@ use crate::property::{PropKey, Slot};
 use crate::value::Value;
 use crate::vm::Vm;
 
-const BREAK_LENGTH: usize = 80;
-const MAX_DEPTH: usize = 2;
-const MAX_ARRAY: usize = 100;
 const COMPACT: usize = 3;
+
+thread_local! {
+    static LIMITS: std::cell::Cell<(usize, usize, usize)> = const { std::cell::Cell::new((80, 2, 100)) };
+}
+
+fn break_length() -> usize {
+    LIMITS.with(|l| l.get().0)
+}
+
+fn max_depth() -> usize {
+    LIMITS.with(|l| l.get().1)
+}
+
+fn max_array() -> usize {
+    LIMITS.with(|l| l.get().2)
+}
+
+pub fn inspect_with(vm: &mut Vm, v: &Value, depth: usize, break_len: usize, max_arr: usize) -> String {
+    let prev = LIMITS.with(|l| l.replace((break_len, depth, max_arr)));
+    let out = inspect(vm, v);
+    LIMITS.with(|l| l.set(prev));
+    out
+}
 
 struct Ctx {
     seen: Vec<Obj>,
@@ -159,7 +179,7 @@ fn group_array_elements(ctx: &Ctx, output: Vec<String>, all_numbers: bool, has_m
     let total_length: usize = lens.iter().map(|l| l + separator_space).sum();
     let max_length = lens.iter().copied().max().unwrap_or(0);
     let actual_max = max_length + separator_space;
-    if !(actual_max * 3 + ctx.indentation < BREAK_LENGTH
+    if !(actual_max * 3 + ctx.indentation < break_length()
         && (total_length as f64 / actual_max as f64 > 5.0 || max_length <= 6))
     {
         return output;
@@ -168,7 +188,7 @@ fn group_array_elements(ctx: &Ctx, output: Vec<String>, all_numbers: bool, has_m
     let biased_max = (actual_max as f64 - 3.0 - average_bias).max(1.0);
     let columns = [
         ((2.5 * biased_max * output_length as f64).sqrt() / biased_max).round() as usize,
-        (BREAK_LENGTH - ctx.indentation) / actual_max,
+        (break_length() - ctx.indentation) / actual_max,
         COMPACT * 4,
         15,
     ]
@@ -238,7 +258,7 @@ fn reduce_to_single_string(
     if ctx.current_depth - level < COMPACT && entries == output.len() {
         let start = output.len() + ctx.indentation + open.chars().count() + base.chars().count() + 10;
         let total: usize = output.iter().map(|s| s.chars().count()).sum::<usize>() + output.len();
-        if total + start <= BREAK_LENGTH && !output.iter().any(|s| s.contains('\n')) {
+        if total + start <= break_length() && !output.iter().any(|s| s.contains('\n')) {
             let joined = output.join(", ");
             let prefix = if base.is_empty() { String::new() } else { format!("{base} ") };
             return format!("{prefix}{open} {joined} {close}");
@@ -289,7 +309,7 @@ fn custom_inspect(vm: &mut Vm, o: &Obj, level: usize) -> Option<String> {
         return None;
     }
     let opts = vm.new_object();
-    let depth = Value::Num((MAX_DEPTH as f64) - level as f64);
+    let depth = Value::Num((max_depth() as f64) - level as f64);
     let _ = vm.set(&opts, &PropKey::name("depth"), depth.clone(), &Value::Obj(opts.clone()));
     let r = vm.call(&f, &Value::Obj(o.clone()), &[depth, Value::Obj(opts), Value::Undefined]).ok()?;
     if let Some(s) = r.as_str() {
@@ -382,7 +402,7 @@ fn format_object(vm: &mut Vm, ctx: &mut Ctx, o: &Obj, level: usize) -> String {
     if let Some((is_map, entries)) = super::collections::snapshot_entries(o) {
         is_collection = true;
         prefix_name = format!("{}({})", if is_map { "Map" } else { "Set" }, entries.len());
-        if level <= MAX_DEPTH {
+        if level <= max_depth() {
             ctx.indentation += 2;
             for (k, v) in entries {
                 let kt = format_value(vm, ctx, &k, level + 1, false);
@@ -412,7 +432,7 @@ fn format_object(vm: &mut Vm, ctx: &mut Ctx, o: &Obj, level: usize) -> String {
             return if level == 0 { base } else { format!("[{base}]") };
         }
     }
-    if level > MAX_DEPTH {
+    if level > max_depth() {
         let label = match special {
             Special::Array => "Array".to_string(),
             _ if !prefix_name.is_empty() => prefix_name.clone(),
@@ -431,13 +451,13 @@ fn format_object(vm: &mut Vm, ctx: &mut Ctx, o: &Obj, level: usize) -> String {
         close = "]";
         let len = v.length_or_zero();
         ctx.indentation += 2;
-        for i in 0..len.min(MAX_ARRAY) {
+        for i in 0..len.min(max_array()) {
             let item = crate::builtins::typedarray::read(v, i);
             output.push(format_value(vm, ctx, &item, level + 1, false));
         }
         ctx.indentation -= 2;
-        if len > MAX_ARRAY {
-            let rest = len - MAX_ARRAY;
+        if len > max_array() {
+            let rest = len - max_array();
             output.push(format!("... {rest} more item{}", if rest == 1 { "" } else { "s" }));
             has_more = true;
         }
@@ -448,7 +468,7 @@ fn format_object(vm: &mut Vm, ctx: &mut Ctx, o: &Obj, level: usize) -> String {
         let len = vm.array_len(o) as usize;
         let mut i = 0usize;
         let mut shown = 0usize;
-        while i < len && shown < MAX_ARRAY {
+        while i < len && shown < max_array() {
             let key = PropKey::Index(i as u32);
             if o.get_own(&key).is_none() {
                 let mut j = i;
@@ -534,8 +554,8 @@ fn buffer_entries(vm: &mut Vm, ctx: &mut Ctx, o: &Obj, level: usize) -> Vec<Stri
     }
     let contents = crate::builtins::arraybuffer::with_buffer(o, |b| {
         (!b.detached).then(|| {
-            let hex: Vec<String> = b.bytes.iter().take(MAX_ARRAY).map(|x| format!("{x:02x}")).collect();
-            let rest = b.bytes.len().saturating_sub(MAX_ARRAY);
+            let hex: Vec<String> = b.bytes.iter().take(max_array()).map(|x| format!("{x:02x}")).collect();
+            let rest = b.bytes.len().saturating_sub(max_array());
             let more = match rest {
                 0 => String::new(),
                 1 => " ... 1 more byte".to_string(),

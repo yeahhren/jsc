@@ -454,7 +454,17 @@ pub fn install(vm: &mut Vm) {
     });
     vm.def_fn(&host, "inspect", 1, |vm, _, args, _| {
         let v = arg(args, 0);
-        Ok(Value::str(&crate::builtins::inspect(vm, &v)))
+        let lim = |i: usize, d: usize| match arg(args, i).as_num() {
+            Some(n) if n.is_nan() => d,
+            Some(n) if n >= usize::MAX as f64 || n.is_infinite() => usize::MAX / 4,
+            Some(n) if n >= 0.0 => n as usize,
+            _ => d,
+        };
+        if args.len() > 1 {
+            Ok(Value::str(&crate::builtins::inspect_with(vm, &v, lim(1, 2), lim(2, 80), lim(3, 100))))
+        } else {
+            Ok(Value::str(&crate::builtins::inspect(vm, &v)))
+        }
     });
     vm.def_fn(&host, "format", 0, |vm, _, args, _| Ok(Value::str(&crate::builtins::format_log(vm, args))));
     install_global(vm, "__host", Value::Obj(host));

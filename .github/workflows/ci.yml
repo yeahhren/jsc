@@ -1,0 +1,107 @@
+name: ci
+
+on:
+  push:
+    branches: [master, main, "feat/**"]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  build:
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, target: x86_64-pc-windows-msvc }
+          - { os: windows-11-arm, target: aarch64-pc-windows-msvc }
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu }
+          - { os: macos-15-intel, target: x86_64-apple-darwin }
+          - { os: macos-latest, target: aarch64-apple-darwin }
+    env:
+      CARGO_BUILD_TARGET: ${{ matrix.target }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Install Linux build tools
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang mold
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: Build runtime libraries
+        run: scripts/build-runtimes.sh release ${{ matrix.target }}
+
+      - name: Build CLI
+        run: cargo build --release -p overture --target ${{ matrix.target }}
+
+      - name: Unit tests
+        run: cargo test --release -p overture-rt -p overture-engine --target ${{ matrix.target }}
+
+      - name: Smoke tests
+        run: scripts/smoke.sh ${{ matrix.target }}
+
+      - name: Package
+        run: |
+          out="target/${{ matrix.target }}/release"
+          pkg="overture-${{ matrix.target }}"
+          mkdir -p "dist/$pkg"
+          for f in overture overture.exe liboverture_rt.a liboverture_dynrt.a liboverture_dynrt-intl.a overture_rt.lib overture_dynrt.lib overture_dynrt-intl.lib; do
+            [ -f "$out/$f" ] && cp "$out/$f" "dist/$pkg/"
+          done
+          cp LICENSE* "dist/$pkg/" 2>/dev/null || true
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            (cd dist && 7z a "$pkg.zip" "$pkg" > /dev/null)
+          else
+            tar -C dist -czf "dist/$pkg.tar.gz" "$pkg"
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: overture-${{ matrix.target }}
+          path: |
+            dist/*.zip
+            dist/*.tar.gz
+          if-no-files-found: error
+
+  release:
+    name: release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true
