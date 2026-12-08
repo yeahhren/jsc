@@ -101,8 +101,8 @@ pub struct Msg {
 }
 
 enum Slot {
-    Promise(Obj),
-    Callback { f: Value, refed: bool },
+    Promise(Obj, Value),
+    Callback { f: Value, refed: bool, ctx: Value },
 }
 
 pub struct HostLoop {
@@ -129,7 +129,7 @@ impl HostLoop {
 
     pub fn keeps_alive(&self) -> bool {
         self.slots.values().any(|s| match s {
-            Slot::Promise(_) => true,
+            Slot::Promise(..) => true,
             Slot::Callback { refed, .. } => *refed,
         })
     }
@@ -143,8 +143,14 @@ impl HostLoop {
         }
         for s in self.slots.values() {
             match s {
-                Slot::Promise(p) => p.trace(t),
-                Slot::Callback { f, .. } => f.trace(t),
+                Slot::Promise(p, c) => {
+                    p.trace(t);
+                    c.trace(t);
+                }
+                Slot::Callback { f, ctx, .. } => {
+                    f.trace(t);
+                    ctx.trace(t);
+                }
             }
         }
     }
@@ -267,7 +273,7 @@ impl Vm {
         let promise = self.new_promise();
         self.host.next += 1;
         let id = self.host.next;
-        self.host.slots.insert(id, Slot::Promise(promise.clone()));
+        self.host.slots.insert(id, Slot::Promise(promise.clone(), self.async_ctx.clone()));
         let tx = self.host.tx.clone();
         let job = move || {
             let result = work();
@@ -284,7 +290,7 @@ impl Vm {
     pub fn host_channel(&mut self, callback: Value, refed: bool) -> (u32, Sender<Msg>) {
         self.host.next += 1;
         let id = self.host.next;
-        self.host.slots.insert(id, Slot::Callback { f: callback, refed });
+        self.host.slots.insert(id, Slot::Callback { f: callback, refed, ctx: self.async_ctx.clone() });
         (id, self.host.tx.clone())
     }
 
@@ -294,13 +300,24 @@ impl Vm {
 
     fn deliver(&mut self, m: Msg) -> JsResult<()> {
         let Some(slot) = (if m.last { self.host.slots.remove(&m.id) } else { None }).or_else(|| match self.host.slots.get(&m.id)? {
-            Slot::Callback { f, refed } => Some(Slot::Callback { f: f.clone(), refed: *refed }),
-            Slot::Promise(p) => Some(Slot::Promise(p.clone())),
+            Slot::Callback { f, refed, ctx } => Some(Slot::Callback { f: f.clone(), refed: *refed, ctx: ctx.clone() }),
+            Slot::Promise(p, c) => Some(Slot::Promise(p.clone(), c.clone())),
         }) else {
             return Ok(());
         };
+        let ctx = match &slot {
+            Slot::Promise(_, c) => c.clone(),
+            Slot::Callback { ctx, .. } => ctx.clone(),
+        };
+        let prev = std::mem::replace(&mut self.async_ctx, ctx);
+        let out = self.deliver_slot(slot, m.result);
+        self.async_ctx = prev;
+        out
+    }
+
+    fn deliver_slot(&mut self, slot: Slot, result: OpResult) -> JsResult<()> {
         match slot {
-            Slot::Promise(p) => match m.result {
+            Slot::Promise(p, _) => match result {
                 Ok(d) => {
                     let v = self.data_value(d)?;
                     self.resolve_promise(&p, v);
@@ -311,7 +328,7 @@ impl Vm {
                 }
             },
             Slot::Callback { f, .. } => {
-                let args = match m.result {
+                let args = match result {
                     Ok(d) => vec![Value::Null, self.data_value(d)?],
                     Err(e) => vec![self.fault_value(e)],
                 };
@@ -420,6 +437,11 @@ pub fn install(vm: &mut Vm) {
             Ok(vm.host_promise(dedicated, move || f(&a)))
         });
         Ok(Value::Obj(func))
+    });
+    vm.def_fn(&host, "getAsyncContext", 0, |vm, _, _, _| Ok(vm.async_ctx.clone()));
+    vm.def_fn(&host, "setAsyncContext", 1, |vm, _, args, _| {
+        vm.async_ctx = arg(args, 0);
+        Ok(Value::Undefined)
     });
     vm.def_fn(&host, "setRejectionHook", 1, |vm, _, args, _| {
         vm.host.rejection_hook = arg(args, 0);

@@ -99,7 +99,8 @@ pub struct Vm {
     pub global_lex: FxHashMap<JsStr, LexBinding>,
     pub realms: Vec<Option<RealmState>>,
     pub symbol_registry: FxHashMap<JsStr, Symbol>,
-    pub jobs: VecDeque<Job>,
+    pub jobs: VecDeque<(Value, Job)>,
+    pub async_ctx: Value,
     pub template_cache: FxHashMap<(usize, u32), Obj>,
     pub cycle_guard: Vec<usize>,
     pub timers: crate::timers::Timers,
@@ -169,6 +170,7 @@ impl Vm {
             global_lex,
             symbol_registry: FxHashMap::default(),
             jobs: VecDeque::new(),
+            async_ctx: Value::Undefined,
             lex_epoch: 0,
             depth: 0,
             max_depth: 600,
@@ -263,13 +265,20 @@ impl Vm {
     }
 
     pub fn run_jobs(&mut self) {
-        while let Some(job) = self.jobs.pop_front() {
+        while let Some((ctx, job)) = self.jobs.pop_front() {
+            let prev = std::mem::replace(&mut self.async_ctx, ctx);
             let _ = job.run(self);
+            self.async_ctx = prev;
         }
     }
 
     pub fn enqueue(&mut self, job: Job) {
-        self.jobs.push_back(job);
+        let ctx = self.async_ctx.clone();
+        self.jobs.push_back((ctx, job));
+    }
+
+    pub fn enqueue_in(&mut self, ctx: Value, job: Job) {
+        self.jobs.push_back((ctx, job));
     }
 }
 

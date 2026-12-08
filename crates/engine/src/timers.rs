@@ -10,6 +10,7 @@ pub struct Timer {
     pub args: Vec<Value>,
     pub repeat: Option<Duration>,
     pub refed: bool,
+    pub ctx: Value,
 }
 
 #[derive(Default)]
@@ -33,6 +34,7 @@ impl Vm {
     pub fn add_timer(&mut self, callback: Value, args: Vec<Value>, delay_ms: f64, repeat: bool) -> u32 {
         let delay = if delay_ms.is_finite() && delay_ms >= 1.0 { delay_ms.min(2147483647.0) } else { 1.0 };
         let duration = Duration::from_micros((delay * 1000.0) as u64);
+        let ctx = self.async_ctx.clone();
         let t = &mut self.timers;
         t.next_id += 1;
         t.next_seq += 1;
@@ -44,6 +46,7 @@ impl Vm {
             args,
             repeat: repeat.then_some(duration),
             refed: true,
+            ctx,
         });
         t.next_id
     }
@@ -97,7 +100,7 @@ impl Vm {
             if due > now {
                 std::thread::sleep(due - now);
             }
-            let Timer { id, callback, args, repeat, refed, .. } = self.timers.pending.remove(i);
+            let Timer { id, callback, args, repeat, refed, ctx, .. } = self.timers.pending.remove(i);
             if let Some(every) = repeat {
                 self.timers.next_seq += 1;
                 self.timers.pending.push(Timer {
@@ -108,9 +111,13 @@ impl Vm {
                     args: args.clone(),
                     repeat,
                     refed,
+                    ctx: ctx.clone(),
                 });
             }
-            self.call(&callback, &Value::Undefined, &args)?;
+            let prev = std::mem::replace(&mut self.async_ctx, ctx);
+            let r = self.call(&callback, &Value::Undefined, &args);
+            self.async_ctx = prev;
+            r?;
         }
     }
 }

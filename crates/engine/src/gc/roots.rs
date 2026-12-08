@@ -44,6 +44,7 @@ impl Trace for Timer {
     fn trace(&self, t: &mut dyn Tracer) {
         self.callback.trace(t);
         self.args.trace(t);
+        self.ctx.trace(t);
     }
 }
 
@@ -57,9 +58,11 @@ pub fn trace_vm(vm: &Vm, t: &mut dyn Tracer) {
     for r in vm.realms.iter().flatten() {
         r.trace(t);
     }
-    for j in vm.jobs.iter() {
+    for (c, j) in vm.jobs.iter() {
+        c.trace(t);
         j.trace(t);
     }
+    vm.async_ctx.trace(t);
     for o in vm.template_cache.values() {
         o.trace(t);
     }

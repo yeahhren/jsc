@@ -29,6 +29,7 @@ pub struct Capability {
 struct Reaction {
     cap: Option<Capability>,
     handler: Handler,
+    ctx: Value,
 }
 
 #[derive(Clone)]
@@ -105,7 +106,8 @@ impl Vm {
     }
 
     fn enqueue_reaction(&mut self, r: Reaction, arg: Value, rejected: bool) {
-        self.enqueue(job((r, arg, Leaf(rejected)), |vm, (r, arg, rejected)| vm.run_reaction(r, arg, rejected.0)));
+        let ctx = r.ctx.clone();
+        self.enqueue_in(ctx, job((r, arg, Leaf(rejected)), |vm, (r, arg, rejected)| vm.run_reaction(r, arg, rejected.0)));
     }
 
     fn run_reaction(&mut self, r: Reaction, value: Value, rejected: bool) -> JsResult<()> {
@@ -188,8 +190,9 @@ impl Vm {
     }
 
     pub fn perform_then(&mut self, p: &Obj, on_fulfilled: Handler, on_rejected: Handler, cap: Option<Capability>) {
-        let fr = Reaction { cap: cap.clone(), handler: on_fulfilled };
-        let rr = Reaction { cap, handler: on_rejected };
+        let ctx = self.async_ctx.clone();
+        let fr = Reaction { cap: cap.clone(), handler: on_fulfilled, ctx: ctx.clone() };
+        let rr = Reaction { cap, handler: on_rejected, ctx };
         let ready = with_data(p, |d| {
             d.handled = true;
             match &d.state {
@@ -266,6 +269,7 @@ impl Trace for Reaction {
     fn trace(&self, t: &mut dyn Tracer) {
         self.cap.trace(t);
         self.handler.trace(t);
+        self.ctx.trace(t);
     }
 }
 

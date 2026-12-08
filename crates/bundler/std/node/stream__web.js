@@ -1,0 +1,2 @@
+"use strict";
+module.exports = { ReadableStream, WritableStream, TransformStream, TextEncoderStream, TextDecoderStream, CountQueuingStrategy, ByteLengthQueuingStrategy, ReadableStreamDefaultReader: require("overture:streams").ReadableStreamDefaultReader, WritableStreamDefaultWriter: require("overture:streams").WritableStreamDefaultWriter, ReadableStreamDefaultController: require("overture:streams").ReadableStreamDefaultController };
