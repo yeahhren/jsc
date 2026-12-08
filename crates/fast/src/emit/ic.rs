@@ -13,7 +13,19 @@ const KIND_STR_PROTO: i64 = 7;
 
 impl<'a, 'b> Emitter<'a, 'b> {
     pub(super) fn blk(&mut self) -> ir::Block {
-        self.b.create_block()
+        let b = self.b.create_block();
+        if self.cold > 0 {
+            self.b.set_cold_block(b);
+        }
+        b
+    }
+
+    pub(super) fn cold_on(&mut self) {
+        self.cold += 1;
+    }
+
+    pub(super) fn cold_off(&mut self) {
+        self.cold -= 1;
     }
 
     pub(super) fn br(&mut self, c: Value, t: ir::Block, f: ir::Block) {
@@ -63,7 +75,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.tag_cmp(tag, 7)
     }
 
-    fn fb_own(&self, want: u32) -> Option<(u64, u32)> {
+    pub(super) fn fb_own(&self, want: u32) -> Option<(u64, u32)> {
         if !self.tier2 {
             return None;
         }
@@ -80,11 +92,13 @@ impl<'a, 'b> Emitter<'a, 'b> {
 
     fn t2_bail_block(&mut self, dst: Value, src: Value) -> ir::Block {
         let cur = self.b.current_block().unwrap();
+        self.cold_on();
         let bb = self.blk();
         self.b.switch_to_block(bb);
         self.copy_or_clone(dst, src);
         let resume = self.cur_pc;
         self.emit_bail_ex(resume, false);
+        self.cold_off();
         self.b.switch_to_block(cur);
         bb
     }
@@ -95,7 +109,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 return vp;
             }
         }
+        self.cold_on();
         let bb = self.blk();
+        self.cold_off();
         let c1 = self.blk();
         let isobj = self.is_obj_tag(a);
         self.br(isobj, c1, bb);
@@ -110,9 +126,11 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let c3 = self.blk();
         self.br(plain, c3, bb);
         self.b.switch_to_block(bb);
+        self.cold_on();
         self.copy_or_clone(dst, a);
         let resume = self.cur_pc;
         self.emit_bail_ex(resume, false);
+        self.cold_off();
         self.b.switch_to_block(c3);
         let vp = self.b.ins().load(types::I64, TRUSTED, o, l.vals_ptr as i32);
         let m = self.obj_memo(rl);
@@ -120,6 +138,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.def_var(m.valid, one);
         self.b.def_var(m.sh, sh);
         self.b.def_var(m.vp, vp);
+        self.fwd.retain(|k, _| k.0 != rl);
         self.known.insert(rl, (shape, vp));
         vp
     }
@@ -135,6 +154,14 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let dst = self.pos(i);
         let vp = self.t2_known_vp(rl, shape, a, dst, &l);
         let off = (ix as i64 * l.prop_size as i64) as i32;
+        if want_num {
+            if let Some(f) = self.fwd.get(&(rl, ix)).copied() {
+                if f.shape == shape {
+                    self.stack[i] = Opd::Num(f.x);
+                    return true;
+                }
+            }
+        }
         let sa = self.b.ins().iadd_imm_s(vp, off as i64);
         let tag = self.load_tag(sa);
         if want_num {
@@ -144,6 +171,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.br(isn, ok, bb);
             self.b.switch_to_block(ok);
             let x = self.b.ins().load(types::F64, TRUSTED, sa, 0);
+            self.fwd.insert((rl, ix), super::Fwd { shape, x, wok: false });
             self.stack[i] = Opd::Num(x);
         } else {
             let okv = self.value_ok(tag, sa);
@@ -171,18 +199,25 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let vp = self.t2_known_vp(rl, shape, ab, a, &l);
         let off = (ix as i64 * l.prop_size as i64) as i32;
         let sa = self.b.ins().iadd_imm_s(vp, off as i64);
-        let isn = self.tag_eq(sa, 3);
-        let c1 = self.blk();
+        let prior = self.fwd.get(&(rl, ix)).copied().filter(|f| f.shape == shape);
         let bb = self.t2_bail_block(a, ab);
-        self.br(isn, c1, bb);
-        self.b.switch_to_block(c1);
-        let fl = self.b.ins().load(types::I8, TRUSTED, vp, off + l.prop_flags as i32);
-        let wr = self.b.ins().band_imm(fl, jsc_engine::property::WRITABLE as i64);
-        let c2 = self.blk();
-        self.br(wr, c2, bb);
-        self.b.switch_to_block(c2);
-        let slot = self.b.ins().iadd_imm_s(vp, off as i64);
+        if prior.is_none() {
+            let isn = self.tag_eq(sa, 3);
+            let c1 = self.blk();
+            self.br(isn, c1, bb);
+            self.b.switch_to_block(c1);
+        }
+        if !prior.is_some_and(|f| f.wok) {
+            let fl = self.b.ins().load(types::I8, TRUSTED, vp, off + l.prop_flags as i32);
+            let wr = self.b.ins().band_imm(fl, jsc_engine::property::WRITABLE as i64);
+            let c2 = self.blk();
+            self.br(wr, c2, bb);
+            self.b.switch_to_block(c2);
+        }
+        let slot = sa;
         self.store_num(slot, x);
+        self.fwd.retain(|k, f| !(f.shape == shape && k.1 == ix && k.0 != rl));
+        self.fwd.insert((rl, ix), super::Fwd { shape, x, wok: true });
         self.setprop_tail(a, slot, slot, false, stmt);
         true
     }
@@ -459,6 +494,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
 
     fn emit_getprop_slow(&mut self, idx: u32, dst: Value, a: Value, borrowed: Option<Value>, cache: Value, slow: ir::Block, join: ir::Block, want_num: bool) {
         self.b.switch_to_block(slow);
+        self.b.set_cold_block(slow);
+        self.cold_on();
         let (vm, ctx, exc) = (self.vm, self.ctx, self.exc());
         if borrowed.is_some() {
             self.copy_or_clone(dst, a);
@@ -480,6 +517,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         } else {
             self.b.ins().jump(join, &[]);
         }
+        self.cold_off();
         self.b.switch_to_block(join);
     }
 
@@ -509,6 +547,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         if self.try_setprop_t2(idx, n, stmt, borrowed) {
             return;
         }
+        self.fwd.clear();
         let a = self.pos(n - 2);
         let v = self.pos(n - 1);
         let ab = borrowed.unwrap_or(a);
@@ -728,6 +767,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.ins().jump(join, &[]);
 
         self.b.switch_to_block(slow);
+        self.b.set_cold_block(slow);
+        self.cold_on();
         let (vm, ctx, exc) = (self.vm, self.ctx, self.exc());
         self.spill_key(n - 1);
         if borrowed.is_some() {
@@ -741,6 +782,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.store_tag(a, 0);
         }
         self.b.ins().jump(join, &[]);
+        self.cold_off();
         self.b.switch_to_block(join);
     }
 
@@ -1177,6 +1219,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
 
     fn emit_getelem_slow(&mut self, n: usize, a: Value, ab: Value, borrowed: Option<Value>, slow: ir::Block, join: ir::Block, wn: bool) {
         self.b.switch_to_block(slow);
+        self.b.set_cold_block(slow);
+        self.cold_on();
         self.spill_key(n - 1);
         if borrowed.is_some() {
             self.copy_or_clone(a, ab);
@@ -1198,6 +1242,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         } else {
             self.b.ins().jump(join, &[]);
         }
+        self.cold_off();
         self.b.switch_to_block(join);
     }
 
@@ -1271,6 +1316,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.typed_write(n, stmt, ii, ep, kind, a, slow, join);
 
         self.b.switch_to_block(slow);
+        self.b.set_cold_block(slow);
+        self.cold_on();
         self.spill_key(n - 2);
         self.spill_key(n - 1);
         if borrowed.is_some() {
@@ -1284,6 +1331,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.store_tag(a, 0);
         }
         self.b.ins().jump(join, &[]);
+        self.cold_off();
         self.b.switch_to_block(join);
     }
 

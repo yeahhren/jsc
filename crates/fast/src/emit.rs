@@ -140,6 +140,11 @@ pub struct Emitter<'a, 'b> {
     osr_ss: Option<StackSlot>,
     osr_list: Vec<usize>,
     known: HashMap<usize, (u64, Value)>,
+    fwd: HashMap<(usize, u32), Fwd>,
+    tdz_ok: std::collections::HashSet<usize>,
+    skip_to: Option<usize>,
+    math_fused: Option<usize>,
+    cold: u32,
     env_ovr: Option<Value>,
     ovr_vars: HashMap<u32, Variable>,
     ctx_code: Option<usize>,
@@ -169,6 +174,13 @@ pub struct Emitter<'a, 'b> {
     pure_self: Option<FuncRef>,
     pure_target: Option<FuncRef>,
     pure_fail: bool,
+}
+
+#[derive(Clone, Copy)]
+struct Fwd {
+    shape: u64,
+    x: Value,
+    wok: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -226,6 +238,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let ss = b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, (total as u32) * VSZ as u32, 3));
         let ctx_ss = b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 40, 3));
         let unwind = b.create_block();
+        b.set_cold_block(unwind);
         let budget = b.declare_var(types::I32);
         let cur_env = b.declare_var(types::I64);
         let env_ss = b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 16, 3));
@@ -278,6 +291,11 @@ impl<'a, 'b> Emitter<'a, 'b> {
             osr_ss,
             osr_list,
             known: HashMap::new(),
+            fwd: HashMap::new(),
+            tdz_ok: std::collections::HashSet::new(),
+            skip_to: None,
+            math_fused: None,
+            cold: 0,
             env_ovr: None,
             ovr_vars: HashMap::new(),
             ctx_code: None,
@@ -323,8 +341,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
     }
 
     fn pure_trap_unless(&mut self, ok: Value) {
-        let cont = self.b.create_block();
-        let bad = self.b.create_block();
+        let cont = self.blk();
+        let bad = self.blk();
         self.b.ins().brif(ok, cont, &[], bad, &[]);
         self.b.switch_to_block(bad);
         self.b.ins().trap(TrapCode::unwrap_user(4));
@@ -360,8 +378,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let d = self.b.ins().load(types::I64, TRUSTED, vm, jsc_engine::fast::VM_DEPTH);
         let max = self.b.ins().load(types::I64, TRUSTED, vm, jsc_engine::fast::VM_MAX_DEPTH);
         let room = self.b.ins().icmp(IntCC::UnsignedLessThan, d, max);
-        let go = self.b.create_block();
-        let ovf = self.b.create_block();
+        let go = self.blk();
+        let ovf = self.blk();
         self.b.ins().brif(room, go, &[], ovf, &[]);
         self.b.switch_to_block(ovf);
         let r = self.hrefs["jsc_f_overflow"];
@@ -377,8 +395,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let res = self.b.inst_results(c)[0];
         self.b.ins().store(TRUSTED, d, vm, jsc_engine::fast::VM_DEPTH);
         let fl = self.b.ins().load(types::I8, TRUSTED, vm, jsc_engine::fast::VM_NFLAG);
-        let prop = self.b.create_block();
-        let cont = self.b.create_block();
+        let prop = self.blk();
+        let cont = self.blk();
         self.b.ins().brif(fl, prop, &[], cont, &[]);
         self.b.switch_to_block(prop);
         let z = self.b.ins().f64const(0.0);
@@ -412,13 +430,13 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let a1 = self.b.ins().band(e1, e2);
         let a2 = self.b.ins().band(a1, e3);
         let ok = self.b.ins().band(a2, nz);
-        let c1 = self.b.create_block();
-        let reg = self.b.create_block();
+        let c1 = self.blk();
+        let reg = self.blk();
         self.b.ins().brif(ok, c1, &[], reg, &[]);
         self.b.switch_to_block(c1);
         let payload = self.b.ins().load(types::I64, TRUSTED, slot, 0);
         let ok2 = self.b.ins().icmp(IntCC::Equal, payload, fobj);
-        let pb = self.b.create_block();
+        let pb = self.blk();
         self.b.ins().brif(ok2, pb, &[], reg, &[]);
         self.b.switch_to_block(pb);
         let mut cargs = vec![vm];
@@ -432,12 +450,12 @@ impl<'a, 'b> Emitter<'a, 'b> {
     pub fn run_pure(mut self, frontend: cranelift_codegen::isa::TargetFrontendConfig) -> bool {
         self.cc = frontend.default_call_conv;
         let n = self.code.ops.len();
-        let entry = self.b.create_block();
+        let entry = self.blk();
         self.b.append_block_params_for_function_params(entry);
         let mut smap = HashMap::new();
         for pc in 0..n {
             if self.plan.leaders[pc] && self.plan.depth[pc] >= 0 {
-                let sb = self.b.create_block();
+                let sb = self.blk();
                 smap.insert(pc, sb);
             }
         }
@@ -543,8 +561,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let c1 = self.b.ins().band(isobj, same);
         let c2 = self.b.ins().band(sr, sf);
         let ok = self.b.ins().band(c1, c2);
-        let cont = self.b.create_block();
-        let stub = self.b.create_block();
+        let cont = self.blk();
+        let stub = self.blk();
         let slow = self.target(tgt);
         self.b.ins().brif(ok, cont, &[], stub, &[]);
         self.b.switch_to_block(stub);
@@ -580,8 +598,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
         };
         self.drop_at(a);
         self.stack.pop();
-        let cont = self.b.create_block();
-        let stub = self.b.create_block();
+        let cont = self.blk();
+        let stub = self.blk();
         let slow = self.target(tgt);
         self.b.ins().brif(ok, cont, &[], stub, &[]);
         self.b.switch_to_block(stub);
@@ -613,6 +631,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
 
     fn kill_memos(&mut self) {
         self.known.clear();
+        self.fwd.clear();
         if self.lenmemo.is_empty() && self.objmemo.is_empty() && self.fcache.is_empty() {
             return;
         }
@@ -627,6 +646,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
 
     fn kill_memo_of(&mut self, l: usize) {
         self.known.remove(&l);
+        self.fwd.retain(|k, _| k.0 != l);
         let z = self.b.ins().iconst(types::I8, 0);
         if let Some((vv, _)) = self.lenmemo.get(&l).copied() {
             self.b.def_var(vv, z);
@@ -670,9 +690,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
         if wn && self.spec && self.is_length(idx) {
             if let Some((vv, lv)) = self.lenmemo.get(&l).copied() {
                 let valid = self.b.use_var(vv);
-                let hit = self.b.create_block();
-                let miss = self.b.create_block();
-                let after = self.b.create_block();
+                let hit = self.blk();
+                let miss = self.blk();
+                let after = self.blk();
                 self.b.append_block_param(after, types::F64);
                 self.b.ins().brif(valid, hit, &[], miss, &[]);
                 self.b.switch_to_block(hit);
@@ -769,7 +789,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
     }
 
     fn call(&mut self, name: &'static str, args: &[Value]) -> Option<Value> {
-        if !matches!(name, "jsc_f_clone" | "jsc_f_str" | "jsc_f_numop") {
+        if !matches!(name, "jsc_f_clone" | "jsc_f_str" | "jsc_f_numop" | "jsc_f_drop" | "jsc_f_tdz") {
             self.pre_call();
         }
         let r = self.hrefs[name];
@@ -777,7 +797,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.inst_results(c).first().copied()
     }
     fn check(&mut self, status: Value) {
-        let cont = self.b.create_block();
+        let cont = self.blk();
         self.b.ins().brif(status, self.unwind, &[], cont, &[]);
         self.b.switch_to_block(cont);
     }
@@ -854,8 +874,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
     fn drop_at(&mut self, a: Value) {
         let tag = self.load_tag(a);
         let heap = self.is_heap_tag(tag);
-        let d = self.b.create_block();
-        let cont = self.b.create_block();
+        let d = self.blk();
+        let cont = self.blk();
         self.b.ins().brif(heap, d, &[], cont, &[]);
         self.b.switch_to_block(d);
         self.drop_heap(a, tag);
@@ -864,11 +884,11 @@ impl<'a, 'b> Emitter<'a, 'b> {
     }
     fn drop_heap(&mut self, a: Value, tag: Value) {
         let sym = self.tag_cmp(tag, 6);
-        let slow = self.b.create_block();
-        let inl = self.b.create_block();
-        let last = self.b.create_block();
-        let dec = self.b.create_block();
-        let done = self.b.create_block();
+        let slow = self.blk();
+        let inl = self.blk();
+        let last = self.blk();
+        let dec = self.blk();
+        let done = self.blk();
         self.b.ins().brif(sym, slow, &[], inl, &[]);
         self.b.switch_to_block(inl);
         let p = self.load_ptr(a);
@@ -890,14 +910,14 @@ impl<'a, 'b> Emitter<'a, 'b> {
     fn copy_or_clone(&mut self, dst: Value, src: Value) {
         let tag = self.load_tag(src);
         let heap = self.is_heap_tag(tag);
-        let cl = self.b.create_block();
-        let cp = self.b.create_block();
-        let j = self.b.create_block();
+        let cl = self.blk();
+        let cp = self.blk();
+        let j = self.blk();
         self.b.ins().brif(heap, cl, &[], cp, &[]);
         self.b.switch_to_block(cl);
         let sym = self.tag_cmp(tag, 6);
-        let slow = self.b.create_block();
-        let inl = self.b.create_block();
+        let slow = self.blk();
+        let inl = self.blk();
         self.b.ins().brif(sym, slow, &[], inl, &[]);
         self.b.switch_to_block(inl);
         let p = self.load_ptr(src);
@@ -973,9 +993,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
     fn truthy_with(&mut self, i: usize, helper: &'static str) -> Value {
         let a = self.pos(i);
         let isb = self.tag_eq(a, 2);
-        let fast = self.b.create_block();
-        let slow = self.b.create_block();
-        let j = self.b.create_block();
+        let fast = self.blk();
+        let slow = self.blk();
+        let j = self.blk();
         self.b.append_block_param(j, types::I8);
         self.b.ins().brif(isb, fast, &[], slow, &[]);
         self.b.switch_to_block(fast);
@@ -1035,9 +1055,14 @@ impl<'a, 'b> Emitter<'a, 'b> {
     }
 
     fn tdz_guard(&mut self, l: usize, addr: Value) {
+        if !self.tdz_ok.insert(l) {
+            return;
+        }
         let empty = self.tag_eq(addr, 8);
-        let bad = self.b.create_block();
-        let ok = self.b.create_block();
+        self.cold_on();
+        let bad = self.blk();
+        self.cold_off();
+        let ok = self.blk();
         self.b.ins().brif(empty, bad, &[], ok, &[]);
         self.b.switch_to_block(bad);
         let info = &self.plan.locals[l];
@@ -1053,15 +1078,15 @@ impl<'a, 'b> Emitter<'a, 'b> {
     pub fn run(mut self, frontend: cranelift_codegen::isa::TargetFrontendConfig) {
         self.cc = frontend.default_call_conv;
         let n = self.code.ops.len();
-        let entry = self.b.create_block();
+        let entry = self.blk();
         self.b.append_block_params_for_function_params(entry);
         let mut smap = HashMap::new();
         for pc in 0..n {
             if self.plan.leaders[pc] && self.plan.depth[pc] >= 0 {
-                let blk = self.b.create_block();
+                let blk = self.blk();
                 self.gmap.insert(pc, blk);
                 if self.plan.spec {
-                    let sb = self.b.create_block();
+                    let sb = self.blk();
                     smap.insert(pc, sb);
                 }
             }
@@ -1178,7 +1203,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             let fa = self.flag_addr();
             let f = self.b.ins().load(types::I8, TRUSTED, fa, 0);
             if self.num_arity.is_some() {
-                let gf = self.b.create_block();
+                let gf = self.blk();
                 self.b.ins().brif(f, gf, &[], s0, &[]);
                 self.b.switch_to_block(gf);
                 self.fill_args();
@@ -1234,6 +1259,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
             }
             if let Some(blk) = self.blocks.get(&pc).copied() {
                 self.known.clear();
+                self.fwd.clear();
+                self.tdz_ok.clear();
                 if !self.terminated {
                     self.materialize_all();
                     self.b.ins().jump(blk, &[]);
@@ -1247,6 +1274,12 @@ impl<'a, 'b> Emitter<'a, 'b> {
             }
             if self.skip == Some(pc) {
                 self.skip = None;
+                continue;
+            }
+            if let Some(t) = self.skip_to {
+                if pc == t {
+                    self.skip_to = None;
+                }
                 continue;
             }
             if self.terminated {
@@ -1294,7 +1327,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             let nb = self.b.ins().iadd_imm_s(bud, -1);
             self.b.def_var(self.budget, nb);
             let zero = self.b.ins().icmp_imm(IntCC::Equal, nb, 0);
-            let tick = self.b.create_block();
+            let tick = self.blk();
             self.b.ins().brif(zero, tick, &[], blk, &[]);
             self.b.switch_to_block(tick);
             let vm = self.vm;
@@ -1305,8 +1338,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
             let st = self.call("jsc_f_tick", &[vm, exc, ctx, pcv]).unwrap();
             if osr {
                 let is2 = self.b.ins().icmp_imm(IntCC::Equal, st, 2);
-                let ob = self.b.create_block();
-                let cb = self.b.create_block();
+                let ob = self.blk();
+                let cb = self.blk();
                 self.b.ins().brif(is2, ob, &[], cb, &[]);
                 self.b.switch_to_block(ob);
                 self.emit_osr_exit();
@@ -1421,9 +1454,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
             let p = self.b.ins().band(xp, yp);
             e = self.b.ins().band(e, p);
         }
-        let fast = self.b.create_block();
-        let slow = self.b.create_block();
-        let join = self.b.create_block();
+        let fast = self.blk();
+        let slow = self.blk();
+        let join = self.blk();
         self.b.append_block_param(join, types::F64);
         self.b.ins().brif(e, fast, &[], slow, &[]);
         self.b.switch_to_block(fast);
@@ -1501,11 +1534,11 @@ impl<'a, 'b> Emitter<'a, 'b> {
             return;
         }
 
-        let join = self.b.create_block();
+        let join = self.blk();
         if is_cmp {
             self.b.append_block_param(join, types::I8);
         }
-        let slow = self.b.create_block();
+        let slow = self.blk();
 
         if fast_ok && !bool_involved {
             let mut cond: Option<Value> = None;
@@ -1522,7 +1555,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                     });
                 }
             }
-            let load = self.b.create_block();
+            let load = self.blk();
             match cond {
                 Some(c) => {
                     self.b.ins().brif(c, load, &[], slow, &[]);
@@ -1548,7 +1581,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                     self.b.ins().load(types::F64, TRUSTED, a, 0)
                 }
             };
-            let fastb = self.b.create_block();
+            let fastb = self.blk();
             if needs_guard {
                 let (e1, e2) = (self.exact_int(x), self.exact_int(y));
                 let mut e = self.b.ins().band(e1, e2);
@@ -1589,14 +1622,14 @@ impl<'a, 'b> Emitter<'a, 'b> {
         if is_cmp {
             let r = self.call("jsc_f_cmp", &[vm, op, a, bb, exc]).unwrap();
             let err = self.b.ins().icmp_imm(IntCC::Equal, r, 2);
-            let okb = self.b.create_block();
+            let okb = self.blk();
             self.b.ins().brif(err, self.unwind, &[], okb, &[]);
             self.b.switch_to_block(okb);
             let r8 = self.b.ins().ireduce(types::I8, r);
             self.b.ins().jump(join, &[r8.into()]);
         } else {
             let st = self.call("jsc_f_binop", &[vm, op, a, bb, a, exc]).unwrap();
-            let okb = self.b.create_block();
+            let okb = self.blk();
             self.b.ins().brif(st, self.unwind, &[], okb, &[]);
             self.b.switch_to_block(okb);
             self.b.ins().jump(join, &[]);
@@ -1655,9 +1688,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let a = self.pos(i);
         if let Some(f) = fast {
             let isn = self.tag_eq(a, 3);
-            let fastb = self.b.create_block();
-            let slow = self.b.create_block();
-            let join = self.b.create_block();
+            let fastb = self.blk();
+            let slow = self.blk();
+            let join = self.blk();
             self.b.ins().brif(isn, fastb, &[], slow, &[]);
             self.b.switch_to_block(fastb);
             if f != 1 {
@@ -1916,7 +1949,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                         if let (Some(v), Some(_)) = (self.var_s[l], self.mem_of[l]) {
                             let a = self.mem_local(l);
                             let t = self.tag_eq(a, 3);
-                            let ok = self.b.create_block();
+                            let ok = self.blk();
                             self.b.ins().brif(t, ok, &[], g, &[]);
                             self.b.switch_to_block(ok);
                             let x = self.b.ins().load(types::F64, TRUSTED, a, 0);
@@ -1943,16 +1976,16 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let n = self.b.ins().iadd_imm_s(c, -1);
         self.b.ins().store(TRUSTED, n, h, jsc_engine::tier::HOT_COUNT);
         let zero = self.b.ins().icmp_imm(IntCC::Equal, n, 0);
-        let fire = self.b.create_block();
-        let chk = self.b.create_block();
+        let fire = self.blk();
+        let chk = self.blk();
         self.b.ins().brif(zero, fire, &[], chk, &[]);
         self.b.switch_to_block(fire);
         self.call("jsc_f_hot", &[vm, ctx]);
         self.b.ins().jump(chk, &[]);
         self.b.switch_to_block(chk);
         let t2 = self.b.ins().load(types::I64, TRUSTED, h, jsc_engine::tier::HOT_TIER2);
-        let fwd = self.b.create_block();
-        let cont = self.b.create_block();
+        let fwd = self.blk();
+        let cont = self.blk();
         self.b.ins().brif(t2, fwd, &[], cont, &[]);
         self.b.switch_to_block(fwd);
         let sig = self.b.import_signature(fast_sig(self.cc));
@@ -2035,7 +2068,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         if let Some(b) = self.gmap.get(&pc) {
             return *b;
         }
-        let b = self.b.create_block();
+        let b = self.blk();
         self.gmap.insert(pc, b);
         b
     }
@@ -2071,11 +2104,13 @@ impl<'a, 'b> Emitter<'a, 'b> {
     }
 
     fn spec_guard(&mut self, ok: Value, resume: usize) {
-        let cont = self.b.create_block();
-        let bail = self.b.create_block();
+        let cont = self.blk();
+        self.cold_on();
+        let bail = self.blk();
         self.b.ins().brif(ok, cont, &[], bail, &[]);
         self.b.switch_to_block(bail);
         self.emit_bail(resume);
+        self.cold_off();
         self.b.switch_to_block(cont);
     }
 
@@ -2110,8 +2145,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let Some(g) = self.gen_ss else { return };
         let a = self.b.ins().stack_addr(types::I64, g, 0);
         let live = self.b.ins().load(types::I8, TRUSTED, a, 0);
-        let drop = self.b.create_block();
-        let cont = self.b.create_block();
+        let drop = self.blk();
+        let cont = self.blk();
         self.b.ins().brif(live, drop, &[], cont, &[]);
         self.b.switch_to_block(drop);
         self.call("jsc_f_gen_drop", &[a]);
@@ -2149,9 +2184,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
 
     fn emit_special_obj(&mut self, field: i32, a: Value) {
         let p = self.b.ins().load(types::I64, TRUSTED, self.ctx, field);
-        let some = self.b.create_block();
-        let none = self.b.create_block();
-        let join = self.b.create_block();
+        let some = self.blk();
+        let none = self.blk();
+        let join = self.blk();
         self.b.ins().brif(p, some, &[], none, &[]);
         self.b.switch_to_block(some);
         let o = self.b.ins().load(types::I64, TRUSTED, p, 0);
@@ -2172,9 +2207,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
                     return;
                 }
                 let isobj = self.tag_eq(tp, 7);
-                let fast = self.b.create_block();
-                let slow = self.b.create_block();
-                let join = self.b.create_block();
+                let fast = self.blk();
+                let slow = self.blk();
+                let join = self.blk();
                 self.b.ins().brif(isobj, fast, &[], slow, &[]);
                 self.b.switch_to_block(fast);
                 self.copy_or_clone(a, tp);
@@ -2196,7 +2231,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
     fn inline_char_code_at(&mut self, a: Value, x: Value, fin: ir::Block, fail: ir::Block) {
         let this = self.b.ins().iadd_imm_s(a, VSZ as i64);
         let is_str = self.tag_eq(this, 5);
-        let load = self.b.create_block();
+        let load = self.blk();
         self.b.ins().brif(is_str, load, &[], fail, &[]);
         self.b.switch_to_block(load);
         let hp = self.load_ptr(this);
@@ -2205,8 +2240,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let ptr = self.b.ins().load(types::I64, TRUSTED, hp, 16);
         let xi = self.b.ins().fcvt_to_sint_sat(types::I64, x);
         let inside = self.b.ins().icmp(IntCC::UnsignedLessThan, xi, len);
-        let read = self.b.create_block();
-        let outside = self.b.create_block();
+        let read = self.blk();
+        let outside = self.blk();
         self.b.ins().brif(inside, read, &[], outside, &[]);
         self.b.switch_to_block(read);
         let off = self.b.ins().ishl_imm(xi, 1);
@@ -2226,7 +2261,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let exact = self.b.ins().fcmp(FloatCC::Equal, back, x);
         let small = self.b.ins().icmp_imm(IntCC::UnsignedLessThan, xi, 256);
         let ok = self.b.ins().band(exact, small);
-        let go = self.b.create_block();
+        let go = self.blk();
         self.b.ins().brif(ok, go, &[], fail, &[]);
         self.b.switch_to_block(go);
         let this = self.b.ins().iadd_imm_s(a, VSZ as i64);
@@ -2246,7 +2281,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
     fn inline_push(&mut self, l: &jsc_engine::layout::Layout, base: usize, a: Value, payload: Value, join: ir::Block, fail: ir::Block) {
         let this = self.b.ins().iadd_imm_s(a, VSZ as i64);
         let arg = self.b.ins().iadd_imm_s(a, 2 * VSZ as i64);
-        let steps: [ir::Block; 7] = std::array::from_fn(|_| self.b.create_block());
+        let steps: [ir::Block; 7] = std::array::from_fn(|_| self.blk());
         let isobj = self.tag_eq(this, 7);
         self.b.ins().brif(isobj, steps[0], &[], fail, &[]);
         self.b.switch_to_block(steps[0]);
@@ -2279,13 +2314,13 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.switch_to_block(steps[6]);
         let ep = self.b.ins().load(types::I64, TRUSTED, o, l.elems_ptr as i32);
         let ek = self.b.ins().load(types::I8, TRUSTED, o, l.elems_kind as i32);
-        let kv = self.b.create_block();
-        let kt = self.b.create_block();
-        let kd = self.b.create_block();
-        let kb = self.b.create_block();
-        let kdok = self.b.create_block();
-        let kbok = self.b.create_block();
-        let cont = self.b.create_block();
+        let kv = self.blk();
+        let kt = self.blk();
+        let kd = self.blk();
+        let kb = self.blk();
+        let kdok = self.blk();
+        let kbok = self.blk();
+        let cont = self.blk();
         self.b.ins().brif(ek, kt, &[], kv, &[]);
         self.b.switch_to_block(kv);
         let off = self.b.ins().imul_imm(elen, VSZ as i64);
@@ -2328,21 +2363,21 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let nobj = self.b.ins().load(types::I64, TRUSTED, cache, jsc_engine::fast::CC_NOBJ);
         let same = self.b.ins().icmp(IntCC::Equal, payload, nobj);
         let c = self.b.ins().band(isobj, same);
-        let nat = self.b.create_block();
-        let miss = self.b.create_block();
+        let nat = self.blk();
+        let miss = self.blk();
         self.b.ins().brif(c, nat, &[], miss, &[]);
         self.b.switch_to_block(nat);
         let intr = self.b.ins().load(types::I32, TRUSTED, cache, jsc_engine::fast::CC_INTR);
-        let direct = self.b.create_block();
-        let numeric = self.b.create_block();
+        let direct = self.blk();
+        let numeric = self.blk();
         self.b.ins().brif(intr, numeric, &[], direct, &[]);
         self.b.switch_to_block(direct);
         let nf = self.b.ins().load(types::I64, TRUSTED, cache, jsc_engine::fast::CC_NFAST);
-        let dcall = self.b.create_block();
-        let chk = self.b.create_block();
+        let dcall = self.blk();
+        let chk = self.blk();
         if let (1, Some(l)) = (argc, self.layout) {
             let is_push = self.b.ins().icmp_imm(IntCC::Equal, intr, 32);
-            let pb = self.b.create_block();
+            let pb = self.blk();
             self.b.ins().brif(is_push, pb, &[], chk, &[]);
             self.b.switch_to_block(pb);
             self.inline_push(&l, base, a, payload, join, chk);
@@ -2360,7 +2395,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let sig = self.b.import_signature(fast_sig(self.cc));
         let call = self.b.ins().call_indirect(sig, nf, &[vm, this, args_ptr, argc_v, a]);
         let st = self.b.inst_results(call)[0];
-        let handled = self.b.create_block();
+        let handled = self.blk();
         self.b.ins().brif(st, miss, &[], handled, &[]);
         self.b.switch_to_block(handled);
         self.drop_range(base + 1, base + 2 + argc as usize);
@@ -2380,7 +2415,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 Some(x) => self.b.ins().band(x, t),
             });
         }
-        let calc = self.b.create_block();
+        let calc = self.blk();
         self.b.ins().brif(ok.unwrap(), calc, &[], direct, &[]);
         self.b.switch_to_block(calc);
         let p0 = self.pos(base + 2);
@@ -2391,13 +2426,13 @@ impl<'a, 'b> Emitter<'a, 'b> {
         } else {
             None
         };
-        let fin = self.b.create_block();
+        let fin = self.blk();
         self.b.append_block_param(fin, types::F64);
         let ids: &[i64] = if argc == 1 { &[30, 31, 1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 16, 17] } else { &[6, 7, 13, 14, 15] };
         for id in ids {
             let is = self.b.ins().icmp_imm(IntCC::Equal, intr, *id);
-            let run = self.b.create_block();
-            let next = self.b.create_block();
+            let run = self.blk();
+            let next = self.blk();
             self.b.ins().brif(is, run, &[], next, &[]);
             self.b.switch_to_block(run);
             if *id == 30 {
@@ -2474,6 +2509,81 @@ impl<'a, 'b> Emitter<'a, 'b> {
         Some((id, nobj as u64))
     }
 
+    fn math_fusion(&mut self, pc: usize) -> Option<(u64, u32, u64)> {
+        if !self.tier2 || !self.spec || self.layout.is_none() {
+            return None;
+        }
+        let ops = &self.code.ops;
+        let (Some(Op::Dup), Some(Op::GetProp(_)), Some(Op::Swap)) = (ops.get(pc + 1), ops.get(pc + 2), ops.get(pc + 3)) else { return None };
+        if (pc + 1..=pc + 3).any(|q| self.plan.leaders[q] || self.blocks.contains_key(&q) || self.gmap.contains_key(&q)) {
+            return None;
+        }
+        let d0 = self.plan.depth[pc];
+        let mut q = pc + 4;
+        let (callpc, argc) = loop {
+            if q >= ops.len() || self.plan.leaders[q] || self.blocks.contains_key(&q) || self.gmap.contains_key(&q) {
+                return None;
+            }
+            if let Op::Call(a) = ops[q] {
+                if self.plan.depth[q] == d0 + 2 + a as i32 {
+                    break (q, a);
+                }
+            }
+            q += 1;
+        };
+        let (_, nobj) = self.fused_intr(callpc, argc)?;
+        let saved = self.cur_pc;
+        self.cur_pc = pc + 2;
+        let _ = self.prop_site();
+        let fb = self.fb_own(1);
+        self.cur_pc = saved;
+        let (shape, ix) = fb?;
+        self.math_fused = Some(self.stack.len() - 1);
+        Some((shape, ix, nobj))
+    }
+
+    fn emit_math_head(&mut self, p: usize, shape: u64, ix: u32, nobj: u64, pc: usize) {
+        let l = self.layout.unwrap();
+        let a = self.pos(p);
+        self.cold_on();
+        let bb = self.blk();
+        self.cold_off();
+        let isobj = self.tag_eq(a, 7);
+        let c1 = self.blk();
+        self.br(isobj, c1, bb);
+        self.b.switch_to_block(c1);
+        let w = self.load_word(a);
+        let o = self.mask_ptr(w);
+        let sh = self.b.ins().load(types::I64, TRUSTED, o, l.shape as i32);
+        let eq = self.b.ins().icmp_imm(IntCC::Equal, sh, shape as i64);
+        let c2 = self.blk();
+        self.br(eq, c2, bb);
+        self.b.switch_to_block(c2);
+        let plain = self.b.ins().load(types::I8, TRUSTED, o, l.plain as i32);
+        let c3 = self.blk();
+        self.br(plain, c3, bb);
+        self.b.switch_to_block(c3);
+        let vp = self.b.ins().load(types::I64, TRUSTED, o, l.vals_ptr as i32);
+        let fw = self.b.ins().load(types::I64, TRUSTED, vp, (ix as i64 * l.prop_size as i64) as i32);
+        let want = self.b.ins().iconst(types::I64, nobj as i64);
+        let same = self.b.ins().icmp(IntCC::Equal, fw, want);
+        let c4 = self.blk();
+        self.br(same, c4, bb);
+        let cur = c4;
+        self.b.switch_to_block(bb);
+        self.cold_on();
+        let saved_pc = self.cur_pc;
+        self.cur_pc = pc;
+        self.emit_bail_ex(pc, false);
+        self.cur_pc = saved_pc;
+        self.cold_off();
+        self.b.switch_to_block(cur);
+        self.b.ins().store(TRUSTED, want, a, 0);
+        let this = self.pos(p + 1);
+        self.b.ins().store(TRUSTED, w, this, 0);
+        self.stack.push(Opd::Mem);
+    }
+
     fn emit_fused_intr(&mut self, base: usize, argc: u32, id: i64, nobj: u64, xs: Vec<Value>) {
         self.materialize(base);
         self.materialize(base + 1);
@@ -2519,9 +2629,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let c1 = self.b.ins().band(isobj, same);
         let c2 = self.b.ins().band(sr, room);
         let hit = self.b.ins().band(c1, c2);
-        let fast = self.b.create_block();
-        let slow = self.b.create_block();
-        let join = self.b.create_block();
+        let fast = self.blk();
+        let slow = self.blk();
+        let join = self.blk();
         self.b.ins().brif(hit, fast, &[], slow, &[]);
 
         self.b.switch_to_block(fast);
@@ -2533,8 +2643,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
             let has = self.b.ins().icmp_imm(IntCC::NotEqual, nf, 0);
             let same_arity = self.b.ins().icmp_imm(IntCC::Equal, nar, argc as i64);
             let usable = self.b.ins().band(has, same_arity);
-            let numb = self.b.create_block();
-            let regb = self.b.create_block();
+            let numb = self.blk();
+            let regb = self.blk();
             self.b.ins().brif(usable, numb, &[], regb, &[]);
             self.b.switch_to_block(numb);
             self.store_tag(a, 0);
@@ -2548,8 +2658,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
             let r = self.b.inst_results(c)[0];
             self.b.ins().store(TRUSTED, depth, vm, jsc_engine::fast::VM_DEPTH);
             let fl = self.b.ins().load(types::I8, TRUSTED, vm, jsc_engine::fast::VM_NFLAG);
-            let good = self.b.create_block();
-            let bad = self.b.create_block();
+            let good = self.blk();
+            let bad = self.blk();
             self.b.ins().brif(fl, bad, &[], good, &[]);
             self.b.switch_to_block(good);
             self.store_num(a, r);
@@ -2560,8 +2670,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
             let zero8 = self.b.ins().iconst(types::I8, 0);
             self.b.ins().store(TRUSTED, zero8, vm, jsc_engine::fast::VM_NFLAG);
             let is_exc = self.b.ins().icmp_imm(IntCC::Equal, fl, 1);
-            let eb = self.b.create_block();
-            let vb = self.b.create_block();
+            let eb = self.blk();
+            let vb = self.blk();
             self.b.ins().brif(is_exc, eb, &[], vb, &[]);
             self.b.switch_to_block(eb);
             let exc = self.exc();
@@ -2596,8 +2706,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let c = self.b.ins().call_indirect(sig, ff, &[vm, cx, args_ptr, argc_v, a]);
         let st = self.b.inst_results(c)[0];
         self.b.ins().store(TRUSTED, depth, vm, jsc_engine::fast::VM_DEPTH);
-        let err = self.b.create_block();
-        let okb = self.b.create_block();
+        let err = self.blk();
+        let okb = self.blk();
         self.b.ins().brif(st, err, &[], okb, &[]);
         self.b.switch_to_block(okb);
         self.drop_call_args(base, &nh);
@@ -2746,9 +2856,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 let p = self.stack.len();
                 self.stack.push(Opd::Mem);
                 let dst = self.pos(p);
-                let have = self.b.create_block();
-                let none = self.b.create_block();
-                let j = self.b.create_block();
+                let have = self.blk();
+                let none = self.blk();
+                let j = self.blk();
                 let c = self.b.ins().icmp_imm(IntCC::UnsignedGreaterThan, self.argc, *i as i64);
                 self.b.ins().brif(c, have, &[], none, &[]);
                 self.b.switch_to_block(have);
@@ -2840,6 +2950,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
                                     self.store_tag(src, 0);
                                 }
                             }
+                            if is_init {
+                                self.tdz_ok.insert(l);
+                            }
                         }
                     }
                     Err(hops) => {
@@ -2880,6 +2993,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 self.call("jsc_f_closure", &[vm, ctx, k, cur, dst]);
             }
             Op::PushScope(_) => {
+                self.tdz_ok.clear();
                 self.flush_refs(None);
                 let locals: Vec<usize> = (0..self.plan.locals.len()).filter(|l| self.plan.locals[*l].sid == pc).collect();
                 for l in locals {
@@ -2892,6 +3006,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 }
             }
             Op::PopScope => {
+                self.tdz_ok.clear();
                 self.flush_refs(None);
                 let sid = *self.plan.scopes[pc].last().unwrap();
                 let locals: Vec<usize> = (0..self.plan.locals.len()).filter(|l| self.plan.locals[*l].sid == sid).collect();
@@ -2937,6 +3052,10 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 let p = self.stack.len();
                 self.stack.push(Opd::Mem);
                 self.emit_getglobal(*idx as u32, p);
+                if let Some((shape, ix, nobj)) = self.math_fusion(pc) {
+                    self.emit_math_head(p, shape, ix, nobj, pc);
+                    self.skip_to = Some(pc + 3);
+                }
             }
             Op::SetGlobal(idx) => {
                 let i = self.stack.len() - 1;
@@ -3027,8 +3146,19 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 } else {
                     None
                 };
+                let pre = self.math_fused.take() == Some(base);
                 if let Some((id, nobj)) = self.fused_intr(pc, *argc) {
                     if let Some(xs) = nums.clone() {
+                        if pre {
+                            self.materialize(base);
+                            self.materialize(base + 1);
+                            let r = self.intr_calc(id, xs[0], xs.get(1).copied());
+                            let a = self.pos(base);
+                            self.store_num(a, r);
+                            self.stack.truncate(base);
+                            self.stack.push(Opd::Mem);
+                            return;
+                        }
                         self.emit_fused_intr(base, *argc, id, nobj, xs);
                         self.stack.truncate(base);
                         self.stack.push(Opd::Mem);
@@ -3121,7 +3251,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 };
                 let tb = self.target(*t);
                 let fall = self.blocks[&(pc + 1)];
-                let popb = self.b.create_block();
+                let popb = self.blk();
                 self.b.ins().brif(jump_cond, tb, &[], popb, &[]);
                 self.b.switch_to_block(popb);
                 self.drop_at(a);
@@ -3169,8 +3299,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
                         }
                         None => {
                             let isn = self.tag_eq(out, 3);
-                            let yes = self.b.create_block();
-                            let no = self.b.create_block();
+                            let yes = self.blk();
+                            let no = self.blk();
                             self.b.ins().brif(isn, yes, &[], no, &[]);
                             self.b.switch_to_block(yes);
                             let x = self.b.ins().load(types::F64, TRUSTED, out, 0);
