@@ -368,6 +368,7 @@ impl Main {
         if self.tx.is_some() {
             return true;
         }
+        let _ = crate::layout();
         let (jtx, jrx) = channel::<Job>();
         let (dtx, drx) = channel::<Done>();
         let spawned = std::thread::Builder::new().name("jsc-tier".into()).stack_size(64 << 20).spawn(move || worker_loop(jrx, dtx));

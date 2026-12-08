@@ -20,6 +20,7 @@ pub struct Collector {
     pub phase: u8,
     pub remset: Vec<u32>,
     pub gray: Vec<u32>,
+    pub regray: Vec<u32>,
     pub ephem: Vec<(u32, Value)>,
     pub sweep: Vec<u32>,
     pub sweep_pos: usize,
@@ -45,6 +46,7 @@ pub static COLL: Global<Collector> = Global::new(Collector {
     phase: P_IDLE,
     remset: Vec::new(),
     gray: Vec::new(),
+    regray: Vec::new(),
     ephem: Vec::new(),
     sweep: Vec::new(),
     sweep_pos: 0,
@@ -113,7 +115,7 @@ pub fn barrier_slow(idx: u32) {
         }
         if MARKING && (*h).has(F_MARK) && !(*h).has(F_GRAY) {
             (*h).set_flag(F_GRAY);
-            c.gray.push(idx);
+            c.regray.push(idx);
         }
     }
 }
@@ -478,6 +480,7 @@ pub unsafe fn start_major(vm: &mut Vm) {
     let c = coll();
     clear_pins();
     c.gray.clear();
+    c.regray.clear();
     c.ephem.clear();
     MARKING = true;
     c.phase = P_MARK;
@@ -522,6 +525,10 @@ unsafe fn finish_marking(vm: &mut Vm) {
         m.visit(*i);
     }
     trace_vm_roots(vm, &mut m);
+    let rg = std::mem::take(&mut c.regray);
+    for i in rg {
+        c.gray.push(i);
+    }
     drain(0, &mut m);
     loop {
         let pending = std::mem::take(&mut c.ephem);
