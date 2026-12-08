@@ -115,6 +115,20 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 return vp;
             }
         }
+        let m0 = self.obj_memo(rl);
+        let mvalid = self.b.use_var(m0.valid);
+        let msh = self.b.use_var(m0.sh);
+        let meq = self.b.ins().icmp_imm(IntCC::Equal, msh, shape as i64);
+        let mhit = self.b.ins().band(mvalid, meq);
+        let mh = self.blk();
+        let full = self.blk();
+        let mjoin = self.blk();
+        self.b.append_block_param(mjoin, types::I64);
+        self.b.ins().brif(mhit, mh, &[], full, &[]);
+        self.b.switch_to_block(mh);
+        let mvp = self.b.use_var(m0.vp);
+        self.b.ins().jump(mjoin, &[mvp.into()]);
+        self.b.switch_to_block(full);
         self.cold_on();
         let bb = self.blk();
         self.cold_off();
@@ -144,6 +158,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.def_var(m.valid, one);
         self.b.def_var(m.sh, sh);
         self.b.def_var(m.vp, vp);
+        self.b.ins().jump(mjoin, &[vp.into()]);
+        self.b.switch_to_block(mjoin);
+        let vp = self.b.block_params(mjoin)[0];
         self.fwd.retain(|k, _| k.0 != rl);
         self.known.insert(rl, (shape, vp));
         vp

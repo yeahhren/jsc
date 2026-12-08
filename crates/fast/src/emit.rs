@@ -3198,6 +3198,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.op(q);
         }
         self.cur_pc = saved_pc;
+        self.norm(base);
         let Some(x) = self.num_of(base) else { unreachable!() };
         self.stack.truncate(base);
         let join = self.blk();
