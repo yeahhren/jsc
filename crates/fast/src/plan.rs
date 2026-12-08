@@ -374,6 +374,7 @@ pub fn build_with(code: &FuncCode, hints: &[u8]) -> Option<Plan> {
     }
     plan.int_class = if plan.spec { int_classify(code, &plan) } else { vec![false; plan.locals.len()] };
     plan.unread = unread_locals(code, &plan);
+    refine_tdz(code, &mut plan);
     Some(plan)
 }
 
@@ -397,6 +398,93 @@ fn unread_locals(code: &FuncCode, plan: &Plan) -> Vec<bool> {
         }
     }
     unread
+}
+
+fn refine_tdz(code: &FuncCode, plan: &mut Plan) {
+    let opaque = plan.env_mode
+        || code.ops.iter().any(|o| matches!(o, Op::BindThis(..) | Op::DirectEval(..) | Op::TailDirectEval(..) | Op::CheckEvalVar(_) | Op::DeclareEvalVar(_) | Op::SetEvalVar(_)));
+    let nl = plan.locals.len();
+    if opaque || !plan.locals.iter().any(|l| l.tdz) {
+        return;
+    }
+    let words = nl.div_ceil(64);
+    let n = code.ops.len();
+    let mut entry = vec![0u64; words];
+    for (i, l) in plan.locals.iter().enumerate() {
+        if !l.tdz {
+            entry[i / 64] |= 1 << (i % 64);
+        }
+    }
+    let scope_locals: HashMap<usize, Vec<usize>> = {
+        let mut m: HashMap<usize, Vec<usize>> = HashMap::new();
+        for (i, l) in plan.locals.iter().enumerate() {
+            if l.tdz {
+                m.entry(l.sid).or_default().push(i);
+            }
+        }
+        m
+    };
+    let mut state: Vec<Option<Vec<u64>>> = vec![None; n];
+    state[0] = Some(entry);
+    let mut work = vec![0usize];
+    let mut needed = vec![false; nl];
+    while let Some(pc) = work.pop() {
+        if plan.depth[pc] < 0 {
+            continue;
+        }
+        let mut cur = state[pc].clone().unwrap();
+        match &code.ops[pc] {
+            Op::GetVar(h, s) | Op::SetVar(h, s) => {
+                if let Some(l) = local_of(plan, pc, *h, *s) {
+                    if plan.locals[l].tdz && cur[l / 64] >> (l % 64) & 1 == 0 {
+                        needed[l] = true;
+                    }
+                }
+            }
+            Op::InitVar(h, s) => {
+                if let Some(l) = local_of(plan, pc, *h, *s) {
+                    cur[l / 64] |= 1 << (l % 64);
+                }
+            }
+            Op::PushScope(_) => {
+                if let Some(ls) = scope_locals.get(&pc) {
+                    for &l in ls {
+                        cur[l / 64] &= !(1 << (l % 64));
+                    }
+                }
+            }
+            _ => {}
+        }
+        for t in successors(code, pc) {
+            if t >= n {
+                continue;
+            }
+            match &mut state[t] {
+                None => {
+                    state[t] = Some(cur.clone());
+                    work.push(t);
+                }
+                Some(old) => {
+                    let mut changed = false;
+                    for (o, c) in old.iter_mut().zip(cur.iter()) {
+                        let m = *o & *c;
+                        if m != *o {
+                            *o = m;
+                            changed = true;
+                        }
+                    }
+                    if changed {
+                        work.push(t);
+                    }
+                }
+            }
+        }
+    }
+    for l in 0..nl {
+        if plan.locals[l].tdz && !needed[l] {
+            plan.locals[l].tdz = false;
+        }
+    }
 }
 
 fn captures(code: &FuncCode) -> bool {
