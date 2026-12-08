@@ -795,15 +795,17 @@ impl PropMap {
 
     pub fn for_each_obj(&self, f: &mut dyn FnMut(&Obj)) {
         self.elems.for_each_obj(f);
-        for (_, p) in self.named_iter() {
-            match p.slot() {
-                SlotRef::Data(v) => {
-                    if let Some(o) = v.as_object() {
-                        f(o)
-                    }
+        let mut each = |p: &Prop| match p.slot() {
+            SlotRef::Data(v) => {
+                if let Some(o) = v.as_object() {
+                    f(o)
                 }
-                SlotRef::Accessor(a) => a.get.iter().chain(a.set.iter()).for_each(&mut *f),
             }
+            SlotRef::Accessor(a) => a.get.iter().chain(a.set.iter()).for_each(&mut *f),
+        };
+        match &self.dict {
+            Some(d) => d.values().for_each(&mut each),
+            None => self.vals.iter().for_each(&mut each),
         }
     }
 }

@@ -108,6 +108,7 @@ pub struct Vm {
     pub frames: Vec<*const crate::interp::Frame>,
     pub temp_roots: Vec<Rc<dyn crate::gc::capture::HandlerFn>>,
     pub native_depth: u32,
+    pub handles: *mut u64,
 }
 
 pub fn blank_realm() -> RealmState {
@@ -171,6 +172,10 @@ impl Vm {
             frames: Vec::new(),
             temp_roots: Vec::new(),
             native_depth: 0,
+            handles: {
+                crate::gc::handle::ensure_init();
+                crate::gc::handle::base()
+            },
         };
         vm.intr.array_proto.set_raw("length", Value::Num(0.0), crate::property::WRITABLE);
         crate::builtins::init(&mut vm);

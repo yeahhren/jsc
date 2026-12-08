@@ -338,6 +338,7 @@ pub const VM_DEPTH: i32 = std::mem::offset_of!(Vm, depth) as i32;
 pub const VM_MAX_DEPTH: i32 = std::mem::offset_of!(Vm, max_depth) as i32;
 pub const VM_REALM: i32 = std::mem::offset_of!(Vm, realm) as i32;
 pub const VM_EPOCH: i32 = std::mem::offset_of!(Vm, lex_epoch) as i32;
+pub const VM_HANDLES: i32 = std::mem::offset_of!(Vm, handles) as i32;
 pub const VM_GLOBAL: i32 = std::mem::offset_of!(Vm, global) as i32;
 
 

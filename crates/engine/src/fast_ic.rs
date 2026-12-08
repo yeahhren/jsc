@@ -40,7 +40,7 @@ pub fn new_prop_cache() -> usize {
 }
 
 pub fn obj_raw(o: &Obj) -> usize {
-    o.0.raw_addr()
+    o.0.word() as usize
 }
 
 unsafe fn take(p: *mut Value) -> Value {
@@ -243,6 +243,7 @@ pub unsafe extern "C" fn jsc_f_setprop_ic(vm: *mut Vm, ctx: *const FastCtx, idx:
     let c = &mut *cache;
     if let View::Obj(o) = (&*base).view() {
         if c.kind == KIND_OWN_WRITE || c.kind == KIND_ADD_CHECKED {
+            o.0.barrier();
             let d = &mut *o.0.data.as_ptr();
             let sa = d.props.shape_addr();
             if sa != 0 && (if sa == 1 { 0 } else { sa }) == c.shape && !d.props.has_dict() && named_ok(&d.class) {
@@ -300,6 +301,7 @@ pub unsafe extern "C" fn jsc_f_initprop_ic(vm: *mut Vm, ctx: *const FastCtx, idx
     let c = &mut *cache;
     if let View::Obj(o) = (&*base).view() {
         if c.kind == KIND_ADD_PLAIN {
+            o.0.barrier();
             let d = &mut *o.0.data.as_ptr();
             if d.props.shape_word() == c.shape && !d.props.has_dict() && d.props.extensible && matches!(d.class, Class::Ordinary) {
                 let v = take(base.add(1));
@@ -392,6 +394,7 @@ pub unsafe extern "C" fn jsc_f_setelem_ic(vm: *mut Vm, ctx: *const FastCtx, base
     if let (View::Obj(o), View::Num(n)) = ((&*base).view(), (&*base.add(1)).view()) {
         let i = *n as usize;
         if i as f64 == *n {
+            o.0.barrier();
             let d = &mut *o.0.data.as_ptr();
             if class_ok(&d.class) && d.props.extensible && !d.props.is_sparse() {
                 let len = d.props.elems().len();

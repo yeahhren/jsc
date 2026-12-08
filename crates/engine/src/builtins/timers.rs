@@ -92,7 +92,7 @@ pub fn init(vm: &mut Vm) {
         if !cb.is_callable() {
             return vm.type_error("The \"callback\" argument must be of type function");
         }
-        vm.enqueue(Box::new(move |vm| vm.call(&cb, &Value::Undefined, &[]).map(|_| ())));
+        vm.enqueue(crate::gc::capture::job(cb, |vm, cb| vm.call(&cb, &Value::Undefined, &[]).map(|_| ())));
         Ok(Value::Undefined)
     });
     install_global(vm, "queueMicrotask", Value::Obj(queue));

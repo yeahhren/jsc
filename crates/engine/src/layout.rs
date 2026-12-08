@@ -53,14 +53,14 @@ fn measure_env() -> Option<(u32, u32)> {
     let parent = Env::new(ScopeLayout::empty(), None);
     let e = Env::new(ScopeLayout::new(names, vec![false; 3], vec![0; 3]), Some(parent));
     e.borrow_mut().vars.reserve(5);
-    let raw = unsafe { *(&e as *const Env as *const usize) };
+    let raw = e.cell_ptr() as usize;
     let d = e.borrow();
     let dbase = &*d as *const _ as usize;
-    let hdr = e.0.as_ptr() as usize - raw;
+    let hdr = dbase - raw;
     let (vp, _, _) = vec_words(&d.vars)?;
     let vars_off = hdr + std::ptr::addr_of!(d.vars) as usize - dbase + vp as usize;
     let par_off = hdr + std::ptr::addr_of!(d.parent) as usize - dbase;
-    let pw = unsafe { *((e.0.as_ptr() as usize + (std::ptr::addr_of!(d.parent) as usize - dbase)) as *const usize) };
+    let pw = unsafe { *((dbase + (std::ptr::addr_of!(d.parent) as usize - dbase)) as *const usize) };
     let prm = d.parent.as_ref().map(|p| unsafe { *(p as *const Env as *const usize) });
     if prm != Some(pw) {
         return None;
@@ -79,7 +79,7 @@ pub fn measure() -> Option<Layout> {
             d.props.insert(PropKey::Index(i), Prop::data(Value::Num(i as f64), ALL));
         }
     }
-    let raw = unsafe { *(&o as *const Obj as *const usize) } & crate::value::PTR_MASK as usize;
+    let raw = o.0.as_ptr() as usize;
     let d = o.borrow();
     let dbase = &*d as *const _ as usize;
     let cell = o.0.data.as_ptr() as usize;

@@ -1,3 +1,4 @@
+use super::handle;
 use super::handle::*;
 use super::global::Global;
 use super::space::{self, *};
@@ -350,7 +351,8 @@ unsafe fn pin_raw(w: u64) {
 
 unsafe fn clear_pins() {
     let sp = &mut *SPACE.get();
-    for r in sp.regions.iter_mut() {
+    let n = sp.committed_regions.min(sp.regions.len());
+    for r in sp.regions[..n].iter_mut() {
         r.flags &= !RF_PINNED;
     }
 }
@@ -392,6 +394,7 @@ pub unsafe fn minor(vm: &mut Vm) {
         m.visit(*i);
     }
     trace_vm_roots(vm, &mut m);
+    let t_roots = t0.elapsed().as_micros() as u64;
     let remset = std::mem::take(&mut c.remset);
     for idx in remset.iter() {
         if !is_live_index(*idx) {
@@ -407,6 +410,7 @@ pub unsafe fn minor(vm: &mut Vm) {
         trace_cell(idx, &mut m);
     }
     let promoted = m.promoted;
+    let t_trace = t0.elapsed().as_micros() as u64;
     finish_young();
     c.promoted += promoted;
     c.minors += 1;
@@ -415,6 +419,7 @@ pub unsafe fn minor(vm: &mut Vm) {
     c.pause_total_us += us;
     c.pause_max_us = c.pause_max_us.max(us);
     if c.trace {
+        eprintln!("[gc]   roots={}us trace={}us", t_roots, t_trace - t_roots);
         eprintln!("[gc] minor #{} {}us promoted={}KB old={}MB handles={}", c.minors, us, promoted >> 10, space::account().1 >> 20, space::handle_stats());
     }
 }

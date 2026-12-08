@@ -41,7 +41,7 @@ pub fn chain(vm: &mut Vm, name: &str, created: Obj, this: &Value, new_target: Op
     Ok(Value::Obj(created))
 }
 
-pub fn unwrap<T: 'static>(vm: &mut Vm, name: &str, this: &Value, method: &str) -> JsResult<Rc<T>> {
+pub fn unwrap<T: crate::gc::trace::Slots>(vm: &mut Vm, name: &str, this: &Value, method: &str) -> JsResult<Rc<T>> {
     if let Some(d) = slot::<T>(this) {
         return Ok(d);
     }

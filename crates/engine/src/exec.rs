@@ -235,7 +235,7 @@ pub fn step_slow(vm: &mut Vm, f: &mut Frame, code: &crate::bytecode::FuncCode) -
                     let mut hops = 0usize;
                     let mut cur = env;
                     while let Some(c) = cur {
-                        if std::rc::Rc::ptr_eq(&c.0, &e.0) {
+                        if c.ptr_eq(&e) {
                             break;
                         }
                         hops += 1;

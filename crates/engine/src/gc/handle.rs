@@ -36,6 +36,14 @@ pub static HANDLES: Global<Handles> =
 #[no_mangle]
 pub static mut JSC_HANDLE_BASE: *mut u64 = std::ptr::null_mut();
 
+pub fn ensure_init() {
+    unsafe {
+        if JSC_HANDLE_BASE.is_null() {
+            init();
+        }
+    }
+}
+
 #[inline(always)]
 pub fn base() -> *mut u64 {
     unsafe { JSC_HANDLE_BASE }

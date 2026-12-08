@@ -457,7 +457,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let slot = self.b.ins().load(types::I64, TRUSTED, cache, jsc_engine::fast::GC_SLOT);
         let nz = self.b.ins().icmp_imm(IntCC::NotEqual, slot, 0);
         let g = self.b.ins().load(types::I64, TRUSTED, vm, jsc_engine::fast::VM_GLOBAL);
-        let g = self.mask_ptr(g);
+        let g = self.obj_ptr(g);
         let gg = self.b.ins().load(types::I32, TRUSTED, g, l.gen as i32);
         let cg = self.b.ins().load(types::I32, TRUSTED, cache, jsc_engine::fast::GC_GEN);
         let e1 = self.b.ins().icmp(IntCC::Equal, gg, cg);
@@ -1083,6 +1083,19 @@ impl<'a, 'b> Emitter<'a, 'b> {
     }
     fn load_f64(&mut self, a: Value) -> Value {
         self.b.ins().load(types::F64, TRUSTED, a, 0)
+    }
+    fn obj_ptr(&mut self, w: Value) -> Value {
+        let idx = self.b.ins().ireduce(types::I32, w);
+        let idx = self.b.ins().uextend(types::I64, idx);
+        let off = self.b.ins().ishl_imm(idx, 3);
+        let vm = self.vm;
+        let base = self.b.ins().load(types::I64, TRUSTED, vm, jsc_engine::fast::VM_HANDLES);
+        let a = self.b.ins().iadd(base, off);
+        self.b.ins().load(types::I64, TRUSTED, a, 0)
+    }
+    fn load_obj(&mut self, a: Value) -> Value {
+        let w = self.load_word(a);
+        self.obj_ptr(w)
     }
     fn mask_ptr(&mut self, w: Value) -> Value {
         self.b.ins().band_imm(w, jsc_engine::value::PTR_MASK as i64)
@@ -2766,7 +2779,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let isobj = self.tag_eq(this, 7);
         self.b.ins().brif(isobj, steps[0], &[], fail, &[]);
         self.b.switch_to_block(steps[0]);
-        let o = self.load_ptr(this);
+        let o = self.load_obj(this);
         let arr = self.b.ins().load(types::I8, TRUSTED, o, l.array as i32);
         self.b.ins().brif(arr, steps[1], &[], fail, &[]);
         self.b.switch_to_block(steps[1]);
@@ -3138,15 +3151,16 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let c1 = self.blk();
         self.br(isobj, c1, bb);
         self.b.switch_to_block(c1);
-        let o = self.load_ptr(src);
+        let o = self.load_obj(src);
         let sh = self.b.ins().load(types::I64, TRUSTED, o, l.shape as i32);
         let eq = self.b.ins().icmp_imm(IntCC::Equal, sh, shape as i64);
         let c2 = self.blk();
         self.br(eq, c2, bb);
         self.b.switch_to_block(c2);
         let pr = self.b.ins().load(types::I64, TRUSTED, o, l.proto as i32);
-        let pr = self.mask_ptr(pr);
-        let peq = self.b.ins().icmp_imm(IntCC::Equal, pr, holder as i64);
+        let prw = pr;
+        let pr = self.obj_ptr(pr);
+        let peq = self.b.ins().icmp_imm(IntCC::Equal, prw, holder as i64);
         let c3 = self.blk();
         self.br(peq, c3, bb);
         self.b.switch_to_block(c3);
@@ -3303,7 +3317,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let c1 = self.blk();
         self.br(isobj, c1, slow);
         self.b.switch_to_block(c1);
-        let o = self.load_ptr(src);
+        let o = self.load_obj(src);
         let arr = self.b.ins().load(types::I8, TRUSTED, o, l.array as i32);
         let c2 = self.blk();
         self.br(arr, c2, slow);
@@ -3416,7 +3430,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 self.b.ins().load(types::F64, TRUSTED, v, 0)
             }
         };
-        let o = self.load_ptr(src);
+        let o = self.load_obj(src);
         let elen = self.b.ins().load(types::I64, TRUSTED, o, l.elems_len as i32);
         let ecap = self.b.ins().load(types::I64, TRUSTED, o, l.elems_cap as i32);
         let room = self.b.ins().icmp(IntCC::UnsignedLessThan, elen, ecap);
@@ -3617,7 +3631,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let c2 = self.blk();
         self.br(isobj, c2, bb);
         self.b.switch_to_block(c2);
-        let o = self.mask_ptr(w);
+        let o = self.obj_ptr(w);
         let sh = self.b.ins().load(types::I64, TRUSTED, o, l.shape as i32);
         let eq = self.b.ins().icmp_imm(IntCC::Equal, sh, shape as i64);
         let c3 = self.blk();
@@ -3673,7 +3687,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.br(isobj, c1, bb);
         self.b.switch_to_block(c1);
         let w = self.load_word(a);
-        let o = self.mask_ptr(w);
+        let o = self.obj_ptr(w);
         let sh = self.b.ins().load(types::I64, TRUSTED, o, l.shape as i32);
         let eq = self.b.ins().icmp_imm(IntCC::Equal, sh, shape as i64);
         let c2 = self.blk();
