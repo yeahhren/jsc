@@ -23,6 +23,9 @@ pub fn native_object(root: &Rc<FuncCode>, image: &[u8], inline_targets: &[Vec<us
     let frontend = isa.frontend_config();
     let builder = cranelift_object::ObjectBuilder::new(isa, "jsc_image", cranelift_module::default_libcall_names())?;
     let mut module = cranelift_object::ObjectModule::new(builder);
+    if opts.parallel {
+        crate::fast::defer_begin();
+    }
     let step = crate::bc::declare_helpers(&mut module, cc)?;
     let helpers = crate::fast::declare_helpers(&mut module, cc)?;
     let all = jsc_engine::aot::flatten(root);
@@ -76,6 +79,28 @@ pub fn native_object(root: &Rc<FuncCode>, image: &[u8], inline_targets: &[Vec<us
             site_rows.push([None; crate::fast::SITE_COLS]);
         }
         entries.push((id, fast, num));
+    }
+    let jobs = crate::fast::defer_take();
+    if !jobs.is_empty() {
+        use rayon::prelude::*;
+        let align = module.isa().function_alignment().minimum as u64;
+        let isa = module.isa();
+        let compiled: Vec<Result<(cranelift_module::FuncId, Vec<u8>, Vec<cranelift_module::ModuleReloc>)>> = jobs
+            .into_par_iter()
+            .map(|(id, func)| {
+                let mut c = Context::for_function(func);
+                if let Err(e) = c.compile(isa, &mut cranelift_codegen::control::ControlPlane::default()) {
+                    return Err(anyhow!("codegen failed: {:?}", e.inner));
+                }
+                let code = c.compiled_code().ok_or_else(|| anyhow!("no compiled code"))?;
+                let relocs = code.buffer.relocs().iter().map(|r| cranelift_module::ModuleReloc::from_mach_reloc(r, &c.func, id)).collect();
+                Ok((id, code.code_buffer().to_vec(), relocs))
+            })
+            .collect();
+        for r in compiled {
+            let (id, bytes, relocs) = r?;
+            module.define_function_bytes(id, align.max(16), &bytes, &relocs)?;
+        }
     }
     let mut d = DataDescription::new();
     d.define(vec![0u8; site_rows.len() * crate::fast::SITE_COLS * 8].into_boxed_slice());

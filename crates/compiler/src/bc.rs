@@ -89,6 +89,9 @@ pub fn define_function<M: Module>(
         b.seal_all_blocks();
         b.finalize(frontend);
     }
+    if crate::fast::defer_push(id, ctx) {
+        return Ok(());
+    }
     module.define_function(id, ctx).map_err(|e| anyhow!("native codegen failed: {e:?}"))?;
     module.clear_context(ctx);
     Ok(())

@@ -191,6 +191,32 @@ pub fn pure_arity(code: &FuncCode) -> Option<usize> {
     }
 }
 
+thread_local! {
+    static DEFER: std::cell::RefCell<Option<Vec<(FuncId, cranelift_codegen::ir::Function)>>> = const { std::cell::RefCell::new(None) };
+}
+
+pub fn defer_begin() {
+    DEFER.with(|d| *d.borrow_mut() = Some(Vec::new()));
+}
+
+pub fn defer_take() -> Vec<(FuncId, cranelift_codegen::ir::Function)> {
+    DEFER.with(|d| d.borrow_mut().take().unwrap_or_default())
+}
+
+pub fn defer_push(id: FuncId, ctx: &mut Context) -> bool {
+    if std::env::var_os("JSC_DUMP_ASM").is_some() {
+        return false;
+    }
+    DEFER.with(|d| match d.borrow_mut().as_mut() {
+        Some(v) => {
+            v.push((id, std::mem::replace(&mut ctx.func, cranelift_codegen::ir::Function::new())));
+            ctx.clear();
+            true
+        }
+        None => false,
+    })
+}
+
 pub enum Mode {
     Fast,
     Osr { pc: usize, map: Option<emit::OsrMap> },
@@ -359,8 +385,10 @@ pub fn define<M: Module>(
             b.seal_all_blocks();
             b.finalize(frontend);
         }
-        module.define_function(id, ctx).map_err(|e| anyhow!("fast codegen failed: {e:?}"))?;
-        module.clear_context(ctx);
+        if !defer_push(id, ctx) {
+            module.define_function(id, ctx).map_err(|e| anyhow!("fast codegen failed: {e:?}"))?;
+            module.clear_context(ctx);
+        }
         return Ok(false);
     }
     if std::env::var_os("JSC_DUMP_IR").is_some() {
@@ -369,6 +397,9 @@ pub fn define<M: Module>(
     let asm = std::env::var_os("JSC_DUMP_ASM").is_some();
     if asm {
         ctx.set_disasm(true);
+    }
+    if defer_push(id, ctx) {
+        return Ok(true);
     }
     module.define_function(id, ctx).map_err(|e| anyhow!("fast codegen failed: {e:?}"))?;
     if asm {
