@@ -361,6 +361,21 @@ impl PropMap {
         }
     }
 
+    pub fn array_push_hole(&mut self) -> bool {
+        if self.sparse || self.dict.is_some() {
+            return false;
+        }
+        let len = self.elems.len();
+        match self.vals.first_mut() {
+            Some(p) if p.flags & WRITABLE != 0 && p.num().is_some_and(|n| n as usize == len) => {
+                *p.num_mut().unwrap() += 1.0;
+                self.elems.resize_holes(len + 1);
+                true
+            }
+            _ => false,
+        }
+    }
+
     pub fn array_store_hole(&mut self, i: usize, v: Value) -> Result<(), Value> {
         if self.sparse || self.dict.is_some() || i >= self.elems.len() + DENSE_GAP {
             return Err(v);

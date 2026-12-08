@@ -37,6 +37,7 @@ impl Vm {
     }
 
     pub fn array_append_hole(&mut self, arr: &Obj) {
+        if arr.borrow_mut().props.array_push_hole() { return; }
         let len = self.array_len(arr);
         arr.borrow_mut().props.insert(PropKey::name("length"), Prop::data(Value::Num(len as f64 + 1.0), WRITABLE));
     }
