@@ -2069,12 +2069,11 @@ impl<'a, 'b> Emitter<'a, 'b> {
     pub(super) fn i32_exact(&mut self, x: Value) -> (Value, Value) {
         let xi = self.b.ins().fcvt_to_sint_sat(types::I32, x);
         let back = self.b.ins().fcvt_from_sint(types::F64, xi);
-        let exact = self.b.ins().fcmp(FloatCC::Equal, back, x);
+        let bb = self.b.ins().bitcast(types::I64, MemFlagsData::new(), back);
+        let bx = self.b.ins().bitcast(types::I64, MemFlagsData::new(), x);
+        let exact = self.b.ins().icmp(IntCC::Equal, bb, bx);
         let nm = self.b.ins().icmp_imm(IntCC::NotEqual, xi, i32::MIN as i64);
-        let bits = self.b.ins().bitcast(types::I64, MemFlagsData::new(), x);
-        let nz = self.b.ins().icmp_imm(IntCC::NotEqual, bits, i64::MIN);
-        let a = self.b.ins().band(exact, nm);
-        let ok = self.b.ins().band(a, nz);
+        let ok = self.b.ins().band(exact, nm);
         (xi, ok)
     }
 
