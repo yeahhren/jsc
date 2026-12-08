@@ -335,7 +335,7 @@ fn emit_hof(
     if argc > base + 1 {
         out.push(Op::GetVar(0, ARR));
     }
-    let cs = Site { pc: 0, argc, callee: 0, absorb: None };
+    let cs = Site { pc: 0, argc, callee: 0, absorb: None, closed: false };
     emit_site(out, layouts, strs, &mut Vec::new(), &cs, callee, cp, None, 0, false, &mut Vec::new(), false);
     match kind {
         Hof::Map => {

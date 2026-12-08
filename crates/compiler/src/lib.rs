@@ -23,6 +23,7 @@ pub struct CompileOptions {
     pub native_cpu: bool,
     pub parallel: bool,
     pub verify: bool,
+    pub lto: fast::inline::Lto,
 }
 
 impl Default for CompileOptions {
@@ -35,6 +36,7 @@ impl Default for CompileOptions {
             native_cpu: false,
             parallel: true,
             verify: false,
+            lto: fast::inline::Lto::Thin,
         }
     }
 }

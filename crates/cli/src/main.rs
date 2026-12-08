@@ -19,6 +19,7 @@ OPTIONS
   --intl            Link the full Intl/Temporal runtime even if the program does not reference them
   --no-opt          Disable optimizations (fast compile)
   --no-inline       Disable the MIR inliner
+  --lto <mode>      Whole-program optimisation: off, thin (default) or aggressive (closed world)
   --no-rc-opts      Disable borrow inference / retain-release elision
   --emit obj        Write a relocatable object file instead of linking
   --target <triple> Cross-compile (e.g. aarch64-apple-ios, x86_64-unknown-linux-gnu)
@@ -60,6 +61,15 @@ fn parse_args() -> Result<Args> {
             "--no-opt" => a.opts.optimize = false,
             "--no-inline" => a.opts.inline = false,
             "--no-rc-opts" => a.opts.rc_opts = false,
+            "--lto" => {
+                let v = it.next().unwrap_or_default();
+                a.opts.lto = match v.as_str() {
+                    "off" => jsc_compiler::fast::inline::Lto::Off,
+                    "thin" => jsc_compiler::fast::inline::Lto::Thin,
+                    "aggressive" | "full" => jsc_compiler::fast::inline::Lto::Aggressive,
+                    _ => bail!("--lto takes off, thin or aggressive"),
+                };
+            }
             "--native" => a.opts.native_cpu = true,
             "--verify" => a.opts.verify = true,
             "--time" => a.time = true,

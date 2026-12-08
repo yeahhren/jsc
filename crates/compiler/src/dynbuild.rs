@@ -180,6 +180,7 @@ pub fn build_executable(src: &Path, out: &Path, opts: &CompileOptions, force_int
     let origin: Rc<str> = Rc::from(src.to_string_lossy().as_ref());
     let mut code = jsc_engine::compiler::compile_script_in(&text, origin).map_err(|e| anyhow!("{}", e.0))?;
     drop_completion_value(&mut code);
+    crate::fast::inline::set_lto(opts.lto);
     let tree = crate::fast::inline::expand_tree(&code);
     let code = tree.root;
     let image = jsc_engine::image::encode(&code).map_err(|e| anyhow!(e))?;
