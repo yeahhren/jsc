@@ -1,6 +1,6 @@
 use crate::plan::{self, effect, is_leader_boundary, local_of, target_of, Plan, HINT_RNUM};
-use jsc_engine::bytecode::{FuncCode, Op};
-use jsc_engine::object::ClosureKind;
+use overture_engine::bytecode::{FuncCode, Op};
+use overture_engine::object::ClosureKind;
 use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
@@ -868,7 +868,7 @@ pub fn encode_prime(p: &Prediction, all: &[Rc<FuncCode>]) -> Vec<u8> {
         pcs.sort();
         for pc in pcs {
             let sp = fp.props[pc];
-            let kind = if sp.write { jsc_engine::fast_ic::KIND_OWN_WRITE } else { jsc_engine::fast_ic::KIND_OWN_READ };
+            let kind = if sp.write { overture_engine::fast_ic::KIND_OWN_WRITE } else { overture_engine::fast_ic::KIND_OWN_READ };
             entries.push((f as u32, prop_rank(&all[f], *pc) as u32, sp.shape, sp.idx, kind));
         }
     }
@@ -898,14 +898,14 @@ pub unsafe fn init_shapes(keys: &[u8], table: *mut u64) {
     let n = rd(keys, &mut p) as usize;
     for i in 0..n {
         let k = rd(keys, &mut p) as usize;
-        let mut s = jsc_engine::shape::Shape::root();
+        let mut s = overture_engine::shape::Shape::root();
         for _ in 0..k {
             let l = rd(keys, &mut p) as usize;
             let name = std::str::from_utf8_unchecked(&keys[p..p + l]);
             p += l;
-            s = s.add(&jsc_engine::property::PropKey::name(name));
+            s = s.add(&overture_engine::property::PropKey::name(name));
         }
-        *table.add(i) = if s.cacheable() { jsc_engine::property::shape_raw(&s) as u64 } else { 0 };
+        *table.add(i) = if s.cacheable() { overture_engine::property::shape_raw(&s) as u64 } else { 0 };
         std::mem::forget(s);
     }
 }
@@ -930,7 +930,7 @@ pub unsafe fn prime(blob: &[u8], sites: *const usize, table: *const u64) {
         if base == 0 {
             continue;
         }
-        let c = (base + rank * crate::PROP_STRIDE) as *mut jsc_engine::fast_ic::PropCache;
+        let c = (base + rank * crate::PROP_STRIDE) as *mut overture_engine::fast_ic::PropCache;
         (*c).shape = raw as usize;
         (*c).idx = idx;
         (*c).kind = kind;

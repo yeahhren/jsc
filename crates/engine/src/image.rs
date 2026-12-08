@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::cell::Cell;
 use std::rc::Rc;
 
-const MAGIC: [u8; 4] = *b"JSCI";
+const MAGIC: [u8; 4] = *b"OVTI";
 const VERSION: u32 = 1;
 
 #[derive(Serialize, Deserialize)]

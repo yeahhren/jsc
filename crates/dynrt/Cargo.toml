@@ -1,18 +1,18 @@
 [package]
-name = "jsc-dynrt"
+name = "overture-dynrt"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [lib]
-name = "jsdynrt"
+name = "overture_dynrt"
 crate-type = ["staticlib"]
 
 [features]
 default = []
-intl = ["jsc-engine/intl"]
+intl = ["overture-engine/intl"]
 
 [dependencies]
-jsc-engine = { path = "../engine", default-features = false }
-jsc-fast = { path = "../fast" }
+overture-engine = { path = "../engine", default-features = false }
+overture-fast = { path = "../fast" }
 mimalloc = "0.1.52"

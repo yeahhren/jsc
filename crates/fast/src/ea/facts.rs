@@ -1,5 +1,5 @@
 use super::prog::{Callee, Name};
-use jsc_engine::string::JsStr;
+use overture_engine::string::JsStr;
 use std::collections::{HashMap, HashSet};
 
 pub type Key = Vec<u32>;

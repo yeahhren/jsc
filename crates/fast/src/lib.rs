@@ -9,68 +9,68 @@ use cranelift_codegen::isa::{CallConv, TargetFrontendConfig};
 use cranelift_codegen::Context;
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_module::{DataId, FuncId, Linkage, Module};
-use jsc_engine::bytecode::Op;
-use jsc_engine::bytecode::FuncCode;
+use overture_engine::bytecode::Op;
+use overture_engine::bytecode::FuncCode;
 use std::collections::HashMap;
 use std::rc::Rc;
 
 pub const HELPERS: &[(&str, &str, bool)] = &[
-    ("jsc_f_clone", "pp", false),
-    ("jsc_f_drop", "p", false),
-    ("jsc_f_str", "pip", false),
-    ("jsc_f_binop", "pipppp", true),
-    ("jsc_f_cmp", "pippp", true),
-    ("jsc_f_unop", "pipp", true),
-    ("jsc_f_truthy", "p", true),
-    ("jsc_f_truthy_ref", "p", true),
-    ("jsc_f_getglobal", "ppipp", true),
-    ("jsc_f_setglobal", "ppipp", true),
-    ("jsc_f_getglobal_cached", "ppippp", true),
-    ("jsc_f_getprop", "ppipp", true),
-    ("jsc_f_setprop", "ppipp", true),
-    ("jsc_f_getprop_ic", "ppippp", true),
-    ("jsc_f_setprop_ic", "ppippp", true),
-    ("jsc_f_initprop_ic", "ppippp", true),
-    ("jsc_f_newobject", "ppi", false),
-    ("jsc_f_newarray", "pp", false),
-    ("jsc_f_arraypush", "pp", false),
-    ("jsc_f_barrier", "p", false),
-    ("jsc_f_getelem_ic", "ppp", true),
-    ("jsc_f_setelem_ic", "pppp", true),
-    ("jsc_f_hofguard", "ppi", true),
-    ("jsc_f_hofelem", "pp", true),
-    ("jsc_f_forof_next", "ppp", true),
-    ("jsc_f_vecloop", "ppipp", true),
-    ("jsc_f_getelem", "ppp", true),
-    ("jsc_f_setelem", "pppp", true),
-    ("jsc_f_call", "pipp", true),
-    ("jsc_f_call_cached", "pippp", true),
-    ("jsc_f_new", "pipp", true),
-    ("jsc_f_tdz", "ppiip", true),
-    ("jsc_f_env_enter", "pppp", true),
-    ("jsc_f_env_push", "pipp", false),
-    ("jsc_f_env_pop", "pp", false),
-    ("jsc_f_env_copy", "pp", false),
-    ("jsc_f_env_release", "p", false),
-    ("jsc_f_closure", "ppipp", false),
-    ("jsc_f_closure_plain", "ppip", false),
-    ("jsc_f_getvar_env", "ppiipp", true),
-    ("jsc_f_setvar_env", "ppiipp", true),
-    ("jsc_f_getouter", "ppiipp", true),
-    ("jsc_f_setouter", "ppiipp", true),
-    ("jsc_f_special", "ppipp", true),
-    ("jsc_f_loadthis", "pp", false),
-    ("jsc_f_tick", "pppi", true),
-    ("jsc_f_hot", "pp;", false),
-    ("jsc_f_guardcode", "ppp", true),
-    ("jsc_f_cleanup", "pi", false),
-    ("jsc_f_unwind", "pipp", false),
-    ("jsc_f_op", "ppppiiip", true),
-    ("jsc_f_gen_drop", "p", false),
-    ("jsc_f_numop", "iff:", false),
-    ("jsc_f_overflow", "p", false),
-    ("jsc_f_guardfn", "ppp", true),
-    ("jsc_f_guardprop", "ppip", true),
+    ("ov_f_clone", "pp", false),
+    ("ov_f_drop", "p", false),
+    ("ov_f_str", "pip", false),
+    ("ov_f_binop", "pipppp", true),
+    ("ov_f_cmp", "pippp", true),
+    ("ov_f_unop", "pipp", true),
+    ("ov_f_truthy", "p", true),
+    ("ov_f_truthy_ref", "p", true),
+    ("ov_f_getglobal", "ppipp", true),
+    ("ov_f_setglobal", "ppipp", true),
+    ("ov_f_getglobal_cached", "ppippp", true),
+    ("ov_f_getprop", "ppipp", true),
+    ("ov_f_setprop", "ppipp", true),
+    ("ov_f_getprop_ic", "ppippp", true),
+    ("ov_f_setprop_ic", "ppippp", true),
+    ("ov_f_initprop_ic", "ppippp", true),
+    ("ov_f_newobject", "ppi", false),
+    ("ov_f_newarray", "pp", false),
+    ("ov_f_arraypush", "pp", false),
+    ("ov_f_barrier", "p", false),
+    ("ov_f_getelem_ic", "ppp", true),
+    ("ov_f_setelem_ic", "pppp", true),
+    ("ov_f_hofguard", "ppi", true),
+    ("ov_f_hofelem", "pp", true),
+    ("ov_f_forof_next", "ppp", true),
+    ("ov_f_vecloop", "ppipp", true),
+    ("ov_f_getelem", "ppp", true),
+    ("ov_f_setelem", "pppp", true),
+    ("ov_f_call", "pipp", true),
+    ("ov_f_call_cached", "pippp", true),
+    ("ov_f_new", "pipp", true),
+    ("ov_f_tdz", "ppiip", true),
+    ("ov_f_env_enter", "pppp", true),
+    ("ov_f_env_push", "pipp", false),
+    ("ov_f_env_pop", "pp", false),
+    ("ov_f_env_copy", "pp", false),
+    ("ov_f_env_release", "p", false),
+    ("ov_f_closure", "ppipp", false),
+    ("ov_f_closure_plain", "ppip", false),
+    ("ov_f_getvar_env", "ppiipp", true),
+    ("ov_f_setvar_env", "ppiipp", true),
+    ("ov_f_getouter", "ppiipp", true),
+    ("ov_f_setouter", "ppiipp", true),
+    ("ov_f_special", "ppipp", true),
+    ("ov_f_loadthis", "pp", false),
+    ("ov_f_tick", "pppi", true),
+    ("ov_f_hot", "pp;", false),
+    ("ov_f_guardcode", "ppp", true),
+    ("ov_f_cleanup", "pi", false),
+    ("ov_f_unwind", "pipp", false),
+    ("ov_f_op", "ppppiiip", true),
+    ("ov_f_gen_drop", "p", false),
+    ("ov_f_numop", "iff:", false),
+    ("ov_f_overflow", "p", false),
+    ("ov_f_guardfn", "ppp", true),
+    ("ov_f_guardprop", "ppip", true),
 ];
 
 fn helper_sig(cc: CallConv, params: &str, ret: bool) -> Signature {
@@ -105,7 +105,7 @@ pub fn declare_helpers<M: Module>(module: &mut M, cc: CallConv) -> Result<HashMa
 }
 
 pub fn numeric_arity(code: &FuncCode) -> Option<usize> {
-    use jsc_engine::object::ClosureKind;
+    use overture_engine::object::ClosureKind;
     if !matches!(code.kind, ClosureKind::Normal | ClosureKind::Arrow) || !code.simple_params || code.param_count > 6 {
         return None;
     }
@@ -206,7 +206,7 @@ pub fn defer_take() -> Vec<(FuncId, cranelift_codegen::ir::Function)> {
 }
 
 pub fn defer_push(id: FuncId, ctx: &mut Context) -> bool {
-    if std::env::var_os("JSC_DUMP_ASM").is_some() {
+    if std::env::var_os("OVERTURE_DUMP_ASM").is_some() {
         return false;
     }
     DEFER.with(|d| match d.borrow_mut().as_mut() {
@@ -269,9 +269,9 @@ pub enum Sites<'a> {
     Addrs(&'a SiteAddrs),
 }
 
-pub const CALL_STRIDE: usize = std::mem::size_of::<jsc_engine::fast::CallCache>();
-pub const GLOBAL_STRIDE: usize = std::mem::size_of::<jsc_engine::fast::GlobalCache>();
-pub const PROP_STRIDE: usize = jsc_engine::fast_ic::PROP_CACHE_SIZE;
+pub const CALL_STRIDE: usize = std::mem::size_of::<overture_engine::fast::CallCache>();
+pub const GLOBAL_STRIDE: usize = std::mem::size_of::<overture_engine::fast::GlobalCache>();
+pub const PROP_STRIDE: usize = overture_engine::fast_ic::PROP_CACHE_SIZE;
 
 pub fn site_counts(code: &FuncCode) -> (usize, usize, usize) {
     let calls = code.ops.iter().filter(|o| matches!(o, Op::Call(_))).count();
@@ -293,7 +293,7 @@ pub fn define<M: Module>(
     targets: &[FuncId],
     mut mode: Mode,
 ) -> Result<bool> {
-    if std::env::var_os("JSC_DUMP_OPS").is_some() {
+    if std::env::var_os("OVERTURE_DUMP_OPS").is_some() {
         eprintln!("-- define {} kind={:?} ops={}", code.name.to_string(), code.kind, code.ops.len());
     }
     let hints: &[u8] = match sites {
@@ -302,7 +302,7 @@ pub fn define<M: Module>(
         _ => &[],
     };
     let Some(plan) = plan::build_with(code, hints) else { return Ok(false) };
-    if std::env::var_os("JSC_DUMP_OPS").is_some() {
+    if std::env::var_os("OVERTURE_DUMP_OPS").is_some() {
         eprintln!("== {} kind={:?} this={:?}", code.name.to_string(), code.kind, code.this_slot);
         eprintln!("num={:?} spec={:?} int={:?} spec_on={} hints={:?}", plan.num_class, plan.spec_class, plan.int_class, plan.spec, hints);
         for (l, li) in plan.locals.iter().enumerate() {
@@ -405,10 +405,10 @@ pub fn define<M: Module>(
         }
         return Ok(false);
     }
-    if std::env::var_os("JSC_DUMP_IR").is_some() {
+    if std::env::var_os("OVERTURE_DUMP_IR").is_some() {
         eprintln!("{}", ctx.func.display());
     }
-    let asm = std::env::var_os("JSC_DUMP_ASM").is_some();
+    let asm = std::env::var_os("OVERTURE_DUMP_ASM").is_some();
     if asm {
         ctx.set_disasm(true);
     }
@@ -417,7 +417,7 @@ pub fn define<M: Module>(
     }
     let t_cg = std::time::Instant::now();
     module.define_function(id, ctx).map_err(|e| anyhow!("fast codegen failed: {e:?}"))?;
-    if std::env::var_os("JSC_TIER_LOG").is_some() {
+    if std::env::var_os("OVERTURE_TIER_LOG").is_some() {
         eprintln!("define {}: ir {:?} codegen {:?} insts {}", code.name.to_string(), t_cg.duration_since(t_ir), t_cg.elapsed(), ctx.func.dfg.num_insts());
     }
     if asm {
@@ -431,7 +431,7 @@ pub fn define<M: Module>(
     Ok(true)
 }
 
-pub fn layout() -> Option<jsc_engine::layout::Layout> {
-    static L: std::sync::OnceLock<Option<jsc_engine::layout::Layout>> = std::sync::OnceLock::new();
-    *L.get_or_init(jsc_engine::layout::measure)
+pub fn layout() -> Option<overture_engine::layout::Layout> {
+    static L: std::sync::OnceLock<Option<overture_engine::layout::Layout>> = std::sync::OnceLock::new();
+    *L.get_or_init(overture_engine::layout::measure)
 }

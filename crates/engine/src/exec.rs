@@ -24,7 +24,7 @@ pub(crate) fn describe(v: &Value) -> String {
         View::Undefined => "undefined".into(),
         View::Null => "null".into(),
         View::Str(s) => format!("\"{s}\""),
-        View::Num(n) => jsrt::js_num_to_string(*n),
+        View::Num(n) => overture_rt::js_num_to_string(*n),
         View::Bool(b) => b.to_string(),
         _ => "value".into(),
     }

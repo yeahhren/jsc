@@ -142,7 +142,7 @@ pub fn string_to_number(s: &JsStr) -> f64 {
 }
 
 pub fn number_to_jsstr(n: f64) -> JsStr {
-    JsStr::from(jsrt::js_num_to_string(n))
+    JsStr::from(overture_rt::js_num_to_string(n))
 }
 
 pub fn to_int32_f64(n: f64) -> i32 {

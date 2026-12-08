@@ -114,7 +114,7 @@ unsafe fn fill_read(o: &Obj, key: &PropKey, c: &mut PropCache) {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn jsc_f_getprop_ic(vm: *mut Vm, ctx: *const FastCtx, idx: u32, slot: *mut Value, exc: *mut Value, cache: *mut PropCache) -> u32 {
+pub unsafe extern "C" fn ov_f_getprop_ic(vm: *mut Vm, ctx: *const FastCtx, idx: u32, slot: *mut Value, exc: *mut Value, cache: *mut PropCache) -> u32 {
     let c = &mut *cache;
     if let View::Obj(o) = (&*slot).view() {
         if c.kind == KIND_OWN_READ || c.kind == KIND_PROTO_READ {
@@ -239,7 +239,7 @@ unsafe fn fill_add_checked(vm: &Vm, o: &Obj, key: &PropKey, before: usize, c: &m
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn jsc_f_setprop_ic(vm: *mut Vm, ctx: *const FastCtx, idx: u32, base: *mut Value, exc: *mut Value, cache: *mut PropCache) -> u32 {
+pub unsafe extern "C" fn ov_f_setprop_ic(vm: *mut Vm, ctx: *const FastCtx, idx: u32, base: *mut Value, exc: *mut Value, cache: *mut PropCache) -> u32 {
     let c = &mut *cache;
     if let View::Obj(o) = (&*base).view() {
         if c.kind == KIND_OWN_WRITE || c.kind == KIND_ADD_CHECKED {
@@ -297,7 +297,7 @@ pub unsafe extern "C" fn jsc_f_setprop_ic(vm: *mut Vm, ctx: *const FastCtx, idx:
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn jsc_f_initprop_ic(vm: *mut Vm, ctx: *const FastCtx, idx: u32, base: *mut Value, exc: *mut Value, cache: *mut PropCache) -> u32 {
+pub unsafe extern "C" fn ov_f_initprop_ic(vm: *mut Vm, ctx: *const FastCtx, idx: u32, base: *mut Value, exc: *mut Value, cache: *mut PropCache) -> u32 {
     let c = &mut *cache;
     if let View::Obj(o) = (&*base).view() {
         if c.kind == KIND_ADD_PLAIN {
@@ -334,24 +334,24 @@ pub unsafe extern "C" fn jsc_f_initprop_ic(vm: *mut Vm, ctx: *const FastCtx, idx
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn jsc_f_newobject(vm: *mut Vm, dst: *mut Value, cap: u32) {
+pub unsafe extern "C" fn ov_f_newobject(vm: *mut Vm, dst: *mut Value, cap: u32) {
     let o = Obj::with_inline(Some((*vm).intr.object_proto.clone()), Class::Ordinary, cap as usize);
     std::ptr::write(dst, Value::Obj(o));
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn jsc_f_newarray(vm: *mut Vm, dst: *mut Value) {
+pub unsafe extern "C" fn ov_f_newarray(vm: *mut Vm, dst: *mut Value) {
     std::ptr::write(dst, Value::Obj((*vm).new_array(Vec::new())));
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn jsc_f_barrier(cell: *mut u8) {
+pub unsafe extern "C" fn ov_f_barrier(cell: *mut u8) {
     let h = crate::gc::handle::header_of(cell);
     crate::gc::collect::barrier((*h).idx());
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn jsc_f_arraypush(vm: *mut Vm, base: *mut Value) {
+pub unsafe extern "C" fn ov_f_arraypush(vm: *mut Vm, base: *mut Value) {
     let v = take(base.add(1));
     if let View::Obj(a) = (&*base).view() {
         (*vm).array_append(a, v);
@@ -359,7 +359,7 @@ pub unsafe extern "C" fn jsc_f_arraypush(vm: *mut Vm, base: *mut Value) {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn jsc_f_getelem_ic(vm: *mut Vm, base: *mut Value, exc: *mut Value) -> u32 {
+pub unsafe extern "C" fn ov_f_getelem_ic(vm: *mut Vm, base: *mut Value, exc: *mut Value) -> u32 {
     if let (View::Obj(o), View::Num(n)) = ((&*base).view(), (&*base.add(1)).view()) {
         let i = *n as usize;
         if i as f64 == *n {
@@ -392,11 +392,11 @@ pub unsafe extern "C" fn jsc_f_getelem_ic(vm: *mut Vm, base: *mut Value, exc: *m
             return 0;
         }
     }
-    crate::fast::jsc_f_getelem(vm, base, exc)
+    crate::fast::ov_f_getelem(vm, base, exc)
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn jsc_f_setelem_ic(vm: *mut Vm, ctx: *const FastCtx, base: *mut Value, exc: *mut Value) -> u32 {
+pub unsafe extern "C" fn ov_f_setelem_ic(vm: *mut Vm, ctx: *const FastCtx, base: *mut Value, exc: *mut Value) -> u32 {
     if let (View::Obj(o), View::Num(n)) = ((&*base).view(), (&*base.add(1)).view()) {
         let i = *n as usize;
         if i as f64 == *n {
@@ -444,16 +444,16 @@ pub unsafe extern "C" fn jsc_f_setelem_ic(vm: *mut Vm, ctx: *const FastCtx, base
             return 0;
         }
     }
-    crate::fast::jsc_f_setelem(vm, ctx, base, exc)
+    crate::fast::ov_f_setelem(vm, ctx, base, exc)
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn jsc_f_hofguard(vm: *mut Vm, v: *const Value, id: u32) -> u32 {
+pub unsafe extern "C" fn ov_f_hofguard(vm: *mut Vm, v: *const Value, id: u32) -> u32 {
     crate::builtins::fastnative::hof_guard(&mut *vm, &*v, id) as u32
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn jsc_f_hofelem(vm: *mut Vm, base: *mut Value) -> u32 {
+pub unsafe extern "C" fn ov_f_hofelem(vm: *mut Vm, base: *mut Value) -> u32 {
     let (o, i) = match ((&*base).view(), (&*base.add(1)).view()) {
         (View::Obj(o), View::Num(n)) => (o.clone(), *n),
         _ => {
@@ -493,7 +493,7 @@ pub unsafe extern "C" fn jsc_f_hofelem(vm: *mut Vm, base: *mut Value) -> u32 {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn jsc_f_forof_next(vm: *mut Vm, base: *mut Value, exc: *mut Value) -> u32 {
+pub unsafe extern "C" fn ov_f_forof_next(vm: *mut Vm, base: *mut Value, exc: *mut Value) -> u32 {
     let vm = &mut *vm;
     let stepped = match crate::builtins::array::step_fast(vm, &*base, &*base.add(1)) {
         Some(r) => r,
@@ -522,7 +522,7 @@ pub unsafe extern "C" fn jsc_f_forof_next(vm: *mut Vm, base: *mut Value, exc: *m
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn jsc_f_vecloop(_vm: *mut Vm, ctx: *const FastCtx, k: u32, base: *mut Value, _exc: *mut Value) -> u32 {
+pub unsafe extern "C" fn ov_f_vecloop(_vm: *mut Vm, ctx: *const FastCtx, k: u32, base: *mut Value, _exc: *mut Value) -> u32 {
     let m = (k & 0xff) as usize;
     let r = ((k >> 8) & 0xff) as usize;
     let idx = (k >> 16) as usize;
@@ -546,18 +546,18 @@ pub unsafe extern "C" fn jsc_f_vecloop(_vm: *mut Vm, ctx: *const FastCtx, k: u32
 
 pub fn symbols() -> Vec<(&'static str, usize)> {
     vec![
-        ("jsc_f_getprop_ic", jsc_f_getprop_ic as *const () as usize),
-        ("jsc_f_setprop_ic", jsc_f_setprop_ic as *const () as usize),
-        ("jsc_f_initprop_ic", jsc_f_initprop_ic as *const () as usize),
-        ("jsc_f_newobject", jsc_f_newobject as *const () as usize),
-        ("jsc_f_newarray", jsc_f_newarray as *const () as usize),
-        ("jsc_f_arraypush", jsc_f_arraypush as *const () as usize),
-        ("jsc_f_barrier", jsc_f_barrier as *const () as usize),
-        ("jsc_f_getelem_ic", jsc_f_getelem_ic as *const () as usize),
-        ("jsc_f_setelem_ic", jsc_f_setelem_ic as *const () as usize),
-        ("jsc_f_hofguard", jsc_f_hofguard as *const () as usize),
-        ("jsc_f_hofelem", jsc_f_hofelem as *const () as usize),
-        ("jsc_f_forof_next", jsc_f_forof_next as *const () as usize),
-        ("jsc_f_vecloop", jsc_f_vecloop as *const () as usize),
+        ("ov_f_getprop_ic", ov_f_getprop_ic as *const () as usize),
+        ("ov_f_setprop_ic", ov_f_setprop_ic as *const () as usize),
+        ("ov_f_initprop_ic", ov_f_initprop_ic as *const () as usize),
+        ("ov_f_newobject", ov_f_newobject as *const () as usize),
+        ("ov_f_newarray", ov_f_newarray as *const () as usize),
+        ("ov_f_arraypush", ov_f_arraypush as *const () as usize),
+        ("ov_f_barrier", ov_f_barrier as *const () as usize),
+        ("ov_f_getelem_ic", ov_f_getelem_ic as *const () as usize),
+        ("ov_f_setelem_ic", ov_f_setelem_ic as *const () as usize),
+        ("ov_f_hofguard", ov_f_hofguard as *const () as usize),
+        ("ov_f_hofelem", ov_f_hofelem as *const () as usize),
+        ("ov_f_forof_next", ov_f_forof_next as *const () as usize),
+        ("ov_f_vecloop", ov_f_vecloop as *const () as usize),
     ]
 }

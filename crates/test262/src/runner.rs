@@ -1,6 +1,6 @@
-use jsc_engine::value::View;
+use overture_engine::value::View;
 use crate::meta::{self, Meta};
-use jsc_engine::{Value, Vm};
+use overture_engine::{Value, Vm};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -58,12 +58,12 @@ fn describe(vm: &mut Vm, e: &Value) -> String {
             Ok(v) if v.is_str() => v.as_str().unwrap().to_rust(),
             _ => String::new(),
         },
-        _ => jsc_engine::builtins::inspect(vm, e),
+        _ => overture_engine::builtins::inspect(vm, e),
     };
     format!("{name}: {message}")
 }
 
-fn install_host(vm: &mut Vm, output: &Rc<RefCell<String>>) -> jsc_engine::object::Obj {
+fn install_host(vm: &mut Vm, output: &Rc<RefCell<String>>) -> overture_engine::object::Obj {
     let sink = output.clone();
     let print = vm.native_fn("print", 1, move |vm, _, args, _| {
         let line: Vec<String> = args
@@ -77,12 +77,12 @@ fn install_host(vm: &mut Vm, output: &Rc<RefCell<String>>) -> jsc_engine::object
         sink.borrow_mut().push('\n');
         Ok(Value::Undefined)
     });
-    vm.global.set_raw("print", Value::Obj(print), jsc_engine::property::HIDDEN);
+    vm.global.set_raw("print", Value::Obj(print), overture_engine::property::HIDDEN);
     let host = vm.new_object();
-    host.set_raw("global", Value::Obj(vm.global.clone()), jsc_engine::property::HIDDEN);
+    host.set_raw("global", Value::Obj(vm.global.clone()), overture_engine::property::HIDDEN);
     vm.def_fn(&host, "gc", 0, |_, _, _, _| Ok(Value::Undefined));
     vm.def_fn(&host, "detachArrayBuffer", 1, |vm, _, args, _| {
-        jsc_engine::builtins::detach_array_buffer(vm, &args.first().cloned().unwrap_or(Value::Undefined))?;
+        overture_engine::builtins::detach_array_buffer(vm, &args.first().cloned().unwrap_or(Value::Undefined))?;
         Ok(Value::Null)
     });
     vm.def_fn(&host, "evalScript", 1, |vm, _, args, _| {
@@ -90,15 +90,15 @@ fn install_host(vm: &mut Vm, output: &Rc<RefCell<String>>) -> jsc_engine::object
         vm.run_script(&src.to_rust())
     });
     let dda = vm.native_html_dda(|_, _, _, _| Ok(Value::Null));
-    host.set_raw("AbstractModuleSource", vm.intr_ctor("AbstractModuleSource"), jsc_engine::property::HIDDEN);
-    host.set_raw("IsHTMLDDA", Value::Obj(dda), jsc_engine::property::HIDDEN);
+    host.set_raw("AbstractModuleSource", vm.intr_ctor("AbstractModuleSource"), overture_engine::property::HIDDEN);
+    host.set_raw("IsHTMLDDA", Value::Obj(dda), overture_engine::property::HIDDEN);
     let realm_output = output.clone();
     vm.def_fn(&host, "createRealm", 0, move |vm, _, _, _| {
         let id = vm.new_realm();
         let created = vm.in_realm(id, |vm| install_host(vm, &realm_output));
         Ok(Value::Obj(created))
     });
-    vm.global.set_raw("$262", Value::Obj(host.clone()), jsc_engine::property::HIDDEN);
+    vm.global.set_raw("$262", Value::Obj(host.clone()), overture_engine::property::HIDDEN);
     host
 }
 
@@ -110,7 +110,7 @@ impl JitGuard {
     fn new() -> JitGuard {
         let on = JIT.load(std::sync::atomic::Ordering::Relaxed);
         if on {
-            let _ = jsc_compiler::bc::enable_native_jit(true);
+            let _ = overture_compiler::bc::enable_native_jit(true);
         }
         JitGuard(on)
     }
@@ -119,7 +119,7 @@ impl JitGuard {
 impl Drop for JitGuard {
     fn drop(&mut self) {
         if self.0 {
-            jsc_compiler::bc::release_native_jit();
+            overture_compiler::bc::release_native_jit();
         }
     }
 }
@@ -138,10 +138,10 @@ fn run_module_once(prelude: &str, source: &str, path: &Path, meta: &Meta) -> Out
     vm.script_origin = Rc::from(canonical(path).as_str());
     install_host(&mut vm, &output);
     let result = vm.run_script(prelude).and_then(|_| {
-        let promise = jsc_engine::module::run_main(&mut vm, &canonical(path), source)?;
+        let promise = overture_engine::module::run_main(&mut vm, &canonical(path), source)?;
         vm.run_event_loop()?;
-        match jsc_engine::promise::promise_state(&promise) {
-            Some(jsc_engine::promise::State::Rejected(e)) => Err(e),
+        match overture_engine::promise::promise_state(&promise) {
+            Some(overture_engine::promise::State::Rejected(e)) => Err(e),
             _ => Ok(()),
         }
     });

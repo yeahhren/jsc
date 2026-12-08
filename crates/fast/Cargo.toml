@@ -1,10 +1,10 @@
 [package]
-name = "jsc-fast"
+name = "overture-fast"
 version.workspace = true
 edition.workspace = true
 
 [lib]
-name = "jsc_fast"
+name = "overture_fast"
 
 [dependencies]
 anyhow = "1.0.105"
@@ -13,4 +13,4 @@ cranelift-frontend = "0.138.1"
 cranelift-jit = "0.138.1"
 cranelift-module = "0.138.1"
 cranelift-native = "0.138.1"
-jsc-engine = { path = "../engine" }
+overture-engine = { path = "../engine" }

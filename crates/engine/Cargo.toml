@@ -1,11 +1,11 @@
 [package]
-name = "jsc-engine"
+name = "overture-engine"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [lib]
-name = "jsc_engine"
+name = "overture_engine"
 
 [features]
 default = ["intl"]
@@ -15,7 +15,7 @@ intl = ["dep:icu_locale", "dep:icu_collator", "dep:icu_segmenter", "dep:icu_deci
 mimalloc = "0.1.52"
 indexmap = "2.14.2"
 rustc-hash = "2.1.4"
-jsrt = { path = "../rt" }
+overture-rt = { path = "../rt" }
 oxc_allocator = "0.161.0"
 oxc_ast = "0.161.0"
 oxc_parser = { version = "0.161.0", features = ["regular_expression"] }

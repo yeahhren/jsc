@@ -12,20 +12,20 @@ pub enum Runtime {
 impl Runtime {
     fn lib_name(self) -> &'static str {
         match (self, cfg!(windows)) {
-            (Runtime::Typed, true) => "jsrt.lib",
-            (Runtime::Typed, false) => "libjsrt.a",
-            (Runtime::Dynamic, true) => "jsdynrt.lib",
-            (Runtime::Dynamic, false) => "libjsdynrt.a",
-            (Runtime::DynamicIntl, true) => "jsdynrt-intl.lib",
-            (Runtime::DynamicIntl, false) => "libjsdynrt-intl.a",
+            (Runtime::Typed, true) => "overture_rt.lib",
+            (Runtime::Typed, false) => "liboverture_rt.a",
+            (Runtime::Dynamic, true) => "overture_dynrt.lib",
+            (Runtime::Dynamic, false) => "liboverture_dynrt.a",
+            (Runtime::DynamicIntl, true) => "overture_dynrt-intl.lib",
+            (Runtime::DynamicIntl, false) => "liboverture_dynrt-intl.a",
         }
     }
 
     fn env_var(self) -> &'static str {
         match self {
-            Runtime::Typed => "JSC_RT_LIB",
-            Runtime::Dynamic => "JSC_DYNRT_LIB",
-            Runtime::DynamicIntl => "JSC_DYNRT_INTL_LIB",
+            Runtime::Typed => "OVERTURE_RT_LIB",
+            Runtime::Dynamic => "OVERTURE_DYNRT_LIB",
+            Runtime::DynamicIntl => "OVERTURE_DYNRT_INTL_LIB",
         }
     }
 }
@@ -56,7 +56,7 @@ pub fn find_lib(rt: Runtime) -> Result<PathBuf> {
             dir = dir.and_then(|d| d.parent().map(|p| p.to_path_buf()));
         }
     }
-    bail!("cannot find the runtime library `{name}`; build it with `cargo build -p jsrt --release` or set JSC_RT_LIB")
+    bail!("cannot find the runtime library `{name}`; build it with `cargo build -p overture-rt --release` or set OVERTURE_RT_LIB")
 }
 
 pub fn link_executable(obj: &[u8], out: &Path, target: Option<&str>) -> Result<PathBuf> {
@@ -84,7 +84,7 @@ pub fn link_with(obj: &[u8], out: &Path, target: Option<&str>, runtime: Runtime)
             .arg("/SUBSYSTEM:CONSOLE")
             .arg("/OPT:REF")
             .arg("/OPT:ICF")
-            .args(if std::env::var("JSC_LINK_DEBUG").is_ok() { vec!["/DEBUG"] } else { vec![] })
+            .args(if std::env::var("OVERTURE_LINK_DEBUG").is_ok() { vec!["/DEBUG"] } else { vec![] })
             .arg(&obj_path)
             .arg(&rt)
             .args([

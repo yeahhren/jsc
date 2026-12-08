@@ -5,12 +5,12 @@ $flag = if ($Profile -eq "release") { @("--release") } else { @("--profile", $Pr
 $dir = if ($Profile -eq "dev") { "debug" } else { $Profile }
 $out = Join-Path "target" (Join-Path $Target $dir)
 $windows = $Target -like "*windows*"
-$lib = if ($windows) { "jsdynrt.lib" } else { "libjsdynrt.a" }
-$intl = if ($windows) { "jsdynrt-intl.lib" } else { "libjsdynrt-intl.a" }
+$lib = if ($windows) { "overture_dynrt.lib" } else { "liboverture_dynrt.a" }
+$intl = if ($windows) { "overture_dynrt-intl.lib" } else { "liboverture_dynrt-intl.a" }
 
-cargo build @flag -p jsc-dynrt --features intl --target $Target
+cargo build @flag -p overture-dynrt --features intl --target $Target
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 Copy-Item (Join-Path $out $lib) (Join-Path $out $intl) -Force
 
-cargo build @flag -p jsc-dynrt --target $Target
+cargo build @flag -p overture-dynrt --target $Target
 exit $LASTEXITCODE

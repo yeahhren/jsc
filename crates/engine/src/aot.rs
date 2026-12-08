@@ -56,7 +56,7 @@ pub unsafe fn run_native(vm: &mut Vm, f: &mut Frame, native: NativeFn) -> JsResu
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn jsc_step(vm: *mut Vm, f: *mut Frame, i: u32) -> u32 {
+pub unsafe extern "C" fn ov_step(vm: *mut Vm, f: *mut Frame, i: u32) -> u32 {
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| step_guarded(vm, f, i))) {
         Ok(r) => r,
         Err(p) => {
@@ -90,7 +90,7 @@ unsafe fn step_guarded(vm: *mut Vm, f: *mut Frame, i: u32) -> u32 {
 }
 
 pub fn helper_symbols() -> Vec<(&'static str, usize)> {
-    let mut v = vec![("jsc_step", jsc_step as usize)];
+    let mut v = vec![("ov_step", ov_step as usize)];
     v.extend(crate::fast::symbols());
     v
 }

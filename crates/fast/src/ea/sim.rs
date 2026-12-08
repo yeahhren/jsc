@@ -1,8 +1,8 @@
 use super::facts::{Facts, GKey, Key, LKey, Site, E};
 use super::prog::{name_of, Callee, Name, Prog, SiteInfo, SiteKind};
 use crate::plan::{effect, local_of, target_of, Plan, FN_SID};
-use jsc_engine::bytecode::{FuncCode, Op, ScopeLayout};
-use jsc_engine::string::JsStr;
+use overture_engine::bytecode::{FuncCode, Op, ScopeLayout};
+use overture_engine::string::JsStr;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -136,7 +136,7 @@ impl<'a> Sim<'a> {
     pub fn solve(&mut self) -> bool {
         for _ in 0..48 {
             self.reset();
-            let dbg = std::env::var_os("JSC_EA_DEBUG").is_some();
+            let dbg = std::env::var_os("OVERTURE_EA_DEBUG").is_some();
             if self.run().is_err() {
                 if dbg {
                     eprintln!("ea iter fail changed={} out={} alias={:?}", self.f.changed, self.out.len(), self.f.alias);

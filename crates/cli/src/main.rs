@@ -1,19 +1,19 @@
 mod dynamic;
 
 use anyhow::{anyhow, bail, Result};
-use jsc_compiler::{jit::HotSession, CompileOptions};
+use overture_compiler::{jit::HotSession, CompileOptions};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 const HELP: &str = "\
-\x1b[31m jsc [dev]
+\x1b[31m overture [dev]
     > Ahead-of-time compiler for JavaScript
 
 USAGE
-  jsc build <file.ts> [-o out] [options]   Compile to a native executable
-  jsc exec  <file.js> [--jit]              Run any JavaScript on the dynamic engine (--jit: native code)
-  jsc run   <file.ts> [options]            Compile in-memory (JIT) and run immediately
-  jsc dev   <file.ts> [options]            Run with function-granular hot reload
+  overture build <file.ts> [-o out] [options]   Compile to a native executable
+  overture exec  <file.js> [--jit]              Run any JavaScript on the dynamic engine (--jit: native code)
+  overture run   <file.ts> [options]            Compile in-memory (JIT) and run immediately
+  overture dev   <file.ts> [options]            Run with function-granular hot reload
 
 OPTIONS
   --intl            Link the full Intl/Temporal runtime even if the program does not reference them
@@ -64,9 +64,9 @@ fn parse_args() -> Result<Args> {
             "--lto" => {
                 let v = it.next().unwrap_or_default();
                 a.opts.lto = match v.as_str() {
-                    "off" => jsc_compiler::fast::inline::Lto::Off,
-                    "thin" => jsc_compiler::fast::inline::Lto::Thin,
-                    "aggressive" | "full" => jsc_compiler::fast::inline::Lto::Aggressive,
+                    "off" => overture_compiler::fast::inline::Lto::Off,
+                    "thin" => overture_compiler::fast::inline::Lto::Thin,
+                    "aggressive" | "full" => overture_compiler::fast::inline::Lto::Aggressive,
                     _ => bail!("--lto takes off, thin or aggressive"),
                 };
             }
@@ -102,7 +102,7 @@ fn parse_args() -> Result<Args> {
 }
 
 #[global_allocator]
-static ALLOC: jsc_engine::gc::GcAlloc = jsc_engine::gc::GcAlloc;
+static ALLOC: overture_engine::gc::GcAlloc = overture_engine::gc::GcAlloc;
 
 fn ms(d: Duration) -> String {
     format!("{:.1}ms", d.as_secs_f64() * 1000.0)
@@ -132,7 +132,7 @@ fn real_main() -> Result<()> {
     match a.cmd.as_str() {
         "check" => {
             let src = read(&file)?;
-            let fe = jsc_compiler::frontend(&src, &file.to_string_lossy(), &a.opts)?;
+            let fe = overture_compiler::frontend(&src, &file.to_string_lossy(), &a.opts)?;
             println!("ok: {} functions", fe.module.funcs.len());
             if a.time {
                 print_timings(&fe.timings);
@@ -141,17 +141,17 @@ fn real_main() -> Result<()> {
         }
         "mir" => {
             let src = read(&file)?;
-            let fe = jsc_compiler::frontend(&src, &file.to_string_lossy(), &a.opts)?;
-            print!("{}", jsc_compiler::mir::print_module(&fe.module));
+            let fe = overture_compiler::frontend(&src, &file.to_string_lossy(), &a.opts)?;
+            print!("{}", overture_compiler::mir::print_module(&fe.module));
             Ok(())
         }
         "build" => {
             let out = a.out.clone().unwrap_or_else(|| file.with_extension(""));
             if a.emit_obj {
                 let src = read(&file)?;
-                let fe = jsc_compiler::frontend(&src, &file.to_string_lossy(), &a.opts)?;
+                let fe = overture_compiler::frontend(&src, &file.to_string_lossy(), &a.opts)?;
                 let t = Instant::now();
-                let obj = jsc_compiler::compile_object(&fe.module, &a.opts)?;
+                let obj = overture_compiler::compile_object(&fe.module, &a.opts)?;
                 let path = out.with_extension(
                     if a.opts.target.as_deref().map(|t| t.contains("windows")).unwrap_or(cfg!(windows)) {
                         "obj"
@@ -165,9 +165,9 @@ fn real_main() -> Result<()> {
             }
             let dynamic = matches!(file.extension().and_then(|e| e.to_str()), Some("js" | "cjs"));
             let rep = if dynamic {
-                jsc_compiler::dynbuild::build_executable(&file, &out, &a.opts, a.intl)?
+                overture_compiler::dynbuild::build_executable(&file, &out, &a.opts, a.intl)?
             } else {
-                jsc_compiler::build_executable(&file, &out, &a.opts)?
+                overture_compiler::build_executable(&file, &out, &a.opts)?
             };
             println!("built {} in {}", rep.exe.display(), ms(rep.timings.total()));
             if a.time {
@@ -188,7 +188,7 @@ fn read(p: &Path) -> Result<String> {
     std::fs::read_to_string(p).map_err(|e| anyhow!("cannot read {}: {e}", p.display()))
 }
 
-fn print_timings(t: &jsc_compiler::Timings) {
+fn print_timings(t: &overture_compiler::Timings) {
     eprintln!(
         "  parse {}  lower {}  optimize {}  codegen {}  link {}  total {}",
         ms(t.parse),
@@ -212,7 +212,7 @@ fn run_jit(file: &Path, a: &Args) -> Result<()> {
         print_timings(&rep.timings);
     }
     s.run_main()?;
-    let code = jsrt::rt_shutdown();
+    let code = overture_rt::rt_shutdown();
     std::process::exit(code);
 }
 
@@ -230,7 +230,7 @@ fn dev(file: &Path, a: &Args) -> Result<()> {
     let rep = s.load(&src, &file.to_string_lossy())?;
     eprintln!("[dev] compiled {} functions in {} — watching {}", rep.total_functions, ms(t.elapsed()), file.display());
     s.run_main()?;
-    jsrt::flush_out();
+    overture_rt::flush_out();
     let has_update = s.has_function("update");
     if has_update {
         eprintln!("[dev] `update(dt)` found: calling it every frame; edits are swapped in between frames");
@@ -280,7 +280,7 @@ fn dev(file: &Path, a: &Args) -> Result<()> {
         } else if a.frames.is_some() {
             frame += 1;
         }
-        jsrt::flush_out();
+        overture_rt::flush_out();
     }
     s.shutdown();
     Ok(())

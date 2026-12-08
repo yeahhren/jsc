@@ -1,5 +1,5 @@
 ﻿[package]
-name = "jsrt"
+name = "overture-rt"
 version.workspace = true
 edition.workspace = true
 

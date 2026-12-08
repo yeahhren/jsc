@@ -1,14 +1,14 @@
 [package]
-name = "jsc"
+name = "overture"
 version.workspace = true
 edition.workspace = true
 
 [[bin]]
-name = "jsc"
+name = "overture"
 path = "src/main.rs"
 
 [dependencies]
 anyhow = "1.0.105"
-jsc-compiler = { path = "../compiler" }
-jsc-engine = { path = "../engine" }
-jsrt = { path = "../rt" }
+overture-compiler = { path = "../compiler" }
+overture-engine = { path = "../engine" }
+overture-rt = { path = "../rt" }

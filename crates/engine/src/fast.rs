@@ -73,23 +73,23 @@ fn code<'a>(ctx: *const FastCtx) -> &'a FuncCode {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn jsc_f_clone(dst: *mut Value, src: *const Value) {
+pub unsafe extern "C" fn ov_f_clone(dst: *mut Value, src: *const Value) {
     std::ptr::write(dst, (*src).clone());
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn jsc_f_drop(p: *mut Value) {
+pub unsafe extern "C" fn ov_f_drop(p: *mut Value) {
     std::ptr::drop_in_place(p);
     std::ptr::write(p, Value::Undefined);
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn jsc_f_str(ctx: *const FastCtx, idx: u32, dst: *mut Value) {
+pub unsafe extern "C" fn ov_f_str(ctx: *const FastCtx, idx: u32, dst: *mut Value) {
     std::ptr::write(dst, Value::Str(code(ctx).strs[idx as usize].clone()));
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn jsc_f_binop(vm: *mut Vm, op: u32, a: *mut Value, b: *mut Value, dst: *mut Value, exc: *mut Value) -> u32 {
+pub unsafe extern "C" fn ov_f_binop(vm: *mut Vm, op: u32, a: *mut Value, b: *mut Value, dst: *mut Value, exc: *mut Value) -> u32 {
     if op == 0 {
         if let (View::Str(x), View::Str(y)) = ((&*a).view(), (&*b).view()) {
             let r = Value::Str(x.concat(y));
@@ -119,7 +119,7 @@ pub unsafe extern "C" fn jsc_f_binop(vm: *mut Vm, op: u32, a: *mut Value, b: *mu
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn jsc_f_cmp(vm: *mut Vm, op: u32, a: *mut Value, b: *mut Value, exc: *mut Value) -> u32 {
+pub unsafe extern "C" fn ov_f_cmp(vm: *mut Vm, op: u32, a: *mut Value, b: *mut Value, exc: *mut Value) -> u32 {
     let vm = &mut *vm;
     let (x, y) = (take(a), take(b));
     let r = match op {
@@ -142,7 +142,7 @@ pub unsafe extern "C" fn jsc_f_cmp(vm: *mut Vm, op: u32, a: *mut Value, b: *mut 
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn jsc_f_unop(vm: *mut Vm, op: u32, a: *mut Value, exc: *mut Value) -> u32 {
+pub unsafe extern "C" fn ov_f_unop(vm: *mut Vm, op: u32, a: *mut Value, exc: *mut Value) -> u32 {
     let vm = &mut *vm;
     let v = take(a);
     let r = match op {
@@ -159,17 +159,17 @@ pub unsafe extern "C" fn jsc_f_unop(vm: *mut Vm, op: u32, a: *mut Value, exc: *m
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn jsc_f_truthy(a: *mut Value) -> u32 {
+pub unsafe extern "C" fn ov_f_truthy(a: *mut Value) -> u32 {
     take(a).to_boolean() as u32
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn jsc_f_truthy_ref(a: *const Value) -> u32 {
+pub unsafe extern "C" fn ov_f_truthy_ref(a: *const Value) -> u32 {
     (*a).to_boolean() as u32
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn jsc_f_getglobal(vm: *mut Vm, ctx: *const FastCtx, idx: u32, dst: *mut Value, exc: *mut Value) -> u32 {
+pub unsafe extern "C" fn ov_f_getglobal(vm: *mut Vm, ctx: *const FastCtx, idx: u32, dst: *mut Value, exc: *mut Value) -> u32 {
     let name = code(ctx).strs[idx as usize].clone();
     done((*vm).get_global(&name, false), dst, exc)
 }
@@ -193,7 +193,7 @@ pub fn new_global_cache() -> usize {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn jsc_f_getglobal_cached(
+pub unsafe extern "C" fn ov_f_getglobal_cached(
     vm: *mut Vm,
     ctx: *const FastCtx,
     idx: u32,
@@ -231,21 +231,21 @@ pub unsafe extern "C" fn jsc_f_getglobal_cached(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn jsc_f_setglobal(vm: *mut Vm, ctx: *const FastCtx, idx: u32, src: *mut Value, exc: *mut Value) -> u32 {
+pub unsafe extern "C" fn ov_f_setglobal(vm: *mut Vm, ctx: *const FastCtx, idx: u32, src: *mut Value, exc: *mut Value) -> u32 {
     let c = code(ctx);
     let name = c.strs[idx as usize].clone();
     done_unit((*vm).set_global(&name, take(src), c.strict), exc)
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn jsc_f_getprop(vm: *mut Vm, ctx: *const FastCtx, idx: u32, slot: *mut Value, exc: *mut Value) -> u32 {
+pub unsafe extern "C" fn ov_f_getprop(vm: *mut Vm, ctx: *const FastCtx, idx: u32, slot: *mut Value, exc: *mut Value) -> u32 {
     let key = PropKey::from_jsstr(code(ctx).strs[idx as usize].clone());
     let o = take(slot);
     done((*vm).get_v(&o, &key), slot, exc)
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn jsc_f_setprop(vm: *mut Vm, ctx: *const FastCtx, idx: u32, base: *mut Value, exc: *mut Value) -> u32 {
+pub unsafe extern "C" fn ov_f_setprop(vm: *mut Vm, ctx: *const FastCtx, idx: u32, base: *mut Value, exc: *mut Value) -> u32 {
     let c = code(ctx);
     let key = PropKey::from_jsstr(c.strs[idx as usize].clone());
     let o = take(base);
@@ -255,7 +255,7 @@ pub unsafe extern "C" fn jsc_f_setprop(vm: *mut Vm, ctx: *const FastCtx, idx: u3
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn jsc_f_getelem(vm: *mut Vm, base: *mut Value, exc: *mut Value) -> u32 {
+pub unsafe extern "C" fn ov_f_getelem(vm: *mut Vm, base: *mut Value, exc: *mut Value) -> u32 {
     if let (View::Obj(o), View::Num(i)) = ((&*base).view(), (&*base.add(1)).view()) {
         if let Some(x) = crate::builtins::typedarray::direct::get(o, *i) {
             drop(take(base));
@@ -275,7 +275,7 @@ pub unsafe extern "C" fn jsc_f_getelem(vm: *mut Vm, base: *mut Value, exc: *mut 
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn jsc_f_setelem(vm: *mut Vm, ctx: *const FastCtx, base: *mut Value, exc: *mut Value) -> u32 {
+pub unsafe extern "C" fn ov_f_setelem(vm: *mut Vm, ctx: *const FastCtx, base: *mut Value, exc: *mut Value) -> u32 {
     if let (View::Obj(o), View::Num(i), View::Num(x)) = ((&*base).view(), (&*base.add(1)).view(), (&*base.add(2)).view()) {
         if crate::builtins::typedarray::direct::set(o, *i, *x) {
             let x = *x;
@@ -384,7 +384,7 @@ unsafe fn fill_cache(cache: *mut CallCache, o: &Obj) {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn jsc_f_call_cached(vm: *mut Vm, argc: u32, base: *mut Value, exc: *mut Value, cache: *mut CallCache) -> u32 {
+pub unsafe extern "C" fn ov_f_call_cached(vm: *mut Vm, argc: u32, base: *mut Value, exc: *mut Value, cache: *mut CallCache) -> u32 {
     if let View::Obj(o) = (&*base).view() {
         let c = &mut *cache;
         c.pad = c.pad.wrapping_add(1);
@@ -392,11 +392,11 @@ pub unsafe extern "C" fn jsc_f_call_cached(vm: *mut Vm, argc: u32, base: *mut Va
             fill_cache(cache, o);
         }
     }
-    jsc_f_call(vm, argc, base, exc)
+    ov_f_call(vm, argc, base, exc)
 }
 
 #[no_mangle]
-pub extern "C" fn jsc_f_numop(op: u32, x: f64, y: f64) -> f64 {
+pub extern "C" fn ov_f_numop(op: u32, x: f64, y: f64) -> f64 {
     use crate::convert::{to_int32_f64, to_uint32_f64};
     match op {
         4 => x % y,
@@ -438,7 +438,7 @@ pub extern "C" fn jsc_f_numop(op: u32, x: f64, y: f64) -> f64 {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn jsc_f_overflow(vm: *mut Vm) {
+pub unsafe extern "C" fn ov_f_overflow(vm: *mut Vm) {
     let vm = &mut *vm;
     if let Err(e) = vm.range_error::<()>("Maximum call stack size exceeded") {
         vm.nret = e;
@@ -447,7 +447,7 @@ pub unsafe extern "C" fn jsc_f_overflow(vm: *mut Vm) {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn jsc_f_call(vm: *mut Vm, argc: u32, base: *mut Value, exc: *mut Value) -> u32 {
+pub unsafe extern "C" fn ov_f_call(vm: *mut Vm, argc: u32, base: *mut Value, exc: *mut Value) -> u32 {
     let vm = &mut *vm;
     let func = take(base);
     let this = take(base.add(1));
@@ -520,7 +520,7 @@ unsafe fn construct_direct(vm: &mut Vm, f: &Obj, args: &[Value]) -> Option<JsRes
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn jsc_f_new(vm: *mut Vm, argc: u32, base: *mut Value, exc: *mut Value) -> u32 {
+pub unsafe extern "C" fn ov_f_new(vm: *mut Vm, argc: u32, base: *mut Value, exc: *mut Value) -> u32 {
     let vm = &mut *vm;
     let ctor = take(base);
     let n = argc as usize;
@@ -557,7 +557,7 @@ unsafe fn env_borrowed(w: usize) -> std::mem::ManuallyDrop<Env> {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn jsc_f_env_enter(vm: *mut Vm, ctx: *const FastCtx, out: *mut usize, exc: *mut Value) -> u32 {
+pub unsafe extern "C" fn ov_f_env_enter(vm: *mut Vm, ctx: *const FastCtx, out: *mut usize, exc: *mut Value) -> u32 {
     let c = code(ctx);
     let cenv = (*(*ctx).env).clone();
     let env = Env::new(c.fn_layout.clone(), cenv);
@@ -601,46 +601,46 @@ pub unsafe extern "C" fn jsc_f_env_enter(vm: *mut Vm, ctx: *const FastCtx, out: 
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn jsc_f_env_push(ctx: *const FastCtx, layout: u32, cur: usize, out: *mut usize) {
+pub unsafe extern "C" fn ov_f_env_push(ctx: *const FastCtx, layout: u32, cur: usize, out: *mut usize) {
     let l = code(ctx).layouts[layout as usize].clone();
     std::ptr::write(out, env_word(Env::new(l, Some(env_owned(cur)))));
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn jsc_f_env_pop(cur: usize, out: *mut usize) {
+pub unsafe extern "C" fn ov_f_env_pop(cur: usize, out: *mut usize) {
     let e = env_owned(cur);
     std::ptr::write(out, env_word(e.parent().expect("scope chain")));
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn jsc_f_env_copy(cur: usize, out: *mut usize) {
+pub unsafe extern "C" fn ov_f_env_copy(cur: usize, out: *mut usize) {
     let e = env_owned(cur);
     std::ptr::write(out, env_word(e.copy()));
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn jsc_f_env_release(cur: usize) {
+pub unsafe extern "C" fn ov_f_env_release(cur: usize) {
     if cur != 0 {
         drop(env_owned(cur));
     }
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn jsc_f_closure(vm: *mut Vm, ctx: *const FastCtx, idx: u32, cur: usize, dst: *mut Value) {
+pub unsafe extern "C" fn ov_f_closure(vm: *mut Vm, ctx: *const FastCtx, idx: u32, cur: usize, dst: *mut Value) {
     let c = code(ctx).funcs[idx as usize].clone();
     let env = (*env_borrowed(cur)).clone();
     std::ptr::write(dst, Value::Obj((*vm).make_function(c, Some(env))));
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn jsc_f_closure_plain(vm: *mut Vm, ctx: *const FastCtx, idx: u32, dst: *mut Value) {
+pub unsafe extern "C" fn ov_f_closure_plain(vm: *mut Vm, ctx: *const FastCtx, idx: u32, dst: *mut Value) {
     let c = code(ctx).funcs[idx as usize].clone();
     let env = (*(*ctx).env).clone();
     std::ptr::write(dst, Value::Obj((*vm).make_function(c, env)));
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn jsc_f_getvar_env(vm: *mut Vm, cur: usize, hops: u32, slot: u32, dst: *mut Value, exc: *mut Value) -> u32 {
+pub unsafe extern "C" fn ov_f_getvar_env(vm: *mut Vm, cur: usize, hops: u32, slot: u32, dst: *mut Value, exc: *mut Value) -> u32 {
     let env = env_borrowed(cur);
     let v = env.read_at(hops as usize, slot as usize);
     if v.is_empty() {
@@ -660,7 +660,7 @@ pub unsafe extern "C" fn jsc_f_getvar_env(vm: *mut Vm, cur: usize, hops: u32, sl
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn jsc_f_setvar_env(vm: *mut Vm, cur: usize, hops: u32, slot: u32, src: *mut Value, exc: *mut Value) -> u32 {
+pub unsafe extern "C" fn ov_f_setvar_env(vm: *mut Vm, cur: usize, hops: u32, slot: u32, src: *mut Value, exc: *mut Value) -> u32 {
     let v = take(src);
     let env = env_borrowed(cur);
     if !env.write_at(hops as usize, slot as usize, v) {
@@ -672,7 +672,7 @@ pub unsafe extern "C" fn jsc_f_setvar_env(vm: *mut Vm, cur: usize, hops: u32, sl
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn jsc_f_tdz(vm: *mut Vm, ctx: *const FastCtx, layout: u32, slot: u32, exc: *mut Value) -> u32 {
+pub unsafe extern "C" fn ov_f_tdz(vm: *mut Vm, ctx: *const FastCtx, layout: u32, slot: u32, exc: *mut Value) -> u32 {
     let c = code(ctx);
     let name = if layout == u32::MAX { c.fn_layout.names[slot as usize].clone() } else { c.layouts[layout as usize].names[slot as usize].clone() };
     let r: JsResult<()> = if name.to_rust() == "%this" {
@@ -686,7 +686,7 @@ pub unsafe extern "C" fn jsc_f_tdz(vm: *mut Vm, ctx: *const FastCtx, layout: u32
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn jsc_f_getouter(vm: *mut Vm, ctx: *const FastCtx, hops: u32, slot: u32, dst: *mut Value, exc: *mut Value) -> u32 {
+pub unsafe extern "C" fn ov_f_getouter(vm: *mut Vm, ctx: *const FastCtx, hops: u32, slot: u32, dst: *mut Value, exc: *mut Value) -> u32 {
     let env = (*(*ctx).env).as_ref().expect("scope chain").ancestor(hops as usize);
     let v = env.get(slot as usize);
     if v.is_empty() {
@@ -699,7 +699,7 @@ pub unsafe extern "C" fn jsc_f_getouter(vm: *mut Vm, ctx: *const FastCtx, hops: 
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn jsc_f_setouter(vm: *mut Vm, ctx: *const FastCtx, hops: u32, slot: u32, src: *mut Value, exc: *mut Value) -> u32 {
+pub unsafe extern "C" fn ov_f_setouter(vm: *mut Vm, ctx: *const FastCtx, hops: u32, slot: u32, src: *mut Value, exc: *mut Value) -> u32 {
     let v = take(src);
     let env = (*(*ctx).env).as_ref().expect("scope chain");
     if !env.write_at(hops as usize, slot as usize, v) {
@@ -711,7 +711,7 @@ pub unsafe extern "C" fn jsc_f_setouter(vm: *mut Vm, ctx: *const FastCtx, hops: 
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn jsc_f_special(vm: *mut Vm, ctx: *const FastCtx, kind: u32, dst: *mut Value, exc: *mut Value) -> u32 {
+pub unsafe extern "C" fn ov_f_special(vm: *mut Vm, ctx: *const FastCtx, kind: u32, dst: *mut Value, exc: *mut Value) -> u32 {
     let c = &*ctx;
     let r: JsResult<Value> = match kind {
         0 => {
@@ -733,12 +733,12 @@ pub unsafe extern "C" fn jsc_f_special(vm: *mut Vm, ctx: *const FastCtx, kind: u
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn jsc_f_loadthis(vm: *mut Vm, dst: *mut Value) {
+pub unsafe extern "C" fn ov_f_loadthis(vm: *mut Vm, dst: *mut Value) {
     std::ptr::write(dst, Value::Obj((*vm).global.clone()));
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn jsc_f_tick(vm: *mut Vm, exc: *mut Value, ctx: *const FastCtx, pc: u32) -> u32 {
+pub unsafe extern "C" fn ov_f_tick(vm: *mut Vm, exc: *mut Value, ctx: *const FastCtx, pc: u32) -> u32 {
     let osr = crate::tier::tick((*ctx).code, pc);
     let vm = &mut *vm;
     vm.ticks = vm.ticks.wrapping_add(1024);
@@ -755,7 +755,7 @@ pub unsafe extern "C" fn jsc_f_tick(vm: *mut Vm, exc: *mut Value, ctx: *const Fa
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn jsc_f_cleanup(slots: *mut Value, n: u32) {
+pub unsafe extern "C" fn ov_f_cleanup(slots: *mut Value, n: u32) {
     for i in 0..n as usize {
         std::ptr::drop_in_place(slots.add(i));
         std::ptr::write(slots.add(i), Value::Undefined);
@@ -763,9 +763,9 @@ pub unsafe extern "C" fn jsc_f_cleanup(slots: *mut Value, n: u32) {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn jsc_f_unwind(slots: *mut Value, n: u32, exc: *mut Value, out: *mut Value) {
+pub unsafe extern "C" fn ov_f_unwind(slots: *mut Value, n: u32, exc: *mut Value, out: *mut Value) {
     std::ptr::write(out, take(exc));
-    jsc_f_cleanup(slots, n);
+    ov_f_cleanup(slots, n);
 }
 
 #[repr(C)]
@@ -777,7 +777,7 @@ pub struct GenFrame {
 pub const GEN_FRAME_SIZE: usize = std::mem::size_of::<GenFrame>();
 
 #[no_mangle]
-pub unsafe extern "C" fn jsc_f_op(
+pub unsafe extern "C" fn ov_f_op(
     vm: *mut Vm,
     ctx: *const FastCtx,
     gf: *mut GenFrame,
@@ -829,7 +829,7 @@ pub unsafe extern "C" fn jsc_f_op(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn jsc_f_gen_drop(gf: *mut GenFrame) {
+pub unsafe extern "C" fn ov_f_gen_drop(gf: *mut GenFrame) {
     let gf = &mut *gf;
     if gf.live != 0 {
         gf.live = 0;
@@ -847,49 +847,49 @@ pub fn symbols() -> Vec<(&'static str, usize)> {
 
 fn symbols_core() -> Vec<(&'static str, usize)> {
     vec![
-        ("jsc_f_op", jsc_f_op as *const () as usize),
-        ("jsc_f_gen_drop", jsc_f_gen_drop as *const () as usize),
-        ("jsc_f_clone", jsc_f_clone as usize),
-        ("jsc_f_drop", jsc_f_drop as usize),
-        ("jsc_f_str", jsc_f_str as usize),
-        ("jsc_f_binop", jsc_f_binop as usize),
-        ("jsc_f_cmp", jsc_f_cmp as usize),
-        ("jsc_f_unop", jsc_f_unop as usize),
-        ("jsc_f_truthy", jsc_f_truthy as usize),
-        ("jsc_f_truthy_ref", jsc_f_truthy_ref as usize),
-        ("jsc_f_getglobal", jsc_f_getglobal as usize),
-        ("jsc_f_setglobal", jsc_f_setglobal as usize),
-        ("jsc_f_getglobal_cached", jsc_f_getglobal_cached as usize),
-        ("jsc_f_getprop", jsc_f_getprop as usize),
-        ("jsc_f_setprop", jsc_f_setprop as usize),
-        ("jsc_f_getelem", jsc_f_getelem as usize),
-        ("jsc_f_setelem", jsc_f_setelem as usize),
-        ("jsc_f_numop", jsc_f_numop as usize),
-        ("jsc_f_overflow", jsc_f_overflow as usize),
-        ("jsc_f_call", jsc_f_call as usize),
-        ("jsc_f_call_cached", jsc_f_call_cached as usize),
-        ("jsc_f_new", jsc_f_new as usize),
-        ("jsc_f_tdz", jsc_f_tdz as usize),
-        ("jsc_f_env_enter", jsc_f_env_enter as usize),
-        ("jsc_f_env_push", jsc_f_env_push as usize),
-        ("jsc_f_env_pop", jsc_f_env_pop as usize),
-        ("jsc_f_env_copy", jsc_f_env_copy as usize),
-        ("jsc_f_env_release", jsc_f_env_release as usize),
-        ("jsc_f_closure", jsc_f_closure as usize),
-        ("jsc_f_closure_plain", jsc_f_closure_plain as usize),
-        ("jsc_f_getvar_env", jsc_f_getvar_env as usize),
-        ("jsc_f_setvar_env", jsc_f_setvar_env as usize),
-        ("jsc_f_getouter", jsc_f_getouter as usize),
-        ("jsc_f_setouter", jsc_f_setouter as usize),
-        ("jsc_f_special", jsc_f_special as usize),
-        ("jsc_f_loadthis", jsc_f_loadthis as usize),
-        ("jsc_f_tick", jsc_f_tick as usize),
-        ("jsc_f_hot", crate::tier::jsc_f_hot as usize),
-        ("jsc_f_guardcode", jsc_f_guardcode as usize),
-        ("jsc_f_guardfn", jsc_f_guardfn as usize),
-        ("jsc_f_guardprop", jsc_f_guardprop as usize),
-        ("jsc_f_cleanup", jsc_f_cleanup as usize),
-        ("jsc_f_unwind", jsc_f_unwind as usize),
+        ("ov_f_op", ov_f_op as *const () as usize),
+        ("ov_f_gen_drop", ov_f_gen_drop as *const () as usize),
+        ("ov_f_clone", ov_f_clone as usize),
+        ("ov_f_drop", ov_f_drop as usize),
+        ("ov_f_str", ov_f_str as usize),
+        ("ov_f_binop", ov_f_binop as usize),
+        ("ov_f_cmp", ov_f_cmp as usize),
+        ("ov_f_unop", ov_f_unop as usize),
+        ("ov_f_truthy", ov_f_truthy as usize),
+        ("ov_f_truthy_ref", ov_f_truthy_ref as usize),
+        ("ov_f_getglobal", ov_f_getglobal as usize),
+        ("ov_f_setglobal", ov_f_setglobal as usize),
+        ("ov_f_getglobal_cached", ov_f_getglobal_cached as usize),
+        ("ov_f_getprop", ov_f_getprop as usize),
+        ("ov_f_setprop", ov_f_setprop as usize),
+        ("ov_f_getelem", ov_f_getelem as usize),
+        ("ov_f_setelem", ov_f_setelem as usize),
+        ("ov_f_numop", ov_f_numop as usize),
+        ("ov_f_overflow", ov_f_overflow as usize),
+        ("ov_f_call", ov_f_call as usize),
+        ("ov_f_call_cached", ov_f_call_cached as usize),
+        ("ov_f_new", ov_f_new as usize),
+        ("ov_f_tdz", ov_f_tdz as usize),
+        ("ov_f_env_enter", ov_f_env_enter as usize),
+        ("ov_f_env_push", ov_f_env_push as usize),
+        ("ov_f_env_pop", ov_f_env_pop as usize),
+        ("ov_f_env_copy", ov_f_env_copy as usize),
+        ("ov_f_env_release", ov_f_env_release as usize),
+        ("ov_f_closure", ov_f_closure as usize),
+        ("ov_f_closure_plain", ov_f_closure_plain as usize),
+        ("ov_f_getvar_env", ov_f_getvar_env as usize),
+        ("ov_f_setvar_env", ov_f_setvar_env as usize),
+        ("ov_f_getouter", ov_f_getouter as usize),
+        ("ov_f_setouter", ov_f_setouter as usize),
+        ("ov_f_special", ov_f_special as usize),
+        ("ov_f_loadthis", ov_f_loadthis as usize),
+        ("ov_f_tick", ov_f_tick as usize),
+        ("ov_f_hot", crate::tier::ov_f_hot as usize),
+        ("ov_f_guardcode", ov_f_guardcode as usize),
+        ("ov_f_guardfn", ov_f_guardfn as usize),
+        ("ov_f_guardprop", ov_f_guardprop as usize),
+        ("ov_f_cleanup", ov_f_cleanup as usize),
+        ("ov_f_unwind", ov_f_unwind as usize),
     ]
 }
 
@@ -908,7 +908,7 @@ pub fn attach_fast(root: &Rc<FuncCode>, fns: &[Option<FastFn>]) {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn jsc_f_guardfn(vm: *mut Vm, v: *const Value, want: usize) -> u32 {
+pub unsafe extern "C" fn ov_f_guardfn(vm: *mut Vm, v: *const Value, want: usize) -> u32 {
     use crate::object::{Class, FuncKind};
     let View::Obj(o) = (&*v).view() else { return 0 };
     let d = &*o.0.data.as_ptr();
@@ -918,7 +918,7 @@ pub unsafe extern "C" fn jsc_f_guardfn(vm: *mut Vm, v: *const Value, want: usize
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn jsc_f_guardcode(vm: *mut Vm, v: *const Value, want: usize) -> u32 {
+pub unsafe extern "C" fn ov_f_guardcode(vm: *mut Vm, v: *const Value, want: usize) -> u32 {
     use crate::object::{Class, FuncKind};
     let View::Obj(o) = (&*v).view() else { return 0 };
     let d = &*o.0.data.as_ptr();
@@ -928,7 +928,7 @@ pub unsafe extern "C" fn jsc_f_guardcode(vm: *mut Vm, v: *const Value, want: usi
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn jsc_f_guardprop(_vm: *mut Vm, ctx: *const FastCtx, idx: u32, v: *const Value) -> u32 {
+pub unsafe extern "C" fn ov_f_guardprop(_vm: *mut Vm, ctx: *const FastCtx, idx: u32, v: *const Value) -> u32 {
     use crate::object::Class;
     let key = PropKey::from_jsstr(code(ctx).strs[idx as usize].clone());
     let View::Obj(o) = (&*v).view() else { return 0 };

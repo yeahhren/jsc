@@ -1,8 +1,8 @@
 use super::super::inline::allowed;
 use super::super::plan::{self, resolve, Plan};
-use jsc_engine::bytecode::{FuncCode, Op};
-use jsc_engine::object::ClosureKind;
-use jsc_engine::string::JsStr;
+use overture_engine::bytecode::{FuncCode, Op};
+use overture_engine::object::ClosureKind;
+use overture_engine::string::JsStr;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;

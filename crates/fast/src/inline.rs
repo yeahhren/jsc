@@ -1,7 +1,7 @@
 use super::plan::{self, local_of, resolve, Plan, FN_SID};
-use jsc_engine::bytecode::{FuncCode, Op, ScopeLayout};
-use jsc_engine::object::ClosureKind;
-use jsc_engine::string::JsStr;
+use overture_engine::bytecode::{FuncCode, Op, ScopeLayout};
+use overture_engine::object::ClosureKind;
+use overture_engine::string::JsStr;
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -16,7 +16,7 @@ pub enum Lto {
 static LTO_MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(1);
 
 pub fn set_lto(m: Lto) {
-    let m = match std::env::var("JSC_LTO").as_deref() {
+    let m = match std::env::var("OVERTURE_LTO").as_deref() {
         Ok("off") => Lto::Off,
         Ok("thin") => Lto::Thin,
         Ok("aggressive") => Lto::Aggressive,
@@ -1088,14 +1088,14 @@ pub struct Tree {
 }
 
 pub fn expand_tree(root: &Rc<FuncCode>) -> Tree {
-    let all = jsc_engine::aot::flatten(root);
-    if std::env::var_os("JSC_NO_INLINE").is_some() {
+    let all = overture_engine::aot::flatten(root);
+    if std::env::var_os("OVERTURE_NO_INLINE").is_some() {
         return Tree { root: root.clone(), targets: vec![Vec::new(); all.len()] };
     }
     let definable: Vec<bool> = all.iter().map(|c| super::definable(c)).collect();
     let index = Index::build(&all);
     let prog = super::ea::Prog::build(&all, &definable);
-    let use_ea = std::env::var_os("JSC_NO_EA").is_none();
+    let use_ea = std::env::var_os("OVERTURE_NO_EA").is_none();
     let mut exps: Vec<Option<Expanded>> = (0..all.len())
         .map(|i| {
             if !definable[i] {

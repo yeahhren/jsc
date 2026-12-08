@@ -1,8 +1,8 @@
 use super::inline::{callee_plan, copy_code, emit_site, set_target, Site};
 use super::plan;
-use jsc_engine::bytecode::{FuncCode, Op, ScopeLayout};
-use jsc_engine::string::JsStr;
-use jsc_engine::vecloop::{encode, Kernel, Stmt, Tok};
+use overture_engine::bytecode::{FuncCode, Op, ScopeLayout};
+use overture_engine::string::JsStr;
+use overture_engine::vecloop::{encode, Kernel, Stmt, Tok};
 use std::rc::Rc;
 
 const NAMES: [&str; 8] = ["map", "filter", "forEach", "reduce", "some", "every", "find", "findIndex"];
@@ -159,7 +159,7 @@ impl Labels {
 }
 
 pub fn rewrite(code: &FuncCode) -> Option<FuncCode> {
-    if std::env::var_os("JSC_NO_HOF").is_some() {
+    if std::env::var_os("OVERTURE_NO_HOF").is_some() {
         return None;
     }
     let p = plan::build(code)?;
@@ -167,7 +167,7 @@ pub fn rewrite(code: &FuncCode) -> Option<FuncCode> {
         return None;
     }
     let found = find_sites(code, &p);
-    let dbg = std::env::var_os("JSC_DBG_HOF").is_some();
+    let dbg = std::env::var_os("OVERTURE_DBG_HOF").is_some();
     if dbg {
         eprintln!("hof {}: {} sites", code.name.to_string(), found.len());
     }
@@ -247,7 +247,7 @@ pub fn rewrite(code: &FuncCode) -> Option<FuncCode> {
 }
 
 fn kernel_of(callee: &FuncCode, cp: &plan::Plan, kind: Hof) -> Option<Kernel> {
-    if std::env::var_os("JSC_NO_HOFVEC").is_some() || !matches!(kind, Hof::Map | Hof::Filter) {
+    if std::env::var_os("OVERTURE_NO_HOFVEC").is_some() || !matches!(kind, Hof::Map | Hof::Filter) {
         return None;
     }
     let mut st: Vec<(Vec<Tok>, bool)> = Vec::new();
@@ -382,7 +382,7 @@ fn emit_hof(
     out.push(Op::Num(0.0));
     out.push(Op::InitVar(0, IDX));
     let kopt = kernel_of(callee, cp, kind);
-    if std::env::var_os("JSC_DBG_HOF").is_some() {
+    if std::env::var_os("OVERTURE_DBG_HOF").is_some() {
         eprintln!("hof kernel {:?}: {}", site.id, kopt.is_some());
         if kopt.is_none() {
             for (i, o) in callee.ops.iter().enumerate() {

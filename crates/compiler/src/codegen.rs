@@ -135,9 +135,9 @@ pub fn declare_all<'m, M: Module>(
         let id = module.declare_data(&format!("__str{}", i), Linkage::Local, true, false)?;
         let mut d = DataDescription::new();
         let mut bytes = Vec::with_capacity(24 + s.len());
-        bytes.extend_from_slice(&jsrt::STATIC_RC.to_le_bytes());
-        bytes.push(jsrt::KIND_STR);
-        bytes.push(if s.is_ascii() { jsrt::FLAG_ASCII } else { 0 });
+        bytes.extend_from_slice(&overture_rt::STATIC_RC.to_le_bytes());
+        bytes.push(overture_rt::KIND_STR);
+        bytes.push(if s.is_ascii() { overture_rt::FLAG_ASCII } else { 0 });
         bytes.extend_from_slice(&0u16.to_le_bytes());
         bytes.extend_from_slice(&0u64.to_le_bytes());
         bytes.extend_from_slice(&(s.len() as u64).to_le_bytes());

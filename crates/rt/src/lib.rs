@@ -899,13 +899,13 @@ pub extern "C" fn rt_live_objects() -> i64 {
 #[no_mangle]
 pub extern "C" fn rt_shutdown() -> i32 {
     flush_out();
-    if std::env::var_os("JSC_LEAKCHECK").is_some() {
+    if std::env::var_os("OVERTURE_LEAKCHECK").is_some() {
         let live = heap().live;
         if live != 0 {
-            eprintln!("[jsrt] LEAK: {live} object(s) still alive at exit");
+            eprintln!("[rt] LEAK: {live} object(s) still alive at exit");
             return 3;
         }
-        eprintln!("[jsrt] leak check: 0 objects alive");
+        eprintln!("[rt] leak check: 0 objects alive");
     }
     0
 }

@@ -64,13 +64,13 @@ pub fn threshold() -> i32 {
     if cached != 0 {
         return cached as i32;
     }
-    let v = std::env::var("JSC_HOT").ok().and_then(|s| s.parse::<usize>().ok()).filter(|n| *n > 0).unwrap_or(300);
+    let v = std::env::var("OVERTURE_HOT").ok().and_then(|s| s.parse::<usize>().ok()).filter(|n| *n > 0).unwrap_or(300);
     LIMIT.store(v, Ordering::Relaxed);
     v as i32
 }
 
 pub fn enabled() -> bool {
-    std::env::var_os("JSC_NO_TIER").is_none() && HOOK.load(Ordering::Acquire) != 0
+    std::env::var_os("OVERTURE_NO_TIER").is_none() && HOOK.load(Ordering::Acquire) != 0
 }
 
 pub fn attach_hot(root: &Rc<FuncCode>, hots: &[usize]) {
@@ -168,7 +168,7 @@ pub fn mark_failed(code: *const FuncCode) {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn jsc_f_hot(_vm: *mut Vm, ctx: *const FastCtx) -> usize {
+pub unsafe extern "C" fn ov_f_hot(_vm: *mut Vm, ctx: *const FastCtx) -> usize {
     let code = (*ctx).code;
     poll();
     match hot_of(code) {

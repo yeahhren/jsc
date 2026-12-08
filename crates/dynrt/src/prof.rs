@@ -32,7 +32,7 @@ pub struct Sampler {
 }
 
 pub fn start() -> Option<Sampler> {
-    std::env::var("JSC_PROF").ok()?;
+    std::env::var("OVERTURE_PROF").ok()?;
     let mut target: *mut c_void = std::ptr::null_mut();
     unsafe {
         let me = GetCurrentProcess();
@@ -63,7 +63,7 @@ pub fn start() -> Option<Sampler> {
                     let mut mbi = [0u8; 48];
                     let in_jit = |a: u64, mbi: &mut [u8; 48]| VirtualQuery(a as *const c_void, mbi.as_mut_ptr(), 48) != 0 && u32::from_le_bytes(mbi[40..44].try_into().unwrap()) == 0x20000;
                     let _ = &in_jit;
-                    if rsp != 0 && std::env::var_os("JSC_PROF_CALLERS").is_some() && !in_jit(rip, &mut mbi) {
+                    if rsp != 0 && std::env::var_os("OVERTURE_PROF_CALLERS").is_some() && !in_jit(rip, &mut mbi) {
                         for k in 0..256u64 {
                             let wa = rsp + k * 8;
                             if k % 512 == 0 || wa % 4096 == 0 {
@@ -99,7 +99,7 @@ impl Sampler {
         let Some(join) = self.join.take() else { return };
         let Ok((counts, callers)) = join.join() else { return };
         let total: u32 = counts.values().sum();
-        if let Ok(path) = std::env::var("JSC_PROF_DUMP") {
+        if let Ok(path) = std::env::var("OVERTURE_PROF_DUMP") {
             let mut t = String::new();
             for (a, n) in &callers {
                 t.push_str(&format!("{:x} {}
@@ -107,7 +107,7 @@ impl Sampler {
             }
             let _ = std::fs::write(format!("{path}.callers"), t);
         }
-        if let Ok(path) = std::env::var("JSC_PROF_DUMP") {
+        if let Ok(path) = std::env::var("OVERTURE_PROF_DUMP") {
             dump_jit(&counts, &path);
         }
         let mut by_name: HashMap<String, u32> = HashMap::new();

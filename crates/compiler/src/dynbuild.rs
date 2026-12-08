@@ -5,7 +5,7 @@ use anyhow::{anyhow, Result};
 use cranelift_codegen::Context;
 use cranelift_frontend::FunctionBuilderContext;
 use cranelift_module::{DataDescription, Linkage, Module};
-use jsc_engine::bytecode::FuncCode;
+use overture_engine::bytecode::FuncCode;
 use std::path::Path;
 use std::rc::Rc;
 use std::time::Instant;
@@ -21,21 +21,21 @@ pub fn native_object(root: &Rc<FuncCode>, image: &[u8], inline_targets: &[Vec<us
     })?;
     let cc = isa.default_call_conv();
     let frontend = isa.frontend_config();
-    let builder = cranelift_object::ObjectBuilder::new(isa, "jsc_image", cranelift_module::default_libcall_names())?;
+    let builder = cranelift_object::ObjectBuilder::new(isa, "ov_image", cranelift_module::default_libcall_names())?;
     let mut module = cranelift_object::ObjectModule::new(builder);
     if opts.parallel {
         crate::fast::defer_begin();
     }
     let step = crate::bc::declare_helpers(&mut module, cc)?;
     let helpers = crate::fast::declare_helpers(&mut module, cc)?;
-    let all = jsc_engine::aot::flatten(root);
+    let all = overture_engine::aot::flatten(root);
     let mut ctx = Context::new();
     let mut fbc = FunctionBuilderContext::new();
     let mut entries = Vec::with_capacity(all.len());
     let mut site_rows: Vec<[Option<cranelift_module::DataId>; crate::fast::SITE_COLS]> = Vec::with_capacity(all.len());
-    let predict_on = std::env::var("JSC_PREDICT").map(|v| v != "off").unwrap_or(true);
+    let predict_on = std::env::var("OVERTURE_PREDICT").map(|v| v != "off").unwrap_or(true);
     let prediction = if predict_on { crate::fast::predict::run(&all) } else { crate::fast::predict::Prediction::default() };
-    if std::env::var_os("JSC_PREDICT_LOG").is_some() {
+    if std::env::var_os("OVERTURE_PREDICT_LOG").is_some() {
         eprintln!("predict: {} shapes {:?}", prediction.shapes.len(), prediction.shapes);
         for (i, f) in prediction.funcs.iter().enumerate() {
             let h = f.hints.iter().filter(|x| **x != 0).count();
@@ -44,17 +44,17 @@ pub fn native_object(root: &Rc<FuncCode>, image: &[u8], inline_targets: &[Vec<us
             }
         }
     }
-    let shape_tab = module.declare_data("jsc_shape_table", Linkage::Export, true, false)?;
+    let shape_tab = module.declare_data("ov_shape_table", Linkage::Export, true, false)?;
     let have_shapes = !prediction.shapes.is_empty();
     let definable: Vec<bool> = all.iter().map(|c| crate::fast::definable(c)).collect();
     let mut fids = Vec::with_capacity(all.len());
     let mut arities: Vec<Option<usize>> = Vec::with_capacity(all.len());
     for (i, ok) in definable.iter().enumerate() {
-        fids.push(if *ok { Some(module.declare_function(&format!("jsc_fast_{i}"), Linkage::Local, &crate::fast::emit::fast_sig(cc))?) } else { None });
+        fids.push(if *ok { Some(module.declare_function(&format!("overture_fast_{i}"), Linkage::Local, &crate::fast::emit::fast_sig(cc))?) } else { None });
         arities.push(if *ok { crate::fast::numeric_arity(&all[i]) } else { None });
     }
     for (i, code) in all.iter().enumerate() {
-        let id = module.declare_function(&format!("jsc_native_{i}"), Linkage::Local, &crate::bc::native_sig(cc))?;
+        let id = module.declare_function(&format!("ov_native_{i}"), Linkage::Local, &crate::bc::native_sig(cc))?;
         crate::bc::define_function(&mut module, &mut ctx, &mut fbc, id, step, code, cc, frontend)?;
         let mut fast = None;
         let mut num = None;
@@ -65,7 +65,7 @@ pub fn native_object(root: &Rc<FuncCode>, image: &[u8], inline_targets: &[Vec<us
             let globals = site_data(&mut module, "global", i, globals, crate::fast::GLOBAL_STRIDE)?;
             let props = site_data(&mut module, "prop", i, props, crate::fast::PROP_STRIDE)?;
             let flag = site_data(&mut module, "flag", i, 1, 8)?;
-            let hot = site_data(&mut module, "hot", i, 1, jsc_engine::tier::HOT_SIZE)?;
+            let hot = site_data(&mut module, "hot", i, 1, overture_engine::tier::HOT_SIZE)?;
             let prof = site_data(&mut module, "prof", i, code.ops.len() * 2, 1)?;
             site_rows.push([calls, globals, props, hot, prof]);
             let sd = crate::fast::SiteData { calls, globals, props, flag, hot, prof, shapes: if have_shapes { Some(shape_tab) } else { None }, pred: prediction.funcs.get(i).cloned() };
@@ -76,12 +76,12 @@ pub fn native_object(root: &Rc<FuncCode>, image: &[u8], inline_targets: &[Vec<us
                 if let Some(k) = arities[i] {
                     let mut pure_id = None;
                     if crate::fast::pure_arity(code) == Some(k) {
-                        let pid = module.declare_function(&format!("jsc_pure_{i}"), Linkage::Local, &crate::fast::emit::pure_sig(cc, k))?;
+                        let pid = module.declare_function(&format!("ov_pure_{i}"), Linkage::Local, &crate::fast::emit::pure_sig(cc, k))?;
                         if crate::fast::define(&mut module, &mut ctx, &mut fbc, pid, &helpers, code, cc, frontend, Some(&sites), &targets, crate::fast::Mode::Pure { arity: k, this_id: pid })? {
                             pure_id = Some(pid);
                         }
                     }
-                    let nid = module.declare_function(&format!("jsc_num_{i}"), Linkage::Local, &crate::fast::emit::num_sig(cc, k))?;
+                    let nid = module.declare_function(&format!("ov_num_{i}"), Linkage::Local, &crate::fast::emit::num_sig(cc, k))?;
                     if crate::fast::define(&mut module, &mut ctx, &mut fbc, nid, &helpers, code, cc, frontend, Some(&sites), &targets, crate::fast::Mode::Num { arity: k, pure_target: pure_id })? {
                         num = Some(nid);
                     }
@@ -125,7 +125,7 @@ pub fn native_object(root: &Rc<FuncCode>, image: &[u8], inline_targets: &[Vec<us
             }
         }
     }
-    let st = module.declare_data("jsc_site_table", Linkage::Export, false, false)?;
+    let st = module.declare_data("ov_site_table", Linkage::Export, false, false)?;
     module.define_data(st, &d)?;
     let mut blob: Vec<u8> = Vec::new();
     for t in inline_targets {
@@ -134,11 +134,11 @@ pub fn native_object(root: &Rc<FuncCode>, image: &[u8], inline_targets: &[Vec<us
             blob.extend_from_slice(&(*x as u32).to_le_bytes());
         }
     }
-    let tt = module.declare_data("jsc_target_table", Linkage::Export, false, false)?;
+    let tt = module.declare_data("ov_target_table", Linkage::Export, false, false)?;
     let mut d = DataDescription::new();
     d.define(blob.clone().into_boxed_slice());
     module.define_data(tt, &d)?;
-    let ttl = module.declare_data("jsc_target_table_len", Linkage::Export, false, false)?;
+    let ttl = module.declare_data("ov_target_table_len", Linkage::Export, false, false)?;
     let mut d = DataDescription::new();
     d.define((blob.len() as u64).to_le_bytes().to_vec().into_boxed_slice());
     module.define_data(ttl, &d)?;
@@ -156,9 +156,9 @@ pub fn native_object(root: &Rc<FuncCode>, image: &[u8], inline_targets: &[Vec<us
             d.write_function_addr((i * 24 + 16) as u32, r);
         }
     }
-    let table = module.declare_data("jsc_native_table", Linkage::Export, false, false)?;
+    let table = module.declare_data("ov_native_table", Linkage::Export, false, false)?;
     module.define_data(table, &d)?;
-    let count = module.declare_data("jsc_native_count", Linkage::Export, false, false)?;
+    let count = module.declare_data("ov_native_count", Linkage::Export, false, false)?;
     let mut d = DataDescription::new();
     d.define((entries.len() as u64).to_le_bytes().to_vec().into_boxed_slice());
     module.define_data(count, &d)?;
@@ -166,37 +166,37 @@ pub fn native_object(root: &Rc<FuncCode>, image: &[u8], inline_targets: &[Vec<us
     d.define(vec![0u8; prediction.shapes.len().max(1) * 8].into_boxed_slice());
     module.define_data(shape_tab, &d)?;
     let keys = crate::fast::predict::encode_shapes(&prediction);
-    let sk = module.declare_data("jsc_shape_keys", Linkage::Export, false, false)?;
+    let sk = module.declare_data("ov_shape_keys", Linkage::Export, false, false)?;
     let mut d = DataDescription::new();
     d.define(keys.clone().into_boxed_slice());
     module.define_data(sk, &d)?;
-    let skl = module.declare_data("jsc_shape_keys_len", Linkage::Export, false, false)?;
+    let skl = module.declare_data("ov_shape_keys_len", Linkage::Export, false, false)?;
     let mut d = DataDescription::new();
     d.define((keys.len() as u64).to_le_bytes().to_vec().into_boxed_slice());
     module.define_data(skl, &d)?;
     let prime = crate::fast::predict::encode_prime(&prediction, &all);
-    let pr = module.declare_data("jsc_prime", Linkage::Export, false, false)?;
+    let pr = module.declare_data("ov_prime", Linkage::Export, false, false)?;
     let mut d = DataDescription::new();
     d.define(prime.clone().into_boxed_slice());
     module.define_data(pr, &d)?;
-    let prl = module.declare_data("jsc_prime_len", Linkage::Export, false, false)?;
+    let prl = module.declare_data("ov_prime_len", Linkage::Export, false, false)?;
     let mut d = DataDescription::new();
     d.define((prime.len() as u64).to_le_bytes().to_vec().into_boxed_slice());
     module.define_data(prl, &d)?;
-    let lay = module.declare_data("jsc_layout", Linkage::Export, false, false)?;
+    let lay = module.declare_data("ov_layout", Linkage::Export, false, false)?;
     let mut d = DataDescription::new();
     let bytes = crate::fast::layout().map(|l| l.to_bytes()).unwrap_or_default();
     d.define(bytes.into_boxed_slice());
     module.define_data(lay, &d)?;
-    let laylen = module.declare_data("jsc_layout_len", Linkage::Export, false, false)?;
+    let laylen = module.declare_data("ov_layout_len", Linkage::Export, false, false)?;
     let mut d = DataDescription::new();
-    d.define((crate::fast::layout().map(|_| jsc_engine::layout::SIZE).unwrap_or(0) as u64).to_le_bytes().to_vec().into_boxed_slice());
+    d.define((crate::fast::layout().map(|_| overture_engine::layout::SIZE).unwrap_or(0) as u64).to_le_bytes().to_vec().into_boxed_slice());
     module.define_data(laylen, &d)?;
-    let data = module.declare_data("jsc_image", Linkage::Export, false, false)?;
+    let data = module.declare_data("ov_image", Linkage::Export, false, false)?;
     let mut d = DataDescription::new();
     d.define(image.to_vec().into_boxed_slice());
     module.define_data(data, &d)?;
-    let len = module.declare_data("jsc_image_len", Linkage::Export, false, false)?;
+    let len = module.declare_data("ov_image_len", Linkage::Export, false, false)?;
     let mut d = DataDescription::new();
     d.define((image.len() as u64).to_le_bytes().to_vec().into_boxed_slice());
     module.define_data(len, &d)?;
@@ -207,7 +207,7 @@ fn site_data<M: Module>(module: &mut M, kind: &str, func: usize, n: usize, size:
     if n == 0 {
         return Ok(None);
     }
-    let id = module.declare_data(&format!("jsc_{kind}_cache_{func}"), Linkage::Local, true, false)?;
+    let id = module.declare_data(&format!("ov_{kind}_cache_{func}"), Linkage::Local, true, false)?;
     let mut d = DataDescription::new();
     d.define_zeroinit(n * size);
     d.set_align(8);
@@ -219,8 +219,8 @@ fn drop_completion_value(root: &mut Rc<FuncCode>) {
     if let Some(c) = Rc::get_mut(root) {
         for op in c.ops.iter_mut() {
             match op {
-                jsc_engine::bytecode::Op::StashRet => *op = jsc_engine::bytecode::Op::Pop,
-                jsc_engine::bytecode::Op::UnstashRet => *op = jsc_engine::bytecode::Op::Undefined,
+                overture_engine::bytecode::Op::StashRet => *op = overture_engine::bytecode::Op::Pop,
+                overture_engine::bytecode::Op::UnstashRet => *op = overture_engine::bytecode::Op::Undefined,
                 _ => {}
             }
         }
@@ -237,12 +237,12 @@ pub fn build_executable(src: &Path, out: &Path, opts: &CompileOptions, force_int
     let text = std::fs::read_to_string(src).map_err(|e| anyhow!("cannot read {}: {e}", src.display()))?;
     let t0 = Instant::now();
     let origin: Rc<str> = Rc::from(src.to_string_lossy().as_ref());
-    let mut code = jsc_engine::compiler::compile_script_in(&text, origin).map_err(|e| anyhow!("{}", e.0))?;
+    let mut code = overture_engine::compiler::compile_script_in(&text, origin).map_err(|e| anyhow!("{}", e.0))?;
     drop_completion_value(&mut code);
     crate::fast::inline::set_lto(opts.lto);
     let tree = crate::fast::inline::expand_tree(&code);
     let code = tree.root;
-    let image = jsc_engine::image::encode(&code).map_err(|e| anyhow!(e))?;
+    let image = overture_engine::image::encode(&code).map_err(|e| anyhow!(e))?;
     let mut t = Timings::default();
     t.parse = t0.elapsed();
     let t1 = Instant::now();

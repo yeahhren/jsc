@@ -6,7 +6,7 @@ use cranelift_codegen::ir::{
 };
 use cranelift_codegen::isa::CallConv;
 use cranelift_frontend::{FunctionBuilder, Variable};
-use jsc_engine::bytecode::{FuncCode, Op};
+use overture_engine::bytecode::{FuncCode, Op};
 use std::collections::HashMap;
 
 mod ic;
@@ -159,7 +159,7 @@ pub struct Emitter<'a, 'b> {
     ovr_vars: HashMap<u32, Variable>,
     ctx_code: Option<usize>,
     osr_map: Option<OsrMap>,
-    layout: Option<jsc_engine::layout::Layout>,
+    layout: Option<overture_engine::layout::Layout>,
     skip: Option<usize>,
     env_mode: bool,
     cur_env: Variable,
@@ -271,7 +271,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let cur_env = b.declare_var(types::I64);
         let env_ss = b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 16, 3));
         let gen_ss = if code.ops.iter().any(|o| crate::plan::generic_effect(o).is_some()) {
-            Some(b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, jsc_engine::fast::GEN_FRAME_SIZE as u32, 3)))
+            Some(b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, overture_engine::fast::GEN_FRAME_SIZE as u32, 3)))
         } else {
             None
         };
@@ -430,14 +430,14 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let Some(me) = self.pure_self else { return };
         let vm = self.vm;
         let sp = self.b.ins().get_stack_pointer(types::I64);
-        let lim = self.b.ins().load(types::I64, TRUSTED, vm, jsc_engine::fast::VM_STACK_LIMIT);
+        let lim = self.b.ins().load(types::I64, TRUSTED, vm, overture_engine::fast::VM_STACK_LIMIT);
         let room = self.b.ins().icmp(IntCC::UnsignedGreaterThan, sp, lim);
         let go = self.blk();
         let ovf = self.blk();
         self.b.set_cold_block(ovf);
         self.b.ins().brif(room, go, &[], ovf, &[]);
         self.b.switch_to_block(ovf);
-        let r = self.hrefs["jsc_f_overflow"];
+        let r = self.hrefs["ov_f_overflow"];
         self.b.ins().call(r, &[vm]);
         let z = self.b.ins().f64const(0.0);
         self.b.ins().return_(&[z]);
@@ -446,7 +446,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         cargs.extend(args);
         let c = self.b.ins().call(me, &cargs);
         let res = self.b.inst_results(c)[0];
-        let fl = self.b.ins().load(types::I8, TRUSTED, vm, jsc_engine::fast::VM_NFLAG);
+        let fl = self.b.ins().load(types::I8, TRUSTED, vm, overture_engine::fast::VM_NFLAG);
         let prop = self.blk();
         let cont = self.blk();
         self.b.ins().brif(fl, prop, &[], cont, &[]);
@@ -466,18 +466,18 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let cache = self.site(false);
         self.cur_pc = saved;
         let vm = self.vm;
-        let slot = self.b.ins().load(types::I64, TRUSTED, cache, jsc_engine::fast::GC_SLOT);
+        let slot = self.b.ins().load(types::I64, TRUSTED, cache, overture_engine::fast::GC_SLOT);
         let nz = self.b.ins().icmp_imm(IntCC::NotEqual, slot, 0);
-        let g = self.b.ins().load(types::I64, TRUSTED, vm, jsc_engine::fast::VM_GLOBAL);
+        let g = self.b.ins().load(types::I64, TRUSTED, vm, overture_engine::fast::VM_GLOBAL);
         let g = self.obj_ptr(g);
         let gg = self.b.ins().load(types::I32, TRUSTED, g, l.gen as i32);
-        let cg = self.b.ins().load(types::I32, TRUSTED, cache, jsc_engine::fast::GC_GEN);
+        let cg = self.b.ins().load(types::I32, TRUSTED, cache, overture_engine::fast::GC_GEN);
         let e1 = self.b.ins().icmp(IntCC::Equal, gg, cg);
-        let ep = self.b.ins().load(types::I32, TRUSTED, vm, jsc_engine::fast::VM_EPOCH);
-        let cep = self.b.ins().load(types::I32, TRUSTED, cache, jsc_engine::fast::GC_EPOCH);
+        let ep = self.b.ins().load(types::I32, TRUSTED, vm, overture_engine::fast::VM_EPOCH);
+        let cep = self.b.ins().load(types::I32, TRUSTED, cache, overture_engine::fast::GC_EPOCH);
         let e2 = self.b.ins().icmp(IntCC::Equal, ep, cep);
-        let rl = self.b.ins().load(types::I32, TRUSTED, vm, jsc_engine::fast::VM_REALM);
-        let crl = self.b.ins().load(types::I32, TRUSTED, cache, jsc_engine::fast::GC_REALM);
+        let rl = self.b.ins().load(types::I32, TRUSTED, vm, overture_engine::fast::VM_REALM);
+        let crl = self.b.ins().load(types::I32, TRUSTED, cache, overture_engine::fast::GC_REALM);
         let e3 = self.b.ins().icmp(IntCC::Equal, rl, crl);
         let a1 = self.b.ins().band(e1, e2);
         let a2 = self.b.ins().band(a1, e3);
@@ -609,17 +609,17 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let tag = self.load_tag(a);
         let isobj = self.tag_cmp(tag, 7);
         let payload = self.b.ins().load(types::I64, TRUSTED, a, 0);
-        let cobj = self.b.ins().load(types::I64, TRUSTED, cache, jsc_engine::fast::CC_OBJ);
+        let cobj = self.b.ins().load(types::I64, TRUSTED, cache, overture_engine::fast::CC_OBJ);
         let same = self.b.ins().icmp(IntCC::Equal, payload, cobj);
-        let realm = self.b.ins().load(types::I32, TRUSTED, vm, jsc_engine::fast::VM_REALM);
-        let crealm = self.b.ins().load(types::I32, TRUSTED, cache, jsc_engine::fast::CC_REALM);
+        let realm = self.b.ins().load(types::I32, TRUSTED, vm, overture_engine::fast::VM_REALM);
+        let crealm = self.b.ins().load(types::I32, TRUSTED, cache, overture_engine::fast::CC_REALM);
         let sr = self.b.ins().icmp(IntCC::Equal, realm, crealm);
         let sf = if let Some(codes) = &self.inline_codes {
-            let cc = self.b.ins().load(types::I64, TRUSTED, cache, jsc_engine::fast::CC_CODE);
+            let cc = self.b.ins().load(types::I64, TRUSTED, cache, overture_engine::fast::CC_CODE);
             let want = self.b.ins().iconst(types::I64, codes[tidx as usize] as i64);
             self.b.ins().icmp(IntCC::Equal, cc, want)
         } else {
-            let ff = self.b.ins().load(types::I64, TRUSTED, cache, jsc_engine::fast::CC_FF);
+            let ff = self.b.ins().load(types::I64, TRUSTED, cache, overture_engine::fast::CC_FF);
             let fref = self.inline_refs[tidx as usize];
             let want = self.b.ins().func_addr(types::I64, fref);
             self.b.ins().icmp(IntCC::Equal, ff, want)
@@ -670,7 +670,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
 
     fn guard_call_env(&mut self, tidx: u32, cache: Value) {
         if self.inline_codes.is_some() {
-            let ep = self.b.ins().load(types::I64, TRUSTED, cache, jsc_engine::fast::CC_ENV);
+            let ep = self.b.ins().load(types::I64, TRUSTED, cache, overture_engine::fast::CC_ENV);
             let v = self.ovr_var(tidx);
             self.b.def_var(v, ep);
         }
@@ -687,7 +687,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
 
     fn try_guard_fuse(&mut self, pc: usize, tidx: u32, argc: u32, tgt: u32) -> bool {
         let r = self.try_guard_fuse_inner(pc, tidx, argc, tgt);
-        if std::env::var_os("JSC_DBG_FUSE").is_some() {
+        if std::env::var_os("OVERTURE_DBG_FUSE").is_some() {
             eprintln!("guard fuse pc={pc} tgt={tgt} -> {r}");
         }
         r
@@ -808,15 +808,15 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let ok = if is_fn {
             if let Some(codes) = &self.inline_codes {
                 let want = self.b.ins().iconst(types::I64, codes[arg as usize] as i64);
-                self.call("jsc_f_guardcode", &[vm, a, want]).unwrap()
+                self.call("ov_f_guardcode", &[vm, a, want]).unwrap()
             } else {
                 let fref = self.inline_refs[arg as usize];
                 let want = self.b.ins().func_addr(types::I64, fref);
-                self.call("jsc_f_guardfn", &[vm, a, want]).unwrap()
+                self.call("ov_f_guardfn", &[vm, a, want]).unwrap()
             }
         } else {
             let (ctx, k) = (self.ctx, self.iconst32(arg as i64));
-            self.call("jsc_f_guardprop", &[vm, ctx, k, a]).unwrap()
+            self.call("ov_f_guardprop", &[vm, ctx, k, a]).unwrap()
         };
         self.drop_at(a);
         self.stack.pop();
@@ -843,7 +843,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         };
         let vm = self.vm;
         let k = self.iconst32(id as i64);
-        let ok = self.call("jsc_f_hofguard", &[vm, a, k]).unwrap();
+        let ok = self.call("ov_f_hofguard", &[vm, a, k]).unwrap();
         let cont = self.blk();
         let stub = self.blk();
         let slow = self.target(tgt);
@@ -1026,7 +1026,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 continue;
             }
             match (&self.code.ops[pc], self.code.ops.get(pc + 1)) {
-                (Op::GetVar(h, s), Some(Op::GetProp(idx))) if self.is_length(*idx as u32) && std::env::var_os("JSC_NO_MEMO").is_none() => {
+                (Op::GetVar(h, s), Some(Op::GetProp(idx))) if self.is_length(*idx as u32) && std::env::var_os("OVERTURE_NO_MEMO").is_none() => {
                     if let Ok(l) = self.local_index(pc, *h, *s) {
                         if self.mem_of[l].is_some() && self.var_s[l].is_none() && !self.lenmemo.contains_key(&l) {
                             let vv = self.b.declare_var(types::I8);
@@ -1042,7 +1042,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 _ => {}
             }
         }
-        if std::env::var_os("JSC_NO_FCACHE").is_none() {
+        if std::env::var_os("OVERTURE_NO_FCACHE").is_none() {
             let z8 = self.b.ins().iconst(types::I8, 0);
             let zi = self.b.ins().iconst(types::I64, 0);
             for pc in 0..n {
@@ -1073,7 +1073,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 self.fcache.insert(key, m);
             }
         }
-        if std::env::var_os("JSC_NO_OBJMEMO").is_none() {
+        if std::env::var_os("OVERTURE_NO_OBJMEMO").is_none() {
             let z8 = self.b.ins().iconst(types::I8, 0);
             let mut made = 0;
             for l in 0..self.plan.locals.len() {
@@ -1098,7 +1098,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
     }
 
     fn call(&mut self, name: &'static str, args: &[Value]) -> Option<Value> {
-        if !matches!(name, "jsc_f_clone" | "jsc_f_str" | "jsc_f_numop" | "jsc_f_drop" | "jsc_f_tdz") {
+        if !matches!(name, "ov_f_clone" | "ov_f_str" | "ov_f_numop" | "ov_f_drop" | "ov_f_tdz") {
             self.pre_call();
         }
         let r = self.hrefs[name];
@@ -1125,7 +1125,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let idx = self.b.ins().uextend(types::I64, idx);
         let off = self.b.ins().ishl_imm(idx, 3);
         let vm = self.vm;
-        let base = self.b.ins().load(types::I64, TRUSTED, vm, jsc_engine::fast::VM_HANDLES);
+        let base = self.b.ins().load(types::I64, TRUSTED, vm, overture_engine::fast::VM_HANDLES);
         let a = self.b.ins().iadd(base, off);
         self.b.ins().load(types::I64, TRUSTED, a, 0)
     }
@@ -1135,18 +1135,18 @@ impl<'a, 'b> Emitter<'a, 'b> {
     }
     fn gc_barrier(&mut self, cell: Value) {
         let fl = self.b.ins().load(types::I8, TRUSTED, cell, -12);
-        let t = self.b.ins().band_imm(fl, (jsc_engine::gc::handle::F_OLD | jsc_engine::gc::handle::F_REMEMBERED) as i64);
+        let t = self.b.ins().band_imm(fl, (overture_engine::gc::handle::F_OLD | overture_engine::gc::handle::F_REMEMBERED) as i64);
         let slow = self.blk();
         let done = self.blk();
         self.b.ins().brif(t, slow, &[], done, &[]);
         self.b.switch_to_block(slow);
         self.b.set_cold_block(slow);
-        let r = self.hrefs["jsc_f_barrier"];
+        let r = self.hrefs["ov_f_barrier"];
         self.b.ins().call(r, &[cell]);
         self.b.ins().jump(done, &[]);
         self.b.switch_to_block(done);
     }
-    fn gc_touch(&mut self, l: &jsc_engine::layout::Layout, o: Value, idx: Value) {
+    fn gc_touch(&mut self, l: &overture_engine::layout::Layout, o: Value, idx: Value) {
         let i32v = self.b.ins().ireduce(types::I32, idx);
         let lo = self.b.ins().load(types::I32, TRUSTED, o, l.elems_lo as i32);
         let m = self.b.ins().umin(lo, i32v);
@@ -1158,7 +1158,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         }
     }
     fn mask_ptr(&mut self, w: Value) -> Value {
-        self.b.ins().band_imm(w, jsc_engine::value::PTR_MASK as i64)
+        self.b.ins().band_imm(w, overture_engine::value::PTR_MASK as i64)
     }
     fn load_ptr(&mut self, a: Value) -> Value {
         let w = self.load_word(a);
@@ -1170,14 +1170,14 @@ impl<'a, 'b> Emitter<'a, 'b> {
     }
     fn store_tag(&mut self, a: Value, t: i64) {
         match t {
-            0 => self.store_word_imm(a, jsc_engine::value::UNDEFINED_BITS),
-            1 => self.store_word_imm(a, jsc_engine::value::NULL_BITS),
-            8 => self.store_word_imm(a, jsc_engine::value::EMPTY_BITS),
+            0 => self.store_word_imm(a, overture_engine::value::UNDEFINED_BITS),
+            1 => self.store_word_imm(a, overture_engine::value::NULL_BITS),
+            8 => self.store_word_imm(a, overture_engine::value::EMPTY_BITS),
             _ => unreachable!(),
         }
     }
     fn tag_cmp(&mut self, tag: Value, old: i64) -> Value {
-        use jsc_engine::value::*;
+        use overture_engine::value::*;
         match old {
             3 => self.b.ins().icmp_imm(IntCC::UnsignedLessThan, tag, T_SPECIAL as i64),
             2 => self.b.ins().icmp_imm(IntCC::Equal, tag, T_BOOL as i64),
@@ -1189,7 +1189,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         }
     }
     fn tag_eq(&mut self, a: Value, t: i64) -> Value {
-        use jsc_engine::value::*;
+        use overture_engine::value::*;
         match t {
             0 => self.word_eq(a, UNDEFINED_BITS),
             1 => self.word_eq(a, NULL_BITS),
@@ -1214,7 +1214,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.ins().store(TRUSTED, w, dst, 0);
     }
     fn is_heap_tag(&mut self, tag: Value) -> Value {
-        let x = self.b.ins().iadd_imm_s(tag, -(jsc_engine::value::T_STR as i64));
+        let x = self.b.ins().iadd_imm_s(tag, -(overture_engine::value::T_STR as i64));
         self.b.ins().icmp_imm(IntCC::UnsignedLessThan, x, 3)
     }
     fn drop_at(&mut self, a: Value) {
@@ -1249,7 +1249,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.switch_to_block(last);
         self.b.ins().jump(slow, &[]);
         self.b.switch_to_block(slow);
-        self.call("jsc_f_drop", &[a]);
+        self.call("ov_f_drop", &[a]);
         self.b.ins().jump(done, &[]);
         self.b.switch_to_block(done);
     }
@@ -1273,7 +1273,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.copy_val(dst, src);
         self.b.ins().jump(j, &[]);
         self.b.switch_to_block(slow);
-        self.call("jsc_f_clone", &[dst, src]);
+        self.call("ov_f_clone", &[dst, src]);
         self.b.ins().jump(j, &[]);
         self.b.switch_to_block(cp);
         self.copy_val(dst, src);
@@ -1285,7 +1285,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
     }
     fn store_bool(&mut self, a: Value, x: Value) {
         let w = self.b.ins().uextend(types::I64, x);
-        let w = self.b.ins().bor_imm(w, (jsc_engine::value::T_BOOL << jsc_engine::value::TAG_SHIFT) as i64);
+        let w = self.b.ins().bor_imm(w, (overture_engine::value::T_BOOL << overture_engine::value::TAG_SHIFT) as i64);
         self.b.ins().store(TRUSTED, w, a, 0);
     }
 
@@ -1378,10 +1378,10 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 let z = self.b.ins().f64const(0.0);
                 self.b.ins().fcmp(FloatCC::OrderedNotEqual, x, z)
             }
-            Opd::Mem => self.truthy_with(i, "jsc_f_truthy"),
+            Opd::Mem => self.truthy_with(i, "ov_f_truthy"),
             Opd::Ref(..) => {
                 self.materialize(i);
-                self.truthy_with(i, "jsc_f_truthy")
+                self.truthy_with(i, "ov_f_truthy")
             }
         }
     }
@@ -1394,7 +1394,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
     fn release_env(&mut self) {
         if self.env_mode {
             let e = self.b.use_var(self.cur_env);
-            self.call("jsc_f_env_release", &[e]);
+            self.call("ov_f_env_release", &[e]);
         }
     }
 
@@ -1432,7 +1432,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let (lv, sv) = (self.iconst32(layout as i64), self.iconst32(slot as i64));
         let (vm, ctx) = (self.vm, self.ctx);
         let exc = self.exc();
-        self.call("jsc_f_tdz", &[vm, ctx, lv, sv, exc]);
+        self.call("ov_f_tdz", &[vm, ctx, lv, sv, exc]);
         self.b.ins().jump(self.unwind, &[]);
         self.b.switch_to_block(ok);
     }
@@ -1470,7 +1470,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.args_ss = Some(ass);
             self.args = self.b.ins().stack_addr(types::I64, ass, 0);
             self.argc = self.iconst32(k as i64);
-            self.out = self.b.ins().iadd_imm_s(self.vm, jsc_engine::fast::VM_NRET as i64);
+            self.out = self.b.ins().iadd_imm_s(self.vm, overture_engine::fast::VM_NRET as i64);
             self.num_params = p[4..].to_vec();
             if let Some(pt) = self.pure_target {
                 self.emit_pure_dispatch(pt, p[3]);
@@ -1550,7 +1550,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         if self.env_mode {
             let out = self.b.ins().stack_addr(types::I64, self.env_ss, 0);
             let (vm, ctx, exc) = (self.vm, self.ctx, self.exc());
-            let st = self.call("jsc_f_env_enter", &[vm, ctx, out, exc]).unwrap();
+            let st = self.call("ov_f_env_enter", &[vm, ctx, out, exc]).unwrap();
             self.check(st);
             let e = self.b.ins().load(types::I64, TRUSTED, out, 0);
             self.b.def_var(self.cur_env, e);
@@ -1637,7 +1637,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.emit_body();
         let dead: Vec<(usize, ir::Block)> = self.blocks.iter().filter(|(_, b)| !self.b.func.layout.is_block_inserted(**b)).map(|(p, b)| (*p, *b)).collect();
         for (dpc, blk) in dead {
-            if std::env::var_os("JSC_DBG_BAIL").is_some() {
+            if std::env::var_os("OVERTURE_DBG_BAIL").is_some() {
                 eprintln!("dead bail target pc={} op={:?} depth={}", dpc, self.code.ops[dpc], self.plan.depth[dpc]);
             }
             self.b.switch_to_block(blk);
@@ -1650,12 +1650,12 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let tot = self.iconst32(self.total as i64);
         let exc = self.exc();
         let out = self.out;
-        self.call("jsc_f_unwind", &[base, tot, exc, out]);
+        self.call("ov_f_unwind", &[base, tot, exc, out]);
         self.release_env();
         if self.num_arity.is_some() {
             let fl = self.b.ins().iconst(types::I8, 1);
             let vm = self.vm;
-            self.b.ins().store(TRUSTED, fl, vm, jsc_engine::fast::VM_NFLAG);
+            self.b.ins().store(TRUSTED, fl, vm, overture_engine::fast::VM_NFLAG);
             let z = self.b.ins().f64const(0.0);
             self.b.ins().return_(&[z]);
         } else {
@@ -1857,7 +1857,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             }
             let base = self.pos(sp);
             let cnt = self.iconst32((self.plan.max_depth - sp) as i64);
-            self.call("jsc_f_cleanup", &[base, cnt]);
+            self.call("ov_f_cleanup", &[base, cnt]);
             let exc = self.exc();
             self.copy_val(base, exc);
             self.store_tag(exc, 0);
@@ -1958,7 +1958,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             let ctx = self.ctx;
             let osr = self.osr_ok();
             let pcv = self.iconst32(if osr { t as i64 } else { -1 });
-            let st = self.call("jsc_f_tick", &[vm, exc, ctx, pcv]).unwrap();
+            let st = self.call("ov_f_tick", &[vm, exc, ctx, pcv]).unwrap();
             if osr {
                 let is2 = self.b.ins().icmp_imm(IntCC::Equal, st, 2);
                 let ob = self.blk();
@@ -2104,7 +2104,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.ins().jump(join, &[r.into()]);
         self.b.switch_to_block(slow);
         let op = self.iconst32(k.code());
-        let r = self.call("jsc_f_numop", &[op, x, y]).unwrap();
+        let r = self.call("ov_f_numop", &[op, x, y]).unwrap();
         self.b.ins().jump(join, &[r.into()]);
         self.b.switch_to_block(join);
         self.b.block_params(join)[0]
@@ -2263,7 +2263,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let (vm, exc) = (self.vm, self.exc());
         let op = self.iconst32(helper_code);
         if is_cmp {
-            let r = self.call("jsc_f_cmp", &[vm, op, a, bb, exc]).unwrap();
+            let r = self.call("ov_f_cmp", &[vm, op, a, bb, exc]).unwrap();
             let err = self.b.ins().icmp_imm(IntCC::Equal, r, 2);
             let okb = self.blk();
             self.b.ins().brif(err, self.unwind, &[], okb, &[]);
@@ -2271,7 +2271,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             let r8 = self.b.ins().ireduce(types::I8, r);
             self.b.ins().jump(join, &[r8.into()]);
         } else {
-            let st = self.call("jsc_f_binop", &[vm, op, a, bb, a, exc]).unwrap();
+            let st = self.call("ov_f_binop", &[vm, op, a, bb, a, exc]).unwrap();
             let okb = self.blk();
             self.b.ins().brif(st, self.unwind, &[], okb, &[]);
             self.b.switch_to_block(okb);
@@ -2354,7 +2354,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
     fn unop_helper(&mut self, code: i64, a: Value) {
         let (vm, exc) = (self.vm, self.exc());
         let c = self.iconst32(code);
-        let st = self.call("jsc_f_unop", &[vm, c, a, exc]).unwrap();
+        let st = self.call("ov_f_unop", &[vm, c, a, exc]).unwrap();
         self.check(st);
     }
 
@@ -2393,7 +2393,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         }
     }
 
-    pub fn set_layout(&mut self, l: Option<jsc_engine::layout::Layout>) {
+    pub fn set_layout(&mut self, l: Option<overture_engine::layout::Layout>) {
         self.layout = l;
     }
 
@@ -2561,7 +2561,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         }
         self.gen_cleanup();
         let hot = self.b.ins().symbol_value(types::I64, self.hot_site.unwrap());
-        let fnp = self.b.ins().load(types::I64, TRUSTED, hot, jsc_engine::tier::HOT_OSR);
+        let fnp = self.b.ins().load(types::I64, TRUSTED, hot, overture_engine::tier::HOT_OSR);
         let sig = self.b.import_signature(osr_sig(self.cc));
         let frame = self.addr(0);
         let (vm, ctx, args, argc, out) = (self.vm, self.ctx, self.args, self.argc, self.out);
@@ -2646,18 +2646,18 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let Some(gv) = self.hot_site else { return };
         let (vm, ctx) = (self.vm, self.ctx);
         let h = self.b.ins().symbol_value(types::I64, gv);
-        let c = self.b.ins().load(types::I32, TRUSTED, h, jsc_engine::tier::HOT_COUNT);
+        let c = self.b.ins().load(types::I32, TRUSTED, h, overture_engine::tier::HOT_COUNT);
         let n = self.b.ins().iadd_imm_s(c, -1);
-        self.b.ins().store(TRUSTED, n, h, jsc_engine::tier::HOT_COUNT);
+        self.b.ins().store(TRUSTED, n, h, overture_engine::tier::HOT_COUNT);
         let zero = self.b.ins().icmp_imm(IntCC::Equal, n, 0);
         let fire = self.blk();
         let chk = self.blk();
         self.b.ins().brif(zero, fire, &[], chk, &[]);
         self.b.switch_to_block(fire);
-        self.call("jsc_f_hot", &[vm, ctx]);
+        self.call("ov_f_hot", &[vm, ctx]);
         self.b.ins().jump(chk, &[]);
         self.b.switch_to_block(chk);
-        let t2 = self.b.ins().load(types::I64, TRUSTED, h, jsc_engine::tier::HOT_TIER2);
+        let t2 = self.b.ins().load(types::I64, TRUSTED, h, overture_engine::tier::HOT_TIER2);
         let fwd = self.blk();
         let cont = self.blk();
         self.b.ins().brif(t2, fwd, &[], cont, &[]);
@@ -2697,7 +2697,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let pool = if call { &self.call_sites } else { &self.global_sites };
         let s = match pool {
             Some(p) => p.at(rank, "cache"),
-            None => Site::Addr(if call { jsc_engine::fast::new_call_cache() } else { jsc_engine::fast::new_global_cache() } as i64),
+            None => Site::Addr(if call { overture_engine::fast::new_call_cache() } else { overture_engine::fast::new_global_cache() } as i64),
         };
         self.memo.insert(key, s);
         self.site_value(s)
@@ -2714,7 +2714,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             .count();
         let s = match &self.prop_sites {
             Some(p) => p.at(rank, "prop cache"),
-            None => Site::Addr(jsc_engine::fast_ic::new_prop_cache() as i64),
+            None => Site::Addr(overture_engine::fast_ic::new_prop_cache() as i64),
         };
         self.memo.insert(key, s);
         self.site_value(s)
@@ -2728,7 +2728,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 let s = match self.memo.get(&key).copied() {
                     Some(s) => s,
                     None => {
-                        let s = Site::Addr(jsc_engine::gc::pin(Box::new(0u64)) as i64);
+                        let s = Site::Addr(overture_engine::gc::pin(Box::new(0u64)) as i64);
                         self.memo.insert(key, s);
                         s
                     }
@@ -2743,7 +2743,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             return *b;
         }
         let b = self.blk();
-        if std::env::var_os("JSC_DBG_BAIL").is_some() {
+        if std::env::var_os("OVERTURE_DBG_BAIL").is_some() {
             eprintln!("gblock new resume={} spec={} cur_pc={} op={:?}", pc, self.spec, self.cur_pc, self.code.ops.get(self.cur_pc));
         }
         self.gmap.insert(pc, b);
@@ -2841,7 +2841,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let cont = self.blk();
         self.b.ins().brif(live, drop, &[], cont, &[]);
         self.b.switch_to_block(drop);
-        self.call("jsc_f_gen_drop", &[a]);
+        self.call("ov_f_gen_drop", &[a]);
         self.b.ins().jump(cont, &[]);
         self.b.switch_to_block(cont);
     }
@@ -2858,7 +2858,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let cap = self.iconst32(self.plan.max_depth as i64);
         let p = self.iconst32(pc as i64);
         let exc = self.exc();
-        let st = self.call("jsc_f_op", &[vm, ctx, gf, base, d, cap, p, exc]).unwrap();
+        let st = self.call("ov_f_op", &[vm, ctx, gf, base, d, cap, p, exc]).unwrap();
         self.check(st);
         self.stack.truncate(depth - pops);
         for _ in 0..pushes {
@@ -2870,7 +2870,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let k = self.iconst32(kind);
         let (vm, ctx) = (self.vm, self.ctx);
         let exc = self.exc();
-        let st = self.call("jsc_f_special", &[vm, ctx, k, a, exc]).unwrap();
+        let st = self.call("ov_f_special", &[vm, ctx, k, a, exc]).unwrap();
         self.check(st);
     }
 
@@ -2959,7 +2959,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let this = self.b.ins().iadd_imm_s(a, VSZ as i64);
         self.drop_at(this);
         let vm = self.vm;
-        let table = self.b.ins().load(types::I64, TRUSTED, vm, jsc_engine::fast::VM_SINGLES);
+        let table = self.b.ins().load(types::I64, TRUSTED, vm, overture_engine::fast::VM_SINGLES);
         let off = self.b.ins().ishl_imm(xi, 3);
         let src = self.b.ins().iadd(table, off);
         self.copy_val(a, src);
@@ -2970,7 +2970,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.ins().jump(join, &[]);
     }
 
-    fn inline_push(&mut self, l: &jsc_engine::layout::Layout, base: usize, a: Value, payload: Value, join: ir::Block, fail: ir::Block) {
+    fn inline_push(&mut self, l: &overture_engine::layout::Layout, base: usize, a: Value, payload: Value, join: ir::Block, fail: ir::Block) {
         let this = self.b.ins().iadd_imm_s(a, VSZ as i64);
         let arg = self.b.ins().iadd_imm_s(a, 2 * VSZ as i64);
         let steps: [ir::Block; 7] = std::array::from_fn(|_| self.blk());
@@ -2992,7 +2992,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.ins().brif(isnum, steps[4], &[], fail, &[]);
         self.b.switch_to_block(steps[4]);
         let fl = self.b.ins().load(types::I8, TRUSTED, vp, l.prop_flags as i32);
-        let wr = self.b.ins().band_imm(fl, jsc_engine::property::WRITABLE as i64);
+        let wr = self.b.ins().band_imm(fl, overture_engine::property::WRITABLE as i64);
         self.b.ins().brif(wr, steps[5], &[], fail, &[]);
         self.b.switch_to_block(steps[5]);
         let n = self.b.ins().load(types::F64, TRUSTED, vp, 0);
@@ -3072,19 +3072,19 @@ impl<'a, 'b> Emitter<'a, 'b> {
     }
 
     fn emit_intrinsic(&mut self, base: usize, argc: u32, a: Value, cache: Value, payload: Value, isobj: Value, join: ir::Block) {
-        let nobj = self.b.ins().load(types::I64, TRUSTED, cache, jsc_engine::fast::CC_NOBJ);
+        let nobj = self.b.ins().load(types::I64, TRUSTED, cache, overture_engine::fast::CC_NOBJ);
         let same = self.b.ins().icmp(IntCC::Equal, payload, nobj);
         let c = self.b.ins().band(isobj, same);
         let nat = self.blk();
         let miss = self.blk();
         self.b.ins().brif(c, nat, &[], miss, &[]);
         self.b.switch_to_block(nat);
-        let intr = self.b.ins().load(types::I32, TRUSTED, cache, jsc_engine::fast::CC_INTR);
+        let intr = self.b.ins().load(types::I32, TRUSTED, cache, overture_engine::fast::CC_INTR);
         let direct = self.blk();
         let numeric = self.blk();
         self.b.ins().brif(intr, numeric, &[], direct, &[]);
         self.b.switch_to_block(direct);
-        let nf = self.b.ins().load(types::I64, TRUSTED, cache, jsc_engine::fast::CC_NFAST);
+        let nf = self.b.ins().load(types::I64, TRUSTED, cache, overture_engine::fast::CC_NFAST);
         let dcall = self.blk();
         let chk = self.blk();
         if let (1, Some(l)) = (argc, self.layout) {
@@ -3148,7 +3148,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.append_block_param(fin, types::F64);
         let known: Option<i64> = if self.tier2 {
             match self.memo.get(&(1u8, self.cur_pc)).copied() {
-                Some(Site::Addr(ad)) => Some(unsafe { *((ad as usize + jsc_engine::fast::CC_INTR as usize) as *const u32) } as i64),
+                Some(Site::Addr(ad)) => Some(unsafe { *((ad as usize + overture_engine::fast::CC_INTR as usize) as *const u32) } as i64),
                 _ => None,
             }
         } else {
@@ -3214,7 +3214,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                     Some(v) => v,
                     None => self.b.ins().f64const(0.0),
                 };
-                self.call("jsc_f_numop", &[op, x, yv]).unwrap()
+                self.call("ov_f_numop", &[op, x, yv]).unwrap()
             }
         }
     }
@@ -3228,7 +3228,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let _ = self.site(true);
         self.cur_pc = saved;
         let Some(Site::Addr(a)) = self.memo.get(&(1u8, pc)).copied() else { return None };
-        let (intr, nobj) = unsafe { (*((a as usize + jsc_engine::fast::CC_INTR as usize) as *const u32), *((a as usize + jsc_engine::fast::CC_NOBJ as usize) as *const usize)) };
+        let (intr, nobj) = unsafe { (*((a as usize + overture_engine::fast::CC_INTR as usize) as *const u32), *((a as usize + overture_engine::fast::CC_NOBJ as usize) as *const usize)) };
         let id = intr as i64;
         let ok = if argc == 1 { matches!(id, 1..=5 | 8..=12 | 16 | 17 | 40..=55) } else { matches!(id, 6 | 7 | 13..=15 | 60) };
         if !ok || nobj == 0 {
@@ -3309,7 +3309,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
     }
 
     fn push_macro(&mut self, pc: usize) -> bool {
-        use jsc_engine::fast_ic::{PC_HOLDER, PC_HSHAPE, PC_IDX, PC_KIND, PC_SHAPE};
+        use overture_engine::fast_ic::{PC_HOLDER, PC_HSHAPE, PC_IDX, PC_KIND, PC_SHAPE};
         if !self.tier2 || !self.spec {
             return false;
         }
@@ -3357,8 +3357,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
             let c = ca as usize;
             let p = pa as usize;
             (
-                *((c + jsc_engine::fast::CC_INTR as usize) as *const u32),
-                *((c + jsc_engine::fast::CC_NOBJ as usize) as *const u64),
+                *((c + overture_engine::fast::CC_INTR as usize) as *const u32),
+                *((c + overture_engine::fast::CC_NOBJ as usize) as *const u64),
                 *((p + PC_SHAPE as usize) as *const u64),
                 *((p + PC_KIND as usize) as *const u32),
                 *((p + PC_HOLDER as usize) as *const u64),
@@ -3366,7 +3366,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 *((p + PC_IDX as usize) as *const u32),
             )
         };
-        if std::env::var_os("JSC_DBG_PUSH").is_some() {
+        if std::env::var_os("OVERTURE_DBG_PUSH").is_some() {
             eprintln!("push_macro pc={pc} intr={intr} nobj={nobj:#x} shape={shape:#x} kind={kind} holder={holder:#x} hshape={hshape:#x}");
         }
         if intr != 32 || nobj == 0 || shape == 0 || kind != 2 || holder == 0 || hshape == 0 {
@@ -3439,7 +3439,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.br(isnum, c9, bb);
         self.b.switch_to_block(c9);
         let fl = self.b.ins().load(types::I8, TRUSTED, vp, l.prop_flags as i32);
-        let wr = self.b.ins().band_imm(fl, jsc_engine::property::WRITABLE as i64);
+        let wr = self.b.ins().band_imm(fl, overture_engine::property::WRITABLE as i64);
         let c10 = self.blk();
         self.br(wr, c10, bb);
         self.b.switch_to_block(c10);
@@ -3535,7 +3535,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.copy_val(rs, src);
         self.store_num(vs, x);
         let vmv = self.vm;
-        self.call("jsc_f_arraypush", &[vmv, rs]);
+        self.call("ov_f_arraypush", &[vmv, rs]);
         self.store_tag(rs, 0);
         let vp2 = self.b.ins().load(types::I64, TRUSTED, o, l.vals_ptr as i32);
         let n2 = self.b.ins().load(types::F64, TRUSTED, vp2, 0);
@@ -3600,7 +3600,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.br(isnum, c4, slow);
         self.b.switch_to_block(c4);
         let fl = self.b.ins().load(types::I8, TRUSTED, vp, l.prop_flags as i32);
-        let wr = self.b.ins().band_imm(fl, jsc_engine::property::WRITABLE as i64);
+        let wr = self.b.ins().band_imm(fl, overture_engine::property::WRITABLE as i64);
         let c5 = self.blk();
         self.br(wr, c5, slow);
         self.b.switch_to_block(c5);
@@ -3669,7 +3669,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.store_num(vs, x);
         }
         let vmv = self.vm;
-        self.call("jsc_f_arraypush", &[vmv, rs]);
+        self.call("ov_f_arraypush", &[vmv, rs]);
         if borrowed {
             self.drop_at(rs);
             self.store_tag(rs, 0);
@@ -3776,7 +3776,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.store_num(vs, x);
         }
         let vmv = self.vm;
-        self.call("jsc_f_arraypush", &[vmv, rs]);
+        self.call("ov_f_arraypush", &[vmv, rs]);
         if borrowed {
             self.drop_at(rs);
             self.store_tag(rs, 0);
@@ -4067,13 +4067,13 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let tag = self.load_tag(a);
         let isobj = self.tag_cmp(tag, 7);
         let payload = self.b.ins().load(types::I64, TRUSTED, a, 0);
-        let cobj = self.b.ins().load(types::I64, TRUSTED, cache, jsc_engine::fast::CC_OBJ);
+        let cobj = self.b.ins().load(types::I64, TRUSTED, cache, overture_engine::fast::CC_OBJ);
         let same = self.b.ins().icmp(IntCC::Equal, payload, cobj);
-        let realm = self.b.ins().load(types::I32, TRUSTED, vm, jsc_engine::fast::VM_REALM);
-        let crealm = self.b.ins().load(types::I32, TRUSTED, cache, jsc_engine::fast::CC_REALM);
+        let realm = self.b.ins().load(types::I32, TRUSTED, vm, overture_engine::fast::VM_REALM);
+        let crealm = self.b.ins().load(types::I32, TRUSTED, cache, overture_engine::fast::CC_REALM);
         let sr = self.b.ins().icmp(IntCC::Equal, realm, crealm);
-        let depth = self.b.ins().load(types::I64, TRUSTED, vm, jsc_engine::fast::VM_DEPTH);
-        let max = self.b.ins().load(types::I64, TRUSTED, vm, jsc_engine::fast::VM_MAX_DEPTH);
+        let depth = self.b.ins().load(types::I64, TRUSTED, vm, overture_engine::fast::VM_DEPTH);
+        let max = self.b.ins().load(types::I64, TRUSTED, vm, overture_engine::fast::VM_MAX_DEPTH);
         let room = self.b.ins().icmp(IntCC::UnsignedLessThan, depth, max);
         let c1 = self.b.ins().band(isobj, same);
         let c2 = self.b.ins().band(sr, room);
@@ -4085,10 +4085,10 @@ impl<'a, 'b> Emitter<'a, 'b> {
 
         self.b.switch_to_block(fast);
         let d1 = self.b.ins().iadd_imm_s(depth, 1);
-        self.b.ins().store(TRUSTED, d1, vm, jsc_engine::fast::VM_DEPTH);
+        self.b.ins().store(TRUSTED, d1, vm, overture_engine::fast::VM_DEPTH);
         if let Some(nv) = nums {
-            let nf = self.b.ins().load(types::I64, TRUSTED, cache, jsc_engine::fast::CC_NF);
-            let nar = self.b.ins().load(types::I32, TRUSTED, cache, jsc_engine::fast::CC_NARITY);
+            let nf = self.b.ins().load(types::I64, TRUSTED, cache, overture_engine::fast::CC_NF);
+            let nar = self.b.ins().load(types::I32, TRUSTED, cache, overture_engine::fast::CC_NARITY);
             let has = self.b.ins().icmp_imm(IntCC::NotEqual, nf, 0);
             let same_arity = self.b.ins().icmp_imm(IntCC::Equal, nar, argc as i64);
             let usable = self.b.ins().band(has, same_arity);
@@ -4097,16 +4097,16 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.b.ins().brif(usable, numb, &[], regb, &[]);
             self.b.switch_to_block(numb);
             self.store_tag(a, 0);
-            let ncode = self.b.ins().load(types::I64, TRUSTED, cache, jsc_engine::fast::CC_CODE);
-            let nenv = self.b.ins().load(types::I64, TRUSTED, cache, jsc_engine::fast::CC_ENV);
+            let ncode = self.b.ins().load(types::I64, TRUSTED, cache, overture_engine::fast::CC_CODE);
+            let nenv = self.b.ins().load(types::I64, TRUSTED, cache, overture_engine::fast::CC_ENV);
             let mut cargs = vec![vm, ncode, nenv, payload];
             cargs.extend(nv.iter().copied());
             self.pre_call();
             let nsig = self.b.import_signature(num_sig(self.cc, argc as usize));
             let c = self.b.ins().call_indirect(nsig, nf, &cargs);
             let r = self.b.inst_results(c)[0];
-            self.b.ins().store(TRUSTED, depth, vm, jsc_engine::fast::VM_DEPTH);
-            let fl = self.b.ins().load(types::I8, TRUSTED, vm, jsc_engine::fast::VM_NFLAG);
+            self.b.ins().store(TRUSTED, depth, vm, overture_engine::fast::VM_DEPTH);
+            let fl = self.b.ins().load(types::I8, TRUSTED, vm, overture_engine::fast::VM_NFLAG);
             let good = self.blk();
             let bad = self.blk();
             self.b.ins().brif(fl, bad, &[], good, &[]);
@@ -4115,9 +4115,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.drop_call_args(base, &nh);
             self.b.ins().jump(join, &[]);
             self.b.switch_to_block(bad);
-            let nret = self.b.ins().iadd_imm_s(vm, jsc_engine::fast::VM_NRET as i64);
+            let nret = self.b.ins().iadd_imm_s(vm, overture_engine::fast::VM_NRET as i64);
             let zero8 = self.b.ins().iconst(types::I8, 0);
-            self.b.ins().store(TRUSTED, zero8, vm, jsc_engine::fast::VM_NFLAG);
+            self.b.ins().store(TRUSTED, zero8, vm, overture_engine::fast::VM_NFLAG);
             let is_exc = self.b.ins().icmp_imm(IntCC::Equal, fl, 1);
             let eb = self.blk();
             let vb = self.blk();
@@ -4135,15 +4135,15 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.b.ins().jump(join, &[]);
             self.b.switch_to_block(regb);
         }
-        let ff = self.b.ins().load(types::I64, TRUSTED, cache, jsc_engine::fast::CC_FF);
+        let ff = self.b.ins().load(types::I64, TRUSTED, cache, overture_engine::fast::CC_FF);
         let cx = self.b.ins().stack_addr(types::I64, self.ctx_ss, 0);
-        let code = self.b.ins().load(types::I64, TRUSTED, cache, jsc_engine::fast::CC_CODE);
+        let code = self.b.ins().load(types::I64, TRUSTED, cache, overture_engine::fast::CC_CODE);
         self.b.ins().store(TRUSTED, code, cx, 0);
-        let env = self.b.ins().load(types::I64, TRUSTED, cache, jsc_engine::fast::CC_ENV);
+        let env = self.b.ins().load(types::I64, TRUSTED, cache, overture_engine::fast::CC_ENV);
         self.b.ins().store(TRUSTED, env, cx, 8);
         let this = self.b.ins().iadd_imm_s(a, VSZ as i64);
         self.b.ins().store(TRUSTED, this, cx, 16);
-        let keep = self.b.ins().iadd_imm_s(cache, jsc_engine::fast::CC_KEEP as i64);
+        let keep = self.b.ins().iadd_imm_s(cache, overture_engine::fast::CC_KEEP as i64);
         self.b.ins().store(TRUSTED, keep, cx, 24);
         let zero = self.b.ins().iconst(types::I64, 0);
         self.b.ins().store(TRUSTED, zero, cx, 32);
@@ -4154,7 +4154,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let sig = self.b.import_signature(fast_sig(self.cc));
         let c = self.b.ins().call_indirect(sig, ff, &[vm, cx, args_ptr, argc_v, a]);
         let st = self.b.inst_results(c)[0];
-        self.b.ins().store(TRUSTED, depth, vm, jsc_engine::fast::VM_DEPTH);
+        self.b.ins().store(TRUSTED, depth, vm, overture_engine::fast::VM_DEPTH);
         let err = self.blk();
         let okb = self.blk();
         self.b.ins().brif(st, err, &[], okb, &[]);
@@ -4172,7 +4172,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.emit_intrinsic(base, argc, a, cache, payload, isobj, join);
         let exc = self.exc();
         let argc_v = self.iconst32(argc as i64);
-        let st = self.call("jsc_f_call_cached", &[vm, argc_v, a, exc, cache]).unwrap();
+        let st = self.call("ov_f_call_cached", &[vm, argc_v, a, exc, cache]).unwrap();
         self.check(st);
         self.b.ins().jump(join, &[]);
         self.b.switch_to_block(join);
@@ -4256,7 +4256,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 let base = self.pos(n - m);
                 let (vm, ctx, exc) = (self.vm, self.ctx, self.exc());
                 let kv = self.iconst32(*k as i64);
-                let st = self.call("jsc_f_vecloop", &[vm, ctx, kv, base, exc]).unwrap();
+                let st = self.call("ov_f_vecloop", &[vm, ctx, kv, base, exc]).unwrap();
                 let failed = self.blk();
                 let cont = self.blk();
                 self.b.ins().brif(st, failed, &[], cont, &[]);
@@ -4274,7 +4274,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 let n = self.stack.len();
                 let a = self.pos(n - 2);
                 let (vm, exc) = (self.vm, self.exc());
-                let st = self.call("jsc_f_forof_next", &[vm, a, exc]).unwrap();
+                let st = self.call("ov_f_forof_next", &[vm, a, exc]).unwrap();
                 let done = self.b.ins().icmp_imm(IntCC::Equal, st, 2);
                 let donep = self.blk();
                 let chk = self.blk();
@@ -4331,7 +4331,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 self.stack.push(Opd::Mem);
                 let a = self.pos(i);
                 let (ctx, k) = (self.ctx, self.iconst32(*idx as i64));
-                self.call("jsc_f_str", &[ctx, k, a]);
+                self.call("ov_f_str", &[ctx, k, a]);
             }
             Op::Pop => {
                 let i = self.stack.len() - 1;
@@ -4410,7 +4410,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 self.stack.push(Opd::Mem);
                 let dst = self.pos(p);
                 let vm = self.vm;
-                self.call("jsc_f_loadthis", &[vm, dst]);
+                self.call("ov_f_loadthis", &[vm, dst]);
             }
             Op::GetVar(h, s) => match self.local_index(pc, *h, *s) {
                 Ok(l) => {
@@ -4525,13 +4525,13 @@ impl<'a, 'b> Emitter<'a, 'b> {
             }
             Op::PushScope(l) if self.env_mode => {
                 let (ctx, lv) = (self.ctx, self.iconst32(*l as i64));
-                self.env_op("jsc_f_env_push", &[ctx, lv]);
+                self.env_op("ov_f_env_push", &[ctx, lv]);
             }
             Op::PopScope if self.env_mode => {
-                self.env_op("jsc_f_env_pop", &[]);
+                self.env_op("ov_f_env_pop", &[]);
             }
             Op::CopyScope if self.env_mode => {
-                self.env_op("jsc_f_env_copy", &[]);
+                self.env_op("ov_f_env_copy", &[]);
             }
             Op::Closure(idx) => {
                 let p = self.stack.len();
@@ -4541,9 +4541,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 let k = self.iconst32(*idx as i64);
                 if self.env_mode {
                     let cur = self.b.use_var(self.cur_env);
-                    self.call("jsc_f_closure", &[vm, ctx, k, cur, dst]);
+                    self.call("ov_f_closure", &[vm, ctx, k, cur, dst]);
                 } else {
-                    self.call("jsc_f_closure_plain", &[vm, ctx, k, dst]);
+                    self.call("ov_f_closure_plain", &[vm, ctx, k, dst]);
                 }
             }
             Op::PushScope(_) => {
@@ -4583,14 +4583,14 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 let dst = self.pos(p);
                 let vm = self.vm;
                 let cap = self.iconst32(self.literal_width(pc) as i64);
-                self.call("jsc_f_newobject", &[vm, dst, cap]);
+                self.call("ov_f_newobject", &[vm, dst, cap]);
             }
             Op::NewArray => {
                 let p = self.stack.len();
                 self.stack.push(Opd::Mem);
                 let dst = self.pos(p);
                 let vm = self.vm;
-                self.call("jsc_f_newarray", &[vm, dst]);
+                self.call("ov_f_newarray", &[vm, dst]);
             }
             Op::ArrayPushPriv if self.array_push_priv() => {}
             Op::ArrayPush if self.array_push_fast() => {}
@@ -4600,7 +4600,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 self.materialize(n - 2);
                 let a = self.pos(n - 2);
                 let vm = self.vm;
-                self.call("jsc_f_arraypush", &[vm, a]);
+                self.call("ov_f_arraypush", &[vm, a]);
                 self.stack.pop();
             }
             Op::InitProp(idx) => {
@@ -4626,7 +4626,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 let i = self.stack.len() - 1;
                 self.materialize(i);
                 let src = self.pos(i);
-                self.helper_stmt("jsc_f_setglobal", &[*idx as i64], src, true);
+                self.helper_stmt("ov_f_setglobal", &[*idx as i64], src, true);
                 self.stack.pop();
             }
             Op::GetProp(idx) => {
@@ -4752,7 +4752,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                     self.materialize(i);
                 }
                 let a = self.pos(base);
-                self.helper_stmt("jsc_f_new", &[*argc as i64], a, false);
+                self.helper_stmt("ov_f_new", &[*argc as i64], a, false);
                 self.stack.truncate(base);
                 self.stack.push(Opd::Mem);
             }
@@ -4812,10 +4812,10 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 let a = self.pos(i);
                 let jump_cond = match op {
                     Op::JumpIfFalseKeep(_) => {
-                        let c = self.truthy_with(i, "jsc_f_truthy_ref");
+                        let c = self.truthy_with(i, "ov_f_truthy_ref");
                         self.b.ins().bxor_imm_u(c, 1)
                     }
-                    Op::JumpIfTrueKeep(_) => self.truthy_with(i, "jsc_f_truthy_ref"),
+                    Op::JumpIfTrueKeep(_) => self.truthy_with(i, "ov_f_truthy_ref"),
                     Op::JumpIfNotNullishKeep(_) => {
                         let u = self.tag_eq(a, 0);
                         let n = self.tag_eq(a, 1);
@@ -4886,7 +4886,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                             self.b.switch_to_block(no);
                             let fl = self.b.ins().iconst(types::I8, 2);
                             let vm = self.vm;
-                            self.b.ins().store(TRUSTED, fl, vm, jsc_engine::fast::VM_NFLAG);
+                            self.b.ins().store(TRUSTED, fl, vm, overture_engine::fast::VM_NFLAG);
                             let z = self.b.ins().f64const(0.0);
                             self.b.ins().return_(&[z]);
                         }

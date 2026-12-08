@@ -9,7 +9,7 @@ pub fn static_key(k: &PropertyKey<'_>) -> Option<JsStr> {
     match k {
         PropertyKey::StaticIdentifier(i) => Some(name_of(i.name.as_str())),
         PropertyKey::StaticStringLiteral(s) => Some(jsstr(s.value)),
-        PropertyKey::StaticNumericLiteral(n) => Some(JsStr::from(jsrt::js_num_to_string(n.value))),
+        PropertyKey::StaticNumericLiteral(n) => Some(JsStr::from(overture_rt::js_num_to_string(n.value))),
         PropertyKey::StaticBigIntLiteral(b) => Some(JsStr::from(b.value.to_string())),
         _ => None,
     }

@@ -1,10 +1,10 @@
 [package]
-name = "jsc-compiler"
+name = "overture-compiler"
 version.workspace = true
 edition.workspace = true
 
 [lib]
-name = "jsc_compiler"
+name = "overture_compiler"
 
 [dependencies]
 anyhow = "1.0.105"
@@ -15,9 +15,9 @@ cranelift-jit = "0.138.1"
 cranelift-module = "0.138.1"
 cranelift-native = "0.138.1"
 cranelift-object = "0.138.1"
-jsc-engine = { path = "../engine" }
-jsc-fast = { path = "../fast" }
-jsrt = { path = "../rt" }
+overture-engine = { path = "../engine" }
+overture-fast = { path = "../fast" }
+overture-rt = { path = "../rt" }
 oxc_allocator = "0.161.0"
 oxc_ast = "0.161.0"
 oxc_ast_visit = "0.161.0"

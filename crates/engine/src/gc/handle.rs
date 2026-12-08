@@ -34,11 +34,11 @@ pub static HANDLES: Global<Handles> =
     Global::new(Handles { base: std::ptr::null_mut(), gens: std::ptr::null_mut(), next: 1, free_head: 0, committed: 0, live: 0 });
 
 #[no_mangle]
-pub static mut JSC_HANDLE_BASE: *mut u64 = std::ptr::null_mut();
+pub static mut OVERTURE_HANDLE_BASE: *mut u64 = std::ptr::null_mut();
 
 pub fn ensure_init() {
     unsafe {
-        if JSC_HANDLE_BASE.is_null() {
+        if OVERTURE_HANDLE_BASE.is_null() {
             init();
         }
     }
@@ -46,7 +46,7 @@ pub fn ensure_init() {
 
 #[inline(always)]
 pub fn base() -> *mut u64 {
-    unsafe { JSC_HANDLE_BASE }
+    unsafe { OVERTURE_HANDLE_BASE }
 }
 
 #[cold]
@@ -59,7 +59,7 @@ unsafe fn init() {
     }
     h.base = entries;
     h.gens = gens;
-    JSC_HANDLE_BASE = entries;
+    OVERTURE_HANDLE_BASE = entries;
 }
 
 #[cold]

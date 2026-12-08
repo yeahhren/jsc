@@ -6,9 +6,9 @@ pub use prog::Prog;
 
 use super::inline::{copy_code, extend_layout, Expanded};
 use super::plan::{self, target_of};
-use jsc_engine::bytecode::Op;
-use jsc_engine::object::ClosureKind;
-use jsc_engine::string::JsStr;
+use overture_engine::bytecode::Op;
+use overture_engine::object::ClosureKind;
+use overture_engine::string::JsStr;
 use sim::{retarget, Sim};
 use std::collections::HashSet;
 
@@ -90,7 +90,7 @@ pub fn run(prog: &Prog, idx: usize) -> Option<Expanded> {
     if p.env_mode {
         return None;
     }
-    let dbg = std::env::var_os("JSC_EA_DEBUG").is_some();
+    let dbg = std::env::var_os("OVERTURE_EA_DEBUG").is_some();
     let Some(start) = pick_start(prog, idx) else {
         if dbg {
             eprintln!("ea {}: no start", code.name.to_string());

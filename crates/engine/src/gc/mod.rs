@@ -43,11 +43,11 @@ pub fn init_engine_thread() -> bool {
         return false;
     }
     #[cfg(windows)]
-    if std::env::var_os("JSC_CRASH_TRACE").is_some() {
+    if std::env::var_os("OVERTURE_CRASH_TRACE").is_some() {
         crate::crash::install();
     }
     let env = |k: &str, d: usize| std::env::var(k).ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(d).max(1);
-    collect::init(env("JSC_GC_NURSERY_MB", 8), env("JSC_GC_MIN_MB", 64));
+    collect::init(env("OVERTURE_GC_NURSERY_MB", 8), env("OVERTURE_GC_MIN_MB", 64));
     true
 }
 

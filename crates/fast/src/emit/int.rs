@@ -1,7 +1,7 @@
 use super::{Emitter, Opd};
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::{self, types, InstBuilder, MemFlagsData, Value};
-use jsc_engine::bytecode::Op;
+use overture_engine::bytecode::Op;
 
 const LIMIT: i64 = 1 << 53;
 
@@ -14,7 +14,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let n = self.plan.locals.len();
         self.ivar = vec![None; n];
         self.has_ints = false;
-        if !self.plan.spec || self.env_mode || self.pure_self.is_some() || std::env::var_os("JSC_INT").is_none() {
+        if !self.plan.spec || self.env_mode || self.pure_self.is_some() || std::env::var_os("OVERTURE_INT").is_none() {
             return;
         }
         for l in 0..n {

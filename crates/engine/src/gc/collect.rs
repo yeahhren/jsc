@@ -92,9 +92,9 @@ pub fn init(young_mb: usize, min_old_mb: usize) {
         space::init(young_mb);
         c.stack_hi = sys::stack_high();
         c.old_limit = min_old_mb << 20;
-        c.trace = std::env::var_os("JSC_GC_TRACE").is_some();
-        c.verify = std::env::var_os("JSC_GC_VERIFY").is_some();
-        c.enabled = std::env::var_os("JSC_GC_OFF").is_none();
+        c.trace = std::env::var_os("OVERTURE_GC_TRACE").is_some();
+        c.verify = std::env::var_os("OVERTURE_GC_VERIFY").is_some();
+        c.enabled = std::env::var_os("OVERTURE_GC_OFF").is_none();
     }
 }
 
@@ -999,7 +999,7 @@ pub fn poll(vm: &mut Vm) {
         if c.stack_hi == 0 {
             c.stack_hi = sys::stack_high();
         }
-        if c.verify && std::env::var_os("JSC_GC_VERIFY_TICK").is_some() {
+        if c.verify && std::env::var_os("OVERTURE_GC_VERIFY_TICK").is_some() {
             verify_heap("tick");
         }
         if space::requested() {

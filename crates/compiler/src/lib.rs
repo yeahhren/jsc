@@ -1,7 +1,7 @@
 pub mod bc;
 pub mod codegen;
 pub mod dynbuild;
-pub use jsc_fast as fast;
+pub use overture_fast as fast;
 pub mod jit;
 pub mod link;
 pub mod lower;
@@ -125,7 +125,7 @@ pub fn compile_object(m: &mir::Module, opts: &CompileOptions) -> Result<Vec<u8>>
         fast_regalloc: !opts.optimize,
     })?;
     let builder =
-        cranelift_object::ObjectBuilder::new(isa.clone(), "jsc_module", cranelift_module::default_libcall_names())?;
+        cranelift_object::ObjectBuilder::new(isa.clone(), "ov_module", cranelift_module::default_libcall_names())?;
     let mut module = cranelift_object::ObjectModule::new(builder);
     let env = codegen::declare_all(&mut module, m, isa, None, false)?;
     codegen::compile_all(&mut module, &env, None, opts.parallel)?;

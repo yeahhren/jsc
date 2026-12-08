@@ -1,8 +1,8 @@
 use super::inline::{copy_code, set_target};
 use super::plan::{self, local_of, Plan};
-use jsc_engine::bytecode::{FuncCode, Op};
-use jsc_engine::string::JsStr;
-use jsc_engine::vecloop::{encode, Kernel, Stmt, Tok};
+use overture_engine::bytecode::{FuncCode, Op};
+use overture_engine::string::JsStr;
+use overture_engine::vecloop::{encode, Kernel, Stmt, Tok};
 use std::collections::HashMap;
 
 const MAX_LOOPS: usize = 4;
@@ -377,7 +377,7 @@ fn hops(p: &Plan, at: usize, l: usize) -> Option<(u32, u32)> {
 }
 
 pub fn rewrite(code: &FuncCode) -> Option<FuncCode> {
-    if std::env::var_os("JSC_NO_VEC").is_some() {
+    if std::env::var_os("OVERTURE_NO_VEC").is_some() {
         return None;
     }
     let p = plan::build(code)?;

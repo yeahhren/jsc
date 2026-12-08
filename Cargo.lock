@@ -967,117 +967,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0980fca2cc272465bd60e82397607ba9f33add9e48defd77923301bbd03808f2"
 
 [[package]]
-name = "jsc"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "jsc-compiler",
- "jsc-engine",
- "jsrt",
-]
-
-[[package]]
-name = "jsc-compiler"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "cc",
- "cranelift-codegen",
- "cranelift-frontend",
- "cranelift-jit",
- "cranelift-module",
- "cranelift-native",
- "cranelift-object",
- "jsc-engine",
- "jsc-fast",
- "jsrt",
- "oxc_allocator",
- "oxc_ast",
- "oxc_ast_visit",
- "oxc_diagnostics",
- "oxc_parser",
- "oxc_span",
- "oxc_syntax",
- "rayon",
- "target-lexicon",
-]
-
-[[package]]
-name = "jsc-dynrt"
-version = "0.1.0"
-dependencies = [
- "jsc-engine",
- "jsc-fast",
- "mimalloc",
-]
-
-[[package]]
-name = "jsc-engine"
-version = "0.1.0"
-dependencies = [
- "fixed_decimal",
- "icu_calendar",
- "icu_casemap",
- "icu_collator",
- "icu_collections",
- "icu_datetime",
- "icu_decimal",
- "icu_experimental",
- "icu_list",
- "icu_locale",
- "icu_plurals",
- "icu_properties",
- "icu_segmenter",
- "icu_time",
- "indexmap",
- "jiff",
- "jsrt",
- "mimalloc",
- "num-bigint 0.4.8",
- "num-integer",
- "num-traits",
- "oxc_allocator",
- "oxc_ast",
- "oxc_parser",
- "oxc_regular_expression",
- "oxc_semantic",
- "oxc_span",
- "oxc_str",
- "oxc_syntax",
- "postcard",
- "rustc-hash",
- "serde",
- "unicode-normalization",
- "writeable",
-]
-
-[[package]]
-name = "jsc-fast"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "cranelift-codegen",
- "cranelift-frontend",
- "cranelift-jit",
- "cranelift-module",
- "cranelift-native",
- "jsc-engine",
-]
-
-[[package]]
-name = "jsc-test262"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "jsc-compiler",
- "jsc-engine",
-]
-
-[[package]]
-name = "jsrt"
-version = "0.1.0"
-
-[[package]]
 name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1223,6 +1112,117 @@ dependencies = [
  "hashbrown 0.17.2",
  "indexmap",
  "memchr",
+]
+
+[[package]]
+name = "overture"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "overture-compiler",
+ "overture-engine",
+ "overture-rt",
+]
+
+[[package]]
+name = "overture-compiler"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "cc",
+ "cranelift-codegen",
+ "cranelift-frontend",
+ "cranelift-jit",
+ "cranelift-module",
+ "cranelift-native",
+ "cranelift-object",
+ "overture-engine",
+ "overture-fast",
+ "overture-rt",
+ "oxc_allocator",
+ "oxc_ast",
+ "oxc_ast_visit",
+ "oxc_diagnostics",
+ "oxc_parser",
+ "oxc_span",
+ "oxc_syntax",
+ "rayon",
+ "target-lexicon",
+]
+
+[[package]]
+name = "overture-dynrt"
+version = "0.1.0"
+dependencies = [
+ "mimalloc",
+ "overture-engine",
+ "overture-fast",
+]
+
+[[package]]
+name = "overture-engine"
+version = "0.1.0"
+dependencies = [
+ "fixed_decimal",
+ "icu_calendar",
+ "icu_casemap",
+ "icu_collator",
+ "icu_collections",
+ "icu_datetime",
+ "icu_decimal",
+ "icu_experimental",
+ "icu_list",
+ "icu_locale",
+ "icu_plurals",
+ "icu_properties",
+ "icu_segmenter",
+ "icu_time",
+ "indexmap",
+ "jiff",
+ "mimalloc",
+ "num-bigint 0.4.8",
+ "num-integer",
+ "num-traits",
+ "overture-rt",
+ "oxc_allocator",
+ "oxc_ast",
+ "oxc_parser",
+ "oxc_regular_expression",
+ "oxc_semantic",
+ "oxc_span",
+ "oxc_str",
+ "oxc_syntax",
+ "postcard",
+ "rustc-hash",
+ "serde",
+ "unicode-normalization",
+ "writeable",
+]
+
+[[package]]
+name = "overture-fast"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "cranelift-codegen",
+ "cranelift-frontend",
+ "cranelift-jit",
+ "cranelift-module",
+ "cranelift-native",
+ "overture-engine",
+]
+
+[[package]]
+name = "overture-rt"
+version = "0.1.0"
+
+[[package]]
+name = "overture-test262"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "overture-compiler",
+ "overture-engine",
 ]
 
 [[package]]

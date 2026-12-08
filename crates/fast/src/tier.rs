@@ -6,8 +6,8 @@ use cranelift_codegen::Context;
 use cranelift_frontend::FunctionBuilderContext;
 use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::{default_libcall_names, FuncId, Linkage, Module};
-use jsc_engine::bytecode::{FuncCode, Op};
-use jsc_engine::fast::{CallCache, FastFn};
+use overture_engine::bytecode::{FuncCode, Op};
+use overture_engine::fast::{CallCache, FastFn};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -70,17 +70,17 @@ thread_local! {
 
 fn verbose() -> bool {
     static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *V.get_or_init(|| std::env::var_os("JSC_TIER_LOG").is_some())
+    *V.get_or_init(|| std::env::var_os("OVERTURE_TIER_LOG").is_some())
 }
 
 fn make_isa() -> Result<OwnedTargetIsa> {
     let mut flags = settings::builder();
-    let opt = std::env::var("JSC_T2_OPT").unwrap_or_else(|_| "speed".to_string());
+    let opt = std::env::var("OVERTURE_T2_OPT").unwrap_or_else(|_| "speed".to_string());
     flags.set("opt_level", &opt)?;
     flags.set("is_pic", "false")?;
     flags.set("enable_verifier", "false")?;
     flags.set("preserve_frame_pointers", "false")?;
-    let ra = std::env::var("JSC_T2_RA").unwrap_or_else(|_| "backtracking".to_string());
+    let ra = std::env::var("OVERTURE_T2_RA").unwrap_or_else(|_| "backtracking".to_string());
     flags.set("regalloc_algorithm", &ra)?;
     let flags = settings::Flags::new(flags);
     let b = cranelift_native::builder().map_err(|e| anyhow!("host not supported: {e}"))?;
@@ -91,7 +91,7 @@ impl Worker {
     fn new() -> Result<Self> {
         let isa = make_isa()?;
         let mut jb = JITBuilder::with_isa(isa.clone(), default_libcall_names());
-        for (name, addr) in jsc_engine::aot::helper_symbols() {
+        for (name, addr) in overture_engine::aot::helper_symbols() {
             jb.symbol(name, addr as *const u8);
         }
         let mut module = JITModule::new(jb);
@@ -108,7 +108,7 @@ impl Worker {
             crate::Mode::Osr { .. } => emit::osr_sig(self.cc),
             _ => emit::fast_sig(self.cc),
         };
-        let id = self.module.declare_function(&format!("jsc_t2_{}", self.counter), Linkage::Local, &sig)?;
+        let id = self.module.declare_function(&format!("ov_t2_{}", self.counter), Linkage::Local, &sig)?;
         let wrapped = Sites::Addrs(sites);
         let ok = crate::define(&mut self.module, &mut self.ctx, &mut self.fbc, id, &self.helpers, fc, self.cc, self.frontend, Some(&wrapped), &[], mode)?;
         if !ok {
@@ -174,7 +174,7 @@ fn worker_loop(rx: std::sync::Arc<std::sync::Mutex<Receiver<Job>>>, tx: Sender<D
         if tx.send(Done { code, osr_pc, result }).is_err() {
             return;
         }
-        jsc_engine::tier::signal_ready();
+        overture_engine::tier::signal_ready();
     }
 }
 
@@ -211,7 +211,7 @@ impl Main {
 
     fn hints_of(&self, i: usize) -> Vec<u8> {
         let v: Vec<u8> = (0..self.pending.codes[i].ops.len()).map(|pc| self.hint_at(i, pc)).collect();
-        if std::env::var_os("JSC_DBG_HINTS").is_some() {
+        if std::env::var_os("OVERTURE_DBG_HINTS").is_some() {
             let p = self.pending.rows[i].prof;
             let raw: Vec<u8> = if p == 0 { Vec::new() } else { (0..self.pending.codes[i].ops.len() * 2).map(|k| unsafe { *((p + k) as *const u8) }).collect() };
             eprintln!("hints fn#{i} prof={p:#x} hints={v:?} raw={raw:?}");
@@ -277,7 +277,7 @@ impl Main {
     }
 
     fn plan_fb(&mut self, i: usize, osr: Option<usize>) -> Option<(Rc<FuncCode>, SiteAddrs, Option<(usize, emit::OsrMap)>)> {
-        if std::env::var_os("JSC_NO_FB_INLINE").is_some() {
+        if std::env::var_os("OVERTURE_NO_FB_INLINE").is_some() {
             return None;
         }
         let chosen = self.chosen(i);
@@ -310,9 +310,9 @@ impl Main {
                 }
             }
             let a = addr.unwrap_or_else(|| match kind {
-                0 => jsc_engine::fast::new_call_cache(),
-                1 => jsc_engine::fast::new_global_cache(),
-                _ => jsc_engine::fast_ic::new_prop_cache() as usize,
+                0 => overture_engine::fast::new_call_cache(),
+                1 => overture_engine::fast::new_global_cache(),
+                _ => overture_engine::fast_ic::new_prop_cache() as usize,
             });
             [&mut calls, &mut globals, &mut props][kind].push(a);
         }
@@ -382,11 +382,11 @@ impl Main {
         let (dtx, drx) = channel::<Done>();
         let jrx = std::sync::Arc::new(std::sync::Mutex::new(jrx));
         let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2);
-        let want = std::env::var("JSC_T2_THREADS").ok().and_then(|s| s.parse::<usize>().ok()).unwrap_or_else(|| cores.saturating_sub(1).clamp(1, 2));
+        let want = std::env::var("OVERTURE_T2_THREADS").ok().and_then(|s| s.parse::<usize>().ok()).unwrap_or_else(|| cores.saturating_sub(1).clamp(1, 2));
         let mut started = 0;
         for k in 0..want {
             let (r, d) = (jrx.clone(), dtx.clone());
-            if std::thread::Builder::new().name(format!("jsc-tier-{k}")).stack_size(64 << 20).spawn(move || worker_loop(r, d)).is_ok() {
+            if std::thread::Builder::new().name(format!("overture-tier-{k}")).stack_size(64 << 20).spawn(move || worker_loop(r, d)).is_ok() {
                 started += 1;
             }
         }
@@ -418,13 +418,13 @@ impl Main {
     fn finish(&mut self, d: Done) {
         let code = d.code as *const FuncCode;
         match (d.result, d.osr_pc) {
-            (Ok(f), Some(pc)) => unsafe { jsc_engine::tier::install_osr(code, f, pc as u32) },
+            (Ok(f), Some(pc)) => unsafe { overture_engine::tier::install_osr(code, f, pc as u32) },
             (Ok(f), None) => {
                 let calls = self.all_call_caches();
-                unsafe { jsc_engine::tier::install(code, std::mem::transmute::<usize, FastFn>(f), &calls) };
+                unsafe { overture_engine::tier::install(code, std::mem::transmute::<usize, FastFn>(f), &calls) };
             }
             (Err(_), Some(_)) => {}
-            (Err(_), None) => jsc_engine::tier::mark_failed(code),
+            (Err(_), None) => overture_engine::tier::mark_failed(code),
         }
     }
 }
@@ -446,15 +446,15 @@ fn drain() {
 fn hook(code: *const FuncCode, pc: i32, normal: bool) {
     MAIN.with(|m| {
         let Ok(mut g) = m.try_borrow_mut() else {
-            jsc_engine::tier::mark_failed(code);
+            overture_engine::tier::mark_failed(code);
             return;
         };
         let Some(main) = g.as_mut() else {
-            jsc_engine::tier::mark_failed(code);
+            overture_engine::tier::mark_failed(code);
             return;
         };
         if !main.spawn() {
-            jsc_engine::tier::mark_failed(code);
+            overture_engine::tier::mark_failed(code);
             return;
         }
         let mut ok = true;
@@ -465,13 +465,13 @@ fn hook(code: *const FuncCode, pc: i32, normal: bool) {
             ok = main.submit(code, None);
         }
         if !ok {
-            jsc_engine::tier::mark_failed(code);
+            overture_engine::tier::mark_failed(code);
         }
     });
 }
 
 pub unsafe fn init(root: &Rc<FuncCode>, site_table: *const usize, targets: &[u8]) {
-    let codes = jsc_engine::aot::flatten(root);
+    let codes = overture_engine::aot::flatten(root);
     let n = codes.len();
     let cols = crate::SITE_COLS;
     let table = std::slice::from_raw_parts(site_table, n * cols);
@@ -494,12 +494,12 @@ pub unsafe fn init(root: &Rc<FuncCode>, site_table: *const usize, targets: &[u8]
     for (i, c) in codes.iter().enumerate() {
         index.insert(&**c as *const FuncCode as usize, i);
     }
-    jsc_engine::tier::set_hook(hook);
-    jsc_engine::tier::set_drain(drain);
-    jsc_engine::tier::attach_hot(root, &hots);
+    overture_engine::tier::set_hook(hook);
+    overture_engine::tier::set_drain(drain);
+    overture_engine::tier::attach_hot(root, &hots);
     MAIN.with(|m| {
         let mut main = Main { pending: Pending { codes, rows, targets: tg }, index, keep: Vec::new(), tx: None, rx: None };
-        if jsc_engine::tier::enabled() {
+        if overture_engine::tier::enabled() {
             main.spawn();
         }
         *m.borrow_mut() = Some(main);

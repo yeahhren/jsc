@@ -6,8 +6,8 @@ use cranelift_codegen::Context;
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Switch};
 use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::{default_libcall_names, FuncId, Linkage, Module};
-use jsc_engine::aot;
-use jsc_engine::bytecode::{FuncCode, NativeFn};
+use overture_engine::aot;
+use overture_engine::bytecode::{FuncCode, NativeFn};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -21,7 +21,7 @@ pub fn native_sig(cc: CallConv) -> Signature {
 }
 
 pub fn declare_helpers<M: Module>(module: &mut M, cc: CallConv) -> Result<FuncId> {
-    Ok(module.declare_function("jsc_step", Linkage::Import, &native_sig(cc))?)
+    Ok(module.declare_function("ov_step", Linkage::Import, &native_sig(cc))?)
 }
 
 pub fn define_function<M: Module>(
@@ -113,7 +113,7 @@ impl NativeJit {
             triple: None,
             opt_speed: optimize,
             pic: false,
-            verify: std::env::var_os("JSC_VERIFY").is_some(),
+            verify: std::env::var_os("OVERTURE_VERIFY").is_some(),
             native_cpu: true,
             fast_regalloc: !optimize,
         })?;
@@ -135,20 +135,20 @@ impl NativeJit {
         let mut fast_ids: Vec<Option<FuncId>> = Vec::with_capacity(all.len());
         let mut ctx = self.module.make_context();
         let mut fbc = FunctionBuilderContext::new();
-        let use_fast = std::env::var("JSC_NO_FAST").is_err();
-        let max_fast: usize = std::env::var("JSC_FAST_MAX").ok().and_then(|v| v.parse().ok()).unwrap_or(usize::MAX);
+        let use_fast = std::env::var("OVERTURE_NO_FAST").is_err();
+        let max_fast: usize = std::env::var("OVERTURE_FAST_MAX").ok().and_then(|v| v.parse().ok()).unwrap_or(usize::MAX);
         for (fi, code) in all.iter().enumerate() {
             self.counter += 1;
-            let id = self.module.declare_function(&format!("jsc_native_{}", self.counter), Linkage::Local, &native_sig(self.cc))?;
+            let id = self.module.declare_function(&format!("ov_native_{}", self.counter), Linkage::Local, &native_sig(self.cc))?;
             define_function(&mut self.module, &mut ctx, &mut fbc, id, self.step, code, self.cc, self.frontend)?;
             ids.push(id);
             let mut fid = None;
-            if std::env::var_os("JSC_TIER_LOG").is_some() {
+            if std::env::var_os("OVERTURE_TIER_LOG").is_some() {
                 eprintln!("fn {fi} {} kind={:?} ops={} eligible={}", code.name.to_string(), code.kind, code.ops.len(), crate::fast::eligible(code));
             }
-            let skip = std::env::var("JSC_FAST_SKIP").map(|v| v.split(',').any(|n| n == code.name.to_string())).unwrap_or(false);
+            let skip = std::env::var("OVERTURE_FAST_SKIP").map(|v| v.split(',').any(|n| n == code.name.to_string())).unwrap_or(false);
             if use_fast && !skip && fi < max_fast && crate::fast::eligible(code) {
-                let f = self.module.declare_function(&format!("jsc_fast_{}", self.counter), Linkage::Local, &crate::fast::emit::fast_sig(self.cc))?;
+                let f = self.module.declare_function(&format!("overture_fast_{}", self.counter), Linkage::Local, &crate::fast::emit::fast_sig(self.cc))?;
                 let attempt = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     crate::fast::define(&mut self.module, &mut ctx, &mut fbc, f, &self.helpers, code, self.cc, self.frontend, None, &[], crate::fast::Mode::Fast)
                 }));
@@ -161,7 +161,7 @@ impl NativeJit {
                     Err(_) => {
                         ctx.clear();
                         fbc = FunctionBuilderContext::new();
-                        if std::env::var_os("JSC_TIER_LOG").is_some() {
+                        if std::env::var_os("OVERTURE_TIER_LOG").is_some() {
                             eprintln!("fast codegen panicked for {} ({} ops); using the bytecode stepper", code.name.to_string(), code.ops.len());
                         }
                     }
@@ -177,17 +177,17 @@ impl NativeJit {
                 Some(unsafe { std::mem::transmute::<*const u8, NativeFn>(p) })
             })
             .collect();
-        let fasts: Vec<Option<jsc_engine::fast::FastFn>> = fast_ids
+        let fasts: Vec<Option<overture_engine::fast::FastFn>> = fast_ids
             .iter()
             .map(|id| {
                 id.map(|id| {
                     let p = self.module.get_finalized_function(id);
-                    unsafe { std::mem::transmute::<*const u8, jsc_engine::fast::FastFn>(p) }
+                    unsafe { std::mem::transmute::<*const u8, overture_engine::fast::FastFn>(p) }
                 })
             })
             .collect();
         aot::attach(root, &natives);
-        jsc_engine::fast::attach_fast(root, &fasts);
+        overture_engine::fast::attach_fast(root, &fasts);
         Ok(())
     }
 }

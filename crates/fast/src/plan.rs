@@ -1,5 +1,5 @@
-use jsc_engine::bytecode::{FuncCode, Op};
-use jsc_engine::object::ClosureKind;
+use overture_engine::bytecode::{FuncCode, Op};
+use overture_engine::object::ClosureKind;
 use std::collections::HashMap;
 
 pub const FN_SID: usize = usize::MAX;

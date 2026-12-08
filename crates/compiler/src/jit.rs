@@ -70,8 +70,8 @@ impl HotSession {
             native_cpu: true,
             fast_regalloc: !opts.optimize,
         })?;
-        let table: &'static mut [u64] = unsafe { &mut *jsc_engine::gc::pin_slice(vec![0u64; TABLE_SIZE].into_boxed_slice()) };
-        let globals: &'static mut [u64] = unsafe { &mut *jsc_engine::gc::pin_slice(vec![0u64; GLOBALS_SIZE].into_boxed_slice()) };
+        let table: &'static mut [u64] = unsafe { &mut *overture_engine::gc::pin_slice(vec![0u64; TABLE_SIZE].into_boxed_slice()) };
+        let globals: &'static mut [u64] = unsafe { &mut *overture_engine::gc::pin_slice(vec![0u64; GLOBALS_SIZE].into_boxed_slice()) };
         Ok(HotSession {
             isa,
             table,
@@ -139,7 +139,7 @@ impl HotSession {
         if !changed.is_empty() {
             let t = Instant::now();
             let mut jb = JITBuilder::with_isa(self.isa.clone(), default_libcall_names());
-            jb.symbols(jsrt::symbols());
+            jb.symbols(overture_rt::symbols());
             let mut module = JITModule::new(jb);
             let mut env = codegen::declare_all(&mut module, &m, self.isa.clone(), Some(&changed), true)?;
             env.abs_globals = Some(abs_globals);
@@ -210,6 +210,6 @@ impl HotSession {
     }
 
     pub fn shutdown(&self) {
-        jsrt::flush_out();
+        overture_rt::flush_out();
     }
 }
