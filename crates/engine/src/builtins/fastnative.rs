@@ -163,6 +163,14 @@ fn rel_index(x: f64, len: f64) -> f64 {
     }
 }
 
+fn int_needle(n: f64) -> Option<i32> {
+    if n == 0.0 {
+        Some(0)
+    } else {
+        crate::elems::as_i32(n)
+    }
+}
+
 unsafe extern "C" fn arr_index_of(_: *mut Vm, this: *const Value, args: *const Value, argc: u32, out: *mut Value) -> u32 {
     let Some(o) = arr_of(this) else { return DECLINE };
     if argc == 0 {
@@ -181,6 +189,13 @@ unsafe extern "C" fn arr_index_of(_: *mut Vm, this: *const Value, args: *const V
         (Some(xs), View::Num(n)) => {
             let n = *n;
             xs[start..].iter().position(|&x| x == n).map(|i| i + start)
+        }
+        (None, View::Num(n)) if e.i32s().is_some() => {
+            let xs = e.i32s().unwrap_or(&[]);
+            match int_needle(*n) {
+                Some(k) => xs[start..].iter().position(|&x| x == k).map(|i| i + start),
+                None => None,
+            }
         }
         _ => {
             let mut r = None;
@@ -244,6 +259,13 @@ unsafe extern "C" fn arr_includes(_: *mut Vm, this: *const Value, args: *const V
                 xs[start..].iter().any(|x| x.is_nan() && x.to_bits() != crate::elems::HOLE_BITS)
             } else {
                 xs[start..].iter().any(|&x| x == n)
+            }
+        }
+        (None, View::Num(n)) if e.i32s().is_some() => {
+            let xs = e.i32s().unwrap_or(&[]);
+            match int_needle(*n) {
+                Some(k) => xs[start..].iter().any(|&x| x == k),
+                None => false,
             }
         }
         _ => {
@@ -415,21 +437,8 @@ unsafe extern "C" fn arr_fill(vm: *mut Vm, this: *const Value, args: *const Valu
             return DECLINE;
         }
         let v = &*args;
-        let num = match v.view() {
-            View::Num(n) => Some(if n.to_bits() == crate::elems::HOLE_BITS { f64::NAN } else { *n }),
-            _ => None,
-        };
         let e = d.props.elems_mut();
-        let handled = match (num, e.f64s_mut()) {
-            (Some(n), Some(xs)) => {
-                if to > from {
-                    xs[from..to].fill(n);
-                }
-                true
-            }
-            _ => false,
-        };
-        if !handled && to > from {
+        if to > from {
             e.fill(from, to, v);
         }
     }

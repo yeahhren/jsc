@@ -1277,7 +1277,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let kd = self.blk();
         let kb = self.blk();
         let isd = self.b.ins().icmp_imm(IntCC::Equal, kind, 1);
-        self.b.ins().brif(isd, kd, &[], kb, &[]);
+        let kn = self.blk();
+        let ki = self.blk();
+        self.b.ins().brif(isd, kd, &[], kn, &[]);
         self.b.switch_to_block(kd);
         let off = self.b.ins().imul_imm(ii, 8);
         let addr = self.b.ins().iadd(ep, off);
@@ -1286,6 +1288,24 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.b.ins().jump(join, &[x.into()]);
         } else {
             self.store_num(a, x);
+            self.b.ins().jump(join, &[]);
+        }
+        self.b.switch_to_block(kn);
+        let isi = self.b.ins().icmp_imm(IntCC::Equal, kind, 3);
+        self.b.ins().brif(isi, ki, &[], kb, &[]);
+        self.b.switch_to_block(ki);
+        let off = self.b.ins().imul_imm(ii, 4);
+        let addr = self.b.ins().iadd(ep, off);
+        let xi = self.b.ins().load(types::I32, TRUSTED, addr, 0);
+        let hole = self.b.ins().icmp_imm(IntCC::Equal, xi, jsc_engine::elems::HOLE_INT as i64);
+        let rdi = self.blk();
+        self.b.ins().brif(hole, slow, &[], rdi, &[]);
+        self.b.switch_to_block(rdi);
+        let xf = self.b.ins().fcvt_from_sint(types::F64, xi);
+        if wn {
+            self.b.ins().jump(join, &[xf.into()]);
+        } else {
+            self.store_num(a, xf);
             self.b.ins().jump(join, &[]);
         }
         self.b.switch_to_block(kb);
@@ -1590,7 +1610,48 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let kd = self.blk();
         let kb = self.blk();
         let isd = self.b.ins().icmp_imm(IntCC::Equal, kind, 1);
-        self.b.ins().brif(isd, kd, &[], kb, &[]);
+        let kn = self.blk();
+        let ki = self.blk();
+        self.b.ins().brif(isd, kd, &[], kn, &[]);
+        self.b.switch_to_block(kn);
+        let isi = self.b.ins().icmp_imm(IntCC::Equal, kind, 3);
+        self.b.ins().brif(isi, ki, &[], kb, &[]);
+        self.b.switch_to_block(ki);
+        let xv = match self.stack[n - 1] {
+            Opd::Num(x) => x,
+            Opd::Mem => {
+                let v = self.pos(n - 1);
+                let t = self.tag_eq(v, 3);
+                let c = self.blk();
+                self.br(t, c, slow);
+                self.b.switch_to_block(c);
+                self.b.ins().load(types::F64, TRUSTED, v, 0)
+            }
+            _ => {
+                let c = self.blk();
+                self.b.ins().jump(slow, &[]);
+                self.b.switch_to_block(c);
+                self.b.ins().f64const(0.0)
+            }
+        };
+        let (xi, iok) = self.i32_exact(xv);
+        let c1 = self.blk();
+        self.b.ins().brif(iok, c1, &[], slow, &[]);
+        self.b.switch_to_block(c1);
+        let off = self.b.ins().imul_imm(ii, 4);
+        let addr = self.b.ins().iadd(ep, off);
+        let old = self.b.ins().load(types::I32, TRUSTED, addr, 0);
+        let hole = self.b.ins().icmp_imm(IntCC::Equal, old, jsc_engine::elems::HOLE_INT as i64);
+        let wr = self.blk();
+        self.b.ins().brif(hole, slow, &[], wr, &[]);
+        self.b.switch_to_block(wr);
+        self.b.ins().store(TRUSTED, xi, addr, 0);
+        if stmt {
+            self.store_tag(a, 0);
+        } else {
+            self.store_num(a, xv);
+        }
+        self.b.ins().jump(join, &[]);
         self.b.switch_to_block(kd);
         let x = match self.stack[n - 1] {
             Opd::Num(x) => x,

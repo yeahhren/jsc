@@ -5,6 +5,8 @@ use std::mem::ManuallyDrop;
 pub const VAL: u8 = 0;
 pub const DBL: u8 = 1;
 pub const BOOL: u8 = 2;
+pub const INT: u8 = 3;
+pub const HOLE_INT: i32 = i32::MIN;
 pub const HOLE_BITS: u64 = 0x7FF0_0000_DEAD_BEEF;
 pub const HOLE_BOOL: u8 = 2;
 
@@ -28,8 +30,19 @@ impl Drop for Elems {
         match self.kind {
             VAL => drop(self.take_vec::<Value>()),
             DBL => drop(self.take_vec::<f64>()),
+            INT => drop(self.take_vec::<i32>()),
             _ => drop(self.take_vec::<u8>()),
         }
+    }
+}
+
+#[inline(always)]
+pub fn as_i32(x: f64) -> Option<i32> {
+    let i = x as i32;
+    if i as f64 == x && i != HOLE_INT && (i != 0 || x.to_bits() == 0) {
+        Some(i)
+    } else {
+        None
     }
 }
 
@@ -83,7 +96,11 @@ impl Elems {
 
     pub fn install(&mut self, v: Vec<Value>) {
         *self = Elems::default();
-        if !v.is_empty() && v.iter().all(|x| matches!(x.view(), View::Num(_) | View::Empty)) {
+        if !v.is_empty() && v.iter().all(|x| matches!(x.view(), View::Empty) || matches!(x.view(), View::Num(n) if as_i32(*n).is_some())) && v.iter().any(|x| !x.is_empty()) {
+            let out: Vec<i32> = v.iter().map(|x| if let View::Num(n) = x.view() { as_i32(*n).unwrap_or(HOLE_INT) } else { HOLE_INT }).collect();
+            self.put_vec(out);
+            self.kind = INT;
+        } else if !v.is_empty() && v.iter().all(|x| matches!(x.view(), View::Num(_) | View::Empty)) {
             let out: Vec<f64> = v.iter().map(|x| if let View::Num(n) = x.view() { canon(*n) } else { f64::from_bits(HOLE_BITS) }).collect();
             self.put_vec(out);
             self.kind = DBL;
@@ -128,9 +145,25 @@ impl Elems {
         self.lo.set(u32::MAX);
     }
 
+    pub fn widen_dbl(&mut self) {
+        if self.kind == INT {
+            let v = self.take_vec::<i32>();
+            let mut out: Vec<f64> = Vec::with_capacity(v.capacity());
+            out.extend(v.iter().map(|x| if *x == HOLE_INT { f64::from_bits(HOLE_BITS) } else { *x as f64 }));
+            self.kind = DBL;
+            self.put_vec(out);
+        }
+    }
+
     pub fn generalize(&mut self) {
         match self.kind {
             VAL => {}
+            INT => {
+                let v = self.take_vec::<i32>();
+                let out: Vec<Value> = v.iter().map(|x| if *x == HOLE_INT { Value::Empty } else { Value::Num(*x as f64) }).collect();
+                self.kind = VAL;
+                self.put_vec(out);
+            }
             DBL => {
                 let v = self.take_vec::<f64>();
                 let out: Vec<Value> = v.iter().map(|x| if x.to_bits() == HOLE_BITS { Value::Empty } else { Value::Num(*x) }).collect();
@@ -177,6 +210,14 @@ impl Elems {
                         Some(Value::Num(x))
                     }
                 }
+                INT => {
+                    let x = *(self.ptr as *const i32).add(i);
+                    if x == HOLE_INT {
+                        None
+                    } else {
+                        Some(Value::Num(x as f64))
+                    }
+                }
                 _ => match *self.ptr.add(i) {
                     HOLE_BOOL => None,
                     b => Some(Value::Bool(b != 0)),
@@ -194,6 +235,7 @@ impl Elems {
             match self.kind {
                 VAL => !(*(self.ptr as *const Value).add(i)).is_empty(),
                 DBL => (*(self.ptr as *const f64).add(i)).to_bits() != HOLE_BITS,
+                INT => *(self.ptr as *const i32).add(i) != HOLE_INT,
                 _ => *self.ptr.add(i) != HOLE_BOOL,
             }
         }
@@ -204,6 +246,7 @@ impl Elems {
         match self.kind {
             VAL => true,
             DBL => matches!(v.view(), View::Num(_) | View::Empty),
+            INT => matches!(v.view(), View::Empty) || matches!(v.view(), View::Num(n) if as_i32(*n).is_some()),
             _ => matches!(v.view(), View::Bool(_) | View::Empty),
         }
     }
@@ -212,11 +255,26 @@ impl Elems {
     fn adapt(&mut self, v: &Value) {
         if self.len == 0 && self.cap == 0 {
             self.kind = match v.view() {
-                View::Num(_) => DBL,
+                View::Num(n) => {
+                    if as_i32(*n).is_some() {
+                        INT
+                    } else {
+                        DBL
+                    }
+                }
                 View::Bool(_) => BOOL,
                 _ => VAL,
             };
         } else if !self.fits(v) {
+            self.conform(v);
+        }
+    }
+
+    #[cold]
+    fn conform(&mut self, v: &Value) {
+        if self.kind == INT && matches!(v.view(), View::Num(_)) {
+            self.widen_dbl();
+        } else {
             self.generalize();
         }
     }
@@ -240,6 +298,19 @@ impl Elems {
                         Value::Empty
                     } else {
                         Value::Num(old)
+                    }
+                }
+                INT => {
+                    let p = (self.ptr as *mut i32).add(i);
+                    let old = *p;
+                    *p = match v.view() {
+                        View::Num(x) => as_i32(*x).unwrap_or(HOLE_INT),
+                        _ => HOLE_INT,
+                    };
+                    if old == HOLE_INT {
+                        Value::Empty
+                    } else {
+                        Value::Num(old as f64)
                     }
                 }
                 _ => {
@@ -279,6 +350,14 @@ impl Elems {
         }
     }
 
+    pub fn i32s(&self) -> Option<&[i32]> {
+        if self.kind == INT {
+            Some(unsafe { std::slice::from_raw_parts(self.ptr as *const i32, self.len) })
+        } else {
+            None
+        }
+    }
+
     pub fn f64s_mut(&mut self) -> Option<&mut [f64]> {
         if self.kind == DBL {
             Some(unsafe { std::slice::from_raw_parts_mut(self.ptr as *mut f64, self.len) })
@@ -292,6 +371,7 @@ impl Elems {
         match self.kind {
             VAL => self.with::<Value, _>(|x| x.reverse()),
             DBL => self.with::<f64, _>(|x| x.reverse()),
+            INT => self.with::<i32, _>(|x| x.reverse()),
             _ => self.with::<u8, _>(|x| x.reverse()),
         }
     }
@@ -311,6 +391,14 @@ impl Elems {
                     Value::Num(n)
                 }
             }),
+            INT => self.with::<i32, _>(|x| {
+                let n = x.remove(0);
+                if n == HOLE_INT {
+                    Value::Empty
+                } else {
+                    Value::Num(n as f64)
+                }
+            }),
             _ => self.with::<u8, _>(|x| {
                 let b = x.remove(0);
                 if b == HOLE_BOOL {
@@ -324,7 +412,7 @@ impl Elems {
 
     pub fn reserve_nums(&mut self, n: usize) {
         if self.len == 0 && self.cap == 0 {
-            self.kind = DBL;
+            self.kind = INT;
         }
         self.reserve_total(n);
     }
@@ -333,6 +421,7 @@ impl Elems {
         match self.kind {
             VAL => self.with::<Value, _>(|x| x.reserve(n.saturating_sub(x.len()))),
             DBL => self.with::<f64, _>(|x| x.reserve(n.saturating_sub(x.len()))),
+            INT => self.with::<i32, _>(|x| x.reserve(n.saturating_sub(x.len()))),
             _ => self.with::<u8, _>(|x| x.reserve(n.saturating_sub(x.len()))),
         }
     }
@@ -351,6 +440,12 @@ impl Elems {
                     _ => f64::from_bits(HOLE_BITS),
                 })
             }),
+            INT => self.with::<i32, _>(|x| {
+                x.push(match v.view() {
+                    View::Num(n) => as_i32(*n).unwrap_or(HOLE_INT),
+                    _ => HOLE_INT,
+                })
+            }),
             _ => self.with::<u8, _>(|x| {
                 x.push(match v.view() {
                     View::Bool(b) => *b as u8,
@@ -367,6 +462,7 @@ impl Elems {
         match self.kind {
             VAL => self.with::<Value, _>(|x| x.pop()),
             DBL => self.with::<f64, _>(|x| x.pop().map(|n| if n.to_bits() == HOLE_BITS { Value::Empty } else { Value::Num(n) })),
+            INT => self.with::<i32, _>(|x| x.pop().map(|n| if n == HOLE_INT { Value::Empty } else { Value::Num(n as f64) })),
             _ => self.with::<u8, _>(|x| x.pop().map(|b| if b == HOLE_BOOL { Value::Empty } else { Value::Bool(b != 0) })),
         }
     }
@@ -383,6 +479,7 @@ impl Elems {
         match self.kind {
             VAL => self.with::<Value, _>(|x| x.resize(n, Value::Empty)),
             DBL => self.with::<f64, _>(|x| x.resize(n, f64::from_bits(HOLE_BITS))),
+            INT => self.with::<i32, _>(|x| x.resize(n, HOLE_INT)),
             _ => self.with::<u8, _>(|x| x.resize(n, HOLE_BOOL)),
         }
     }
@@ -391,11 +488,15 @@ impl Elems {
         if self.len == 0 {
             self.adapt(v);
         } else if !self.fits(v) {
-            self.generalize();
+            self.conform(v);
         }
         self.resize_holes(end);
         unsafe {
             match (self.kind, v.view()) {
+                (INT, View::Num(x)) if as_i32(*x).is_some() => {
+                    let xi = as_i32(*x).unwrap_or(HOLE_INT);
+                    std::slice::from_raw_parts_mut((self.ptr as *mut i32).add(start), end - start).fill(xi);
+                }
                 (DBL, View::Num(x)) => {
                     let x = canon(*x);
                     std::slice::from_raw_parts_mut((self.ptr as *mut f64).add(start), end - start).fill(x);
@@ -450,6 +551,9 @@ impl Elems {
         }
         self.touch(self.len);
         let real_end = e.min(src.len).max(s);
+        if self.kind == INT && src.kind == DBL {
+            self.widen_dbl();
+        }
         if self.kind != src.kind {
             self.generalize();
             for i in s..real_end {
@@ -475,6 +579,13 @@ impl Elems {
                     self.with::<f64, _>(|v| {
                         v.extend_from_slice(part);
                         v.resize(v.len() + pad, f64::from_bits(HOLE_BITS));
+                    });
+                }
+                INT => {
+                    let part = std::slice::from_raw_parts((src.ptr as *const i32).add(s), real_end - s);
+                    self.with::<i32, _>(|v| {
+                        v.extend_from_slice(part);
+                        v.resize(v.len() + pad, HOLE_INT);
                     });
                 }
                 _ => {

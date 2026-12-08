@@ -19,6 +19,7 @@ pub enum Ty {
     I8,
     U8,
     Arr,
+    ArrI,
 }
 
 #[derive(Clone, Copy)]
@@ -33,7 +34,7 @@ impl Span {
     pub fn size(&self) -> usize {
         match self.ty {
             Ty::F64 | Ty::Arr => 8,
-            Ty::F32 | Ty::I32 | Ty::U32 => 4,
+            Ty::F32 | Ty::I32 | Ty::U32 | Ty::ArrI => 4,
             Ty::I16 | Ty::U16 => 2,
             Ty::I8 | Ty::U8 => 1,
         }
@@ -63,6 +64,13 @@ impl Span {
                 let p = self.ptr as *const i32;
                 for j in 0..n {
                     out[j] = std::ptr::read_unaligned(p.add(start + j)) as f64;
+                }
+            }
+            Ty::ArrI => {
+                let p = self.ptr as *const i32;
+                for j in 0..n {
+                    let x = std::ptr::read_unaligned(p.add(start + j));
+                    out[j] = if x == crate::elems::HOLE_INT { f64::NAN } else { x as f64 };
                 }
             }
             Ty::U32 => {
@@ -120,7 +128,7 @@ impl Span {
                     std::ptr::write_unaligned(p.add(start + j), src[j] as f32);
                 }
             }
-            Ty::I32 => {
+            Ty::I32 | Ty::ArrI => {
                 let p = self.ptr as *mut i32;
                 for j in 0..n {
                     std::ptr::write_unaligned(p.add(start + j), to_int32_f64(src[j]));
@@ -182,6 +190,9 @@ pub fn span_of(o: &Obj) -> Option<Span> {
         return None;
     }
     let writable = d.props.extensible;
+    if let Some(xs) = d.props.elems().i32s() {
+        return Some(Span { ty: Ty::ArrI, ptr: xs.as_ptr() as *mut u8, len: xs.len(), writable: false });
+    }
     let ex = d.props.elems_mut().f64s_mut()?;
     Some(Span { ty: Ty::Arr, ptr: ex.as_mut_ptr() as *mut u8, len: ex.len(), writable })
 }
@@ -544,6 +555,21 @@ pub fn run(k: &Kernel, vals: &mut [Value]) -> Option<usize> {
                     return None;
                 }
             }
+        }
+    }
+    let mut widened = false;
+    for a in 0..k.n_arr {
+        if written[a] && spans[a].ty == Ty::ArrI {
+            if let View::Obj(o) = vals[2 + a].view() {
+                o.borrow_mut().props.elems_mut().widen_dbl();
+                widened = true;
+            }
+        }
+    }
+    if widened {
+        for i in 0..k.n_arr {
+            let View::Obj(o) = vals[2 + i].view() else { return None };
+            spans[i] = span_of(o)?;
         }
     }
     for a in 0..k.n_arr {
