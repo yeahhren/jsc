@@ -64,7 +64,7 @@ pub fn threshold() -> i32 {
     if cached != 0 {
         return cached as i32;
     }
-    let v = std::env::var("JSC_HOT").ok().and_then(|s| s.parse::<usize>().ok()).filter(|n| *n > 0).unwrap_or(20000);
+    let v = std::env::var("JSC_HOT").ok().and_then(|s| s.parse::<usize>().ok()).filter(|n| *n > 0).unwrap_or(2000);
     LIMIT.store(v, Ordering::Relaxed);
     v as i32
 }
