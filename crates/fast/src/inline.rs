@@ -766,6 +766,7 @@ pub(super) fn set_target(op: &mut Op, t: u32) {
         | Op::HofGuard(_, x)
         | Op::HofElem(x)
         | Op::ForOfNext(x)
+        | Op::VecLoop(_, x)
         | Op::TryStart(x)
         | Op::JumpIfFalse(x)
         | Op::JumpIfTrue(x)
@@ -879,8 +880,11 @@ pub fn expand_tree(root: &Rc<FuncCode>) -> Tree {
             }
             let base = if use_ea { super::ea::run(&prog, i) } else { None };
             let base = base.or_else(|| expand(&all, &index, i, &definable));
-            let hofd = super::hof::rewrite(base.as_ref().map(|e| &e.code).unwrap_or(&*all[i]));
-            match (base, hofd) {
+            let src: &FuncCode = base.as_ref().map(|e| &e.code).unwrap_or(&*all[i]);
+            let hofd = super::hof::rewrite(src);
+            let vecd = super::autovec::rewrite(hofd.as_ref().unwrap_or(src));
+            let newcode = vecd.or(hofd);
+            match (base, newcode) {
                 (Some(e), Some(code)) => Some(Expanded { code, targets: e.targets }),
                 (None, Some(code)) => Some(Expanded { code, targets: Vec::new() }),
                 (e, None) => e,

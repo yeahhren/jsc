@@ -33,6 +33,7 @@ mod reflect;
 mod regexp;
 mod abstract_module_source;
 mod shadow_realm;
+mod simd;
 mod string;
 mod symbol;
 #[cfg(feature = "intl")]
@@ -131,6 +132,7 @@ pub fn init(vm: &mut Vm) {
     abstract_module_source::init(vm);
     arraybuffer::init(vm);
     typedarray::init(vm);
+    simd::init(vm);
     dataview::init(vm);
     #[cfg(feature = "intl")]
     {

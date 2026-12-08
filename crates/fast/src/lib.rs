@@ -37,6 +37,7 @@ pub const HELPERS: &[(&str, &str, bool)] = &[
     ("jsc_f_hofguard", "ppi", true),
     ("jsc_f_hofelem", "pp", true),
     ("jsc_f_forof_next", "ppp", true),
+    ("jsc_f_vecloop", "ppipp", true),
     ("jsc_f_getelem", "ppp", true),
     ("jsc_f_setelem", "pppp", true),
     ("jsc_f_call", "pipp", true),
@@ -209,6 +210,7 @@ pub fn definable(code: &FuncCode) -> bool {
 
 pub mod inline;
 pub mod hof;
+pub mod autovec;
 pub mod ea;
 
 pub const SITE_COLS: usize = 5;

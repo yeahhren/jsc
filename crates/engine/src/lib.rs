@@ -45,6 +45,7 @@ pub mod teardown;
 pub mod tier;
 pub mod timers;
 pub mod value;
+pub mod vecloop;
 pub mod vm;
 
 pub use value::{JsResult, Value};

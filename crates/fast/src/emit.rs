@@ -3557,6 +3557,27 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 self.materialize_all();
             }
             Op::TryEnd => {}
+            Op::VecLoop(k, t) => {
+                self.materialize_all();
+                let n = self.stack.len();
+                let m = (*k & 0xff) as usize;
+                let r = ((*k >> 8) & 0xff) as usize;
+                let base = self.pos(n - m);
+                let (vm, ctx, exc) = (self.vm, self.ctx, self.exc());
+                let kv = self.iconst32(*k as i64);
+                let st = self.call("jsc_f_vecloop", &[vm, ctx, kv, base, exc]).unwrap();
+                let failed = self.blk();
+                let cont = self.blk();
+                self.b.ins().brif(st, failed, &[], cont, &[]);
+                self.b.switch_to_block(failed);
+                let tb = self.target(*t);
+                self.b.ins().jump(tb, &[]);
+                self.b.switch_to_block(cont);
+                self.stack.truncate(n - m);
+                for _ in 0..r {
+                    self.stack.push(Opd::Mem);
+                }
+            }
             Op::ForOfNext(t) => {
                 self.materialize_all();
                 let n = self.stack.len();

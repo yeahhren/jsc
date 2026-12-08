@@ -493,6 +493,29 @@ pub unsafe extern "C" fn jsc_f_forof_next(vm: *mut Vm, base: *mut Value, exc: *m
     }
 }
 
+#[no_mangle]
+pub unsafe extern "C" fn jsc_f_vecloop(_vm: *mut Vm, ctx: *const FastCtx, k: u32, base: *mut Value, _exc: *mut Value) -> u32 {
+    let m = (k & 0xff) as usize;
+    let r = ((k >> 8) & 0xff) as usize;
+    let idx = (k >> 16) as usize;
+    let code = &*(*ctx).code;
+    let vals = std::slice::from_raw_parts_mut(base, m);
+    let done = code.strs.get(idx).and_then(|s| crate::vecloop::decode(s.units())).and_then(|kern| crate::vecloop::run(&kern, vals));
+    let keep = match done {
+        Some(n) if n == r => r,
+        _ => 0,
+    };
+    for i in keep..m {
+        std::ptr::drop_in_place(base.add(i));
+        std::ptr::write(base.add(i), Value::Undefined);
+    }
+    if keep == r && done.is_some() {
+        0
+    } else {
+        2
+    }
+}
+
 pub fn symbols() -> Vec<(&'static str, usize)> {
     vec![
         ("jsc_f_getprop_ic", jsc_f_getprop_ic as *const () as usize),
@@ -506,5 +529,6 @@ pub fn symbols() -> Vec<(&'static str, usize)> {
         ("jsc_f_hofguard", jsc_f_hofguard as *const () as usize),
         ("jsc_f_hofelem", jsc_f_hofelem as *const () as usize),
         ("jsc_f_forof_next", jsc_f_forof_next as *const () as usize),
+        ("jsc_f_vecloop", jsc_f_vecloop as *const () as usize),
     ]
 }

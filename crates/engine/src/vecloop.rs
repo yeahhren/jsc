@@ -1,0 +1,563 @@
+use crate::builtins::arraybuffer::with_buffer;
+use crate::builtins::typedarray::{view_of, Kind};
+use crate::convert::{to_int32_f64, to_uint32_f64};
+use crate::object::{Class, Obj};
+use crate::value::{Value, View};
+
+const BLOCK: usize = 512;
+const MIN_TRIPS: i64 = 16;
+const MAX_STACK: usize = 12;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Ty {
+    F64,
+    F32,
+    I32,
+    U32,
+    I16,
+    U16,
+    I8,
+    U8,
+    Arr,
+}
+
+#[derive(Clone, Copy)]
+pub struct Span {
+    pub ty: Ty,
+    pub ptr: *mut u8,
+    pub len: usize,
+    pub writable: bool,
+}
+
+impl Span {
+    pub fn size(&self) -> usize {
+        match self.ty {
+            Ty::F64 | Ty::Arr => 8,
+            Ty::F32 | Ty::I32 | Ty::U32 => 4,
+            Ty::I16 | Ty::U16 => 2,
+            Ty::I8 | Ty::U8 => 1,
+        }
+    }
+
+    pub fn bytes(&self) -> (usize, usize) {
+        let s = self.ptr as usize;
+        (s, s + self.len * self.size())
+    }
+
+    pub unsafe fn load_block(&self, start: usize, out: &mut [f64]) {
+        let n = out.len();
+        match self.ty {
+            Ty::F64 | Ty::Arr => {
+                let p = self.ptr as *const f64;
+                for j in 0..n {
+                    out[j] = std::ptr::read_unaligned(p.add(start + j));
+                }
+            }
+            Ty::F32 => {
+                let p = self.ptr as *const f32;
+                for j in 0..n {
+                    out[j] = std::ptr::read_unaligned(p.add(start + j)) as f64;
+                }
+            }
+            Ty::I32 => {
+                let p = self.ptr as *const i32;
+                for j in 0..n {
+                    out[j] = std::ptr::read_unaligned(p.add(start + j)) as f64;
+                }
+            }
+            Ty::U32 => {
+                let p = self.ptr as *const u32;
+                for j in 0..n {
+                    out[j] = std::ptr::read_unaligned(p.add(start + j)) as f64;
+                }
+            }
+            Ty::I16 => {
+                let p = self.ptr as *const i16;
+                for j in 0..n {
+                    out[j] = std::ptr::read_unaligned(p.add(start + j)) as f64;
+                }
+            }
+            Ty::U16 => {
+                let p = self.ptr as *const u16;
+                for j in 0..n {
+                    out[j] = std::ptr::read_unaligned(p.add(start + j)) as f64;
+                }
+            }
+            Ty::I8 => {
+                let p = self.ptr as *const i8;
+                for j in 0..n {
+                    out[j] = std::ptr::read_unaligned(p.add(start + j)) as f64;
+                }
+            }
+            Ty::U8 => {
+                let p = self.ptr as *const u8;
+                for j in 0..n {
+                    out[j] = std::ptr::read_unaligned(p.add(start + j)) as f64;
+                }
+            }
+        }
+    }
+
+    pub unsafe fn store_block(&self, start: usize, src: &[f64]) {
+        let n = src.len();
+        match self.ty {
+            Ty::F64 => {
+                let p = self.ptr as *mut f64;
+                for j in 0..n {
+                    std::ptr::write_unaligned(p.add(start + j), src[j]);
+                }
+            }
+            Ty::Arr => {
+                let p = self.ptr as *mut f64;
+                for j in 0..n {
+                    let x = src[j];
+                    std::ptr::write_unaligned(p.add(start + j), if x != x { f64::NAN } else { x });
+                }
+            }
+            Ty::F32 => {
+                let p = self.ptr as *mut f32;
+                for j in 0..n {
+                    std::ptr::write_unaligned(p.add(start + j), src[j] as f32);
+                }
+            }
+            Ty::I32 => {
+                let p = self.ptr as *mut i32;
+                for j in 0..n {
+                    std::ptr::write_unaligned(p.add(start + j), to_int32_f64(src[j]));
+                }
+            }
+            Ty::U32 => {
+                let p = self.ptr as *mut u32;
+                for j in 0..n {
+                    std::ptr::write_unaligned(p.add(start + j), to_uint32_f64(src[j]));
+                }
+            }
+            Ty::I16 => {
+                let p = self.ptr as *mut i16;
+                for j in 0..n {
+                    std::ptr::write_unaligned(p.add(start + j), to_int32_f64(src[j]) as i16);
+                }
+            }
+            Ty::U16 => {
+                let p = self.ptr as *mut u16;
+                for j in 0..n {
+                    std::ptr::write_unaligned(p.add(start + j), to_int32_f64(src[j]) as u16);
+                }
+            }
+            Ty::I8 => {
+                let p = self.ptr as *mut i8;
+                for j in 0..n {
+                    std::ptr::write_unaligned(p.add(start + j), to_int32_f64(src[j]) as i8);
+                }
+            }
+            Ty::U8 => {
+                let p = self.ptr as *mut u8;
+                for j in 0..n {
+                    std::ptr::write_unaligned(p.add(start + j), to_int32_f64(src[j]) as u8);
+                }
+            }
+        }
+    }
+}
+
+pub fn span_of(o: &Obj) -> Option<Span> {
+    if let Some(v) = view_of(o) {
+        let ty = match v.kind {
+            Kind::Float64 => Ty::F64,
+            Kind::Float32 => Ty::F32,
+            Kind::Int32 => Ty::I32,
+            Kind::Uint32 => Ty::U32,
+            Kind::Int16 => Ty::I16,
+            Kind::Uint16 => Ty::U16,
+            Kind::Int8 => Ty::I8,
+            Kind::Uint8 => Ty::U8,
+            _ => return None,
+        };
+        let len = v.length()?;
+        let (base, writable) = with_buffer(&v.buffer, |b| if b.detached { None } else { Some((b.bytes.as_mut_ptr(), !b.immutable)) }).flatten()?;
+        return Some(Span { ty, ptr: unsafe { base.add(v.offset) }, len, writable });
+    }
+    let mut d = o.borrow_mut();
+    if !matches!(d.class, Class::Array) || !d.props.array_plain() {
+        return None;
+    }
+    let writable = d.props.extensible;
+    let ex = d.props.elems_mut().f64s_mut()?;
+    Some(Span { ty: Ty::Arr, ptr: ex.as_mut_ptr() as *mut u8, len: ex.len(), writable })
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Tok {
+    Load(u8, i16),
+    Sc(u8),
+    Const(f64),
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Mod,
+    Neg,
+}
+
+#[derive(Clone, Debug)]
+pub struct Stmt {
+    pub store: bool,
+    pub target: u8,
+    pub toks: Vec<Tok>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Kernel {
+    pub n_arr: usize,
+    pub n_sc: usize,
+    pub n_acc: usize,
+    pub le: bool,
+    pub stmts: Vec<Stmt>,
+}
+
+pub fn encode(k: &Kernel) -> Vec<u16> {
+    let raw = encode_raw(k);
+    let mut out = Vec::with_capacity(raw.len() * 4);
+    for x in raw {
+        for sh in [12u32, 8, 4, 0] {
+            out.push(0x30 + ((x >> sh) & 0xF));
+        }
+    }
+    out
+}
+
+pub fn decode(u: &[u16]) -> Option<Kernel> {
+    if u.len() % 4 != 0 {
+        return None;
+    }
+    let mut raw = Vec::with_capacity(u.len() / 4);
+    for c in u.chunks(4) {
+        let mut x = 0u16;
+        for d in c {
+            x = (x << 4) | d.checked_sub(0x30).filter(|v| *v < 16)?;
+        }
+        raw.push(x);
+    }
+    decode_raw(&raw)
+}
+
+fn encode_raw(k: &Kernel) -> Vec<u16> {
+    let mut o: Vec<u16> = vec![k.n_arr as u16, k.n_sc as u16, k.n_acc as u16, k.le as u16, k.stmts.len() as u16];
+    for s in &k.stmts {
+        o.push(if s.store { 1 } else { 2 });
+        o.push(s.target as u16);
+        o.push(s.toks.len() as u16);
+        for t in &s.toks {
+            match t {
+                Tok::Load(a, off) => {
+                    o.push(1);
+                    o.push(*a as u16);
+                    o.push(*off as u16);
+                }
+                Tok::Sc(i) => {
+                    o.push(2);
+                    o.push(*i as u16);
+                }
+                Tok::Const(c) => {
+                    let b = c.to_bits();
+                    o.push(3);
+                    o.push(b as u16);
+                    o.push((b >> 16) as u16);
+                    o.push((b >> 32) as u16);
+                    o.push((b >> 48) as u16);
+                }
+                Tok::Add => o.push(4),
+                Tok::Sub => o.push(5),
+                Tok::Mul => o.push(6),
+                Tok::Div => o.push(7),
+                Tok::Mod => o.push(8),
+                Tok::Neg => o.push(9),
+            }
+        }
+    }
+    o
+}
+
+fn decode_raw(u: &[u16]) -> Option<Kernel> {
+    let mut p = 0usize;
+    let mut next = || -> Option<u16> {
+        let v = *u.get(p)?;
+        p += 1;
+        Some(v)
+    };
+    let n_arr = next()? as usize;
+    let n_sc = next()? as usize;
+    let n_acc = next()? as usize;
+    let le = next()? != 0;
+    let n = next()? as usize;
+    let mut stmts = Vec::with_capacity(n);
+    for _ in 0..n {
+        let kind = next()?;
+        let target = next()? as u8;
+        let nt = next()? as usize;
+        let mut toks = Vec::with_capacity(nt);
+        for _ in 0..nt {
+            let t = match next()? {
+                1 => {
+                    let a = next()? as u8;
+                    let off = next()? as i16;
+                    Tok::Load(a, off)
+                }
+                2 => Tok::Sc(next()? as u8),
+                3 => {
+                    let b0 = next()? as u64;
+                    let b1 = next()? as u64;
+                    let b2 = next()? as u64;
+                    let b3 = next()? as u64;
+                    Tok::Const(f64::from_bits(b0 | b1 << 16 | b2 << 32 | b3 << 48))
+                }
+                4 => Tok::Add,
+                5 => Tok::Sub,
+                6 => Tok::Mul,
+                7 => Tok::Div,
+                8 => Tok::Mod,
+                9 => Tok::Neg,
+                _ => return None,
+            };
+            toks.push(t);
+        }
+        stmts.push(Stmt { store: kind == 1, target, toks });
+    }
+    Some(Kernel { n_arr, n_sc, n_acc, le, stmts })
+}
+
+fn num_of(v: &Value) -> Option<f64> {
+    match v.view() {
+        View::Num(n) => Some(*n),
+        _ => None,
+    }
+}
+
+fn eval(k: &Kernel, toks: &[Tok], spans: &[Span], scalars: &[f64], lo: usize, base: usize, len: usize, pool: &mut Vec<Vec<f64>>) -> Option<usize> {
+    let mut sp = 0usize;
+    for t in toks {
+        match t {
+            Tok::Load(a, off) => {
+                if sp >= MAX_STACK {
+                    return None;
+                }
+                let start = (lo as i64 + base as i64 + *off as i64) as usize;
+                unsafe { spans[*a as usize].load_block(start, &mut pool[sp][..len]) };
+                sp += 1;
+            }
+            Tok::Sc(i) => {
+                if sp >= MAX_STACK {
+                    return None;
+                }
+                let x = scalars[*i as usize];
+                pool[sp][..len].fill(x);
+                sp += 1;
+            }
+            Tok::Const(c) => {
+                if sp >= MAX_STACK {
+                    return None;
+                }
+                pool[sp][..len].fill(*c);
+                sp += 1;
+            }
+            Tok::Neg => {
+                if sp == 0 {
+                    return None;
+                }
+                for x in pool[sp - 1][..len].iter_mut() {
+                    *x = -*x;
+                }
+            }
+            bin => {
+                if sp < 2 {
+                    return None;
+                }
+                let (l, r) = pool.split_at_mut(sp - 1);
+                let a = &mut l[sp - 2][..len];
+                let b = &r[0][..len];
+                match bin {
+                    Tok::Add => a.iter_mut().zip(b).for_each(|(x, y)| *x += *y),
+                    Tok::Sub => a.iter_mut().zip(b).for_each(|(x, y)| *x -= *y),
+                    Tok::Mul => a.iter_mut().zip(b).for_each(|(x, y)| *x *= *y),
+                    Tok::Div => a.iter_mut().zip(b).for_each(|(x, y)| *x /= *y),
+                    _ => a.iter_mut().zip(b).for_each(|(x, y)| *x %= *y),
+                }
+                sp -= 1;
+            }
+        }
+    }
+    let _ = k;
+    if sp == 1 {
+        Some(0)
+    } else {
+        None
+    }
+}
+
+fn validate(k: &Kernel) -> bool {
+    for s in &k.stmts {
+        if s.store && s.target as usize >= k.n_arr {
+            return false;
+        }
+        if !s.store && s.target as usize >= k.n_acc {
+            return false;
+        }
+        let mut sp = 0usize;
+        for t in &s.toks {
+            match t {
+                Tok::Load(a, _) => {
+                    if *a as usize >= k.n_arr || sp >= MAX_STACK {
+                        return false;
+                    }
+                    sp += 1;
+                }
+                Tok::Sc(i) => {
+                    if *i as usize >= k.n_sc || sp >= MAX_STACK {
+                        return false;
+                    }
+                    sp += 1;
+                }
+                Tok::Const(_) => {
+                    if sp >= MAX_STACK {
+                        return false;
+                    }
+                    sp += 1;
+                }
+                Tok::Neg => {
+                    if sp == 0 {
+                        return false;
+                    }
+                }
+                _ => {
+                    if sp < 2 {
+                        return false;
+                    }
+                    sp -= 1;
+                }
+            }
+        }
+        if sp != 1 {
+            return false;
+        }
+    }
+    true
+}
+
+pub fn run(k: &Kernel, vals: &mut [Value]) -> Option<usize> {
+    let need = 2 + k.n_arr + k.n_sc + k.n_acc;
+    if vals.len() != need || !validate(k) {
+        return None;
+    }
+    let lo_f = num_of(&vals[0])?;
+    let hi_f = num_of(&vals[1])?;
+    if !(lo_f.is_finite() && hi_f.is_finite()) || lo_f.fract() != 0.0 || lo_f.abs() > 1.0e12 || hi_f.abs() > 1.0e12 || lo_f < 0.0 {
+        return None;
+    }
+    let lo = lo_f as i64;
+    let end = if k.le { hi_f.floor() as i64 + 1 } else { hi_f.ceil() as i64 };
+    let count = end - lo;
+    if count < MIN_TRIPS {
+        return None;
+    }
+    let count = count as usize;
+    let mut spans: Vec<Span> = Vec::with_capacity(k.n_arr);
+    for i in 0..k.n_arr {
+        let View::Obj(o) = vals[2 + i].view() else { return None };
+        spans.push(span_of(o)?);
+    }
+    let mut min_off = vec![0i64; k.n_arr];
+    let mut max_off = vec![0i64; k.n_arr];
+    let mut written = vec![false; k.n_arr];
+    let mut off_nonzero = vec![false; k.n_arr];
+    for s in &k.stmts {
+        if s.store {
+            let t = s.target as usize;
+            if t >= k.n_arr {
+                return None;
+            }
+            written[t] = true;
+        }
+        for t in &s.toks {
+            if let Tok::Load(a, off) = t {
+                let a = *a as usize;
+                if a >= k.n_arr {
+                    return None;
+                }
+                min_off[a] = min_off[a].min(*off as i64);
+                max_off[a] = max_off[a].max(*off as i64);
+                if *off != 0 {
+                    off_nonzero[a] = true;
+                }
+            }
+            if let Tok::Sc(i) = t {
+                if *i as usize >= k.n_sc {
+                    return None;
+                }
+            }
+        }
+    }
+    for a in 0..k.n_arr {
+        let first = lo + min_off[a];
+        let last = lo + count as i64 - 1 + max_off[a];
+        if first < 0 || last >= spans[a].len as i64 {
+            return None;
+        }
+        if written[a] && !spans[a].writable {
+            return None;
+        }
+    }
+    for a in 0..k.n_arr {
+        if !written[a] {
+            continue;
+        }
+        for b in 0..k.n_arr {
+            if a == b {
+                continue;
+            }
+            let (as_, ae) = spans[a].bytes();
+            let (bs, be) = spans[b].bytes();
+            if as_ < be && bs < ae {
+                let same = as_ == bs && spans[a].ty == spans[b].ty && spans[a].len == spans[b].len;
+                if !same || off_nonzero[a] || off_nonzero[b] {
+                    return None;
+                }
+            }
+        }
+        if off_nonzero[a] {
+            return None;
+        }
+    }
+    let mut scalars: Vec<f64> = Vec::with_capacity(k.n_sc);
+    for i in 0..k.n_sc {
+        scalars.push(num_of(&vals[2 + k.n_arr + i])?);
+    }
+    let mut accs: Vec<f64> = Vec::with_capacity(k.n_acc);
+    for i in 0..k.n_acc {
+        accs.push(num_of(&vals[2 + k.n_arr + k.n_sc + i])?);
+    }
+    let mut pool: Vec<Vec<f64>> = (0..MAX_STACK).map(|_| vec![0.0; BLOCK]).collect();
+    let mut base = 0usize;
+    while base < count {
+        let len = (count - base).min(BLOCK);
+        for s in &k.stmts {
+            let Some(top) = eval(k, &s.toks, &spans, &scalars, lo as usize, base, len, &mut pool) else { return None };
+            if s.store {
+                let start = lo as usize + base;
+                unsafe { spans[s.target as usize].store_block(start, &pool[top][..len]) };
+            } else {
+                let acc = &mut accs[s.target as usize];
+                let mut a = *acc;
+                for x in &pool[top][..len] {
+                    a += *x;
+                }
+                *acc = a;
+            }
+        }
+        base += len;
+    }
+    vals[0] = Value::Num((lo + count as i64) as f64);
+    for (i, a) in accs.iter().enumerate() {
+        vals[1 + i] = Value::Num(*a);
+    }
+    Some(1 + k.n_acc)
+}

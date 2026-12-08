@@ -205,6 +205,7 @@ pub enum Op {
     Nop,
     HofGuard(u32, u32),
     HofElem(u32),
+    VecLoop(u32, u32),
 }
 
 #[derive(Clone, Debug)]

@@ -95,6 +95,7 @@ pub fn effect(op: &Op) -> Option<(usize, usize)> {
         HofGuard(..) => (0, 0),
         HofElem(_) => (2, 1),
         ForOfNext(_) => (2, 3),
+        VecLoop(k, _) => ((*k & 0xff) as usize, ((*k >> 8) & 0xff) as usize),
         TryStart(_) | TryEnd => (0, 0),
         JumpIfFalse(_) | JumpIfTrue(_) => (1, 0),
         JumpIfFalseKeep(_) | JumpIfTrueKeep(_) | JumpIfNotNullishKeep(_) | JumpIfNotUndefinedKeep(_) => (1, 1),
@@ -222,6 +223,7 @@ pub fn is_leader_boundary(op: &Op) -> bool {
             | Op::HofGuard(..)
             | Op::HofElem(_)
             | Op::ForOfNext(_)
+            | Op::VecLoop(..)
             | Op::TryStart(_)
     )
 }
@@ -235,6 +237,7 @@ pub fn target_of(op: &Op) -> Option<u32> {
         | Op::HofGuard(_, t)
         | Op::HofElem(t)
         | Op::ForOfNext(t)
+        | Op::VecLoop(_, t)
         | Op::TryStart(t)
         | Op::JumpIfFalse(t)
         | Op::JumpIfTrue(t)
@@ -356,6 +359,10 @@ pub fn build_with(code: &FuncCode, hints: &[u8]) -> Option<Plan> {
             }
             Op::ForOfNext(t) => {
                 succs.push((*t as usize, nd as i32 - 3));
+                succs.push((fall, nd as i32));
+            }
+            Op::VecLoop(k, t) => {
+                succs.push((*t as usize, nd as i32 - ((*k >> 8) & 0xff) as i32));
                 succs.push((fall, nd as i32));
             }
             Op::JumpIfFalseKeep(t) | Op::JumpIfTrueKeep(t) | Op::JumpIfNotNullishKeep(t) | Op::JumpIfNotUndefinedKeep(t) => {
