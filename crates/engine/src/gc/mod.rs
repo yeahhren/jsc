@@ -6,6 +6,7 @@ mod raw;
 mod sys;
 pub mod trace;
 pub mod capture;
+pub mod roots;
 pub mod weak;
 
 pub use galloc::{alloc_nz, GcAlloc};

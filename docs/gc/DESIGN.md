@@ -49,3 +49,21 @@ non-moving; it needs write-watch as its only barrier.
 - A raw `&ObjBox` is valid only until the next GC safepoint on this thread unless pinned by being on the stack.
 - No GC ref may live in memory not reachable by Trace (verifier enforces).
 - Every store of a Value/Obj into managed memory that outlives the statement goes through a barriered setter.
+
+## Revisions after the S1 audit (authoritative where they differ from above)
+- **Marking is incremental on the mutator, not on a second thread.** Object payloads are Rust `Vec`s that the mutator
+  reallocates and `Rc` leaves with non-atomic counts. A second thread tracing them is a data race; finalising dead
+  cells (dropping `Rc`s) off-thread corrupts refcounts. Incremental slices on the single mutator thread (<=100 us each,
+  Dijkstra insertion barrier) have no such race. A background thread is used only for work that touches no live data:
+  zeroing and decommitting freed regions, building free handle lists.
+- **Roots are exact for the object graph, conservative only for native-stack temporaries.** Vm fields, jobs, timers,
+  modules, host data and captures are traced exactly (`gc/roots.rs`, `HostData::trace`, `gc/capture.rs`). Builtins hold
+  `Vec<Value>` temporaries across calls into JS; auditing every such local is not tractable, so the root scan also walks
+  the native stack and, for any word that points into a live opaque allocation (the engine allocator knows block
+  bounds), scans that block for handle words. Heap-resident holders (anything reachable from a managed cell) must still
+  be reachable through `Trace`; the verifier enforces it.
+- **Young generation is copied, old generation is marked incrementally and evacuated by region.** Because `Obj` is a
+  handle index, a move rewrites one table entry and holders never change. Cells whose raw address is on the stack pin
+  their whole region (region is promoted in place).
+- **Native-closure and job captures cannot be forgotten**: `gc::capture::{job, handler, continuation}` and
+  `native_fn_rooted` take the captured state as a `Trace` value that the closure receives by reference.
