@@ -10,3 +10,4 @@
 *.log
 /vendor/
 /.claude/
+/target-ui

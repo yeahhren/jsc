@@ -1,0 +1,16 @@
+column @0,0 400x300
+  text "Count: 0" @16,16 52x18
+  row @16,42 368x40
+    row @16,42 115x40
+      text "Increment" @40,53 67x18
+    row @297,42 87x40
+      text "Reset" @321,53 39x18
+  box @16,90 40x40
+count=2
+reset ok
+text 16 29.97 14 w400 #1c1b1fff "Count: 0"
+text 40 66.97 14 w600 #ffffffff "Increment"
+text 321 66.97 14 w600 #ffffffff "Reset"
+typing ok
+lazy rendered few
+scrolled

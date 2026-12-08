@@ -5,7 +5,7 @@ bin="target/$target/release/overture"
 case "$target" in *windows*) bin="$bin.exe"; ext=.exe;; *) ext=;; esac
 tmp="$(mktemp -d)"
 fail=0
-for src in tests/smoke/*.ts tests/smoke/*.js; do
+for src in tests/smoke/*.ts tests/smoke/*.tsx tests/smoke/*.js; do
   name="${src%.*}"
   expected="$name.expected"
   [ -f "$expected" ] || continue

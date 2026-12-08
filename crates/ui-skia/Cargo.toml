@@ -1,0 +1,20 @@
+[package]
+name = "overture-ui-skia"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Skia Graphite rendering backend for overture:ui, loaded on demand through the FFI layer"
+build = "build.rs"
+
+[lib]
+name = "overture_ui"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+skia-safe = { version = "0.158", features = ["binary-cache"] }
+winit = { version = "0.30.2", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen"] }
+softbuffer = { version = "0.4", default-features = false, features = ["x11", "wayland", "wayland-dlopen"] }
+
+[target.'cfg(any(all(windows, target_arch = "x86_64"), all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64"))))'.dependencies]
+skia-safe = { version = "0.158", features = ["binary-cache", "graphite", "vulkan"] }
+ash = "0.38"
