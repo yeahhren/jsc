@@ -118,6 +118,7 @@ pub fn blank_realm() -> RealmState {
             html_dda: false,
             intr: Default::default(),
             fast: Default::default(),
+            roots: Vec::new(),
         }))),
     );
     let make = |class: Class| Obj::new(Some(object_proto.clone()), class);

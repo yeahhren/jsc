@@ -18,6 +18,7 @@ pub struct NativeFunc {
     pub html_dda: bool,
     pub intr: std::cell::Cell<u8>,
     pub fast: std::cell::Cell<usize>,
+    pub roots: Vec<Value>,
 }
 
 pub struct BoundFunc {

@@ -4,6 +4,7 @@ mod mark;
 mod marker;
 mod raw;
 mod sys;
+pub mod trace;
 pub mod weak;
 
 pub use galloc::{alloc_nz, GcAlloc};

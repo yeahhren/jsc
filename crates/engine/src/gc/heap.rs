@@ -208,7 +208,7 @@ impl Heap {
         let mut base = std::ptr::null_mut();
         let mut watch = true;
         while gib >= 1 {
-            base = sys::reserve_watch(gib << 30);
+            base = if std::env::var_os("JSC_GC_NO_WATCH").is_some() { std::ptr::null_mut() } else { sys::reserve_watch(gib << 30) };
             if base.is_null() {
                 watch = false;
                 base = sys::reserve(gib << 30);
@@ -787,11 +787,12 @@ impl Heap {
         if !self.ready || self.in_gc {
             return;
         }
+        let trig = if self.watch { self.nursery } else { self.nursery.max(self.old_bytes) };
         if !self.marking {
-            if self.alloc_since >= self.nursery {
+            if self.alloc_since >= trig {
                 self.start_cycle(false);
             }
-        } else if self.alloc_since >= self.nursery * 2 {
+        } else if self.alloc_since >= trig * 2 {
             while super::marker::busy() {
                 std::thread::yield_now();
             }
@@ -838,6 +839,7 @@ impl Heap {
     unsafe fn start_cycle_with(&mut self, force_full: bool, sync: bool) {
         let t0 = std::time::Instant::now();
         self.in_gc = true;
+        let sync = sync || !self.watch;
         let mut acc = 0usize;
         self.marks.clear();
         let mut full = force_full || !self.watch || !self.generational || self.old_bytes + self.nursery >= self.old_limit;
