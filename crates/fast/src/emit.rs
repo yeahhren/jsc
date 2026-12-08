@@ -552,9 +552,11 @@ impl<'a, 'b> Emitter<'a, 'b> {
 
     fn guard_call_ok(&mut self, tidx: u32, argc: u32, tgt: u32) -> (Value, Value) {
         let base = self.stack.len() - (argc as usize + 2);
-        self.materialize(base);
+        if !matches!(self.stack[base], Opd::Ref(..)) {
+            self.materialize(base);
+        }
         self.materialize(base + 1);
-        let a = self.pos(base);
+        let a = self.operand_addr(base);
         let saved = self.cur_pc;
         self.cur_pc = tgt as usize;
         let cache = self.site(true);
@@ -610,6 +612,14 @@ impl<'a, 'b> Emitter<'a, 'b> {
     }
 
     fn try_guard_fuse(&mut self, pc: usize, tidx: u32, argc: u32, tgt: u32) -> bool {
+        let r = self.try_guard_fuse_inner(pc, tidx, argc, tgt);
+        if std::env::var_os("JSC_DBG_FUSE").is_some() {
+            eprintln!("guard fuse pc={pc} tgt={tgt} -> {r}");
+        }
+        r
+    }
+
+    fn try_guard_fuse_inner(&mut self, pc: usize, tidx: u32, argc: u32, tgt: u32) -> bool {
         let g = tgt as usize;
         let code = self.code;
         let ops = &code.ops;
@@ -648,6 +658,10 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.switch_to_block(cont);
         self.guard_call_env(tidx, cache);
         let snap = self.stack.clone();
+        if let Opd::Ref(..) = self.stack[base] {
+            let z = self.b.ins().f64const(0.0);
+            self.stack[base] = Opd::Num(z);
+        }
         for q in pc + 1..g - 1 {
             if self.skip == Some(q) {
                 self.skip = None;
@@ -1735,6 +1749,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let pc = self.cur_pc;
         let x = self.guard_num_operand(ia, pc);
         let y = self.guard_num_operand(ib, pc);
+        if kind == Some(Kind::Add) {
+            self.prof_exec();
+        }
         self.stack.truncate(n - 2);
         if let Some(cc) = cmp_cc {
             let r = self.b.ins().fcmp(cc, x, y);
@@ -3308,6 +3325,13 @@ impl<'a, 'b> Emitter<'a, 'b> {
                                 None => self.trap_num_operand(i),
                             };
                             self.b.def_var(v, x);
+                        } else if self.plan.unread[l] && (is_init || !self.plan.locals[l].tdz) {
+                            if let Opd::Mem = self.stack[i] {
+                                let a = self.pos(i);
+                                self.drop_at(a);
+                            }
+                            self.stack.pop();
+                            return;
                         } else {
                             let dst = self.mem_local(l);
                             if !is_init && self.plan.locals[l].tdz {
@@ -3379,7 +3403,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 self.flush_refs(None);
                 let locals: Vec<usize> = (0..self.plan.locals.len()).filter(|l| self.plan.locals[*l].sid == pc).collect();
                 for l in locals {
-                    if self.mem_of[l].is_some() {
+                    if self.mem_of[l].is_some() && !(self.plan.unread[l] && !self.plan.locals[l].tdz) {
                         let a = self.mem_local(l);
                         self.drop_at(a);
                         let t = if self.plan.locals[l].tdz { 8 } else { 0 };
@@ -3393,7 +3417,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 let sid = *self.plan.scopes[pc].last().unwrap();
                 let locals: Vec<usize> = (0..self.plan.locals.len()).filter(|l| self.plan.locals[*l].sid == sid).collect();
                 for l in locals {
-                    if self.mem_of[l].is_some() {
+                    if self.mem_of[l].is_some() && !(self.plan.unread[l] && !self.plan.locals[l].tdz) {
                         let a = self.mem_local(l);
                         self.drop_at(a);
                     }
