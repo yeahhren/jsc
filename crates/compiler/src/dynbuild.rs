@@ -242,8 +242,23 @@ fn uses_intl(code: &FuncCode) -> bool {
     code.strs.iter().any(|s| INTL_NAMES.iter().any(|n| s.units().iter().copied().eq(n.encode_utf16()))) || code.funcs.iter().any(|f| uses_intl(f))
 }
 
-pub fn build_executable(src: &Path, out: &Path, opts: &CompileOptions, force_intl: bool) -> Result<BuildReport> {
+pub struct Prepared {
+    pub text: String,
+    pub modules: usize,
+    pub builtins: Vec<String>,
+}
+
+pub fn prepare(src: &Path) -> Result<Prepared> {
     let text = std::fs::read_to_string(src).map_err(|e| anyhow!("cannot read {}: {e}", src.display()))?;
+    if crate::bundler::is_script_only(src, &text) {
+        return Ok(Prepared { text, modules: 1, builtins: Vec::new() });
+    }
+    let b = crate::bundler::bundle(src, &crate::bundler::BundleOptions::default())?;
+    Ok(Prepared { text: b.code, modules: b.modules, builtins: b.builtins })
+}
+
+pub fn build_executable(src: &Path, out: &Path, opts: &CompileOptions, force_intl: bool) -> Result<BuildReport> {
+    let text = prepare(src)?.text;
     let t0 = Instant::now();
     let origin: Rc<str> = Rc::from(src.to_string_lossy().as_ref());
     let mut code = overture_engine::compiler::compile_script_in(&text, origin).map_err(|e| anyhow!("{}", e.0))?;

@@ -8,6 +8,7 @@ name = "overture_compiler"
 
 [dependencies]
 overture-base = { path = "../base" }
+overture-bundler = { path = "../bundler" }
 anyhow = "1.0.105"
 cc = "1.13.0"
 cranelift-codegen = "0.138.1"

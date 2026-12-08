@@ -153,3 +153,5 @@ pub fn build_executable(src: &Path, out: &Path, opts: &CompileOptions) -> Result
     t.link = t4.elapsed();
     Ok(BuildReport { timings: t, object_bytes: obj.len(), exe })
 }
+
+pub use overture_bundler as bundler;

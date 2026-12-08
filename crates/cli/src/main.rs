@@ -16,6 +16,8 @@ struct Args {
     emit_obj: bool,
     time: bool,
     jit: bool,
+    typed: bool,
+    dynamic: bool,
     intl: bool,
     quiet: bool,
     color: Option<Mode>,
@@ -46,6 +48,8 @@ fn parse_args() -> Result<Args> {
         emit_obj: false,
         time: false,
         jit: false,
+        typed: false,
+        dynamic: false,
         intl: false,
         quiet: false,
         color: None,
@@ -79,6 +83,8 @@ fn parse_args() -> Result<Args> {
             "--verify" => a.opts.verify = true,
             "--time" => a.time = true,
             "--jit" => a.jit = true,
+            "--typed" => a.typed = true,
+            "--dynamic" => a.dynamic = true,
             "--intl" => a.intl = true,
             "--emit" => {
                 let v = it.next().unwrap_or_default();
@@ -303,7 +309,7 @@ fn real_main() -> Result<()> {
             if !a.quiet {
                 ui::step("building", &file.display().to_string());
             }
-            let dynamic = matches!(file.extension().and_then(|e| e.to_str()), Some("js" | "cjs"));
+            let dynamic = use_dynamic(&file, &a);
             let rep = if dynamic {
                 overture_compiler::dynbuild::build_executable(&file, &out, &a.opts, a.intl)?
             } else {
@@ -318,11 +324,38 @@ fn real_main() -> Result<()> {
             }
             Ok(())
         }
+        "bundle" => {
+            let p = overture_compiler::dynbuild::prepare(&file)?;
+            match &a.out {
+                Some(o) => std::fs::write(o, p.text)?,
+                None => print!("{}", p.text),
+            }
+            Ok(())
+        }
         "exec" => std::process::exit(dynamic::run(&file, a.jit)?),
-        "run" => run_jit(&file, &a),
+        "run" => {
+            if use_dynamic(&file, &a) {
+                std::process::exit(dynamic::run(&file, a.jit)?)
+            }
+            run_jit(&file, &a)
+        }
         "dev" => dev(&file, &a),
         other => bail!("unknown command `{other}`; run `overture help` for the list"),
     }
+}
+
+fn use_dynamic(file: &Path, a: &Args) -> bool {
+    if a.typed {
+        return false;
+    }
+    if a.dynamic || file.extension().and_then(|e| e.to_str()) != Some("ts") {
+        return true;
+    }
+    let Ok(src) = std::fs::read_to_string(file) else { return true };
+    if src.contains("import ") || src.contains("export ") || src.contains("require(") || src.contains("import(") {
+        return true;
+    }
+    overture_compiler::frontend(&src, &file.to_string_lossy(), &a.opts).is_err()
 }
 
 fn read(p: &Path) -> Result<String> {
