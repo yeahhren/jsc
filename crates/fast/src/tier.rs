@@ -322,7 +322,8 @@ fn hook(code: *const FuncCode, pc: i32, normal: bool) {
         }
         let mgr = slot.as_mut().unwrap();
         let name = unsafe { (*code).name.to_string() };
-        if normal {
+        let loop_first = normal && pc >= 0 && !unsafe { jsc_engine::tier::osr_ready(code) };
+        if normal && !loop_first {
             let t0 = std::time::Instant::now();
             match mgr.compile(code, None) {
                 Ok(f) => {
@@ -341,11 +342,14 @@ fn hook(code: *const FuncCode, pc: i32, normal: bool) {
                 }
             }
         }
-        if pc >= 0 {
+        if pc >= 0 && (loop_first || !normal) {
             let t0 = std::time::Instant::now();
             match mgr.compile(code, Some(pc as usize)) {
                 Ok(f) => {
                     unsafe { jsc_engine::tier::install_osr(code, f, pc as u32) };
+                    if loop_first {
+                        unsafe { jsc_engine::tier::requeue(code) };
+                    }
                     if verbose {
                         eprintln!("tier: osr unit for {name} at {pc} in {:?}", t0.elapsed());
                     }

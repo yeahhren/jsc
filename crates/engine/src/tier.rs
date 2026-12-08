@@ -119,6 +119,18 @@ pub unsafe fn install_osr(code: *const FuncCode, f: usize, pc: u32) {
     }
 }
 
+pub unsafe fn osr_ready(code: *const FuncCode) -> bool {
+    hot_of(code).is_some_and(|h| h.osr_fn != 0)
+}
+
+pub unsafe fn requeue(code: *const FuncCode) {
+    if let Some(h) = hot_of(code) {
+        h.state = STATE_COUNTING;
+        h.count = threshold();
+        h.osr_tried = 1;
+    }
+}
+
 pub unsafe fn install(code: *const FuncCode, f: FastFn, calls: &[*mut CallCache]) {
     let Some(h) = hot_of(code) else { return };
     let old = (*code).fast.get().map(|p| p as usize).unwrap_or(0);
