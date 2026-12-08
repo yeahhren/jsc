@@ -240,21 +240,25 @@ class Readable extends Stream {
   static toWeb(r) { return new ReadableStream({ async pull(c) { const v = await r[Symbol.asyncIterator]().next(); if (v.done) c.close(); else c.enqueue(v.value); } }); }
 }
 
+function initWritable(self, options) {
+  self._writableState = {
+    objectMode: !!(options.objectMode || options.writableObjectMode),
+    highWaterMark: options.highWaterMark !== undefined ? options.highWaterMark : options.objectMode ? 16 : 16384,
+    decodeStrings: options.decodeStrings !== false, defaultEncoding: options.defaultEncoding || "utf8",
+    length: 0, writing: false, queue: [], ending: false, ended: false, finished: false, destroyed: false, errored: null,
+    needDrain: false, corked: 0, autoDestroy: options.autoDestroy !== false, emitClose: options.emitClose !== false, closed: false, pendingcb: 0,
+  };
+  self.writable = true;
+  if (typeof options.write === "function") self._write = options.write;
+  if (typeof options.writev === "function") self._writev = options.writev;
+  if (typeof options.final === "function") self._final = options.final;
+  if (typeof options.destroy === "function") self._destroy = options.destroy;
+}
+
 class Writable extends Stream {
   constructor(options = {}) {
     super(options);
-    this._writableState = {
-      objectMode: !!(options.objectMode || options.writableObjectMode),
-      highWaterMark: options.highWaterMark !== undefined ? options.highWaterMark : options.objectMode ? 16 : 16384,
-      decodeStrings: options.decodeStrings !== false, defaultEncoding: options.defaultEncoding || "utf8",
-      length: 0, writing: false, queue: [], ending: false, ended: false, finished: false, destroyed: false, errored: null,
-      needDrain: false, corked: 0, autoDestroy: options.autoDestroy !== false, emitClose: options.emitClose !== false, closed: false, pendingcb: 0,
-    };
-    this.writable = true;
-    if (typeof options.write === "function") this._write = options.write;
-    if (typeof options.writev === "function") this._writev = options.writev;
-    if (typeof options.final === "function") this._final = options.final;
-    if (typeof options.destroy === "function") this._destroy = options.destroy;
+    initWritable(this, options);
   }
   get writableEnded() { return this._writableState.ending; }
   get writableFinished() { return this._writableState.finished; }
@@ -366,7 +370,7 @@ class Writable extends Stream {
 class Duplex extends Readable {
   constructor(options = {}) {
     super(options);
-    Writable.call(this, options);
+    initWritable(this, options);
     if (options.allowHalfOpen === false) this.once("end", () => this.end());
   }
 }

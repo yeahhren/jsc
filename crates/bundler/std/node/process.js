@@ -233,4 +233,10 @@ H.setExitHook && H.setExitHook(() => {
   return process.exitCode === undefined ? c : process.exitCode | 0;
 });
 
+H.setRejectionHook && H.setRejectionHook((reason, promise) => {
+  if (process.listenerCount("unhandledRejection") === 0) return false;
+  process.emit("unhandledRejection", reason, promise);
+  return true;
+});
+
 module.exports = process;
