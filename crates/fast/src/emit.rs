@@ -143,6 +143,7 @@ pub struct Emitter<'a, 'b> {
     fwd: HashMap<(usize, u32), Fwd>,
     tdz_ok: std::collections::HashSet<usize>,
     skip_to: Option<usize>,
+    fused_join: Option<usize>,
     math_fused: Option<usize>,
     cold: u32,
     env_ovr: Option<Value>,
@@ -294,6 +295,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             fwd: HashMap::new(),
             tdz_ok: std::collections::HashSet::new(),
             skip_to: None,
+            fused_join: None,
             math_fused: None,
             cold: 0,
             env_ovr: None,
@@ -1257,7 +1259,15 @@ impl<'a, 'b> Emitter<'a, 'b> {
             if self.plan.depth[pc] < 0 {
                 continue;
             }
-            if let Some(blk) = self.blocks.get(&pc).copied() {
+            if let Some(t) = self.skip_to {
+                if pc == t {
+                    self.skip_to = None;
+                }
+                continue;
+            }
+            if self.fused_join == Some(pc) {
+                self.fused_join = None;
+            } else if let Some(blk) = self.blocks.get(&pc).copied() {
                 self.known.clear();
                 self.fwd.clear();
                 self.tdz_ok.clear();
@@ -1274,12 +1284,6 @@ impl<'a, 'b> Emitter<'a, 'b> {
             }
             if self.skip == Some(pc) {
                 self.skip = None;
-                continue;
-            }
-            if let Some(t) = self.skip_to {
-                if pc == t {
-                    self.skip_to = None;
-                }
                 continue;
             }
             if self.terminated {
@@ -2509,6 +2513,110 @@ impl<'a, 'b> Emitter<'a, 'b> {
         Some((id, nobj as u64))
     }
 
+    fn try_select(&mut self, pc: usize, t: usize) -> bool {
+        let n = self.stack.len();
+        let Some(Opd::Bool(c)) = self.stack.last().copied() else { return false };
+        let code = self.code;
+        let ops = &code.ops;
+        if t <= pc + 2 || t > ops.len() {
+            return false;
+        }
+        let Op::Jump(l2) = ops[t - 1] else { return false };
+        let l2 = l2 as usize;
+        if l2 <= t || l2 >= ops.len() || self.plan.depth[l2] < 0 || self.plan.depth[l2] as usize != n {
+            return false;
+        }
+        if (pc + 2..l2).any(|q| q != t && q != t - 1 && self.plan.leaders[q]) {
+            return false;
+        }
+        let jumps_to = |l: usize| ops.iter().enumerate().filter(|(q, o)| self.plan.depth[*q] >= 0 && super::plan::target_of(o).is_some_and(|x| x as usize == l)).count();
+        if jumps_to(l2) != 1 || jumps_to(t) != 1 {
+            return false;
+        }
+        let arm_ok = |this: &Self, lo: usize, hi: usize| -> bool {
+            let mut d = 0i32;
+            for q in lo..hi {
+                match &ops[q] {
+                    Op::Num(_) => d += 1,
+                    Op::GetVar(h, s) => match this.local_index(q, *h, *s) {
+                        Ok(l) if this.var_of[l].is_some() => d += 1,
+                        _ => return false,
+                    },
+                    Op::Add | Op::Sub | Op::Mul | Op::Div => {
+                        d -= 1;
+                        if d < 1 {
+                            return false;
+                        }
+                    }
+                    _ => return false,
+                }
+            }
+            d == 1
+        };
+        if !arm_ok(self, pc + 1, t - 1) || !arm_ok(self, t, l2) {
+            return false;
+        }
+        self.stack.pop();
+        let base = self.stack.len();
+        for q in pc + 1..t - 1 {
+            self.cur_pc = q;
+            self.op(q);
+        }
+        let Some(ra) = self.num_of(base) else { unreachable!() };
+        self.stack.truncate(base);
+        for q in t..l2 {
+            self.cur_pc = q;
+            self.op(q);
+        }
+        let Some(rb) = self.num_of(base) else { unreachable!() };
+        self.stack.truncate(base);
+        let ia = self.b.ins().bitcast(types::I64, MemFlagsData::new(), ra);
+        let ib = self.b.ins().bitcast(types::I64, MemFlagsData::new(), rb);
+        let r = self.b.ins().select(c, ia, ib);
+        let rf = self.b.ins().bitcast(types::F64, MemFlagsData::new(), r);
+        self.stack.push(Opd::Num(rf));
+        self.skip_to = Some(l2 - 1);
+        self.fused_join = Some(l2);
+        true
+    }
+
+    fn try_method_fuse(&mut self, pc: usize) -> bool {
+        if self.layout.is_none() {
+            return false;
+        }
+        let ops = &self.code.ops;
+        let (Some(Op::GetProp(idx)), Some(Op::Swap)) = (ops.get(pc + 1), ops.get(pc + 2)) else { return false };
+        if (pc + 1..=pc + 2).any(|q| self.plan.leaders[q] || self.blocks.contains_key(&q) || self.gmap.contains_key(&q)) {
+            return false;
+        }
+        let idx = *idx as u32;
+        if self.is_length(idx) {
+            return false;
+        }
+        let i = self.stack.len() - 1;
+        match self.stack[i] {
+            Opd::Ref(l, src) => {
+                self.stack[i] = Opd::Mem;
+                self.stack.push(Opd::Mem);
+                self.cur_pc = pc + 1;
+                self.cur_ref = Some(l);
+                self.emit_getprop(idx, i, Some(src), false);
+                let this = self.pos(i + 1);
+                self.copy_or_clone(this, src);
+            }
+            Opd::Mem => {
+                let (a, b) = (self.pos(i), self.pos(i + 1));
+                self.copy_val(b, a);
+                self.stack.push(Opd::Mem);
+                self.cur_pc = pc + 1;
+                self.emit_getprop(idx, i, Some(b), false);
+            }
+            _ => return false,
+        }
+        self.skip_to = Some(pc + 2);
+        true
+    }
+
     fn math_fusion(&mut self, pc: usize) -> Option<(u64, u32, u64)> {
         if !self.tier2 || !self.spec || self.layout.is_none() {
             return None;
@@ -3215,6 +3323,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 self.jump_to(pc, *t);
                 self.terminated = true;
             }
+            Op::JumpIfFalse(t) if self.spec && self.try_select(pc, *t as usize) => {}
+            Op::Dup if self.try_method_fuse(pc) => {}
             Op::JumpIfFalse(t) | Op::JumpIfTrue(t) => {
                 let i = self.stack.len() - 1;
                 let c = self.truthy_consume(i);
