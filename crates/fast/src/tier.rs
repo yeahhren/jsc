@@ -262,7 +262,7 @@ impl Main {
     }
 
     fn plan_fb(&mut self, i: usize, osr: Option<usize>) -> Option<(Rc<FuncCode>, SiteAddrs, Option<(usize, emit::OsrMap)>)> {
-        if std::env::var_os("JSC_FB_INLINE").is_none() {
+        if std::env::var_os("JSC_NO_FB_INLINE").is_some() {
             return None;
         }
         let chosen = self.chosen(i);
