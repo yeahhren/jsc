@@ -574,11 +574,13 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.switch_to_block(join);
     }
 
-    fn store_set_value(&mut self, slot: Value, vi: usize, v: Value) {
+    fn store_set_value(&mut self, slot: Value, vi: usize, v: Value, holder: Value) {
         match self.stack[vi] {
             Opd::Num(x) => self.store_num(slot, x),
             Opd::Bool(x) => self.store_bool(slot, x),
             _ => {
+                let cell = self.load_obj(holder);
+                self.gc_barrier(cell);
                 self.copy_val(slot, v);
                 self.store_tag(v, 0);
             }
@@ -735,7 +737,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.br(wr, c6, slow);
         self.b.switch_to_block(c6);
         self.drop_at(slot);
-        self.store_set_value(slot, n - 1, v);
+        self.store_set_value(slot, n - 1, v, ab);
         if let Some(fm) = memo_l.and_then(|rl| self.fc_key(rl, idx)) {
                 let one = self.b.ins().iconst(types::I8, 1);
                 self.b.def_var(fm.valid, one);
@@ -798,7 +800,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let ptr = self.b.ins().load(types::I64, TRUSTED, o, l.vals_ptr as i32);
         let off = self.b.ins().imul_imm(len, l.prop_size as i64);
         let slot = self.b.ins().iadd(ptr, off);
-        self.store_set_value(slot, n - 1, v);
+        self.store_set_value(slot, n - 1, v, ab);
         let fl = self.b.ins().iconst(types::I8, jsc_engine::property::ALL as i64);
         self.b.ins().store(TRUSTED, fl, slot, l.prop_flags as i32);
         let nl = self.b.ins().iadd_imm_s(len, 1);
@@ -850,6 +852,10 @@ impl<'a, 'b> Emitter<'a, 'b> {
     }
 
     fn env_at(&mut self, l: &Layout, hops: u32) -> Value {
+        self.env_cell_at(l, hops).1
+    }
+
+    fn env_cell_at(&mut self, l: &Layout, hops: u32) -> (Value, Value) {
         let mut e = if self.env_mode {
             self.b.use_var(self.cur_env)
         } else if let Some(ep) = self.env_ovr {
@@ -864,7 +870,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         }
         let p = self.obj_ptr(e);
         let vars = self.b.ins().load(types::I64, TRUSTED, p, l.env_vars_ptr as i32);
-        vars
+        (p, vars)
     }
 
     pub(super) fn emit_getouter(&mut self, hops: u32, slot: u32, dst: Value) {
@@ -1008,10 +1014,11 @@ impl<'a, 'b> Emitter<'a, 'b> {
     pub(super) fn emit_initouter(&mut self, hops: u32, slot: u32, src: Value) {
         let l = self.layout.expect("env mode layout");
         self.evc_kill(None);
-        let vars = self.env_at(&l, hops);
+        let (ecell, vars) = self.env_cell_at(&l, hops);
         let addr = self.b.ins().iadd_imm_s(vars, slot as i64 * VSZ as i64);
         let vt = self.load_tag(addr);
         self.drop_known(addr, vt);
+        self.gc_barrier(ecell);
         self.copy_val(addr, src);
         self.store_tag(src, 0);
     }
@@ -1029,7 +1036,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let cur = self.cur_env_raw();
         let slow = self.blk();
         let join = self.blk();
-        let vars = self.env_at(&l, hops);
+        let (ecell, vars) = self.env_cell_at(&l, hops);
         let addr = self.b.ins().iadd_imm_s(vars, slot as i64 * VSZ as i64);
         let vt = self.load_tag(addr);
         let em = self.word_eq(addr, jsc_engine::value::EMPTY_BITS);
@@ -1038,6 +1045,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.br(init, wr, slow);
         self.b.switch_to_block(wr);
         self.drop_known(addr, vt);
+        self.gc_barrier(ecell);
         self.copy_val(addr, src);
         self.store_tag(src, 0);
         self.b.ins().jump(join, &[]);
@@ -1139,6 +1147,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let off = self.b.ins().imul_imm(len, l.prop_size as i64);
         let slot = self.b.ins().iadd(ptr, off);
         let v = self.pos(n - 1);
+        let sv = self.stack[n - 1];
+        self.gc_barrier_if_ref(o, sv);
         self.copy_val(slot, v);
         let fl = self.b.ins().iconst(types::I8, jsc_engine::property::ALL as i64);
         self.b.ins().store(TRUSTED, fl, slot, l.prop_flags as i32);
@@ -1467,6 +1477,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             }
             _ => {
                 self.drop_at(el);
+                self.gc_barrier(o);
                 self.copy_val(el, v);
             }
         }

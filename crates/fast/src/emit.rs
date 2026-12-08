@@ -1097,6 +1097,24 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let w = self.load_word(a);
         self.obj_ptr(w)
     }
+    fn gc_barrier(&mut self, cell: Value) {
+        let fl = self.b.ins().load(types::I8, TRUSTED, cell, -12);
+        let t = self.b.ins().band_imm(fl, (jsc_engine::gc::handle::F_OLD | jsc_engine::gc::handle::F_REMEMBERED) as i64);
+        let slow = self.blk();
+        let done = self.blk();
+        self.b.ins().brif(t, slow, &[], done, &[]);
+        self.b.switch_to_block(slow);
+        self.b.set_cold_block(slow);
+        let r = self.hrefs["jsc_f_barrier"];
+        self.b.ins().call(r, &[cell]);
+        self.b.ins().jump(done, &[]);
+        self.b.switch_to_block(done);
+    }
+    fn gc_barrier_if_ref(&mut self, cell: Value, opd: Opd) {
+        if !matches!(opd, Opd::Num(_) | Opd::Int(_) | Opd::Bool(_)) {
+            self.gc_barrier(cell);
+        }
+    }
     fn mask_ptr(&mut self, w: Value) -> Value {
         self.b.ins().band_imm(w, jsc_engine::value::PTR_MASK as i64)
     }
@@ -2819,6 +2837,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.switch_to_block(kv);
         let off = self.b.ins().imul_imm(elen, VSZ as i64);
         let slot = self.b.ins().iadd(ep, off);
+        self.gc_barrier(o);
         self.copy_val(slot, arg);
         self.store_tag(arg, 0);
         self.b.ins().jump(cont, &[]);

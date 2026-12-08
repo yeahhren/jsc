@@ -32,6 +32,7 @@ pub const HELPERS: &[(&str, &str, bool)] = &[
     ("jsc_f_newobject", "ppi", false),
     ("jsc_f_newarray", "pp", false),
     ("jsc_f_arraypush", "pp", false),
+    ("jsc_f_barrier", "p", false),
     ("jsc_f_getelem_ic", "ppp", true),
     ("jsc_f_setelem_ic", "pppp", true),
     ("jsc_f_hofguard", "ppi", true),

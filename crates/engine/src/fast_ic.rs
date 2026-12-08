@@ -345,6 +345,12 @@ pub unsafe extern "C" fn jsc_f_newarray(vm: *mut Vm, dst: *mut Value) {
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn jsc_f_barrier(cell: *mut u8) {
+    let h = crate::gc::handle::header_of(cell);
+    crate::gc::collect::barrier((*h).idx());
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn jsc_f_arraypush(vm: *mut Vm, base: *mut Value) {
     let v = take(base.add(1));
     if let View::Obj(a) = (&*base).view() {
@@ -546,6 +552,7 @@ pub fn symbols() -> Vec<(&'static str, usize)> {
         ("jsc_f_newobject", jsc_f_newobject as *const () as usize),
         ("jsc_f_newarray", jsc_f_newarray as *const () as usize),
         ("jsc_f_arraypush", jsc_f_arraypush as *const () as usize),
+        ("jsc_f_barrier", jsc_f_barrier as *const () as usize),
         ("jsc_f_getelem_ic", jsc_f_getelem_ic as *const () as usize),
         ("jsc_f_setelem_ic", jsc_f_setelem_ic as *const () as usize),
         ("jsc_f_hofguard", jsc_f_hofguard as *const () as usize),
