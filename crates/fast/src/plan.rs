@@ -715,6 +715,15 @@ fn spec_classify(code: &FuncCode, plan: &mut Plan, da_ok: Vec<bool>, hints: &[u8
         if plan.depth[pc] < 0 {
             continue;
         }
+        if let Op::HofElem(_) = &code.ops[pc] {
+            if let Some((c, _)) = consumer(code, pc) {
+                if let Op::InitVar(h, s) | Op::SetVar(h, s) = &code.ops[c] {
+                    if let Some(l) = local_of(plan, c, *h, *s) {
+                        numeric[l] = true;
+                    }
+                }
+            }
+        }
         if let Op::GetVar(h, s) = &code.ops[pc] {
             if let Some(l) = local_of(plan, pc, *h, *s) {
                 match use_of(code, pc, hints) {

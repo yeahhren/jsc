@@ -273,6 +273,9 @@ pub fn define<M: Module>(
     if std::env::var_os("JSC_DUMP_OPS").is_some() {
         eprintln!("== {} kind={:?} this={:?}", code.name.to_string(), code.kind, code.this_slot);
         eprintln!("num={:?} spec={:?} int={:?} spec_on={} hints={:?}", plan.num_class, plan.spec_class, plan.int_class, plan.spec, hints);
+        for (l, li) in plan.locals.iter().enumerate() {
+            eprintln!("local {l}: sid={} slot={} tdz={} special={} num={} spec={}", li.sid, li.slot, li.tdz, li.special, plan.num_class[l], plan.spec_class[l]);
+        }
         for (pc, op) in code.ops.iter().enumerate() {
             eprintln!("{pc:4} d={:2} {op:?}", plan.depth[pc]);
         }

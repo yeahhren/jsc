@@ -1341,16 +1341,14 @@ impl<'a, 'b> Emitter<'a, 'b> {
         if borrowed.is_some() {
             self.copy_or_clone(a, ab);
         }
-        if self.hof_skip.is_some() {
+        let hof = self.hof_skip.is_some();
+        if hof {
             self.hof_slow(n, a);
-            self.b.ins().jump(join, &[]);
-            self.cold_off();
-            self.b.switch_to_block(join);
-            return;
+        } else {
+            let (vm, exc) = (self.vm, self.exc());
+            let st = self.call("jsc_f_getelem_ic", &[vm, a, exc]).unwrap();
+            self.check(st);
         }
-        let (vm, exc) = (self.vm, self.exc());
-        let st = self.call("jsc_f_getelem_ic", &[vm, a, exc]).unwrap();
-        self.check(st);
         if wn {
             let t = self.tag_eq(a, 3);
             let numb = self.blk();
@@ -1358,7 +1356,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.br(t, numb, bailb);
             self.b.switch_to_block(bailb);
             let resume = self.cur_pc + 1;
-            self.emit_bail(resume);
+            self.emit_bail_ex(resume, !hof);
             self.b.switch_to_block(numb);
             let x = self.b.ins().load(types::F64, TRUSTED, a, 0);
             self.b.ins().jump(join, &[x.into()]);

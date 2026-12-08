@@ -1221,6 +1221,15 @@ impl<'a, 'b> Emitter<'a, 'b> {
             }
         }
     }
+    fn flush_scope_refs(&mut self, sid: usize) {
+        for i in 0..self.stack.len() {
+            if let Opd::Ref(l, _) = self.stack[i] {
+                if self.plan.locals[l].sid == sid {
+                    self.materialize(i);
+                }
+            }
+        }
+    }
     fn flush_refs(&mut self, local: Option<usize>) {
         for i in 0..self.stack.len() {
             if let Opd::Ref(l, _) = self.stack[i] {
@@ -1562,6 +1571,14 @@ impl<'a, 'b> Emitter<'a, 'b> {
 
     fn emit_body(&mut self) {
         let n = self.code.ops.len();
+        let mut jumped = vec![false; n + 1];
+        for q in 0..n {
+            if self.plan.depth[q] >= 0 {
+                if let Some(t) = super::plan::target_of(&self.code.ops[q]) {
+                    jumped[t as usize] = true;
+                }
+            }
+        }
         for pc in 0..n {
             if self.plan.depth[pc] < 0 {
                 continue;
@@ -1572,8 +1589,14 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 }
                 continue;
             }
+            let fall_only = pc > 0 && !jumped[pc] && !self.terminated && self.spec && matches!(self.code.ops[pc - 1], Op::HofElem(_));
             if self.fused_join == Some(pc) {
                 self.fused_join = None;
+            } else if fall_only {
+                self.known.clear();
+                self.fwd.clear();
+                self.tdz_ok.clear();
+                self.clean.clear();
             } else if let Some(blk) = self.blocks.get(&pc).copied() {
                 self.known.clear();
                 self.fwd.clear();
@@ -3879,7 +3902,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
                     self.materialize(n - 2);
                 }
                 self.hof_skip = Some(*t);
-                self.emit_getelem(n, borrowed, false);
+                let wn = borrowed.is_some() && self.want_num(pc);
+                self.emit_getelem(n, borrowed, wn);
                 self.hof_skip = None;
                 self.stack.pop();
             }
@@ -4121,7 +4145,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             Op::PushScope(_) => {
                 self.tdz_ok.clear();
                 self.clean.clear();
-                self.flush_refs(None);
+                self.flush_scope_refs(pc);
                 let locals: Vec<usize> = (0..self.plan.locals.len()).filter(|l| self.plan.locals[*l].sid == pc).collect();
                 for l in locals {
                     if self.mem_of[l].is_some() && !(self.plan.unread[l] && !self.plan.locals[l].tdz) {
@@ -4136,8 +4160,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
             Op::PopScope => {
                 self.tdz_ok.clear();
                 self.clean.clear();
-                self.flush_refs(None);
                 let sid = *self.plan.scopes[pc].last().unwrap();
+                self.flush_scope_refs(sid);
                 let locals: Vec<usize> = (0..self.plan.locals.len()).filter(|l| self.plan.locals[*l].sid == sid).collect();
                 for l in locals {
                     if self.mem_of[l].is_some() && !(self.plan.unread[l] && !self.plan.locals[l].tdz) {
