@@ -28,7 +28,7 @@ unsafe impl Send for Handle {}
 
 pub struct Sampler {
     stop: Arc<AtomicBool>,
-    join: Option<std::thread::JoinHandle<HashMap<u64, u32>>>,
+    join: Option<std::thread::JoinHandle<(HashMap<u64, u32>, HashMap<u64, u32>)>>,
 }
 
 pub fn start() -> Option<Sampler> {
@@ -46,10 +46,12 @@ pub fn start() -> Option<Sampler> {
     let join = std::thread::spawn(move || {
         let target = target;
         let mut counts: HashMap<u64, u32> = HashMap::new();
+        let mut callers: HashMap<u64, u32> = HashMap::new();
         let mut ctx = Context([0; 1232]);
         while !flag.load(Ordering::Relaxed) {
             std::thread::sleep(std::time::Duration::from_micros(500));
             let mut rip = 0u64;
+            let mut caller = 0u64;
             unsafe {
                 if SuspendThread(target.0) == u32::MAX {
                     continue;
@@ -57,14 +59,36 @@ pub fn start() -> Option<Sampler> {
                 ctx.0[0x30..0x34].copy_from_slice(&0x0010_0001u32.to_le_bytes());
                 if GetThreadContext(target.0, &mut ctx) != 0 {
                     rip = u64::from_le_bytes(ctx.0[0xF8..0x100].try_into().unwrap());
+                    let rsp = u64::from_le_bytes(ctx.0[0x98..0xA0].try_into().unwrap());
+                    let mut mbi = [0u8; 48];
+                    let in_jit = |a: u64, mbi: &mut [u8; 48]| VirtualQuery(a as *const c_void, mbi.as_mut_ptr(), 48) != 0 && u32::from_le_bytes(mbi[40..44].try_into().unwrap()) == 0x20000;
+                    let _ = &in_jit;
+                    if rsp != 0 && std::env::var_os("JSC_PROF_CALLERS").is_some() && !in_jit(rip, &mut mbi) {
+                        for k in 0..256u64 {
+                            let wa = rsp + k * 8;
+                            if k % 512 == 0 || wa % 4096 == 0 {
+                                if VirtualQuery(wa as *const c_void, mbi.as_mut_ptr(), 48) == 0 || u32::from_le_bytes(mbi[32..36].try_into().unwrap()) != 0x1000 || u32::from_le_bytes(mbi[36..40].try_into().unwrap()) & 0x101 != 0 {
+                                    break;
+                                }
+                            }
+                            let w = *(wa as *const u64);
+                            if w > 0x10000 && w < 0x7fff_ffff_0000 && VirtualQuery(w as *const c_void, mbi.as_mut_ptr(), 48) != 0 && matches!(u32::from_le_bytes(mbi[36..40].try_into().unwrap()) & 0xff, 0x10 | 0x20 | 0x40 | 0x80) {
+                                caller = w;
+                                break;
+                            }
+                        }
+                    }
                 }
                 ResumeThread(target.0);
             }
             if rip != 0 {
                 *counts.entry(rip).or_insert(0) += 1;
             }
+            if caller != 0 {
+                *callers.entry(caller).or_insert(0) += 1;
+            }
         }
-        counts
+        (counts, callers)
     });
     Some(Sampler { stop, join: Some(join) })
 }
@@ -73,8 +97,16 @@ impl Sampler {
     pub fn finish(mut self) {
         self.stop.store(true, Ordering::Relaxed);
         let Some(join) = self.join.take() else { return };
-        let Ok(counts) = join.join() else { return };
+        let Ok((counts, callers)) = join.join() else { return };
         let total: u32 = counts.values().sum();
+        if let Ok(path) = std::env::var("JSC_PROF_DUMP") {
+            let mut t = String::new();
+            for (a, n) in &callers {
+                t.push_str(&format!("{:x} {}
+", a, n));
+            }
+            let _ = std::fs::write(format!("{path}.callers"), t);
+        }
         if let Ok(path) = std::env::var("JSC_PROF_DUMP") {
             dump_jit(&counts, &path);
         }
@@ -100,6 +132,28 @@ impl Sampler {
                 };
                 *by_name.entry(name).or_insert(0) += n;
             }
+        }
+        let mut crow: HashMap<String, u32> = HashMap::new();
+        unsafe {
+            let p = GetCurrentProcess();
+            for (addr, n) in &callers {
+                let mut buf = vec![0u8; 88 + 512];
+                buf[0..4].copy_from_slice(&88u32.to_le_bytes());
+                buf[80..84].copy_from_slice(&512u32.to_le_bytes());
+                let mut disp = 0u64;
+                let name = if SymFromAddr(p, *addr, &mut disp, buf.as_mut_ptr()) != 0 {
+                    let len = u32::from_le_bytes(buf[76..80].try_into().unwrap()) as usize;
+                    String::from_utf8_lossy(&buf[84..84 + len.min(512)]).to_string()
+                } else {
+                    format!("{:#x}", addr >> 12 << 12)
+                };
+                *crow.entry(name).or_insert(0) += n;
+            }
+        }
+        let mut cr: Vec<_> = crow.into_iter().collect();
+        cr.sort_by(|a, b| b.1.cmp(&a.1));
+        for (name, n) in cr.iter().take(12) {
+            eprintln!("  caller {:5}  {}", n, name);
         }
         let mut rows: Vec<_> = by_name.into_iter().collect();
         rows.sort_by(|a, b| b.1.cmp(&a.1));

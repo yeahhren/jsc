@@ -556,6 +556,17 @@ impl Heap {
     }
 
     unsafe fn alloc_large(&mut self, size: usize, align: usize) -> *mut u8 {
+        self.alloc_large_z(size, align, true)
+    }
+
+    pub unsafe fn alloc_raw(&mut self, size: usize, align: usize) -> *mut u8 {
+        match small_class(size, align) {
+            Some(ci) => self.alloc_small(ci),
+            None => self.alloc_large_z(size, align, false),
+        }
+    }
+
+    unsafe fn alloc_large_z(&mut self, size: usize, align: usize, zeroed: bool) -> *mut u8 {
         if align > BLOCK {
             return std::ptr::null_mut();
         }
@@ -577,7 +588,9 @@ impl Heap {
         for i in 0..n {
             let m = self.meta(b + i);
             dirty |= m.dirty != 0;
-            m.dirty = 0;
+            if zeroed {
+                m.dirty = 0;
+            }
             m.marks = [0; 32];
             m.queued = 0;
             if i == 0 {
@@ -594,7 +607,7 @@ impl Heap {
         self.alloc_since += n * BLOCK;
         self.pend(b);
         let p = self.block_addr(b);
-        if dirty {
+        if dirty && zeroed {
             zero(p, size);
         }
         p as *mut u8
@@ -621,6 +634,43 @@ impl Heap {
         self.release_blocks(b, n);
     }
 
+    unsafe fn extend_in_place(&mut self, b: usize, oldn: usize, newn: usize) -> bool {
+        let end = b + newn;
+        if end > self.max_blocks {
+            return false;
+        }
+        for i in b + oldn..end.min(self.high) {
+            if (*self.free_map.add(i >> 6) >> (i & 63)) & 1 == 0 {
+                return false;
+            }
+        }
+        if end > self.high && !self.ensure_committed(end) {
+            return false;
+        }
+        let old_high = self.high;
+        for i in b + oldn..end {
+            if i < old_high {
+                *self.free_map.add(i >> 6) &= !(1u64 << (i & 63));
+            }
+            let m = self.meta(i);
+            let dirty = m.dirty != 0 && i < old_high;
+            m.dirty = 0;
+            m.marks = [0; 32];
+            m.queued = 0;
+            m.head = b as u32;
+            std::ptr::write_volatile(&mut m.kind, K_CONT);
+            if dirty {
+                zero(self.block_addr(i), BLOCK);
+            }
+        }
+        if end > self.high {
+            self.high = end;
+        }
+        self.in_use += newn - oldn;
+        self.alloc_since += (newn - oldn) * BLOCK;
+        true
+    }
+
     pub unsafe fn realloc(&mut self, p: *mut u8, old_size: usize, align: usize, new_size: usize) -> *mut u8 {
         let oc = small_class(old_size, align);
         let nc = small_class(new_size, align);
@@ -634,6 +684,18 @@ impl Heap {
                         zero(p as usize + m.size, new_size - m.size);
                     }
                     m.size = new_size;
+                    return p;
+                }
+                let oldn = m.ncells as usize;
+                let newn = new_size.div_ceil(BLOCK);
+                if newn > oldn && self.extend_in_place(b, oldn, newn) {
+                    let m = self.meta(b);
+                    let tail = (oldn << BLOCK_SHIFT).min(new_size);
+                    if tail > m.size {
+                        zero(p as usize + m.size, tail - m.size);
+                    }
+                    m.size = new_size;
+                    m.ncells = newn as u32;
                     return p;
                 }
             }

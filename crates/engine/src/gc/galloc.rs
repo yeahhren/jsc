@@ -25,7 +25,7 @@ unsafe impl GlobalAlloc for GcAlloc {
         if on_engine() {
             let h = &mut *HEAP.get();
             if !h.in_gc {
-                let p = h.alloc(layout.size(), layout.align());
+                let p = h.alloc_raw(layout.size(), layout.align());
                 if !p.is_null() {
                     return p;
                 }
