@@ -656,7 +656,7 @@ fn classify(code: &FuncCode, plan: &mut Plan, hints: &[u8]) {
                 }
                 Op::SetVar(h, sl) => {
                     if let Some(l) = local_of(plan, pc, *h, *sl) {
-                        if !get(&st, l) {
+                        if !get(&st, l) && plan.locals[l].tdz {
                             plan.num_class[l] = false;
                         }
                         set(&mut st, l);
