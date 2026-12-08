@@ -116,7 +116,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             }
         }
         let m0 = self.obj_memo(rl);
-        let mvalid = self.b.use_var(m0.valid);
+        let mvalid = if self.memo_ready.contains(&rl) { self.b.use_var(m0.valid) } else { self.b.ins().iconst(types::I8, 0) };
         let msh = self.b.use_var(m0.sh);
         let meq = self.b.ins().icmp_imm(IntCC::Equal, msh, shape as i64);
         let mhit = self.b.ins().band(mvalid, meq);
@@ -1280,6 +1280,31 @@ impl<'a, 'b> Emitter<'a, 'b> {
         o
     }
 
+    fn guard_plain_memo(&mut self, l: &Layout, a: Value, slow: ir::Block) -> Value {
+        let Some(rl) = self.elem_ref.take() else { return self.guard_plain(l, a, slow) };
+        if !self.spec || self.mem_of[rl].is_none() || self.var_s[rl].is_some() {
+            return self.guard_plain(l, a, slow);
+        }
+        let Some((vv, ov)) = self.elmemo.get(&rl).copied() else { return self.guard_plain(l, a, slow) };
+        let valid = self.b.use_var(vv);
+        let hit = self.blk();
+        let miss = self.blk();
+        let join = self.blk();
+        self.b.append_block_param(join, types::I64);
+        self.b.ins().brif(valid, hit, &[], miss, &[]);
+        self.b.switch_to_block(hit);
+        let o = self.b.use_var(ov);
+        self.b.ins().jump(join, &[o.into()]);
+        self.b.switch_to_block(miss);
+        let o = self.guard_plain(l, a, slow);
+        self.b.def_var(ov, o);
+        let one = self.b.ins().iconst(types::I8, 1);
+        self.b.def_var(vv, one);
+        self.b.ins().jump(join, &[o.into()]);
+        self.b.switch_to_block(join);
+        self.b.block_params(join)[0]
+    }
+
     pub(super) fn emit_getelem(&mut self, n: usize, borrowed: Option<Value>, wn: bool) {
         self.materialize_ref(n - 1);
         let a = self.pos(n - 2);
@@ -1301,7 +1326,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         if wn {
             self.b.append_block_param(join, types::F64);
         }
-        let o = self.guard_plain(&l, ab, slow);
+        let o = if borrowed.is_some() { self.guard_plain_memo(&l, ab, slow) } else { self.guard_plain(&l, ab, slow) };
         let key = self.num_key(n - 1, slow);
         let (ii, ep) = self.elem_idx(&l, o, key, slow);
         let kind = self.b.ins().load(types::I8, TRUSTED, o, l.elems_kind as i32);
@@ -1409,7 +1434,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         };
         let slow = self.blk();
         let join = self.blk();
-        let o = self.guard_plain(&l, ab, slow);
+        let o = if borrowed.is_some() { self.guard_plain_memo(&l, ab, slow) } else { self.guard_plain(&l, ab, slow) };
         let key = self.num_key(n - 2, slow);
         let (ii, ep) = self.elem_idx(&l, o, key, slow);
         let kind = self.b.ins().load(types::I8, TRUSTED, o, l.elems_kind as i32);

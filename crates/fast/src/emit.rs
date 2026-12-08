@@ -180,6 +180,9 @@ pub struct Emitter<'a, 'b> {
     objmemo: HashMap<usize, ObjMemo>,
     cgmemo: HashMap<(usize, u32), Variable>,
     mathmemo: HashMap<(u64, u32, u64), Variable>,
+    elmemo: HashMap<usize, (Variable, Variable)>,
+    elem_ref: Option<usize>,
+    memo_ready: std::collections::HashSet<usize>,
     math_shapes: Vec<u64>,
     fcache: HashMap<(usize, Vec<u16>), FieldMemo>,
     evc: HashMap<(u32, u32, u32), (Variable, Variable, Variable)>,
@@ -347,6 +350,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
             objmemo: HashMap::new(),
             cgmemo: HashMap::new(),
             mathmemo: HashMap::new(),
+            elmemo: HashMap::new(),
+            elem_ref: None,
+            memo_ready: std::collections::HashSet::new(),
             math_shapes: Vec::new(),
             fcache: HashMap::new(),
             evc: HashMap::new(),
@@ -879,7 +885,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
     fn kill_memos(&mut self) {
         self.known.clear();
         self.fwd.clear();
-        if self.lenmemo.is_empty() && self.objmemo.is_empty() && self.fcache.is_empty() && self.cgmemo.is_empty() && self.evc.is_empty() && self.mathmemo.is_empty() {
+        if self.lenmemo.is_empty() && self.objmemo.is_empty() && self.fcache.is_empty() && self.cgmemo.is_empty() && self.evc.is_empty() && self.mathmemo.is_empty() && self.elmemo.is_empty() {
             return;
         }
         let z = self.b.ins().iconst(types::I8, 0);
@@ -892,6 +898,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         vars.extend(self.fcache.values().map(|m| m.valid));
         vars.extend(self.cgmemo.values().copied());
         vars.extend(self.mathmemo.values().copied());
+        vars.extend(self.elmemo.values().map(|v| v.0));
         for v in vars {
             self.b.def_var(v, z);
         }
@@ -902,6 +909,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.fwd.retain(|k, _| k.0 != l);
         let z = self.b.ins().iconst(types::I8, 0);
         if let Some((vv, _)) = self.lenmemo.get(&l).copied() {
+            self.b.def_var(vv, z);
+        }
+        if let Some((vv, _)) = self.elmemo.get(&l).copied() {
             self.b.def_var(vv, z);
         }
         if let Some(m) = self.objmemo.get(&l) {
@@ -1039,6 +1049,12 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 if made < 32 && self.mem_of[l].is_some() && self.var_s[l].is_none() {
                     let m = self.obj_memo(l);
                     self.b.def_var(m.valid, z8);
+                    let zo = self.b.ins().iconst(types::I64, 0);
+                    let e = (self.b.declare_var(types::I8), self.b.declare_var(types::I64));
+                    self.b.def_var(e.0, z8);
+                    self.b.def_var(e.1, zo);
+                    self.elmemo.insert(l, e);
+                    self.memo_ready.insert(l);
                     made += 1;
                 }
             }
@@ -3948,7 +3964,10 @@ impl<'a, 'b> Emitter<'a, 'b> {
             Op::HofElem(t) => {
                 let n = self.stack.len();
                 let borrowed = match self.stack[n - 2] {
-                    Opd::Ref(_, src) => Some(src),
+                    Opd::Ref(l, src) => {
+                        self.elem_ref = Some(l);
+                        Some(src)
+                    }
                     _ => None,
                 };
                 if borrowed.is_some() {
@@ -3959,6 +3978,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 self.hof_skip = Some(*t);
                 let wn = borrowed.is_some() && self.want_num(pc);
                 self.emit_getelem(n, borrowed, wn);
+                self.elem_ref = None;
                 self.hof_skip = None;
                 self.stack.pop();
             }
@@ -4322,7 +4342,10 @@ impl<'a, 'b> Emitter<'a, 'b> {
             Op::GetElem => {
                 let n = self.stack.len();
                 let borrowed = match self.stack[n - 2] {
-                    Opd::Ref(_, src) => Some(src),
+                    Opd::Ref(l, src) => {
+                        self.elem_ref = Some(l);
+                        Some(src)
+                    }
                     _ => None,
                 };
                 if borrowed.is_some() {
@@ -4332,12 +4355,16 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 }
                 let wn = self.want_num(pc);
                 self.emit_getelem(n, borrowed, wn);
+                self.elem_ref = None;
                 self.stack.pop();
             }
             Op::SetElem => {
                 let n = self.stack.len();
                 let borrowed = match self.stack[n - 3] {
-                    Opd::Ref(_, src) => Some(src),
+                    Opd::Ref(l, src) => {
+                        self.elem_ref = Some(l);
+                        Some(src)
+                    }
                     _ => None,
                 };
                 if borrowed.is_some() {
