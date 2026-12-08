@@ -179,6 +179,8 @@ pub struct Emitter<'a, 'b> {
     lenmemo: HashMap<usize, (Variable, Variable)>,
     objmemo: HashMap<usize, ObjMemo>,
     cgmemo: HashMap<(usize, u32), Variable>,
+    mathmemo: HashMap<(u64, u32, u64), Variable>,
+    math_shapes: Vec<u64>,
     fcache: HashMap<(usize, Vec<u16>), FieldMemo>,
     evc: HashMap<(u32, u32, u32), (Variable, Variable, Variable)>,
     evkey: Option<(u32, u32, u32)>,
@@ -344,6 +346,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
             lenmemo: HashMap::new(),
             objmemo: HashMap::new(),
             cgmemo: HashMap::new(),
+            mathmemo: HashMap::new(),
+            math_shapes: Vec::new(),
             fcache: HashMap::new(),
             evc: HashMap::new(),
             evkey: None,
@@ -875,7 +879,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
     fn kill_memos(&mut self) {
         self.known.clear();
         self.fwd.clear();
-        if self.lenmemo.is_empty() && self.objmemo.is_empty() && self.fcache.is_empty() && self.cgmemo.is_empty() && self.evc.is_empty() {
+        if self.lenmemo.is_empty() && self.objmemo.is_empty() && self.fcache.is_empty() && self.cgmemo.is_empty() && self.evc.is_empty() && self.mathmemo.is_empty() {
             return;
         }
         let z = self.b.ins().iconst(types::I8, 0);
@@ -887,6 +891,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         vars.extend(self.objmemo.values().map(|m| m.valid));
         vars.extend(self.fcache.values().map(|m| m.valid));
         vars.extend(self.cgmemo.values().copied());
+        vars.extend(self.mathmemo.values().copied());
         for v in vars {
             self.b.def_var(v, z);
         }
@@ -1432,6 +1437,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let zero_env = self.b.ins().iconst(types::I64, 0);
         self.b.def_var(self.cur_env, zero_env);
         self.find_borrow_classes();
+        self.collect_math_shapes();
         if self.osr_pc.is_some() {
             self.emit_osr_entry(&smap);
         } else {
@@ -3510,6 +3516,38 @@ impl<'a, 'b> Emitter<'a, 'b> {
         Some((shape, ix, nobj, callpc, argc, id))
     }
 
+    fn collect_math_shapes(&mut self) {
+        if !self.tier2 || !self.spec || self.layout.is_none() {
+            return;
+        }
+        let n = self.code.ops.len();
+        for pc in 0..n.saturating_sub(3) {
+            if self.plan.depth[pc] < 0 {
+                continue;
+            }
+            let ops = &self.code.ops;
+            if !(matches!(ops[pc], Op::GetGlobal(_)) && matches!(ops[pc + 1], Op::Dup) && matches!(ops[pc + 2], Op::GetProp(_)) && matches!(ops[pc + 3], Op::Swap)) {
+                continue;
+            }
+            let saved = self.cur_pc;
+            self.cur_pc = pc + 2;
+            let _ = self.prop_site();
+            let fb = self.fb_own(1);
+            self.cur_pc = saved;
+            if let Some((shape, _)) = fb {
+                if !self.math_shapes.contains(&shape) {
+                    self.math_shapes.push(shape);
+                }
+            }
+        }
+    }
+
+    pub(super) fn kill_if_math_shape(&mut self, shape: u64) {
+        if self.math_shapes.contains(&shape) {
+            self.kill_memos();
+        }
+    }
+
     fn math_macro(&mut self, pc: usize, idx: u32) -> bool {
         let Some(l) = self.layout else { return false };
         if !self.tier2 || !self.spec {
@@ -3539,6 +3577,19 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.cold_on();
         let bb = self.blk();
         self.cold_off();
+        let mvar = match self.mathmemo.get(&(shape, ix, nobj)).copied() {
+            Some(v) => v,
+            None => {
+                let v = self.b.declare_var(types::I8);
+                self.mathmemo.insert((shape, ix, nobj), v);
+                v
+            }
+        };
+        let mv = self.b.use_var(mvar);
+        let gchk = self.blk();
+        let after = self.blk();
+        self.b.ins().brif(mv, after, &[], gchk, &[]);
+        self.b.switch_to_block(gchk);
         let (ok, slot) = self.global_guard(cache);
         let c1 = self.blk();
         self.br(ok, c1, bb);
@@ -3565,7 +3616,10 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let same = self.b.ins().icmp(IntCC::Equal, fw, want);
         let c5 = self.blk();
         self.br(same, c5, bb);
-        let cur = c5;
+        self.b.switch_to_block(c5);
+        let one = self.b.ins().iconst(types::I8, 1);
+        self.b.def_var(mvar, one);
+        self.b.ins().jump(after, &[]);
         self.b.switch_to_block(bb);
         self.cold_on();
         let saved_pc = self.cur_pc;
@@ -3573,7 +3627,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.emit_bail_ex(pc, false);
         self.cur_pc = saved_pc;
         self.cold_off();
-        self.b.switch_to_block(cur);
+        self.b.switch_to_block(after);
         let _ = idx;
         for (lc, c) in kinds {
             let v = match lc {

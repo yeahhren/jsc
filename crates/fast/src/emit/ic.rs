@@ -200,6 +200,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let Opd::Num(x) = self.stack[n - 1] else { return false };
         let _ = self.prop_site();
         let Some((shape, ix)) = self.fb_own(KIND_OWN_WRITE as u32) else { return false };
+        self.kill_if_math_shape(shape);
         self.cur_ref = None;
         let a = self.pos(n - 2);
         let vp = self.t2_known_vp(rl, shape, ab, a, &l);
@@ -602,6 +603,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
         }
         let cache = self.prop_site();
         let fb = self.fb_own(KIND_OWN_WRITE as u32);
+        if let Some((shape, _)) = fb {
+            self.kill_if_math_shape(shape);
+        }
         let (vm, ctx, exc) = (self.vm, self.ctx, self.exc());
         let slow = self.blk();
         let join = self.blk();
