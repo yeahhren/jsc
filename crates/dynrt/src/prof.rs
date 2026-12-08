@@ -48,16 +48,19 @@ pub fn start() -> Option<Sampler> {
         let mut ctx = Context([0; 1232]);
         while !flag.load(Ordering::Relaxed) {
             std::thread::sleep(std::time::Duration::from_micros(500));
+            let mut rip = 0u64;
             unsafe {
                 if SuspendThread(target.0) == u32::MAX {
                     continue;
                 }
                 ctx.0[0x30..0x34].copy_from_slice(&0x0010_0001u32.to_le_bytes());
                 if GetThreadContext(target.0, &mut ctx) != 0 {
-                    let rip = u64::from_le_bytes(ctx.0[0xF8..0x100].try_into().unwrap());
-                    *counts.entry(rip).or_insert(0) += 1;
+                    rip = u64::from_le_bytes(ctx.0[0xF8..0x100].try_into().unwrap());
                 }
                 ResumeThread(target.0);
+            }
+            if rip != 0 {
+                *counts.entry(rip).or_insert(0) += 1;
             }
         }
         counts
