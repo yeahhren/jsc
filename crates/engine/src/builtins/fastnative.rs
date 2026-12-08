@@ -1,4 +1,6 @@
 use crate::value::View;
+use crate::convert::{same_value_zero, strict_equals};
+use crate::elems::Elems;
 use crate::object::{Class, FuncKind, Obj};
 use crate::property::{PropKey, Slot};
 use crate::string::JsStr;
@@ -145,6 +147,514 @@ unsafe extern "C" fn pop(_: *mut Vm, this: *const Value, _: *const Value, _: u32
     }
 }
 
+
+unsafe fn arr_of<'a>(this: *const Value) -> Option<&'a Obj> {
+    match (&*this).view() {
+        View::Obj(o) => Some(o),
+        _ => None,
+    }
+}
+
+fn rel_index(x: f64, len: f64) -> f64 {
+    if x < 0.0 {
+        (len + x).max(0.0)
+    } else {
+        x.min(len)
+    }
+}
+
+unsafe extern "C" fn arr_index_of(_: *mut Vm, this: *const Value, args: *const Value, argc: u32, out: *mut Value) -> u32 {
+    let Some(o) = arr_of(this) else { return DECLINE };
+    if argc == 0 {
+        return DECLINE;
+    }
+    let Some(from) = int_arg(args, argc, 1, 0.0) else { return DECLINE };
+    let d = o.borrow();
+    if !matches!(d.class, Class::Array) || d.props.is_sparse() {
+        return DECLINE;
+    }
+    let e = d.props.elems();
+    let len = e.len();
+    let start = rel_index(from, len as f64) as usize;
+    let needle = &*args;
+    let found = match (e.f64s(), needle.view()) {
+        (Some(xs), View::Num(n)) => {
+            let n = *n;
+            xs[start..].iter().position(|&x| x == n).map(|i| i + start)
+        }
+        _ => {
+            let mut r = None;
+            for i in start..len {
+                if let Some(v) = e.get(i) {
+                    if strict_equals(&v, needle) {
+                        r = Some(i);
+                        break;
+                    }
+                }
+            }
+            r
+        }
+    };
+    drop(d);
+    put(out, Value::Num(found.map_or(-1.0, |i| i as f64)))
+}
+
+unsafe extern "C" fn arr_last_index_of(_: *mut Vm, this: *const Value, args: *const Value, argc: u32, out: *mut Value) -> u32 {
+    let Some(o) = arr_of(this) else { return DECLINE };
+    if argc != 1 {
+        return DECLINE;
+    }
+    let d = o.borrow();
+    if !matches!(d.class, Class::Array) || d.props.is_sparse() || !d.props.array_plain() {
+        return DECLINE;
+    }
+    let e = d.props.elems();
+    let needle = &*args;
+    let mut found = -1.0;
+    for i in (0..e.len()).rev() {
+        if let Some(v) = e.get(i) {
+            if strict_equals(&v, needle) {
+                found = i as f64;
+                break;
+            }
+        }
+    }
+    drop(d);
+    put(out, Value::Num(found))
+}
+
+unsafe extern "C" fn arr_includes(_: *mut Vm, this: *const Value, args: *const Value, argc: u32, out: *mut Value) -> u32 {
+    let Some(o) = arr_of(this) else { return DECLINE };
+    if argc == 0 {
+        return DECLINE;
+    }
+    let Some(from) = int_arg(args, argc, 1, 0.0) else { return DECLINE };
+    let d = o.borrow();
+    if !matches!(d.class, Class::Array) || d.props.is_sparse() || !d.props.array_plain() {
+        return DECLINE;
+    }
+    let e = d.props.elems();
+    let len = e.len();
+    let start = rel_index(from, len as f64) as usize;
+    let needle = &*args;
+    let hit = match (e.f64s(), needle.view()) {
+        (Some(xs), View::Num(n)) => {
+            let n = *n;
+            if n.is_nan() {
+                xs[start..].iter().any(|x| x.is_nan() && x.to_bits() != crate::elems::HOLE_BITS)
+            } else {
+                xs[start..].iter().any(|&x| x == n)
+            }
+        }
+        _ => {
+            let undef = needle.is_undefined();
+            let mut r = false;
+            for i in start..len {
+                match e.get(i) {
+                    Some(v) => {
+                        if same_value_zero(&v, needle) {
+                            r = true;
+                            break;
+                        }
+                    }
+                    None if undef => return DECLINE,
+                    None => {}
+                }
+            }
+            r
+        }
+    };
+    drop(d);
+    put(out, Value::Bool(hit))
+}
+
+unsafe extern "C" fn arr_at(_: *mut Vm, this: *const Value, args: *const Value, argc: u32, out: *mut Value) -> u32 {
+    let Some(o) = arr_of(this) else { return DECLINE };
+    let Some(i) = int_arg(args, argc, 0, 0.0) else { return DECLINE };
+    let d = o.borrow();
+    if !matches!(d.class, Class::Array) || d.props.is_sparse() || !d.props.array_plain() {
+        return DECLINE;
+    }
+    let e = d.props.elems();
+    let len = e.len() as f64;
+    let k = if i < 0.0 { len + i } else { i };
+    if k < 0.0 || k >= len {
+        drop(d);
+        return put(out, Value::Undefined);
+    }
+    match e.get(k as usize) {
+        Some(v) => {
+            drop(d);
+            put(out, v)
+        }
+        None => DECLINE,
+    }
+}
+
+unsafe fn plain_array(vm: *mut Vm, o: &Obj) -> bool {
+    let d = o.borrow();
+    matches!(d.class, Class::Array) && d.props.array_plain() && d.proto.as_ref().is_some_and(|p| p.ptr_eq(&(*vm).intr.array_proto))
+}
+
+unsafe fn finish_array(vm: *mut Vm, out_elems: Elems, n: usize, out: *mut Value) -> u32 {
+    let arr = (*vm).new_array(Vec::new());
+    let _ = arr.borrow_mut().props.array_install_elems(out_elems, n as f64);
+    put(out, Value::Obj(arr))
+}
+
+unsafe extern "C" fn arr_slice(vm: *mut Vm, this: *const Value, args: *const Value, argc: u32, out: *mut Value) -> u32 {
+    let Some(o) = arr_of(this) else { return DECLINE };
+    if !plain_array(vm, o) {
+        return DECLINE;
+    }
+    let d = o.borrow();
+    let e = d.props.elems();
+    let len = e.len() as f64;
+    let Some(a) = int_arg(args, argc, 0, 0.0) else { return DECLINE };
+    let Some(b) = int_arg(args, argc, 1, len) else { return DECLINE };
+    let from = rel_index(a, len) as usize;
+    let to = rel_index(b, len) as usize;
+    let mut res = Elems::default();
+    if to > from {
+        res.append_range(e, from, to);
+    }
+    let n = to.saturating_sub(from);
+    drop(d);
+    finish_array(vm, res, n, out)
+}
+
+unsafe extern "C" fn arr_concat(vm: *mut Vm, this: *const Value, args: *const Value, argc: u32, out: *mut Value) -> u32 {
+    let Some(o) = arr_of(this) else { return DECLINE };
+    if !plain_array(vm, o) {
+        return DECLINE;
+    }
+    for i in 0..argc as usize {
+        match (&*args.add(i)).view() {
+            View::Obj(x) => {
+                if !plain_array(vm, x) {
+                    return DECLINE;
+                }
+            }
+            View::Num(_) | View::Bool(_) | View::Str(_) | View::Undefined | View::Null => {}
+            _ => return DECLINE,
+        }
+    }
+    let mut res = Elems::default();
+    {
+        let d = o.borrow();
+        let e = d.props.elems();
+        res.append_range(e, 0, e.len());
+    }
+    for i in 0..argc as usize {
+        let a = &*args.add(i);
+        match a.view() {
+            View::Obj(x) => {
+                if x.ptr_eq(o) {
+                    let d = o.borrow();
+                    let e = d.props.elems();
+                    let n = e.len();
+                    let mut tmp = Elems::default();
+                    tmp.append_range(e, 0, n);
+                    res.append_range(&tmp, 0, n);
+                } else {
+                    let d = x.borrow();
+                    let e = d.props.elems();
+                    res.append_range(e, 0, e.len());
+                }
+            }
+            _ => res.push(a.clone()),
+        }
+    }
+    let n = res.len();
+    finish_array(vm, res, n, out)
+}
+
+unsafe extern "C" fn arr_reverse(vm: *mut Vm, this: *const Value, _: *const Value, _: u32, out: *mut Value) -> u32 {
+    let Some(o) = arr_of(this) else { return DECLINE };
+    if !plain_array(vm, o) {
+        return DECLINE;
+    }
+    {
+        let mut d = o.borrow_mut();
+        if !d.props.extensible {
+            return DECLINE;
+        }
+        d.props.elems_mut().reverse();
+    }
+    put(out, (*this).clone())
+}
+
+unsafe extern "C" fn arr_shift(_: *mut Vm, this: *const Value, _: *const Value, _: u32, out: *mut Value) -> u32 {
+    let Some(o) = arr_of(this) else { return DECLINE };
+    let mut d = o.borrow_mut();
+    if !matches!(d.class, Class::Array) {
+        return DECLINE;
+    }
+    match d.props.array_shift() {
+        Some(v) => {
+            drop(d);
+            put(out, v)
+        }
+        None => DECLINE,
+    }
+}
+
+unsafe extern "C" fn arr_fill(vm: *mut Vm, this: *const Value, args: *const Value, argc: u32, out: *mut Value) -> u32 {
+    let Some(o) = arr_of(this) else { return DECLINE };
+    if argc == 0 || !plain_array(vm, o) {
+        return DECLINE;
+    }
+    let len = o.borrow().props.elems().len() as f64;
+    let Some(a) = int_arg(args, argc, 1, 0.0) else { return DECLINE };
+    let Some(b) = int_arg(args, argc, 2, len) else { return DECLINE };
+    let from = rel_index(a, len) as usize;
+    let to = rel_index(b, len) as usize;
+    {
+        let mut d = o.borrow_mut();
+        if !d.props.extensible {
+            return DECLINE;
+        }
+        let v = &*args;
+        let num = match v.view() {
+            View::Num(n) => Some(if n.to_bits() == crate::elems::HOLE_BITS { f64::NAN } else { *n }),
+            _ => None,
+        };
+        let e = d.props.elems_mut();
+        let handled = match (num, e.f64s_mut()) {
+            (Some(n), Some(xs)) => {
+                if to > from {
+                    xs[from..to].fill(n);
+                }
+                true
+            }
+            _ => false,
+        };
+        if !handled && to > from {
+            e.fill(from, to, v);
+        }
+    }
+    put(out, (*this).clone())
+}
+
+unsafe extern "C" fn arr_is_array(_: *mut Vm, _: *const Value, args: *const Value, argc: u32, out: *mut Value) -> u32 {
+    if argc == 0 {
+        return put(out, Value::Bool(false));
+    }
+    match (&*args).view() {
+        View::Obj(o) => match &o.borrow().class {
+            Class::Array => put(out, Value::Bool(true)),
+            Class::Ordinary | Class::Function(_) => put(out, Value::Bool(false)),
+            _ => DECLINE,
+        },
+        _ => put(out, Value::Bool(false)),
+    }
+}
+
+unsafe extern "C" fn num_is_integer(_: *mut Vm, _: *const Value, args: *const Value, argc: u32, out: *mut Value) -> u32 {
+    let r = argc > 0 && matches!((&*args).view(), View::Num(n) if n.is_finite() && n.fract() == 0.0);
+    put(out, Value::Bool(r))
+}
+
+unsafe extern "C" fn num_is_safe_integer(_: *mut Vm, _: *const Value, args: *const Value, argc: u32, out: *mut Value) -> u32 {
+    let r = argc > 0 && matches!((&*args).view(), View::Num(n) if n.is_finite() && n.fract() == 0.0 && n.abs() <= 9007199254740991.0);
+    put(out, Value::Bool(r))
+}
+
+unsafe extern "C" fn num_is_finite(_: *mut Vm, _: *const Value, args: *const Value, argc: u32, out: *mut Value) -> u32 {
+    let r = argc > 0 && matches!((&*args).view(), View::Num(n) if n.is_finite());
+    put(out, Value::Bool(r))
+}
+
+unsafe extern "C" fn num_is_nan(_: *mut Vm, _: *const Value, args: *const Value, argc: u32, out: *mut Value) -> u32 {
+    let r = argc > 0 && matches!((&*args).view(), View::Num(n) if n.is_nan());
+    put(out, Value::Bool(r))
+}
+
+fn is_ws(c: u16) -> bool {
+    matches!(c, 9..=13 | 32 | 0xa0 | 0x1680 | 0x2000..=0x200a | 0x2028 | 0x2029 | 0x202f | 0x205f | 0x3000 | 0xfeff)
+}
+
+unsafe fn trim_with(this: *const Value, out: *mut Value, front: bool, back: bool) -> u32 {
+    let View::Str(s) = (&*this).view() else { return DECLINE };
+    let u = s.units();
+    let mut a = 0;
+    let mut b = u.len();
+    if front {
+        while a < b && is_ws(u[a]) {
+            a += 1;
+        }
+    }
+    if back {
+        while b > a && is_ws(u[b - 1]) {
+            b -= 1;
+        }
+    }
+    let v = if a == 0 && b == u.len() {
+        s.clone()
+    } else if a == b {
+        JsStr::empty()
+    } else {
+        s.slice(a, b)
+    };
+    put(out, Value::Str(v))
+}
+
+unsafe extern "C" fn str_trim(_: *mut Vm, this: *const Value, _: *const Value, _: u32, out: *mut Value) -> u32 {
+    trim_with(this, out, true, true)
+}
+
+unsafe extern "C" fn str_trim_start(_: *mut Vm, this: *const Value, _: *const Value, _: u32, out: *mut Value) -> u32 {
+    trim_with(this, out, true, false)
+}
+
+unsafe extern "C" fn str_trim_end(_: *mut Vm, this: *const Value, _: *const Value, _: u32, out: *mut Value) -> u32 {
+    trim_with(this, out, false, true)
+}
+
+unsafe fn needle_args<'a>(this: *const Value, args: *const Value, argc: u32) -> Option<(&'a [u16], &'a [u16])> {
+    let View::Str(s) = (&*this).view() else { return None };
+    if argc == 0 {
+        return None;
+    }
+    let View::Str(n) = (&*args).view() else { return None };
+    Some((s.units(), n.units()))
+}
+
+unsafe extern "C" fn str_starts_with(_: *mut Vm, this: *const Value, args: *const Value, argc: u32, out: *mut Value) -> u32 {
+    let Some((h, n)) = needle_args(this, args, argc) else { return DECLINE };
+    let Some(pos) = int_arg(args, argc, 1, 0.0) else { return DECLINE };
+    let from = pos.max(0.0).min(h.len() as f64) as usize;
+    put(out, Value::Bool(h[from..].starts_with(n)))
+}
+
+unsafe extern "C" fn str_ends_with(_: *mut Vm, this: *const Value, args: *const Value, argc: u32, out: *mut Value) -> u32 {
+    let Some((h, n)) = needle_args(this, args, argc) else { return DECLINE };
+    let Some(end) = int_arg(args, argc, 1, h.len() as f64) else { return DECLINE };
+    let to = end.max(0.0).min(h.len() as f64) as usize;
+    put(out, Value::Bool(h[..to].ends_with(n)))
+}
+
+unsafe extern "C" fn str_includes(_: *mut Vm, this: *const Value, args: *const Value, argc: u32, out: *mut Value) -> u32 {
+    let Some((h, n)) = needle_args(this, args, argc) else { return DECLINE };
+    let Some(pos) = int_arg(args, argc, 1, 0.0) else { return DECLINE };
+    let from = pos.max(0.0).min(h.len() as f64) as usize;
+    let hay = &h[from..];
+    let hit = if n.is_empty() {
+        true
+    } else if n.len() == 1 {
+        hay.contains(&n[0])
+    } else {
+        hay.windows(n.len()).any(|w| w == n)
+    };
+    put(out, Value::Bool(hit))
+}
+
+unsafe extern "C" fn str_last_index_of(_: *mut Vm, this: *const Value, args: *const Value, argc: u32, out: *mut Value) -> u32 {
+    if argc != 1 {
+        return DECLINE;
+    }
+    let Some((h, n)) = needle_args(this, args, argc) else { return DECLINE };
+    let r = if n.is_empty() {
+        Some(h.len())
+    } else if n.len() > h.len() {
+        None
+    } else {
+        h.windows(n.len()).rposition(|w| w == n)
+    };
+    put(out, Value::Num(r.map_or(-1.0, |i| i as f64)))
+}
+
+unsafe extern "C" fn str_at(_: *mut Vm, this: *const Value, args: *const Value, argc: u32, out: *mut Value) -> u32 {
+    let View::Str(s) = (&*this).view() else { return DECLINE };
+    let Some(i) = int_arg(args, argc, 0, 0.0) else { return DECLINE };
+    let len = s.len() as f64;
+    let k = if i < 0.0 { len + i } else { i };
+    if k < 0.0 || k >= len {
+        return put(out, Value::Undefined);
+    }
+    put(out, Value::Str(JsStr::single(s.units()[k as usize])))
+}
+
+unsafe fn case_map(this: *const Value, out: *mut Value, upper: bool) -> u32 {
+    let View::Str(s) = (&*this).view() else { return DECLINE };
+    let u = s.units();
+    if u.iter().any(|&c| c >= 128) {
+        return DECLINE;
+    }
+    let changed = if upper { u.iter().any(|&c| (b'a' as u16..=b'z' as u16).contains(&c)) } else { u.iter().any(|&c| (b'A' as u16..=b'Z' as u16).contains(&c)) };
+    if !changed {
+        return put(out, Value::Str(s.clone()));
+    }
+    let v: Vec<u16> = u
+        .iter()
+        .map(|&c| {
+            if upper && (b'a' as u16..=b'z' as u16).contains(&c) {
+                c - 32
+            } else if !upper && (b'A' as u16..=b'Z' as u16).contains(&c) {
+                c + 32
+            } else {
+                c
+            }
+        })
+        .collect();
+    put(out, Value::Str(JsStr::new(v)))
+}
+
+unsafe extern "C" fn str_to_lower(_: *mut Vm, this: *const Value, _: *const Value, _: u32, out: *mut Value) -> u32 {
+    case_map(this, out, false)
+}
+
+unsafe extern "C" fn str_to_upper(_: *mut Vm, this: *const Value, _: *const Value, _: u32, out: *mut Value) -> u32 {
+    case_map(this, out, true)
+}
+
+unsafe extern "C" fn str_repeat(_: *mut Vm, this: *const Value, args: *const Value, argc: u32, out: *mut Value) -> u32 {
+    let View::Str(s) = (&*this).view() else { return DECLINE };
+    let Some(n) = int_arg(args, argc, 0, 0.0) else { return DECLINE };
+    if n < 0.0 || n * s.len() as f64 > 268435456.0 {
+        return DECLINE;
+    }
+    let n = n as usize;
+    if n == 0 || s.is_empty() {
+        return put(out, Value::Str(JsStr::empty()));
+    }
+    let mut v: Vec<u16> = Vec::with_capacity(s.len() * n);
+    for _ in 0..n {
+        v.extend_from_slice(s.units());
+    }
+    put(out, Value::Str(JsStr::new(v)))
+}
+
+unsafe extern "C" fn str_split(vm: *mut Vm, this: *const Value, args: *const Value, argc: u32, out: *mut Value) -> u32 {
+    let View::Str(s) = (&*this).view() else { return DECLINE };
+    if argc != 1 {
+        return DECLINE;
+    }
+    let View::Str(sep) = (&*args).view() else { return DECLINE };
+    let (h, p) = (s.units(), sep.units());
+    let mut parts: Vec<Value> = Vec::new();
+    if p.is_empty() {
+        for &c in h {
+            parts.push(Value::Str(JsStr::single(c)));
+        }
+    } else {
+        let mut start = 0;
+        let mut i = 0;
+        while i + p.len() <= h.len() {
+            if h[i] == p[0] && &h[i..i + p.len()] == p {
+                parts.push(Value::Str(s.slice(start, i)));
+                i += p.len();
+                start = i;
+            } else {
+                i += 1;
+            }
+        }
+        parts.push(Value::Str(s.slice(start, h.len())));
+    }
+    let arr = (*vm).new_array(parts);
+    put(out, Value::Obj(arr))
+}
+
 fn mark(obj: &Obj, name: &str, f: Fast) {
     let Some(p) = obj.get_own(&PropKey::from(name)) else { return };
     let Slot::Data(fv) = p.into_slot() else { return };
@@ -175,6 +685,46 @@ pub fn install(vm: &mut Vm) {
     mark(&arrays, "push", push);
     inline_id(&arrays, "push", 32);
     mark(&arrays, "pop", pop);
+    let array_table: [(&str, Fast); 9] = [
+        ("indexOf", arr_index_of),
+        ("lastIndexOf", arr_last_index_of),
+        ("includes", arr_includes),
+        ("at", arr_at),
+        ("slice", arr_slice),
+        ("concat", arr_concat),
+        ("reverse", arr_reverse),
+        ("shift", arr_shift),
+        ("fill", arr_fill),
+    ];
+    for (name, f) in array_table {
+        mark(&arrays, name, f);
+    }
+    let string_table: [(&str, Fast); 12] = [
+        ("trim", str_trim),
+        ("trimStart", str_trim_start),
+        ("trimEnd", str_trim_end),
+        ("startsWith", str_starts_with),
+        ("endsWith", str_ends_with),
+        ("includes", str_includes),
+        ("lastIndexOf", str_last_index_of),
+        ("at", str_at),
+        ("toLowerCase", str_to_lower),
+        ("toUpperCase", str_to_upper),
+        ("repeat", str_repeat),
+        ("split", str_split),
+    ];
+    for (name, f) in string_table {
+        mark(&strings, name, f);
+    }
+    if let Some(ctor) = vm.intr.ctors.get("Array").cloned() {
+        mark(&ctor, "isArray", arr_is_array);
+    }
+    if let Some(ctor) = vm.intr.ctors.get("Number").cloned() {
+        mark(&ctor, "isInteger", num_is_integer);
+        mark(&ctor, "isSafeInteger", num_is_safe_integer);
+        mark(&ctor, "isFinite", num_is_finite);
+        mark(&ctor, "isNaN", num_is_nan);
+    }
     if let Some(ctor) = vm.intr.ctors.get("String").cloned() {
         mark(&ctor, "fromCharCode", from_char_code);
         inline_id(&ctor, "fromCharCode", 31);

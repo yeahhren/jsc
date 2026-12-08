@@ -249,6 +249,55 @@ impl Elems {
         drop(self.write(i, v));
     }
 
+    pub fn f64s(&self) -> Option<&[f64]> {
+        if self.kind == DBL {
+            Some(unsafe { std::slice::from_raw_parts(self.ptr as *const f64, self.len) })
+        } else {
+            None
+        }
+    }
+
+    pub fn f64s_mut(&mut self) -> Option<&mut [f64]> {
+        if self.kind == DBL {
+            Some(unsafe { std::slice::from_raw_parts_mut(self.ptr as *mut f64, self.len) })
+        } else {
+            None
+        }
+    }
+
+    pub fn reverse(&mut self) {
+        match self.kind {
+            VAL => self.with::<Value, _>(|x| x.reverse()),
+            DBL => self.with::<f64, _>(|x| x.reverse()),
+            _ => self.with::<u8, _>(|x| x.reverse()),
+        }
+    }
+
+    pub fn remove_first(&mut self) -> Option<Value> {
+        if self.len == 0 {
+            return None;
+        }
+        Some(match self.kind {
+            VAL => self.with::<Value, _>(|x| x.remove(0)),
+            DBL => self.with::<f64, _>(|x| {
+                let n = x.remove(0);
+                if n.to_bits() == HOLE_BITS {
+                    Value::Empty
+                } else {
+                    Value::Num(n)
+                }
+            }),
+            _ => self.with::<u8, _>(|x| {
+                let b = x.remove(0);
+                if b == HOLE_BOOL {
+                    Value::Empty
+                } else {
+                    Value::Bool(b != 0)
+                }
+            }),
+        })
+    }
+
     pub fn reserve_total(&mut self, n: usize) {
         match self.kind {
             VAL => self.with::<Value, _>(|x| x.reserve(n.saturating_sub(x.len()))),

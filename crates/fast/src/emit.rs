@@ -2719,7 +2719,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         };
         let fin = self.blk();
         self.b.append_block_param(fin, types::F64);
-        let ids: &[i64] = if argc == 1 { &[30, 31, 1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 16, 17] } else { &[6, 7, 13, 14, 15] };
+        let ids: &[i64] = if argc == 1 { &[30, 31, 1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 16, 17, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55] } else { &[6, 7, 13, 14, 15, 60] };
         for id in ids {
             let is = self.b.ins().icmp_imm(IntCC::Equal, intr, *id);
             let run = self.blk();
@@ -2770,7 +2770,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
                     14 => 26,
                     15 => 27,
                     16 => 28,
-                    _ => 29,
+                    17 => 29,
+                    other => other,
                 };
                 let op = self.iconst32(code);
                 let yv = match y {
@@ -2793,7 +2794,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let Some(Site::Addr(a)) = self.memo.get(&(1u8, pc)).copied() else { return None };
         let (intr, nobj) = unsafe { (*((a as usize + jsc_engine::fast::CC_INTR as usize) as *const u32), *((a as usize + jsc_engine::fast::CC_NOBJ as usize) as *const usize)) };
         let id = intr as i64;
-        let ok = if argc == 1 { matches!(id, 1..=5 | 8..=12 | 16 | 17) } else { matches!(id, 6 | 7 | 13..=15) };
+        let ok = if argc == 1 { matches!(id, 1..=5 | 8..=12 | 16 | 17 | 40..=55) } else { matches!(id, 6 | 7 | 13..=15 | 60) };
         if !ok || nobj == 0 {
             return None;
         }

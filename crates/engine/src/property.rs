@@ -425,6 +425,23 @@ impl PropMap {
         }
     }
 
+    pub fn array_plain(&self) -> bool {
+        !self.sparse && self.dict.is_none() && self.vals.len() == 1 && self.array_len().is_some_and(|n| n as usize == self.elems.len())
+    }
+
+    pub fn array_shift(&mut self) -> Option<Value> {
+        if !self.array_plain() || self.elems.is_empty() || !self.elems.present(0) {
+            return None;
+        }
+        match self.vals.first_mut() {
+            Some(p) if p.flags & WRITABLE != 0 => {
+                *p.num_mut().unwrap() -= 1.0;
+                self.elems.remove_first()
+            }
+            _ => None,
+        }
+    }
+
     pub fn array_pop(&mut self) -> Option<Value> {
         if self.sparse || self.dict.is_some() || !self.elems.last_present() {
             return None;

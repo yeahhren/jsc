@@ -27,7 +27,7 @@ pub fn js_round(x: f64) -> f64 {
     (x + 0.5).floor()
 }
 
-fn js_sign(x: f64) -> f64 {
+pub fn js_sign(x: f64) -> f64 {
     if x.is_nan() || x == 0.0 {
         x
     } else {
@@ -157,7 +157,7 @@ pub fn init(vm: &mut Vm) {
     vm.def_fn(&math, "hypot", 2, |vm, _, args, _| hypot(vm, args));
     let state = Cell::new(seed());
     vm.def_fn(&math, "random", 0, move |_, _, _, _| Ok(Value::Num(next_random(&state))));
-    for (name, id) in [("sqrt", 1), ("floor", 2), ("ceil", 3), ("trunc", 4), ("abs", 5), ("min", 6), ("max", 7), ("sin", 8), ("cos", 9), ("exp", 10), ("log", 11), ("round", 12), ("pow", 13), ("atan2", 14), ("imul", 15), ("tan", 16), ("atan", 17)] {
+    for (name, id) in [("sqrt", 1), ("floor", 2), ("ceil", 3), ("trunc", 4), ("abs", 5), ("min", 6), ("max", 7), ("sin", 8), ("cos", 9), ("exp", 10), ("log", 11), ("round", 12), ("pow", 13), ("atan2", 14), ("imul", 15), ("tan", 16), ("atan", 17), ("log2", 40), ("log10", 41), ("log1p", 42), ("expm1", 43), ("cbrt", 44), ("sign", 45), ("fround", 46), ("asin", 47), ("acos", 48), ("sinh", 49), ("cosh", 50), ("tanh", 51), ("asinh", 52), ("acosh", 53), ("atanh", 54), ("clz32", 55), ("hypot", 60)] {
         if let Some(p) = math.get_own(&PropKey::from(name)) {
             if let Some(f) = (match p.into_slot() { crate::property::Slot::Data(v) => Some(v), _ => None }).as_ref().and_then(|v| v.as_object().cloned()) {
                 if let crate::object::Class::Function(k) = &f.borrow().class {
