@@ -612,6 +612,13 @@ pub unsafe extern "C" fn jsc_f_closure(vm: *mut Vm, ctx: *const FastCtx, idx: u3
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn jsc_f_closure_plain(vm: *mut Vm, ctx: *const FastCtx, idx: u32, dst: *mut Value) {
+    let c = code(ctx).funcs[idx as usize].clone();
+    let env = (*(*ctx).env).clone();
+    std::ptr::write(dst, Value::Obj((*vm).make_function(c, env)));
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn jsc_f_getvar_env(vm: *mut Vm, cur: usize, hops: u32, slot: u32, dst: *mut Value, exc: *mut Value) -> u32 {
     let env = env_borrowed(cur);
     let v = env.read_at(hops as usize, slot as usize);
@@ -847,6 +854,7 @@ fn symbols_core() -> Vec<(&'static str, usize)> {
         ("jsc_f_env_copy", jsc_f_env_copy as usize),
         ("jsc_f_env_release", jsc_f_env_release as usize),
         ("jsc_f_closure", jsc_f_closure as usize),
+        ("jsc_f_closure_plain", jsc_f_closure_plain as usize),
         ("jsc_f_getvar_env", jsc_f_getvar_env as usize),
         ("jsc_f_setvar_env", jsc_f_setvar_env as usize),
         ("jsc_f_getouter", jsc_f_getouter as usize),

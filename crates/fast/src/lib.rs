@@ -46,6 +46,7 @@ pub const HELPERS: &[(&str, &str, bool)] = &[
     ("jsc_f_env_copy", "pp", false),
     ("jsc_f_env_release", "p", false),
     ("jsc_f_closure", "ppipp", false),
+    ("jsc_f_closure_plain", "ppip", false),
     ("jsc_f_getvar_env", "ppiipp", true),
     ("jsc_f_setvar_env", "ppiipp", true),
     ("jsc_f_getouter", "ppiipp", true),

@@ -4,6 +4,12 @@ use cranelift_codegen::ir::{self, types, InstBuilder, Value};
 use jsc_engine::fast_ic::{PC_H2, PC_H2SHAPE, PC_HOLDER, PC_HSHAPE, PC_IDX, PC_KIND, PC_SHAPE, PC_TO};
 use jsc_engine::layout::Layout;
 
+#[derive(Clone, Copy)]
+enum Key {
+    F(Value),
+    I(Value),
+}
+
 const KIND_OWN_READ: i64 = 1;
 const KIND_PROTO_READ: i64 = 2;
 const KIND_OWN_WRITE: i64 = 3;
@@ -1058,29 +1064,34 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.switch_to_block(join);
     }
 
-    fn num_key(&mut self, ki: usize, slow: ir::Block) -> Value {
+    fn num_key(&mut self, ki: usize, slow: ir::Block) -> Key {
         self.materialize_ref(ki);
         match self.stack[ki] {
-            Opd::Num(x) => x,
+            Opd::Int(x) => Key::I(x),
+            Opd::Num(x) => Key::F(x),
             Opd::Mem => {
                 let k = self.pos(ki);
                 let t = self.tag_eq(k, 3);
                 let c = self.blk();
                 self.br(t, c, slow);
                 self.b.switch_to_block(c);
-                self.b.ins().load(types::F64, TRUSTED, k, 0)
+                Key::F(self.b.ins().load(types::F64, TRUSTED, k, 0))
             }
             Opd::Bool(_) | Opd::Ref(..) => {
                 let c = self.blk();
                 self.b.ins().jump(slow, &[]);
                 self.b.switch_to_block(c);
-                self.b.ins().f64const(0.0)
+                Key::F(self.b.ins().f64const(0.0))
             }
         }
     }
 
     fn spill_key(&mut self, ki: usize) {
-        if let Opd::Num(x) = self.stack[ki] {
+        if let Opd::Int(x) = self.stack[ki] {
+            let f = self.int_to_f64(x);
+            let k = self.pos(ki);
+            self.store_num(k, f);
+        } else if let Opd::Num(x) = self.stack[ki] {
             let k = self.pos(ki);
             self.store_num(k, x);
         } else if let Opd::Bool(x) = self.stack[ki] {
@@ -1089,13 +1100,19 @@ impl<'a, 'b> Emitter<'a, 'b> {
         }
     }
 
-    fn elem_idx(&mut self, l: &Layout, o: Value, key: Value, slow: ir::Block) -> (Value, Value) {
-        let ii = self.b.ins().fcvt_to_sint_sat(types::I64, key);
-        let back = self.b.ins().fcvt_from_sint(types::F64, ii);
-        let exact = self.b.ins().fcmp(FloatCC::Equal, back, key);
-        let c1 = self.blk();
-        self.br(exact, c1, slow);
-        self.b.switch_to_block(c1);
+    fn elem_idx(&mut self, l: &Layout, o: Value, key: Key, slow: ir::Block) -> (Value, Value) {
+        let ii = match key {
+            Key::I(i) => i,
+            Key::F(key) => {
+                let ii = self.b.ins().fcvt_to_sint_sat(types::I64, key);
+                let back = self.b.ins().fcvt_from_sint(types::F64, ii);
+                let exact = self.b.ins().fcmp(FloatCC::Equal, back, key);
+                let c1 = self.blk();
+                self.br(exact, c1, slow);
+                self.b.switch_to_block(c1);
+                ii
+            }
+        };
         let len = self.b.ins().load(types::I64, TRUSTED, o, l.elems_len as i32);
         let inr = self.b.ins().icmp(IntCC::UnsignedLessThan, ii, len);
         let c2 = self.blk();
@@ -1105,7 +1122,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         (ii, ep)
     }
 
-    fn elem_addr(&mut self, l: &Layout, o: Value, key: Value, slow: ir::Block) -> Value {
+    fn elem_addr(&mut self, l: &Layout, o: Value, key: Key, slow: ir::Block) -> Value {
         let (ii, ep) = self.elem_idx(l, o, key, slow);
         let kind = self.b.ins().load(types::I8, TRUSTED, o, l.elems_kind as i32);
         let c = self.blk();
