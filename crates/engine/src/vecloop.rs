@@ -186,6 +186,56 @@ pub fn span_of(o: &Obj) -> Option<Span> {
     Some(Span { ty: Ty::Arr, ptr: ex.as_mut_ptr() as *mut u8, len: ex.len(), writable })
 }
 
+pub fn typed_get(o: &Obj, i: usize) -> Option<f64> {
+    let v = view_of(o)?;
+    let ty = match v.kind {
+        Kind::Float64 => Ty::F64,
+        Kind::Float32 => Ty::F32,
+        Kind::Int32 => Ty::I32,
+        Kind::Uint32 => Ty::U32,
+        Kind::Int16 => Ty::I16,
+        Kind::Uint16 => Ty::U16,
+        Kind::Int8 => Ty::I8,
+        Kind::Uint8 => Ty::U8,
+        _ => return None,
+    };
+    let len = v.length()?;
+    if i >= len {
+        return None;
+    }
+    let base = with_buffer(&v.buffer, |b| if b.detached { None } else { Some(b.bytes.as_mut_ptr()) }).flatten()?;
+    let sp = Span { ty, ptr: unsafe { base.add(v.offset) }, len, writable: true };
+    let mut out = [0.0f64; 1];
+    unsafe { sp.load_block(i, &mut out) };
+    Some(out[0])
+}
+
+pub fn typed_set(o: &Obj, i: usize, x: f64) -> bool {
+    let Some(v) = view_of(o) else { return false };
+    let ty = match v.kind {
+        Kind::Float64 => Ty::F64,
+        Kind::Float32 => Ty::F32,
+        Kind::Int32 => Ty::I32,
+        Kind::Uint32 => Ty::U32,
+        Kind::Int16 => Ty::I16,
+        Kind::Uint16 => Ty::U16,
+        Kind::Int8 => Ty::I8,
+        Kind::Uint8 => Ty::U8,
+        _ => return false,
+    };
+    let Some(len) = v.length() else { return false };
+    if i >= len {
+        return false;
+    }
+    let Some((base, writable)) = with_buffer(&v.buffer, |b| if b.detached { None } else { Some((b.bytes.as_mut_ptr(), !b.immutable)) }).flatten() else { return false };
+    if !writable {
+        return false;
+    }
+    let sp = Span { ty, ptr: unsafe { base.add(v.offset) }, len, writable };
+    unsafe { sp.store_block(i, &[x]) };
+    true
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Tok {
     Load(u8, i16),

@@ -365,6 +365,16 @@ pub unsafe extern "C" fn jsc_f_getelem_ic(vm: *mut Vm, base: *mut Value, exc: *m
             }
         }
     }
+    if let (View::Obj(o), View::Num(n)) = ((&*base).view(), (&*base.add(1)).view()) {
+        let i = *n as usize;
+        if i as f64 == *n {
+            if let Some(x) = crate::vecloop::typed_get(o, i) {
+                std::ptr::drop_in_place(base);
+                std::ptr::write(base, Value::Num(x));
+                return 0;
+            }
+        }
+    }
     if let (View::Str(s), View::Num(n)) = ((&*base).view(), (&*base.add(1)).view()) {
         let i = *n as usize;
         if i as f64 == *n && i < s.len() {
@@ -414,6 +424,15 @@ pub unsafe extern "C" fn jsc_f_setelem_ic(vm: *mut Vm, ctx: *const FastCtx, base
                     }
                 }
             }
+        }
+    }
+    if let (View::Obj(o), View::Num(n), View::Num(x)) = ((&*base).view(), (&*base.add(1)).view(), (&*base.add(2)).view()) {
+        let i = *n as usize;
+        if i as f64 == *n && crate::vecloop::typed_set(o, i, *x) {
+            let v = Value::Num(*x);
+            std::ptr::drop_in_place(base);
+            std::ptr::write(base, v);
+            return 0;
         }
     }
     crate::fast::jsc_f_setelem(vm, ctx, base, exc)
