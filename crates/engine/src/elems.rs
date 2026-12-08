@@ -298,6 +298,13 @@ impl Elems {
         })
     }
 
+    pub fn reserve_nums(&mut self, n: usize) {
+        if self.len == 0 && self.cap == 0 {
+            self.kind = DBL;
+        }
+        self.reserve_total(n);
+    }
+
     pub fn reserve_total(&mut self, n: usize) {
         match self.kind {
             VAL => self.with::<Value, _>(|x| x.reserve(n.saturating_sub(x.len()))),

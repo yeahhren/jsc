@@ -305,6 +305,9 @@ fn emit_hof(
     out.push(Op::GetVar(0, LEN));
     out.push(Op::Lt);
     lb.at(out, L_EXIT, Op::JumpIfFalse(0));
+    if kind == Hof::Map {
+        out.push(Op::GetVar(0, ACC));
+    }
     out.push(Op::GetVar(0, ARR));
     out.push(Op::GetVar(0, IDX));
     match kind {
@@ -323,19 +326,23 @@ fn emit_hof(
             out.push(Op::GetVar(0, CUR));
         }
     }
-    out.push(Op::GetVar(0, IDX));
-    out.push(Op::GetVar(0, ARR));
-    let cs = Site { pc: 0, argc: kind.cb_args(), callee: 0, absorb: None };
+    let used = callee.ops.iter().enumerate().filter(|(k, _)| cp.depth[*k] >= 0).filter_map(|(_, o)| if let Op::GetArg(i) = o { Some(*i + 1) } else { None }).max().unwrap_or(0);
+    let base = if kind == Hof::Reduce { 2 } else { 1 };
+    let argc = used.max(base).min(kind.cb_args());
+    if argc > base {
+        out.push(Op::GetVar(0, IDX));
+    }
+    if argc > base + 1 {
+        out.push(Op::GetVar(0, ARR));
+    }
+    let cs = Site { pc: 0, argc, callee: 0, absorb: None };
     emit_site(out, layouts, strs, &mut Vec::new(), &cs, callee, cp, None, 0, false, &mut Vec::new(), false);
     match kind {
         Hof::Map => {
-            out.push(Op::GetVar(0, ACC));
-            out.push(Op::Swap);
-            out.push(Op::ArrayPush);
+            out.push(Op::ArrayPushPriv);
             out.push(Op::Pop);
             lb.at(out, L_INC, Op::Jump(0));
             lb.place(out, L_SKIP);
-            out.push(Op::GetVar(0, ACC));
             out.push(Op::ArrayHole);
             out.push(Op::Pop);
         }
@@ -345,7 +352,7 @@ fn emit_hof(
             lb.at(out, L_INC, Op::JumpIfFalse(0));
             out.push(Op::GetVar(0, ACC));
             out.push(Op::GetVar(0, CUR));
-            out.push(Op::ArrayPush);
+            out.push(Op::ArrayPushPriv);
             out.push(Op::Pop);
         }
         Hof::Some => {

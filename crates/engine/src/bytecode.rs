@@ -207,6 +207,7 @@ pub enum Op {
     HofElem(u32),
     VecLoop(u32, u32),
     NewArrayCap,
+    ArrayPushPriv,
 }
 
 #[derive(Clone, Debug)]

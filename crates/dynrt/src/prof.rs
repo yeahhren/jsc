@@ -13,6 +13,7 @@ extern "system" {
     fn SuspendThread(h: *mut c_void) -> u32;
     fn ResumeThread(h: *mut c_void) -> u32;
     fn GetThreadContext(h: *mut c_void, ctx: *mut Context) -> i32;
+    fn VirtualQuery(addr: *const c_void, info: *mut u8, len: usize) -> usize;
 }
 
 #[link(name = "dbghelp")]
@@ -74,6 +75,9 @@ impl Sampler {
         let Some(join) = self.join.take() else { return };
         let Ok(counts) = join.join() else { return };
         let total: u32 = counts.values().sum();
+        if let Ok(path) = std::env::var("JSC_PROF_DUMP") {
+            dump_jit(&counts, &path);
+        }
         let mut by_name: HashMap<String, u32> = HashMap::new();
         unsafe {
             let p = GetCurrentProcess();
@@ -84,7 +88,11 @@ impl Sampler {
                 buf[0..4].copy_from_slice(&88u32.to_le_bytes());
                 buf[80..84].copy_from_slice(&512u32.to_le_bytes());
                 let mut disp = 0u64;
-                let name = if SymFromAddr(p, *addr, &mut disp, buf.as_mut_ptr()) != 0 {
+                let mut mbi = [0u8; 48];
+                let private = VirtualQuery(*addr as *const c_void, mbi.as_mut_ptr(), 48) != 0 && u32::from_le_bytes(mbi[40..44].try_into().unwrap()) == 0x20000;
+                let name = if private {
+                    format!("<jit {:#x}>", addr >> 12 << 12)
+                } else if SymFromAddr(p, *addr, &mut disp, buf.as_mut_ptr()) != 0 {
                     let len = u32::from_le_bytes(buf[76..80].try_into().unwrap()) as usize;
                     String::from_utf8_lossy(&buf[84..84 + len.min(512)]).to_string()
                 } else {
@@ -99,5 +107,35 @@ impl Sampler {
         for (name, n) in rows.iter().take(45) {
             eprintln!("{:6.2}%  {}", *n as f64 * 100.0 / total as f64, name);
         }
+    }
+}
+
+fn dump_jit(counts: &HashMap<u64, u32>, path: &str) {
+    use std::io::Write;
+    let mut hist = String::new();
+    let mut pages: std::collections::BTreeSet<u64> = std::collections::BTreeSet::new();
+    for (addr, n) in counts {
+        hist.push_str(&format!("{:x} {}
+", addr, n));
+        pages.insert(addr >> 12);
+        pages.insert((addr >> 12) + 1);
+        if (addr >> 12) > 0 {
+            pages.insert((addr >> 12) - 1);
+        }
+    }
+    let _ = std::fs::write(format!("{path}.hist"), hist);
+    let mut bin: Vec<u8> = Vec::new();
+    for pg in pages {
+        let base = pg << 12;
+        let mut mbi = [0u8; 48];
+        let ok = unsafe { VirtualQuery(base as *const c_void, mbi.as_mut_ptr(), 48) } != 0 && u32::from_le_bytes(mbi[32..36].try_into().unwrap()) == 0x1000;
+        if !ok {
+            continue;
+        }
+        bin.extend_from_slice(&base.to_le_bytes());
+        bin.extend_from_slice(unsafe { std::slice::from_raw_parts(base as *const u8, 4096) });
+    }
+    if let Ok(mut f) = std::fs::File::create(format!("{path}.pages")) {
+        let _ = f.write_all(&bin);
     }
 }

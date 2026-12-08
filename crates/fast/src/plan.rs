@@ -52,7 +52,7 @@ pub fn generic_effect(op: &Op) -> Option<(usize, usize)> {
         Bury(n) => (*n as usize + 1, *n as usize + 1),
         Pick(n) => (*n as usize + 1, *n as usize + 2),
         NewObject | NewArray | RegExp(..) | BigInt(_) | TemplateObject(_) | TypeofGlobal(_) => (0, 1),
-        ArrayPush | ArraySpread | InitProp(_) | InitGetter(_) | InitSetter(_) | InitProto | ObjectSpread => (2, 1),
+        ArrayPush | ArrayPushPriv | ArraySpread | InitProp(_) | InitGetter(_) | InitSetter(_) | InitProto | ObjectSpread => (2, 1),
         NewArrayCap | ArrayHole | DeleteProp(_) | ToPropertyKey | ToStr | CheckObjectCoercible => (1, 1),
         InitElem | InitGetterElem | InitSetterElem | DeleteElem => (3, 1),
         ToPropertyKeyOf | SetFunctionNameElem => (2, 2),

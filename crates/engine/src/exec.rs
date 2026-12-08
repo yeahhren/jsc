@@ -326,7 +326,7 @@ pub fn step_slow(vm: &mut Vm, f: &mut Frame, code: &crate::bytecode::FuncCode) -
                 _ => 0,
             };
             let a = vm.new_array(Vec::new());
-            a.borrow_mut().props.elems_mut().reserve_total(cap);
+            a.borrow_mut().props.elems_mut().reserve_nums(cap);
             f.push(Value::Obj(a));
         }
         Op::HofElem(_) => {
@@ -773,7 +773,7 @@ pub fn step_slow(vm: &mut Vm, f: &mut Frame, code: &crate::bytecode::FuncCode) -
             let a = vm.new_array(Vec::new());
             f.push(Value::Obj(a));
         }
-        Op::ArrayPush => {
+        Op::ArrayPush | Op::ArrayPushPriv => {
             let v = f.pop();
             if let View::Obj(a) = f.peek().clone().view() {
                 vm.array_append(&a, v);

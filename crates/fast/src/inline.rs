@@ -577,6 +577,40 @@ pub fn expand(all: &[Rc<FuncCode>], ix: &Index, idx: usize, definable: &[bool]) 
     Some(Expanded { code, targets })
 }
 
+fn direct_params(callee: &FuncCode, cp: &Plan, n: u32) -> Option<Vec<Option<u32>>> {
+    if !callee.simple_params {
+        return None;
+    }
+    let n = n as usize;
+    let mut slots: Vec<Option<u32>> = vec![None; n];
+    for (k, op) in callee.ops.iter().enumerate() {
+        if cp.depth[k] < 0 {
+            continue;
+        }
+        if let Op::GetArg(i) = op {
+            let i = *i as usize;
+            if i >= n {
+                continue;
+            }
+            if slots[i].is_some() || cp.scopes[k].len() != 1 || cp.leaders[k + 1] {
+                return None;
+            }
+            match callee.ops.get(k + 1) {
+                Some(Op::InitVar(0, s)) => slots[i] = Some(*s),
+                _ => return None,
+            }
+        }
+    }
+    let mut seen: Vec<u32> = Vec::new();
+    for s in slots.iter().flatten() {
+        if seen.contains(s) {
+            return None;
+        }
+        seen.push(*s);
+    }
+    Some(slots)
+}
+
 pub(super) fn emit_site(
     out: &mut Vec<Op>,
     layouts: &mut Vec<Rc<ScopeLayout>>,
@@ -601,24 +635,40 @@ pub(super) fn emit_site(
     if guard {
         out.push(Op::GuardCall(tidx, n, 0));
     }
-    let s_layout = ScopeLayout::new(vec![JsStr::from(""); n as usize + 1], vec![false; n as usize + 1], Vec::new());
-    layouts.push(s_layout);
-    out.push(Op::PushScope((layouts.len() - 1) as u32));
-    for k in (0..n).rev() {
-        out.push(Op::InitVar(0, k));
-    }
-    if !guard {
-        out.push(Op::Undefined);
-    }
-    out.push(Op::InitVar(0, n));
-    if guard {
-        out.push(Op::Pop);
-    }
-    layouts.push(callee.fn_layout.clone());
-    out.push(Op::PushScope((layouts.len() - 1) as u32));
-    if let Some(ts) = callee.this_slot {
-        out.push(Op::GetVar(1, n));
-        out.push(Op::InitVar(0, ts));
+    let direct = if !guard && !fb && absorb.is_none() { direct_params(callee, cp, n) } else { None };
+    if let Some(used) = &direct {
+        layouts.push(callee.fn_layout.clone());
+        out.push(Op::PushScope((layouts.len() - 1) as u32));
+        if let Some(ts) = callee.this_slot {
+            out.push(Op::Undefined);
+            out.push(Op::InitVar(0, ts));
+        }
+        for k in (0..n as usize).rev() {
+            match used[k] {
+                Some(sl) => out.push(Op::InitVar(0, sl)),
+                None => out.push(Op::Pop),
+            }
+        }
+    } else {
+        let s_layout = ScopeLayout::new(vec![JsStr::from(""); n as usize + 1], vec![false; n as usize + 1], Vec::new());
+        layouts.push(s_layout);
+        out.push(Op::PushScope((layouts.len() - 1) as u32));
+        for k in (0..n).rev() {
+            out.push(Op::InitVar(0, k));
+        }
+        if !guard {
+            out.push(Op::Undefined);
+        }
+        out.push(Op::InitVar(0, n));
+        if guard {
+            out.push(Op::Pop);
+        }
+        layouts.push(callee.fn_layout.clone());
+        out.push(Op::PushScope((layouts.len() - 1) as u32));
+        if let Some(ts) = callee.this_slot {
+            out.push(Op::GetVar(1, n));
+            out.push(Op::InitVar(0, ts));
+        }
     }
     let cl_base = layouts.len() as u32;
     for l in &callee.layouts {
@@ -659,6 +709,22 @@ pub(super) fn emit_site(
                 continue;
             }
         }
+        if let Some(used) = &direct {
+            if let Op::GetArg(i) = op {
+                if (*i as usize) < used.len() && used[*i as usize].is_some() {
+                    out.push(Op::Nop);
+                    continue;
+                }
+            }
+            if k > 0 && cp.depth[k - 1] >= 0 {
+                if let (Op::GetArg(i), Op::InitVar(0, _)) = (&callee.ops[k - 1], op) {
+                    if (*i as usize) < used.len() && used[*i as usize].is_some() {
+                        out.push(Op::Nop);
+                        continue;
+                    }
+                }
+            }
+        }
         match op {
             Op::GetArg(i) => {
                 if *i < n {
@@ -676,7 +742,7 @@ pub(super) fn emit_site(
                 Err(r) => out.push(Op::SetVarEnv(tidx, r, *sl)),
             },
             Op::Return => {
-                for _ in 0..b + 2 {
+                for _ in 0..b + if direct.is_some() { 1 } else { 2 } {
                     out.push(Op::PopScope);
                 }
                 ends.push(out.len());

@@ -1749,7 +1749,10 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 let r = match self.const_f64(y).and_then(Self::pow2) {
                     Some(c) => self.b.ins().band_imm(xi, c as i64 - 1),
                     None => {
-                        let yi = self.b.ins().fcvt_to_sint_sat(types::I64, y);
+                        let yi = match self.const_f64(y).filter(|c| c.fract() == 0.0 && *c != 0.0 && c.abs() < 2e9) {
+                            Some(c) => self.b.ins().iconst(types::I64, c as i64),
+                            None => self.b.ins().fcvt_to_sint_sat(types::I64, y),
+                        };
                         self.b.ins().srem(xi, yi)
                     }
                 };
@@ -2670,7 +2673,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let n = self.b.ins().load(types::F64, TRUSTED, vp, 0);
         let elen = self.b.ins().load(types::I64, TRUSTED, o, l.elems_len as i32);
         let ecap = self.b.ins().load(types::I64, TRUSTED, o, l.elems_cap as i32);
-        let lenf = self.b.ins().fcvt_from_uint(types::F64, elen);
+        let lenf = self.b.ins().fcvt_from_sint(types::F64, elen);
         let same = self.b.ins().fcmp(FloatCC::Equal, lenf, n);
         let room = self.b.ins().icmp(IntCC::UnsignedLessThan, elen, ecap);
         let ok = self.b.ins().band(same, room);
@@ -2715,8 +2718,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.switch_to_block(cont);
         let nl = self.b.ins().iadd_imm_s(elen, 1);
         self.b.ins().store(TRUSTED, nl, o, l.elems_len as i32);
-        let one = self.b.ins().f64const(1.0);
-        let n1 = self.b.ins().fadd(n, one);
+        let n1 = self.b.ins().fcvt_from_sint(types::F64, nl);
         self.b.ins().store(TRUSTED, n1, vp, 0);
         self.drop_range(base + 1, base + 3);
         self.store_num(a, n1);
@@ -3071,7 +3073,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let n = self.b.ins().load(types::F64, TRUSTED, vp, 0);
         let elen = self.b.ins().load(types::I64, TRUSTED, o, l.elems_len as i32);
         let ecap = self.b.ins().load(types::I64, TRUSTED, o, l.elems_cap as i32);
-        let lenf = self.b.ins().fcvt_from_uint(types::F64, elen);
+        let lenf = self.b.ins().fcvt_from_sint(types::F64, elen);
         let same = self.b.ins().fcmp(FloatCC::Equal, lenf, n);
         let c11 = self.blk();
         self.br(same, c11, bb);
@@ -3127,8 +3129,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.switch_to_block(cont);
         let nl = self.b.ins().iadd_imm_s(elen, 1);
         self.b.ins().store(TRUSTED, nl, o, l.elems_len as i32);
-        let one = self.b.ins().f64const(1.0);
-        let n1 = self.b.ins().fadd(n, one);
+        let n1 = self.b.ins().fcvt_from_sint(types::F64, nl);
         self.b.ins().store(TRUSTED, n1, vp, 0);
         self.b.ins().jump(join, &[n1.into()]);
         self.b.switch_to_block(grow);
@@ -3209,7 +3210,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let len = self.b.ins().load(types::F64, TRUSTED, vp, 0);
         let elen = self.b.ins().load(types::I64, TRUSTED, o, l.elems_len as i32);
         let ecap = self.b.ins().load(types::I64, TRUSTED, o, l.elems_cap as i32);
-        let lenf = self.b.ins().fcvt_from_uint(types::F64, elen);
+        let lenf = self.b.ins().fcvt_from_sint(types::F64, elen);
         let same = self.b.ins().fcmp(FloatCC::Equal, lenf, len);
         let c6 = self.blk();
         self.br(same, c6, slow);
@@ -3243,8 +3244,83 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.switch_to_block(cont);
         let nl = self.b.ins().iadd_imm_s(elen, 1);
         self.b.ins().store(TRUSTED, nl, o, l.elems_len as i32);
-        let one = self.b.ins().f64const(1.0);
-        let n1 = self.b.ins().fadd(len, one);
+        let n1 = self.b.ins().fcvt_from_sint(types::F64, nl);
+        self.b.ins().store(TRUSTED, n1, vp, 0);
+        self.b.ins().jump(join, &[]);
+        self.b.switch_to_block(slow);
+        self.b.set_cold_block(slow);
+        self.cold_on();
+        let rs = self.pos(n - 2);
+        let vs = self.pos(n - 1);
+        if borrowed {
+            self.copy_or_clone(rs, src);
+        }
+        if let Some(x) = vnum {
+            self.store_num(vs, x);
+        }
+        let vmv = self.vm;
+        self.call("jsc_f_arraypush", &[vmv, rs]);
+        if borrowed {
+            self.drop_at(rs);
+            self.store_tag(rs, 0);
+        }
+        self.b.ins().jump(join, &[]);
+        self.cold_off();
+        self.b.switch_to_block(join);
+        self.kill_memos();
+        self.stack.pop();
+        true
+    }
+
+    fn array_push_priv(&mut self) -> bool {
+        let Some(l) = self.layout else { return false };
+        let n = self.stack.len();
+        let (src, borrowed) = match self.stack[n - 2] {
+            Opd::Ref(_, s) => (s, true),
+            Opd::Mem => (self.pos(n - 2), false),
+            _ => return false,
+        };
+        let vnum = match self.stack[n - 1] {
+            Opd::Num(x) => Some(x),
+            Opd::Int(x) => Some(self.int_to_f64(x)),
+            Opd::Mem => None,
+            _ => return false,
+        };
+        self.cold_on();
+        let slow = self.blk();
+        self.cold_off();
+        let join = self.blk();
+        let x = match vnum {
+            Some(x) => x,
+            None => {
+                let v = self.pos(n - 1);
+                let isn = self.tag_eq(v, 3);
+                let c = self.blk();
+                self.br(isn, c, slow);
+                self.b.switch_to_block(c);
+                self.b.ins().load(types::F64, TRUSTED, v, 0)
+            }
+        };
+        let o = self.load_ptr(src);
+        let elen = self.b.ins().load(types::I64, TRUSTED, o, l.elems_len as i32);
+        let ecap = self.b.ins().load(types::I64, TRUSTED, o, l.elems_cap as i32);
+        let room = self.b.ins().icmp(IntCC::UnsignedLessThan, elen, ecap);
+        let c1 = self.blk();
+        self.br(room, c1, slow);
+        self.b.switch_to_block(c1);
+        let ek = self.b.ins().load(types::I8, TRUSTED, o, l.elems_kind as i32);
+        let kok = self.b.ins().icmp_imm(IntCC::UnsignedLessThanOrEqual, ek, 1);
+        let c2 = self.blk();
+        self.br(kok, c2, slow);
+        self.b.switch_to_block(c2);
+        let ep = self.b.ins().load(types::I64, TRUSTED, o, l.elems_ptr as i32);
+        let off = self.b.ins().imul_imm(elen, 8);
+        let slot = self.b.ins().iadd(ep, off);
+        self.b.ins().store(TRUSTED, x, slot, 0);
+        let nl = self.b.ins().iadd_imm_s(elen, 1);
+        self.b.ins().store(TRUSTED, nl, o, l.elems_len as i32);
+        let vp = self.b.ins().load(types::I64, TRUSTED, o, l.vals_ptr as i32);
+        let n1 = self.b.ins().fcvt_from_sint(types::F64, nl);
         self.b.ins().store(TRUSTED, n1, vp, 0);
         self.b.ins().jump(join, &[]);
         self.b.switch_to_block(slow);
@@ -4003,8 +4079,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 let vm = self.vm;
                 self.call("jsc_f_newarray", &[vm, dst]);
             }
+            Op::ArrayPushPriv if self.array_push_priv() => {}
             Op::ArrayPush if self.array_push_fast() => {}
-            Op::ArrayPush => {
+            Op::ArrayPush | Op::ArrayPushPriv => {
                 let n = self.stack.len();
                 self.materialize(n - 1);
                 self.materialize(n - 2);
