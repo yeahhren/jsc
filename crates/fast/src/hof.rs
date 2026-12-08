@@ -166,13 +166,25 @@ pub fn rewrite(code: &FuncCode) -> Option<FuncCode> {
         return None;
     }
     let found = find_sites(code, &p);
+    let dbg = std::env::var_os("JSC_DBG_HOF").is_some();
+    if dbg {
+        eprintln!("hof {}: {} sites", code.name.to_string(), found.len());
+    }
     let mut chosen: Vec<(HofSite, plan::Plan)> = Vec::new();
     for s in found {
         let Some(cf) = code.funcs.get(s.func) else { continue };
         if !cf.simple_params || cf.param_count > Hof::of(s.id).cb_args() {
+            if dbg {
+                eprintln!("hof reject params simple={} n={}", cf.simple_params, cf.param_count);
+            }
             continue;
         }
-        let Some(cp) = callee_plan(cf, code.strict, false) else { continue };
+        let Some(cp) = callee_plan(cf, code.strict, false) else {
+            if dbg {
+                eprintln!("hof reject callee_plan strict={}/{} ops={} kind={:?}", cf.strict, code.strict, cf.ops.len(), cf.kind);
+            }
+            continue;
+        };
         chosen.push((s, cp));
     }
     if chosen.is_empty() {
@@ -221,7 +233,15 @@ pub fn rewrite(code: &FuncCode) -> Option<FuncCode> {
         return None;
     }
     let rewritten = copy_code(code, out, strs, layouts, code.fn_layout.clone());
-    plan::build(&rewritten)?;
+    if plan::build(&rewritten).is_none() {
+        if dbg {
+            eprintln!("hof {}: rewritten plan failed ({} ops)", code.name.to_string(), rewritten.ops.len());
+            for (i, o) in rewritten.ops.iter().enumerate() {
+                eprintln!("  {i}: {o:?}");
+            }
+        }
+        return None;
+    }
     Some(rewritten)
 }
 
@@ -245,7 +265,12 @@ fn emit_hof(
     out.push(Op::Plus);
     out.push(Op::InitVar(0, LEN));
     match kind {
-        Hof::Map | Hof::Filter => {
+        Hof::Map => {
+            out.push(Op::GetVar(0, LEN));
+            out.push(Op::NewArrayCap);
+            out.push(Op::InitVar(0, ACC));
+        }
+        Hof::Filter => {
             out.push(Op::NewArray);
             out.push(Op::InitVar(0, ACC));
         }

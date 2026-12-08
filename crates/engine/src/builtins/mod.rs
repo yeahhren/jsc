@@ -10,7 +10,7 @@ mod console;
 mod dataview;
 mod date;
 mod error;
-mod fastnative;
+pub(crate) mod fastnative;
 mod function;
 mod generator;
 mod global;

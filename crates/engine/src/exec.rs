@@ -319,6 +319,16 @@ pub fn step_slow(vm: &mut Vm, f: &mut Frame, code: &crate::bytecode::FuncCode) -
         Op::GuardCall(_, _, t) | Op::HofGuard(_, t) => {
             f.pc = *t as usize;
         }
+        Op::NewArrayCap => {
+            let n = f.pop();
+            let cap = match n.view() {
+                View::Num(x) if *x >= 0.0 && *x <= 1.0e8 => *x as usize,
+                _ => 0,
+            };
+            let a = vm.new_array(Vec::new());
+            a.borrow_mut().props.elems_mut().reserve_total(cap);
+            f.push(Value::Obj(a));
+        }
         Op::HofElem(_) => {
             return vm.type_error("internal: tier-2 only opcode");
         }
