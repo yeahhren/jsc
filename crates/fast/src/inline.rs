@@ -310,7 +310,30 @@ pub(super) fn extend_layout(base: &ScopeLayout, extra: usize) -> Rc<ScopeLayout>
     Rc::new(ScopeLayout { konst: base.konst.clone(), names, tdz, var_scope: base.var_scope })
 }
 
-pub(super) fn copy_code(c: &FuncCode, ops: Vec<Op>, strs: Vec<JsStr>, layouts: Vec<Rc<ScopeLayout>>, fn_layout: Rc<ScopeLayout>) -> FuncCode {
+pub(super) fn elide_jumps(ops: &mut [Op]) {
+    let n = ops.len();
+    let mut targeted = vec![false; n + 1];
+    for op in ops.iter() {
+        if let Some(t) = plan::target_of(op) {
+            if (t as usize) <= n {
+                targeted[t as usize] = true;
+            }
+        }
+    }
+    for pc in 0..n {
+        let Op::Jump(t) = ops[pc] else { continue };
+        let t = t as usize;
+        if t <= pc || t >= n {
+            continue;
+        }
+        if (pc + 1..t).all(|q| !targeted[q] && matches!(ops[q], Op::Nop)) {
+            ops[pc] = Op::Nop;
+        }
+    }
+}
+
+pub(super) fn copy_code(c: &FuncCode, mut ops: Vec<Op>, strs: Vec<JsStr>, layouts: Vec<Rc<ScopeLayout>>, fn_layout: Rc<ScopeLayout>) -> FuncCode {
+    elide_jumps(&mut ops);
     FuncCode {
         name: c.name.clone(),
         ops,
