@@ -85,6 +85,9 @@ pub use crate::gc::capture::Job;
 pub struct Vm {
     pub depth: usize,
     pub max_depth: usize,
+    pub stack_limit: usize,
+    pub ap_word: u64,
+    pub op_word: u64,
     pub nret: Value,
     pub nflag: u8,
     pub singles: *const Value,
@@ -109,6 +112,16 @@ pub struct Vm {
     pub temp_roots: Vec<Rc<dyn crate::gc::capture::HandlerFn>>,
     pub native_depth: u32,
     pub handles: *mut u64,
+}
+
+#[inline(never)]
+fn stack_probe() -> usize {
+    let x = 0u8;
+    std::hint::black_box(&x) as *const u8 as usize
+}
+
+pub fn pure_stack_limit() -> usize {
+    stack_probe().saturating_sub(1 << 20)
 }
 
 pub fn blank_realm() -> RealmState {
@@ -158,6 +171,9 @@ impl Vm {
             lex_epoch: 0,
             depth: 0,
             max_depth: 600,
+            stack_limit: crate::vm::pure_stack_limit(),
+            ap_word: 0,
+            op_word: 0,
             nret: Value::Undefined,
             nflag: 0,
             singles: crate::string::single_table(),
@@ -177,6 +193,7 @@ impl Vm {
                 crate::gc::handle::base()
             },
         };
+        vm.sync_proto_words();
         vm.intr.array_proto.set_raw("length", Value::Num(0.0), crate::property::WRITABLE);
         crate::builtins::init(&mut vm);
         vm
@@ -221,6 +238,15 @@ impl Vm {
 
     pub fn syntax_error<T>(&mut self, msg: &str) -> JsResult<T> {
         self.throw(ErrorKind::Syntax, msg)
+    }
+
+    pub fn sync_proto_words(&mut self) {
+        self.ap_word = self.intr.array_proto.0.word();
+        self.op_word = self.intr.object_proto.0.word();
+    }
+
+    pub fn set_stack_budget(&mut self, bytes: usize) {
+        self.stack_limit = stack_probe().saturating_sub(bytes);
     }
 
     pub fn new_object(&self) -> Obj {

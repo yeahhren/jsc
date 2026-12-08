@@ -77,6 +77,7 @@ impl Vm {
         };
         self.realms[self.realm as usize] = Some(outgoing);
         self.realm = to;
+        self.sync_proto_words();
     }
 
     pub fn in_realm<T>(&mut self, id: u32, f: impl FnOnce(&mut Vm) -> T) -> T {

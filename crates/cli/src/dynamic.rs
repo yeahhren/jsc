@@ -7,6 +7,7 @@ pub fn run(file: &Path, jit: bool) -> Result<i32> {
     jsc_engine::gc::init_engine_thread();
     let source = std::fs::read_to_string(file).map_err(|e| anyhow!("cannot read {}: {e}", file.display()))?;
     let mut vm = Vm::new();
+    vm.set_stack_budget(64 << 20);
     if jit {
         jsc_compiler::bc::enable_native_jit(true)?;
     }

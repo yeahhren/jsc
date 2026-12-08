@@ -195,6 +195,9 @@ pub struct Emitter<'a, 'b> {
     pure_self: Option<FuncRef>,
     pure_target: Option<FuncRef>,
     pure_fail: bool,
+    tjoin: HashMap<usize, (ir::Block, Value, u8)>,
+    jump_preds: Vec<u32>,
+    no_tjoin: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -365,6 +368,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
             pure_self: None,
             pure_target: None,
             pure_fail: false,
+            tjoin: HashMap::new(),
+            jump_preds: Vec::new(),
+            no_tjoin: false,
         }
     }
 
@@ -415,11 +421,12 @@ impl<'a, 'b> Emitter<'a, 'b> {
         }
         let Some(me) = self.pure_self else { return };
         let vm = self.vm;
-        let d = self.b.ins().load(types::I64, TRUSTED, vm, jsc_engine::fast::VM_DEPTH);
-        let max = self.b.ins().load(types::I64, TRUSTED, vm, jsc_engine::fast::VM_MAX_DEPTH);
-        let room = self.b.ins().icmp(IntCC::UnsignedLessThan, d, max);
+        let sp = self.b.ins().get_stack_pointer(types::I64);
+        let lim = self.b.ins().load(types::I64, TRUSTED, vm, jsc_engine::fast::VM_STACK_LIMIT);
+        let room = self.b.ins().icmp(IntCC::UnsignedGreaterThan, sp, lim);
         let go = self.blk();
         let ovf = self.blk();
+        self.b.set_cold_block(ovf);
         self.b.ins().brif(room, go, &[], ovf, &[]);
         self.b.switch_to_block(ovf);
         let r = self.hrefs["jsc_f_overflow"];
@@ -427,13 +434,10 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let z = self.b.ins().f64const(0.0);
         self.b.ins().return_(&[z]);
         self.b.switch_to_block(go);
-        let d1 = self.b.ins().iadd_imm_s(d, 1);
-        self.b.ins().store(TRUSTED, d1, vm, jsc_engine::fast::VM_DEPTH);
         let mut cargs = vec![vm];
         cargs.extend(args);
         let c = self.b.ins().call(me, &cargs);
         let res = self.b.inst_results(c)[0];
-        self.b.ins().store(TRUSTED, d, vm, jsc_engine::fast::VM_DEPTH);
         let fl = self.b.ins().load(types::I8, TRUSTED, vm, jsc_engine::fast::VM_NFLAG);
         let prop = self.blk();
         let cont = self.blk();
@@ -1561,6 +1565,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         }
         if self.plan.spec && self.has_ints {
             self.has_ints = false;
+            self.no_tjoin = true;
             self.spec = true;
             self.var_of = self.var_s.clone();
             self.blocks = std::mem::take(&mut self.fmap);
@@ -1628,13 +1633,98 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.finalize(frontend);
     }
 
+    fn try_typed_jump(&mut self, pc: usize, t: usize) -> bool {
+        if !self.spec || self.no_tjoin || t <= pc || self.osr_pc == Some(t) || self.tjoin.contains_key(&t) || self.fused_join.is_some() || self.skip_to.is_some() {
+            return false;
+        }
+        let d = self.plan.depth[t];
+        if d < 1 || d as usize != self.stack.len() || self.jump_preds.get(t).copied() != Some(1) || !self.blocks.contains_key(&t) {
+            return false;
+        }
+        let Some((kind, x)) = Self::opd_kind(self.stack.last().copied()) else { return false };
+        let top = self.stack.pop().unwrap();
+        self.materialize_all();
+        self.stack.push(top);
+        let jb = self.blk();
+        let ty = self.b.func.dfg.value_type(x);
+        let p = self.b.append_block_param(jb, ty);
+        self.b.ins().jump(jb, &[x.into()]);
+        self.tjoin.insert(t, (jb, p, kind));
+        true
+    }
+
+    fn opd_kind(o: Option<Opd>) -> Option<(u8, Value)> {
+        match o {
+            Some(Opd::Num(x)) => Some((0, x)),
+            Some(Opd::Int(x)) => Some((1, x)),
+            Some(Opd::Bool(x)) => Some((2, x)),
+            _ => None,
+        }
+    }
+
+    fn mk_opd(kind: u8, v: Value) -> Opd {
+        match kind {
+            0 => Opd::Num(v),
+            1 => Opd::Int(v),
+            _ => Opd::Bool(v),
+        }
+    }
+
+    fn enter_typed_join(&mut self, pc: usize, blk: ir::Block, jb: ir::Block, p: Value, kind: u8) {
+        let depth = self.plan.depth[pc] as usize;
+        let mut typed = true;
+        if !self.terminated {
+            let same = match Self::opd_kind(self.stack.last().copied()) {
+                Some((k, y)) if k == kind && self.b.func.dfg.value_type(y) == self.b.func.dfg.value_type(p) => Some(y),
+                _ => None,
+            };
+            if let Some(y) = same {
+                let top = self.stack.pop().unwrap();
+                self.materialize_all();
+                self.stack.push(top);
+                self.b.ins().jump(jb, &[y.into()]);
+            } else {
+                self.materialize_all();
+                self.b.ins().jump(blk, &[]);
+                typed = false;
+            }
+        }
+        if typed {
+            self.b.switch_to_block(jb);
+            self.terminated = false;
+            self.stack = vec![Opd::Mem; depth - 1];
+            self.stack.push(Self::mk_opd(kind, p));
+        } else {
+            self.b.switch_to_block(jb);
+            let a = self.pos(depth - 1);
+            match kind {
+                0 => self.store_num(a, p),
+                1 => {
+                    let f = self.int_to_f64(p);
+                    self.store_num(a, f);
+                }
+                _ => self.store_bool(a, p),
+            }
+            self.b.ins().jump(blk, &[]);
+            self.b.switch_to_block(blk);
+            self.terminated = false;
+            self.stack = vec![Opd::Mem; depth];
+        }
+        if let Some(d) = self.plan.entry_da.get(&pc) {
+            self.da = d.clone();
+        }
+    }
+
     fn emit_body(&mut self) {
         let n = self.code.ops.len();
         let mut jumped = vec![false; n + 1];
+        self.jump_preds = vec![0; n + 1];
+        self.tjoin.clear();
         for q in 0..n {
             if self.plan.depth[q] >= 0 {
                 if let Some(t) = super::plan::target_of(&self.code.ops[q]) {
                     jumped[t as usize] = true;
+                    self.jump_preds[t as usize] += 1;
                 }
             }
         }
@@ -1661,15 +1751,19 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 self.fwd.clear();
                 self.tdz_ok.clear();
                 self.clean.clear();
-                if !self.terminated {
-                    self.materialize_all();
-                    self.b.ins().jump(blk, &[]);
-                }
-                self.b.switch_to_block(blk);
-                self.terminated = false;
-                self.stack = vec![Opd::Mem; self.plan.depth[pc] as usize];
-                if let Some(d) = self.plan.entry_da.get(&pc) {
-                    self.da = d.clone();
+                if let Some((jb, p, kind)) = self.tjoin.remove(&pc) {
+                    self.enter_typed_join(pc, blk, jb, p, kind);
+                } else {
+                    if !self.terminated {
+                        self.materialize_all();
+                        self.b.ins().jump(blk, &[]);
+                    }
+                    self.b.switch_to_block(blk);
+                    self.terminated = false;
+                    self.stack = vec![Opd::Mem; self.plan.depth[pc] as usize];
+                    if let Some(d) = self.plan.entry_da.get(&pc) {
+                        self.da = d.clone();
+                    }
                 }
             }
             if self.skip == Some(pc) {
@@ -1685,6 +1779,11 @@ impl<'a, 'b> Emitter<'a, 'b> {
         }
         self.terminated = true;
         self.skip = None;
+        let left: Vec<ir::Block> = self.tjoin.drain().map(|(_, v)| v.0).collect();
+        for jb in left {
+            self.b.switch_to_block(jb);
+            self.b.ins().trap(TrapCode::unwrap_user(9));
+        }
         self.emit_catch_pads();
     }
 
@@ -2953,8 +3052,17 @@ impl<'a, 'b> Emitter<'a, 'b> {
         };
         let fin = self.blk();
         self.b.append_block_param(fin, types::F64);
-        let ids: &[i64] = if argc == 1 { &[30, 31, 1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 16, 17, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55] } else { &[6, 7, 13, 14, 15, 60] };
-        for id in ids {
+        let known: Option<i64> = if self.tier2 {
+            match self.memo.get(&(1u8, self.cur_pc)).copied() {
+                Some(Site::Addr(ad)) => Some(unsafe { *((ad as usize + jsc_engine::fast::CC_INTR as usize) as *const u32) } as i64),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let all: &[i64] = if argc == 1 { &[30, 31, 1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 16, 17, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55] } else { &[6, 7, 13, 14, 15, 60] };
+        let ids: Vec<i64> = all.iter().copied().filter(|i| known.is_none_or(|k| k == *i)).collect();
+        for id in &ids {
             let is = self.b.ins().icmp_imm(IntCC::Equal, intr, *id);
             let run = self.blk();
             let next = self.blk();
@@ -4494,8 +4602,10 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 self.stack[i] = Opd::Bool(r);
             }
             Op::Jump(t) => {
-                self.materialize_all();
-                self.jump_to(pc, *t);
+                if !self.try_typed_jump(pc, *t as usize) {
+                    self.materialize_all();
+                    self.jump_to(pc, *t);
+                }
                 self.terminated = true;
             }
             Op::JumpIfFalse(t) if self.spec && self.try_select(pc, *t as usize) => {}

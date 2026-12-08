@@ -607,6 +607,10 @@ impl PropMap {
         self.sparse
     }
 
+    pub fn sparse_ptr(&self) -> *const bool {
+        std::ptr::addr_of!(self.sparse)
+    }
+
     pub fn get(&self, key: &PropKey) -> Option<PropRef<'_>> {
         if let PropKey::Index(i) = key {
             if !self.sparse {

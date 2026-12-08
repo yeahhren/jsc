@@ -336,6 +336,9 @@ const _: () = assert!(std::mem::offset_of!(CallCache, narity) == CC_NARITY as us
 const _: () = assert!(std::mem::offset_of!(CallCache, nf) == CC_NF as usize);
 pub const VM_DEPTH: i32 = std::mem::offset_of!(Vm, depth) as i32;
 pub const VM_MAX_DEPTH: i32 = std::mem::offset_of!(Vm, max_depth) as i32;
+pub const VM_STACK_LIMIT: i32 = std::mem::offset_of!(Vm, stack_limit) as i32;
+pub const VM_AP_WORD: i32 = std::mem::offset_of!(Vm, ap_word) as i32;
+pub const VM_OP_WORD: i32 = std::mem::offset_of!(Vm, op_word) as i32;
 pub const VM_REALM: i32 = std::mem::offset_of!(Vm, realm) as i32;
 pub const VM_EPOCH: i32 = std::mem::offset_of!(Vm, lex_epoch) as i32;
 pub const VM_HANDLES: i32 = std::mem::offset_of!(Vm, handles) as i32;

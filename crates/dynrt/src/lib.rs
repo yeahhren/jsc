@@ -65,6 +65,7 @@ fn run() -> i32 {
     #[cfg(windows)]
     let sampler = prof::start();
     let mut vm = Vm::new();
+    vm.set_stack_budget(64 << 20);
     let outcome = vm.run_code(code).and_then(|_| vm.run_event_loop());
     #[cfg(windows)]
     if let Some(s) = sampler {

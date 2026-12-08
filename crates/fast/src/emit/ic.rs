@@ -1459,9 +1459,12 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let off = self.b.ins().imul_imm(ii, VSZ as i64);
         let el = self.b.ins().iadd(ep, off);
         let he = self.word_eq(el, jsc_engine::value::EMPTY_BITS);
-        let hole = self.b.ins().bxor_imm_u(he, 1);
         let wr = self.blk();
-        self.br(hole, wr, slow);
+        let hb = self.blk();
+        self.br(he, hb, wr);
+        self.b.switch_to_block(hb);
+        self.hole_guard(&l, o, slow);
+        self.b.ins().jump(wr, &[]);
         self.b.switch_to_block(wr);
         let v = self.pos(n - 1);
         match self.stack[n - 1] {
@@ -1516,6 +1519,49 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.ins().jump(join, &[]);
         self.cold_off();
         self.b.switch_to_block(join);
+    }
+
+    fn hole_guard(&mut self, l: &Layout, o: Value, slow: ir::Block) {
+        let vm = self.vm;
+        let arr = self.b.ins().load(types::I8, TRUSTED, o, l.array as i32);
+        let ext = self.b.ins().load(types::I8, TRUSTED, o, l.extensible as i32);
+        let sp = self.b.ins().load(types::I8, TRUSTED, o, l.sparse as i32);
+        let nsp = self.b.ins().bxor_imm_u(sp, 1);
+        let c1 = self.b.ins().band(arr, ext);
+        let c2 = self.b.ins().band(c1, nsp);
+        let b1 = self.blk();
+        self.br(c2, b1, slow);
+        self.b.switch_to_block(b1);
+        let pw = self.b.ins().load(types::I64, TRUSTED, o, l.proto as i32);
+        let apw = self.b.ins().load(types::I64, TRUSTED, vm, jsc_engine::fast::VM_AP_WORD);
+        let eq = self.b.ins().icmp(IntCC::Equal, pw, apw);
+        let b2 = self.blk();
+        self.br(eq, b2, slow);
+        self.b.switch_to_block(b2);
+        let app = self.obj_ptr(pw);
+        let ael = self.b.ins().load(types::I64, TRUSTED, app, l.elems_len as i32);
+        let asp = self.b.ins().load(types::I8, TRUSTED, app, l.sparse as i32);
+        let az = self.b.ins().icmp_imm(IntCC::Equal, ael, 0);
+        let ansp = self.b.ins().bxor_imm_u(asp, 1);
+        let aok = self.b.ins().band(az, ansp);
+        let b3 = self.blk();
+        self.br(aok, b3, slow);
+        self.b.switch_to_block(b3);
+        let opw = self.b.ins().load(types::I64, TRUSTED, vm, jsc_engine::fast::VM_OP_WORD);
+        let app_proto = self.b.ins().load(types::I64, TRUSTED, app, l.proto as i32);
+        let eq2 = self.b.ins().icmp(IntCC::Equal, app_proto, opw);
+        let b4 = self.blk();
+        self.br(eq2, b4, slow);
+        self.b.switch_to_block(b4);
+        let opp = self.obj_ptr(opw);
+        let oel = self.b.ins().load(types::I64, TRUSTED, opp, l.elems_len as i32);
+        let osp = self.b.ins().load(types::I8, TRUSTED, opp, l.sparse as i32);
+        let oz = self.b.ins().icmp_imm(IntCC::Equal, oel, 0);
+        let onsp = self.b.ins().bxor_imm_u(osp, 1);
+        let ook = self.b.ins().band(oz, onsp);
+        let b5 = self.blk();
+        self.br(ook, b5, slow);
+        self.b.switch_to_block(b5);
     }
 
     fn typed_write(&mut self, n: usize, stmt: bool, ii: Value, ep: Value, kind: Value, a: Value, slow: ir::Block, join: ir::Block) {
