@@ -2681,6 +2681,12 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.drop_range(base + 1, base + 2 + argc as usize);
         self.b.ins().jump(join, &[]);
         self.b.switch_to_block(numeric);
+        if argc == 1 && self.layout.is_some() {
+            let is_push = self.b.ins().icmp_imm(IntCC::Equal, intr, 32);
+            let rest = self.blk();
+            self.b.ins().brif(is_push, direct, &[], rest, &[]);
+            self.b.switch_to_block(rest);
+        }
         if argc != 1 && argc != 2 {
             self.b.ins().jump(direct, &[]);
             self.b.switch_to_block(miss);
