@@ -149,7 +149,62 @@ pub struct Prepared {
     func: *const Obj,
 }
 
+#[derive(Clone, Copy)]
+pub struct NumCall {
+    nf: usize,
+    code: usize,
+    env: usize,
+    func: usize,
+    k: usize,
+}
+
+impl Prepared {
+    pub fn numeric(&self, k: usize) -> Option<NumCall> {
+        let code = unsafe { &*self.code };
+        let nf = code.num.get();
+        if nf == 0 || code.param_count as usize != k || k > 4 {
+            return None;
+        }
+        Some(NumCall { nf, code: self.code as usize, env: self.env as usize, func: unsafe { *(self.func as *const usize) }, k })
+    }
+}
+
 impl Vm {
+    #[inline(always)]
+    pub fn call_numeric(&mut self, c: &NumCall, a: &[Value]) -> Option<JsResult<Value>> {
+        if a.len() != c.k || self.depth >= self.max_depth {
+            return None;
+        }
+        let mut x = [0f64; 4];
+        for (i, v) in a.iter().enumerate() {
+            x[i] = v.as_num()?;
+        }
+        type F0 = unsafe extern "C" fn(*mut Vm, usize, usize, usize) -> f64;
+        type F1 = unsafe extern "C" fn(*mut Vm, usize, usize, usize, f64) -> f64;
+        type F2 = unsafe extern "C" fn(*mut Vm, usize, usize, usize, f64, f64) -> f64;
+        type F3 = unsafe extern "C" fn(*mut Vm, usize, usize, usize, f64, f64, f64) -> f64;
+        type F4 = unsafe extern "C" fn(*mut Vm, usize, usize, usize, f64, f64, f64, f64) -> f64;
+        let vm = self as *mut Vm;
+        self.depth += 1;
+        let r = unsafe {
+            match c.k {
+                0 => std::mem::transmute::<usize, F0>(c.nf)(vm, c.code, c.env, c.func),
+                1 => std::mem::transmute::<usize, F1>(c.nf)(vm, c.code, c.env, c.func, x[0]),
+                2 => std::mem::transmute::<usize, F2>(c.nf)(vm, c.code, c.env, c.func, x[0], x[1]),
+                3 => std::mem::transmute::<usize, F3>(c.nf)(vm, c.code, c.env, c.func, x[0], x[1], x[2]),
+                _ => std::mem::transmute::<usize, F4>(c.nf)(vm, c.code, c.env, c.func, x[0], x[1], x[2], x[3]),
+            }
+        };
+        self.depth -= 1;
+        if self.nflag == 0 {
+            return Some(Ok(Value::Num(r)));
+        }
+        let fl = self.nflag;
+        self.nflag = 0;
+        let v = std::mem::replace(&mut self.nret, Value::Undefined);
+        Some(if fl == 1 { Err(v) } else { Ok(v) })
+    }
+
     pub fn prepare(&self, f: &Obj) -> Option<Prepared> {
         let fd = unsafe { &*f.0.data.as_ptr() };
         let Class::Function(k) = &fd.class else { return None };

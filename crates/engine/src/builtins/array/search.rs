@@ -2,7 +2,7 @@ use crate::value::View;
 use super::{callback, define_index, dense_elem, get_index, has_index, index_key, length_of, relative_index, species_create_ex, this_object};
 use crate::convert::{same_value_zero, strict_equals};
 use crate::native::arg;
-use crate::call::Prepared;
+use crate::call::{NumCall, Prepared};
 use crate::object::{Class, FuncKind, Obj};
 use crate::value::{JsResult, Value};
 use crate::vm::Vm;
@@ -64,6 +64,7 @@ struct Cb {
     this_arg: Value,
     n: usize,
     prep: Option<Prepared>,
+    numc: Option<NumCall>,
 }
 
 impl Cb {
@@ -73,11 +74,17 @@ impl Cb {
             View::Obj(o) => vm.prepare(o),
             _ => None,
         };
-        Cb { f, this_arg, n, prep }
+        let numc = prep.as_ref().and_then(|p| p.numeric(n));
+        Cb { f, this_arg, n, prep, numc }
     }
 
     #[inline(always)]
     fn run(&self, vm: &mut Vm, a: &[Value]) -> JsResult<Value> {
+        if let Some(nc) = &self.numc {
+            if let Some(r) = vm.call_numeric(nc, a) {
+                return r;
+            }
+        }
         match &self.prep {
             Some(p) => vm.call_prepared(p, &self.this_arg, a),
             None => vm.call(&self.f, &self.this_arg, a),
