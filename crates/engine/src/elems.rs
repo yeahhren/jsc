@@ -14,11 +14,12 @@ pub struct Elems {
     cap: usize,
     len: usize,
     kind: u8,
+    lo: std::cell::Cell<u32>,
 }
 
 impl Default for Elems {
     fn default() -> Elems {
-        Elems { ptr: 8 as *mut u8, cap: 0, len: 0, kind: VAL }
+        Elems { ptr: 8 as *mut u8, cap: 0, len: 0, kind: VAL, lo: std::cell::Cell::new(0) }
     }
 }
 
@@ -41,13 +42,14 @@ fn canon(x: f64) -> f64 {
 }
 
 impl Elems {
-    pub fn offsets(&self) -> (usize, usize, usize, usize) {
+    pub fn offsets(&self) -> (usize, usize, usize, usize, usize) {
         let base = self as *const Elems as usize;
         (
             std::ptr::addr_of!(self.ptr) as usize - base,
             std::ptr::addr_of!(self.len) as usize - base,
             std::ptr::addr_of!(self.cap) as usize - base,
             std::ptr::addr_of!(self.kind) as usize - base,
+            std::ptr::addr_of!(self.lo) as usize - base,
         )
     }
 
@@ -107,6 +109,23 @@ impl Elems {
     #[inline]
     pub fn kind(&self) -> u8 {
         self.kind
+    }
+
+    #[inline(always)]
+    fn touch(&self, i: usize) {
+        if (i as u64) < self.lo.get() as u64 {
+            self.lo.set(i as u32);
+        }
+    }
+
+    #[inline]
+    pub fn lo(&self) -> usize {
+        self.lo.get() as usize
+    }
+
+    #[inline]
+    pub fn clear_lo(&self) {
+        self.lo.set(u32::MAX);
     }
 
     pub fn generalize(&mut self) {
@@ -206,7 +225,10 @@ impl Elems {
     fn write(&mut self, i: usize, v: Value) -> Value {
         unsafe {
             match self.kind {
-                VAL => std::mem::replace(&mut *(self.ptr as *mut Value).add(i), v),
+                VAL => {
+                    self.touch(i);
+                    std::mem::replace(&mut *(self.ptr as *mut Value).add(i), v)
+                }
                 DBL => {
                     let p = (self.ptr as *mut f64).add(i);
                     let old = *p;
@@ -266,6 +288,7 @@ impl Elems {
     }
 
     pub fn reverse(&mut self) {
+        self.lo.set(0);
         match self.kind {
             VAL => self.with::<Value, _>(|x| x.reverse()),
             DBL => self.with::<f64, _>(|x| x.reverse()),
@@ -277,6 +300,7 @@ impl Elems {
         if self.len == 0 {
             return None;
         }
+        self.lo.set(0);
         Some(match self.kind {
             VAL => self.with::<Value, _>(|x| x.remove(0)),
             DBL => self.with::<f64, _>(|x| {
@@ -317,7 +341,10 @@ impl Elems {
     pub fn push(&mut self, v: Value) {
         self.adapt(&v);
         match self.kind {
-            VAL => self.with::<Value, _>(|x| x.push(v)),
+            VAL => {
+                self.touch(self.len);
+                self.with::<Value, _>(|x| x.push(v))
+            }
             DBL => self.with::<f64, _>(|x| {
                 x.push(match v.view() {
                     View::Num(n) => canon(*n),
@@ -399,8 +426,12 @@ impl Elems {
     }
 
     pub fn for_each_obj(&self, f: &mut dyn FnMut(&crate::object::Obj)) {
+        self.for_each_obj_from(0, f);
+    }
+
+    pub fn for_each_obj_from(&self, from: usize, f: &mut dyn FnMut(&crate::object::Obj)) {
         if let Some(vs) = self.vals() {
-            for v in vs {
+            for v in vs.iter().skip(from) {
                 if let View::Obj(o) = v.view() {
                     f(o);
                 }
@@ -417,6 +448,7 @@ impl Elems {
         if self.len == 0 && self.cap == 0 {
             self.kind = src.kind;
         }
+        self.touch(self.len);
         let real_end = e.min(src.len).max(s);
         if self.kind != src.kind {
             self.generalize();

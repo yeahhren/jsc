@@ -795,6 +795,17 @@ impl PropMap {
 
     pub fn for_each_obj(&self, f: &mut dyn FnMut(&Obj)) {
         self.elems.for_each_obj(f);
+        self.for_each_obj_props(f);
+    }
+
+    pub fn for_each_obj_minor(&self, f: &mut dyn FnMut(&Obj)) {
+        let lo = self.elems.lo();
+        self.elems.for_each_obj_from(lo, f);
+        self.elems.clear_lo();
+        self.for_each_obj_props(f);
+    }
+
+    fn for_each_obj_props(&self, f: &mut dyn FnMut(&Obj)) {
         let mut each = |p: &Prop| match p.slot() {
             SlotRef::Data(v) => {
                 if let Some(o) = v.as_object() {

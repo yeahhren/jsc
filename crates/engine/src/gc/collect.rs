@@ -164,6 +164,22 @@ pub fn shade_obj(idx: u32) {
     }
 }
 
+unsafe fn trace_cell_minor(idx: u32, t: &mut dyn Tracer) {
+    let p = payload(idx);
+    let h = header_of(p);
+    match (*h).kind() {
+        K_OBJ => {
+            let cell = &*(p as *const ObjCell);
+            (*cell.data.as_ptr()).trace_minor(t);
+        }
+        K_ENV => {
+            let cell = &*(p as *const RefCell<EnvData>);
+            trace_env_data(&*cell.as_ptr(), t);
+        }
+        _ => {}
+    }
+}
+
 unsafe fn trace_cell(idx: u32, t: &mut dyn Tracer) {
     let p = payload(idx);
     let h = header_of(p);
@@ -262,9 +278,26 @@ struct Major {
     ephem_seen: usize,
 }
 
+static mut MARKBITS: Vec<u64> = Vec::new();
+
+#[inline(always)]
+unsafe fn mark_bits() -> &'static mut Vec<u64> {
+    &mut *std::ptr::addr_of_mut!(MARKBITS)
+}
+
 impl Major {
     #[inline]
     unsafe fn visit(&mut self, idx: u32) {
+        let bits = mark_bits();
+        let w = (idx >> 6) as usize;
+        let bit = 1u64 << (idx & 63);
+        if w < bits.len() {
+            let slot = bits.get_unchecked_mut(w);
+            if *slot & bit != 0 {
+                return;
+            }
+            *slot |= bit;
+        }
         let h = header(idx);
         if (*h).has(F_OLD) && !(*h).has(F_MARK) {
             (*h).set_flag(F_MARK | F_GRAY);
@@ -409,7 +442,7 @@ pub unsafe fn minor(vm: &mut Vm) {
         }
     }
     while let Some(idx) = m.work.pop() {
-        trace_cell(idx, &mut m);
+        trace_cell_minor(idx, &mut m);
     }
     let promoted = m.promoted;
     let t_trace = t0.elapsed().as_micros() as u64;
@@ -482,6 +515,11 @@ pub unsafe fn start_major(vm: &mut Vm) {
     c.gray.clear();
     c.regray.clear();
     c.ephem.clear();
+    {
+        let bits = mark_bits();
+        bits.clear();
+        bits.resize(((*handle::HANDLES.get()).next as usize >> 6) + 1, 0);
+    }
     MARKING = true;
     c.phase = P_MARK;
     let mut stack_idx: Vec<u32> = Vec::new();
@@ -706,6 +744,9 @@ pub unsafe fn step(vm: &mut Vm) {
     let us = t0.elapsed().as_micros() as u64;
     c.pause_total_us += us;
     c.pause_max_us = c.pause_max_us.max(us);
+    if c.trace && us > 1500 {
+        eprintln!("[gc] slow slice phase={} {}us", c.phase, us);
+    }
 }
 
 struct Verify {
@@ -803,6 +844,24 @@ pub unsafe fn verify_heap(label: &'static str) {
             v.remembered = h.has(F_REMEMBERED);
             cells += 1;
             trace_cell(idx, &mut v);
+            if v.old && (*header_of(_p)).kind() == K_OBJ {
+                let d = &*(*(_p as *const ObjCell)).data.as_ptr();
+                let e = d.props.elems();
+                if let Some(vs) = e.vals() {
+                    let lim = e.lo().min(vs.len());
+                    for x in &vs[..lim] {
+                        if let Some(o) = x.as_object() {
+                            let ch = header(o.0.idx());
+                            if !(*ch).has(F_OLD) {
+                                v.errors += 1;
+                                if v.errors <= 10 {
+                                    eprintln!("[gc-verify:{}] holder {} elems below lo={} has young child {}", label, idx, e.lo(), o.0.idx());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         });
     }
     if v.errors != 0 {

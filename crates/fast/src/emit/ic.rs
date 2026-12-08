@@ -1478,6 +1478,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             _ => {
                 self.drop_at(el);
                 self.gc_barrier(o);
+                self.gc_touch(&l, o, ii);
                 self.copy_val(el, v);
             }
         }

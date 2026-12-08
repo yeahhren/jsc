@@ -1110,6 +1110,12 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.ins().jump(done, &[]);
         self.b.switch_to_block(done);
     }
+    fn gc_touch(&mut self, l: &jsc_engine::layout::Layout, o: Value, idx: Value) {
+        let i32v = self.b.ins().ireduce(types::I32, idx);
+        let lo = self.b.ins().load(types::I32, TRUSTED, o, l.elems_lo as i32);
+        let m = self.b.ins().umin(lo, i32v);
+        self.b.ins().store(TRUSTED, m, o, l.elems_lo as i32);
+    }
     fn gc_barrier_if_ref(&mut self, cell: Value, opd: Opd) {
         if !matches!(opd, Opd::Num(_) | Opd::Int(_) | Opd::Bool(_)) {
             self.gc_barrier(cell);
@@ -2838,6 +2844,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let off = self.b.ins().imul_imm(elen, VSZ as i64);
         let slot = self.b.ins().iadd(ep, off);
         self.gc_barrier(o);
+        self.gc_touch(l, o, elen);
         self.copy_val(slot, arg);
         self.store_tag(arg, 0);
         self.b.ins().jump(cont, &[]);
