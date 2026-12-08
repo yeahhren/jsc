@@ -550,7 +550,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         }
     }
 
-    fn emit_guard_call(&mut self, pc: usize, tidx: u32, argc: u32, tgt: u32) {
+    fn guard_call_ok(&mut self, tidx: u32, argc: u32, tgt: u32) -> (Value, Value) {
         let base = self.stack.len() - (argc as usize + 2);
         self.materialize(base);
         self.materialize(base + 1);
@@ -580,7 +580,22 @@ impl<'a, 'b> Emitter<'a, 'b> {
         };
         let c1 = self.b.ins().band(isobj, same);
         let c2 = self.b.ins().band(sr, sf);
-        let ok = self.b.ins().band(c1, c2);
+        (self.b.ins().band(c1, c2), cache)
+    }
+
+    fn guard_call_env(&mut self, tidx: u32, cache: Value) {
+        if self.inline_codes.is_some() {
+            let ep = self.b.ins().load(types::I64, TRUSTED, cache, jsc_engine::fast::CC_ENV);
+            let v = self.ovr_var(tidx);
+            self.b.def_var(v, ep);
+        }
+    }
+
+    fn emit_guard_call(&mut self, pc: usize, tidx: u32, argc: u32, tgt: u32) {
+        if self.spec && self.try_guard_fuse(pc, tidx, argc, tgt) {
+            return;
+        }
+        let (ok, cache) = self.guard_call_ok(tidx, argc, tgt);
         let cont = self.blk();
         let stub = self.blk();
         let slow = self.target(tgt);
@@ -591,11 +606,112 @@ impl<'a, 'b> Emitter<'a, 'b> {
         }
         self.b.ins().jump(slow, &[]);
         self.b.switch_to_block(cont);
-        if self.inline_codes.is_some() {
-            let ep = self.b.ins().load(types::I64, TRUSTED, cache, jsc_engine::fast::CC_ENV);
-            let v = self.ovr_var(tidx);
-            self.b.def_var(v, ep);
+        self.guard_call_env(tidx, cache);
+    }
+
+    fn try_guard_fuse(&mut self, pc: usize, tidx: u32, argc: u32, tgt: u32) -> bool {
+        let g = tgt as usize;
+        let code = self.code;
+        let ops = &code.ops;
+        if g < pc + 3 || g + 1 >= ops.len() {
+            return false;
         }
+        let Op::Call(cn) = ops[g] else { return false };
+        let Op::Jump(j) = ops[g - 1] else { return false };
+        let j = j as usize;
+        if cn != argc || j != g + 1 || self.plan.depth[g] < 0 || self.plan.depth[j] < 0 || self.stack.len() < argc as usize + 2 {
+            return false;
+        }
+        let base = self.stack.len() - (argc as usize + 2);
+        if self.plan.depth[j] as usize != base + 1 || self.plan.depth[g] as usize != base + argc as usize + 2 {
+            return false;
+        }
+        let refs = |l: usize| ops.iter().enumerate().filter(|(q, o)| self.plan.depth[*q] >= 0 && super::plan::target_of(o).is_some_and(|x| x as usize == l)).count();
+        if refs(g) != 1 || refs(j) != 1 {
+            return false;
+        }
+        for q in pc + 1..g {
+            if self.plan.leaders[q] || self.plan.depth[q] < 0 {
+                return false;
+            }
+            if q != g - 1 && (super::plan::target_of(&ops[q]).is_some() || matches!(ops[q], Op::Return | Op::Throw)) {
+                return false;
+            }
+        }
+        for i in 0..base {
+            self.materialize_ref(i);
+        }
+        let (ok, cache) = self.guard_call_ok(tidx, argc, tgt);
+        let cont = self.blk();
+        let stub = self.blk();
+        self.b.ins().brif(ok, cont, &[], stub, &[]);
+        self.b.switch_to_block(cont);
+        self.guard_call_env(tidx, cache);
+        let snap = self.stack.clone();
+        for q in pc + 1..g - 1 {
+            if self.skip == Some(q) {
+                self.skip = None;
+                continue;
+            }
+            if let Some(t) = self.skip_to {
+                if q == t {
+                    self.skip_to = None;
+                }
+                continue;
+            }
+            if self.fused_join == Some(q) {
+                self.fused_join = None;
+            }
+            self.cur_pc = q;
+            self.op(q);
+            self.track_da(q);
+        }
+        self.skip = None;
+        self.skip_to = None;
+        self.fused_join = None;
+        self.norm(base);
+        let join = self.blk();
+        let typed = self.num_of(base);
+        match typed {
+            Some(x) => {
+                self.b.append_block_param(join, types::F64);
+                self.b.ins().jump(join, &[x.into()]);
+            }
+            None => {
+                self.materialize(base);
+                self.b.ins().jump(join, &[]);
+            }
+        }
+        let below: Vec<Opd> = snap[..base].to_vec();
+        self.b.switch_to_block(stub);
+        self.stack = snap;
+        self.cur_pc = g;
+        self.op(g);
+        self.track_da(g);
+        self.skip = None;
+        self.norm(base);
+        if typed.is_some() {
+            self.cur_pc = g;
+            let x = self.guard_num_operand(base, j);
+            self.b.ins().jump(join, &[x.into()]);
+        } else {
+            self.materialize(base);
+            self.b.ins().jump(join, &[]);
+        }
+        self.b.switch_to_block(join);
+        self.stack = below;
+        if typed.is_some() {
+            let p = self.b.block_params(join)[0];
+            self.stack.push(Opd::Num(p));
+        } else {
+            self.stack.push(Opd::Mem);
+        }
+        self.known.clear();
+        self.fwd.clear();
+        self.tdz_ok.clear();
+        self.skip_to = Some(g);
+        self.fused_join = Some(j);
+        true
     }
 
     fn emit_guard_value(&mut self, is_fn: bool, arg: u32, tgt: u32) {
