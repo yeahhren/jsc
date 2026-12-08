@@ -908,10 +908,17 @@ pub fn step_slow(vm: &mut Vm, f: &mut Frame, code: &crate::bytecode::FuncCode) -
         }
         Op::ForOfNext(t) => {
             let n = f.stack.len();
-            let iter = f.stack[n - 2].clone();
-            let next = f.stack[n - 1].clone();
-            let rec = crate::iter::IterRecord { iter, next };
-            match vm.iterator_step(&rec)? {
+            let fast = crate::builtins::array::step_fast(vm, &f.stack[n - 2], &f.stack[n - 1]);
+            let stepped = match fast {
+                Some(r) => r?,
+                None => {
+                    let iter = f.stack[n - 2].clone();
+                    let next = f.stack[n - 1].clone();
+                    let rec = crate::iter::IterRecord { iter, next };
+                    vm.iterator_step(&rec)?
+                }
+            };
+            match stepped {
                 Some(v) => f.push(v),
                 None => {
                     f.pop();

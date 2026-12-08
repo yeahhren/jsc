@@ -30,6 +30,9 @@ impl Vm {
     }
 
     pub fn iterator_step(&mut self, rec: &IterRecord) -> JsResult<Option<Value>> {
+        if let Some(r) = crate::builtins::array::step_fast(self, &rec.iter, &rec.next) {
+            return r;
+        }
         let r = self.call(&rec.next, &rec.iter, &[])?;
         let View::Obj(ro) = (&r).view() else {
             return self.type_error("Iterator result is not an object");

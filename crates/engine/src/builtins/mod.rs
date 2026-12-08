@@ -1,4 +1,4 @@
-mod array;
+pub(crate) mod array;
 mod base64;
 pub(crate) mod arraybuffer;
 pub(crate) mod async_from_sync;

@@ -3,7 +3,7 @@ mod iter;
 mod search;
 mod sort;
 
-pub use iter::{create_array_iterator, Kind as ArrayIterKind};
+pub use iter::{create_array_iterator, step_fast, Kind as ArrayIterKind};
 
 use crate::value::View;
 use super::link_constructor;

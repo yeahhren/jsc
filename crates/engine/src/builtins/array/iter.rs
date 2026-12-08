@@ -2,7 +2,7 @@ use super::{get_index, length_of};
 use crate::builtins::iterator::{define_iterator_proto, host_state};
 use crate::object::{Class, Obj};
 use crate::property::{Prop, PropKey, HIDDEN};
-use crate::value::{JsResult, Value};
+use crate::value::{JsResult, Value, View};
 use crate::vm::Vm;
 
 #[derive(Clone, Copy)]
@@ -60,8 +60,38 @@ fn next(vm: &mut Vm, this: &Value) -> JsResult<Value> {
     Ok(vm.create_iter_result(result, false))
 }
 
+pub fn step_fast(vm: &mut Vm, iter: &Value, next_fn: &Value) -> Option<crate::value::JsResult<Option<Value>>> {
+    let View::Obj(nf) = next_fn.view() else { return None };
+    let known = vm.intr.protos.get("ArrayIterator.next")?;
+    if !known.ptr_eq(nf) {
+        return None;
+    }
+    let (target, index, kind) = host_state::<ArrayIter, _>(iter, |s| (s.target.clone(), s.index, s.kind))?;
+    let Some(target) = target else { return Some(Ok(None)) };
+    if !matches!(kind, Kind::Values) {
+        return None;
+    }
+    let len = match super::dense_array_len(&target) {
+        Some(n) => n,
+        None => return None,
+    };
+    if index >= len {
+        host_state::<ArrayIter, _>(iter, |s| s.target = None);
+        return Some(Ok(None));
+    }
+    host_state::<ArrayIter, _>(iter, |s| s.index = index + 1.0);
+    Some(get_index(vm, &target, index).map(Some))
+}
+
 pub fn init(vm: &mut Vm, proto: &Obj) {
-    define_iterator_proto(vm, "ArrayIterator.prototype", "Array Iterator", next);
+    let ip = define_iterator_proto(vm, "ArrayIterator.prototype", "Array Iterator", next);
+    if let Some(p) = ip.get_own(&PropKey::name("next")) {
+        if let crate::property::Slot::Data(v) = p.into_slot() {
+            if let View::Obj(f) = v.view() {
+                vm.intr.protos.insert("ArrayIterator.next", f.clone());
+            }
+        }
+    }
     vm.def_fn(proto, "keys", 0, |vm, this, _, _| create(vm, this, Kind::Keys));
     vm.def_fn(proto, "entries", 0, |vm, this, _, _| create(vm, this, Kind::Entries));
     let values = vm.native_fn("values", 0, |vm, this, _, _| create(vm, this, Kind::Values));

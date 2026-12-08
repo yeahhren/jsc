@@ -2871,6 +2871,209 @@ impl<'a, 'b> Emitter<'a, 'b> {
         true
     }
 
+    fn push_macro(&mut self, pc: usize) -> bool {
+        use jsc_engine::fast_ic::{PC_HOLDER, PC_HSHAPE, PC_IDX, PC_KIND, PC_SHAPE};
+        if !self.tier2 || !self.spec {
+            return false;
+        }
+        let Some(l) = self.layout else { return false };
+        let Some(&Opd::Ref(_, src)) = self.stack.last() else { return false };
+        let code = self.code;
+        let ops = &code.ops;
+        let (Some(Op::GetProp(pidx)), Some(Op::Swap)) = (ops.get(pc + 1), ops.get(pc + 2)) else { return false };
+        if self.is_length(*pidx as u32) {
+            return false;
+        }
+        let d = self.plan.depth[pc];
+        let mut dd = d + 2;
+        let mut q = pc + 3;
+        let callpc = loop {
+            if q >= ops.len() || self.plan.leaders[q] || self.blocks.contains_key(&q) || self.gmap.contains_key(&q) {
+                return false;
+            }
+            match &ops[q] {
+                Op::Num(_) => dd += 1,
+                Op::GetVar(h, s) => match self.local_index(q, *h, *s) {
+                    Ok(lc) if self.var_of[lc].is_some() => dd += 1,
+                    _ => return false,
+                },
+                Op::Add | Op::Sub | Op::Mul | Op::Div => {
+                    if dd < d + 4 {
+                        return false;
+                    }
+                    dd -= 1;
+                }
+                Op::Call(1) if dd == d + 3 => break q,
+                _ => return false,
+            }
+            q += 1;
+        };
+        let stmt = matches!(ops.get(callpc + 1), Some(Op::Pop)) && !self.plan.leaders[callpc + 1] && !self.blocks.contains_key(&(callpc + 1)) && !self.gmap.contains_key(&(callpc + 1));
+        let saved = self.cur_pc;
+        self.cur_pc = callpc;
+        let _ = self.site(true);
+        self.cur_pc = pc + 1;
+        let _ = self.prop_site();
+        self.cur_pc = saved;
+        let (Some(Site::Addr(ca)), Some(Site::Addr(pa))) = (self.memo.get(&(1u8, callpc)).copied(), self.memo.get(&(2u8, pc + 1)).copied()) else { return false };
+        let (intr, nobj, shape, kind, holder, hshape, hidx) = unsafe {
+            let c = ca as usize;
+            let p = pa as usize;
+            (
+                *((c + jsc_engine::fast::CC_INTR as usize) as *const u32),
+                *((c + jsc_engine::fast::CC_NOBJ as usize) as *const u64),
+                *((p + PC_SHAPE as usize) as *const u64),
+                *((p + PC_KIND as usize) as *const u32),
+                *((p + PC_HOLDER as usize) as *const u64),
+                *((p + PC_HSHAPE as usize) as *const u64),
+                *((p + PC_IDX as usize) as *const u32),
+            )
+        };
+        if std::env::var_os("JSC_DBG_PUSH").is_some() {
+            eprintln!("push_macro pc={pc} intr={intr} nobj={nobj:#x} shape={shape:#x} kind={kind} holder={holder:#x} hshape={hshape:#x}");
+        }
+        if intr != 32 || nobj == 0 || shape == 0 || kind != 2 || holder == 0 || hshape == 0 {
+            return false;
+        }
+        self.cold_on();
+        let bb = self.blk();
+        self.cold_off();
+        let isobj = self.tag_eq(src, 7);
+        let c1 = self.blk();
+        self.br(isobj, c1, bb);
+        self.b.switch_to_block(c1);
+        let o = self.load_ptr(src);
+        let sh = self.b.ins().load(types::I64, TRUSTED, o, l.shape as i32);
+        let eq = self.b.ins().icmp_imm(IntCC::Equal, sh, shape as i64);
+        let c2 = self.blk();
+        self.br(eq, c2, bb);
+        self.b.switch_to_block(c2);
+        let pr = self.b.ins().load(types::I64, TRUSTED, o, l.proto as i32);
+        let pr = self.mask_ptr(pr);
+        let peq = self.b.ins().icmp_imm(IntCC::Equal, pr, holder as i64);
+        let c3 = self.blk();
+        self.br(peq, c3, bb);
+        self.b.switch_to_block(c3);
+        let hs = self.b.ins().load(types::I64, TRUSTED, pr, l.shape as i32);
+        let hseq = self.b.ins().icmp_imm(IntCC::Equal, hs, hshape as i64);
+        let c4 = self.blk();
+        self.br(hseq, c4, bb);
+        self.b.switch_to_block(c4);
+        let hvp = self.b.ins().load(types::I64, TRUSTED, pr, l.vals_ptr as i32);
+        let fw = self.b.ins().load(types::I64, TRUSTED, hvp, (hidx as i64 * l.prop_size as i64) as i32);
+        let want = self.b.ins().iconst(types::I64, nobj as i64);
+        let feq = self.b.ins().icmp(IntCC::Equal, fw, want);
+        let c5 = self.blk();
+        self.br(feq, c5, bb);
+        self.b.switch_to_block(c5);
+        let arr = self.b.ins().load(types::I8, TRUSTED, o, l.array as i32);
+        let c6 = self.blk();
+        self.br(arr, c6, bb);
+        self.b.switch_to_block(c6);
+        let ext = self.b.ins().load(types::I8, TRUSTED, o, l.extensible as i32);
+        let c7 = self.blk();
+        self.br(ext, c7, bb);
+        self.b.switch_to_block(c7);
+        let dict = self.b.ins().load(types::I64, TRUSTED, o, l.dict as i32);
+        let c8 = self.blk();
+        self.b.ins().brif(dict, bb, &[], c8, &[]);
+        self.b.switch_to_block(c8);
+        let vp = self.b.ins().load(types::I64, TRUSTED, o, l.vals_ptr as i32);
+        let isnum = self.slot_is_num(vp);
+        let c9 = self.blk();
+        self.br(isnum, c9, bb);
+        self.b.switch_to_block(c9);
+        let fl = self.b.ins().load(types::I8, TRUSTED, vp, l.prop_flags as i32);
+        let wr = self.b.ins().band_imm(fl, jsc_engine::property::WRITABLE as i64);
+        let c10 = self.blk();
+        self.br(wr, c10, bb);
+        self.b.switch_to_block(c10);
+        let n = self.b.ins().load(types::F64, TRUSTED, vp, 0);
+        let elen = self.b.ins().load(types::I64, TRUSTED, o, l.elems_len as i32);
+        let ecap = self.b.ins().load(types::I64, TRUSTED, o, l.elems_cap as i32);
+        let lenf = self.b.ins().fcvt_from_uint(types::F64, elen);
+        let same = self.b.ins().fcmp(FloatCC::Equal, lenf, n);
+        let c11 = self.blk();
+        self.br(same, c11, bb);
+        self.b.switch_to_block(c11);
+        let ek = self.b.ins().load(types::I8, TRUSTED, o, l.elems_kind as i32);
+        let kdbl = self.b.ins().icmp_imm(IntCC::Equal, ek, 1);
+        let kvl = self.b.ins().icmp_imm(IntCC::Equal, ek, 0);
+        let kok = self.b.ins().bor(kdbl, kvl);
+        let c12 = self.blk();
+        self.br(kok, c12, bb);
+        let cur = c12;
+        self.b.switch_to_block(bb);
+        self.cold_on();
+        let saved_pc = self.cur_pc;
+        self.cur_pc = pc;
+        self.emit_bail_ex(pc, false);
+        self.cur_pc = saved_pc;
+        self.cold_off();
+        self.b.switch_to_block(cur);
+        self.stack.pop();
+        let base = self.stack.len();
+        for q in pc + 3..callpc {
+            self.cur_pc = q;
+            self.op(q);
+        }
+        self.cur_pc = saved_pc;
+        let Some(x) = self.num_of(base) else { unreachable!() };
+        self.stack.truncate(base);
+        let join = self.blk();
+        self.b.append_block_param(join, types::F64);
+        let fast = self.blk();
+        self.cold_on();
+        let grow = self.blk();
+        self.cold_off();
+        let room = self.b.ins().icmp(IntCC::UnsignedLessThan, elen, ecap);
+        self.br(room, fast, grow);
+        self.b.switch_to_block(fast);
+        let ep = self.b.ins().load(types::I64, TRUSTED, o, l.elems_ptr as i32);
+        let kd = self.blk();
+        let kv = self.blk();
+        let cont = self.blk();
+        self.br(kdbl, kd, kv);
+        self.b.switch_to_block(kd);
+        let off = self.b.ins().imul_imm(elen, 8);
+        let slot = self.b.ins().iadd(ep, off);
+        self.b.ins().store(TRUSTED, x, slot, 0);
+        self.b.ins().jump(cont, &[]);
+        self.b.switch_to_block(kv);
+        let off = self.b.ins().imul_imm(elen, VSZ as i64);
+        let slot = self.b.ins().iadd(ep, off);
+        self.store_num(slot, x);
+        self.b.ins().jump(cont, &[]);
+        self.b.switch_to_block(cont);
+        let nl = self.b.ins().iadd_imm_s(elen, 1);
+        self.b.ins().store(TRUSTED, nl, o, l.elems_len as i32);
+        let one = self.b.ins().f64const(1.0);
+        let n1 = self.b.ins().fadd(n, one);
+        self.b.ins().store(TRUSTED, n1, vp, 0);
+        self.b.ins().jump(join, &[n1.into()]);
+        self.b.switch_to_block(grow);
+        let rs = self.pos(base);
+        let vs = self.pos(base + 1);
+        self.copy_val(rs, src);
+        self.store_num(vs, x);
+        let vmv = self.vm;
+        self.call("jsc_f_arraypush", &[vmv, rs]);
+        self.store_tag(rs, 0);
+        let vp2 = self.b.ins().load(types::I64, TRUSTED, o, l.vals_ptr as i32);
+        let n2 = self.b.ins().load(types::F64, TRUSTED, vp2, 0);
+        self.b.ins().jump(join, &[n2.into()]);
+        self.b.switch_to_block(join);
+        let nres = self.b.block_params(join)[0];
+        self.kill_memos();
+        if stmt {
+            self.skip_to = Some(callpc + 1);
+        } else {
+            self.stack.push(Opd::Num(nres));
+            self.skip_to = Some(callpc);
+        }
+        true
+    }
+
     fn try_method_fuse(&mut self, pc: usize) -> bool {
         if self.layout.is_none() {
             return false;
@@ -3297,6 +3500,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 }
                 self.stack.pop();
             }
+            Op::Dup if self.push_macro(pc) => {}
             Op::Dup => {
                 let i = self.stack.len() - 1;
                 match self.stack[i] {
@@ -3726,7 +3930,6 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 self.terminated = true;
             }
             Op::JumpIfFalse(t) if self.spec && self.try_select(pc, *t as usize) => {}
-            Op::Dup if self.try_method_fuse(pc) => {}
             Op::JumpIfFalse(t) | Op::JumpIfTrue(t) => {
                 let i = self.stack.len() - 1;
                 let c = self.truthy_consume(i);

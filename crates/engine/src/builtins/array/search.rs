@@ -259,6 +259,9 @@ fn map(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
                     out.resize_holes(k as usize);
                 }
                 out.push(r);
+                if out.len() == 1 {
+                    out.reserve_total(len as usize);
+                }
             } else {
                 define_index(vm, &a, k, r)?;
             }
@@ -287,6 +290,9 @@ fn filter(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
             if call_cb(vm, &cb, v.clone(), k, &o)?.to_boolean() {
                 if fast {
                     out.push(v);
+                    if out.len() == 1 {
+                        out.reserve_total((len / 2.0) as usize + 1);
+                    }
                 } else {
                     define_index(vm, &a, to, v)?;
                 }

@@ -249,6 +249,14 @@ impl Elems {
         drop(self.write(i, v));
     }
 
+    pub fn reserve_total(&mut self, n: usize) {
+        match self.kind {
+            VAL => self.with::<Value, _>(|x| x.reserve(n.saturating_sub(x.len()))),
+            DBL => self.with::<f64, _>(|x| x.reserve(n.saturating_sub(x.len()))),
+            _ => self.with::<u8, _>(|x| x.reserve(n.saturating_sub(x.len()))),
+        }
+    }
+
     #[inline]
     pub fn push(&mut self, v: Value) {
         self.adapt(&v);
