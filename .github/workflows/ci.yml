@@ -75,7 +75,7 @@ jobs:
           out="target/${{ matrix.target }}/release"
           pkg="overture-${{ matrix.target }}"
           mkdir -p "dist/$pkg"
-          for f in overture overture.exe liboverture_rt.a liboverture_dynrt.a liboverture_dynrt-intl.a overture_rt.lib overture_dynrt.lib overture_dynrt-intl.lib overture_ui.dll liboverture_ui.so liboverture_ui.dylib; do
+          for f in overture overture.exe liboverture_rt.a liboverture_dynrt.a liboverture_dynrt-intl.a liboverture_dynrt-lean.a liboverture_dynrt-lean-intl.a overture_rt.lib overture_dynrt.lib overture_dynrt-intl.lib overture_dynrt-lean.lib overture_dynrt-lean-intl.lib overture_ui.dll liboverture_ui.so liboverture_ui.dylib; do
             [ -f "$out/$f" ] && cp "$out/$f" "dist/$pkg/"
           done
           cp LICENSE* "dist/$pkg/" 2>/dev/null || true

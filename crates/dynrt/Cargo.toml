@@ -9,8 +9,11 @@ name = "overture_dynrt"
 crate-type = ["staticlib"]
 
 [features]
-default = []
+default = ["full"]
 intl = ["overture-engine/intl"]
+# Native host ops with heavy dependencies (TLS, SQLite, zlib/brotli, password hashing, FFI).
+# Build with --no-default-features for the lean runtime.
+full = ["overture-engine/host-full"]
 
 [dependencies]
 overture-base = { path = "../base" }

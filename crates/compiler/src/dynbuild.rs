@@ -242,6 +242,15 @@ fn uses_intl(code: &FuncCode) -> bool {
     code.strs.iter().any(|s| INTL_NAMES.iter().any(|n| s.units().iter().copied().eq(n.encode_utf16()))) || code.funcs.iter().any(|f| uses_intl(f))
 }
 
+const HEAVY_PREFIXES: [&str; 4] = ["sqlite.", "zlib.", "password.", "net.tls"];
+
+fn uses_heavy(code: &FuncCode) -> bool {
+    code.strs.iter().any(|s| {
+        let t = s.to_rust();
+        t == "ffi" || HEAVY_PREFIXES.iter().any(|p| t.starts_with(p))
+    }) || code.funcs.iter().any(|f| uses_heavy(f))
+}
+
 pub struct Prepared {
     pub text: String,
     pub modules: usize,
@@ -273,7 +282,14 @@ pub fn build_executable(src: &Path, out: &Path, opts: &CompileOptions, force_int
     let obj = native_object(&code, &image, &tree.targets, opts)?;
     t.codegen = t1.elapsed();
     let t2 = Instant::now();
-    let runtime = if force_intl || uses_intl(&code) { Runtime::DynamicIntl } else { Runtime::Dynamic };
+    let intl = force_intl || uses_intl(&code);
+    let lean = !uses_heavy(&code);
+    let runtime = match (lean, intl) {
+        (true, true) => Runtime::LeanIntl,
+        (true, false) => Runtime::Lean,
+        (false, true) => Runtime::DynamicIntl,
+        (false, false) => Runtime::Dynamic,
+    };
     let exe = link::link_with(&obj, out, opts.target.as_deref(), runtime)?;
     t.link = t2.elapsed();
     Ok(BuildReport { timings: t, object_bytes: obj.len(), exe })

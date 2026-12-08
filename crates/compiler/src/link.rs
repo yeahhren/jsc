@@ -3,13 +3,24 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 #[derive(Clone, Copy)]
+#[repr(u8)]
 pub enum Runtime {
     Typed,
     Dynamic,
     DynamicIntl,
+    Lean,
+    LeanIntl,
 }
 
 impl Runtime {
+    pub fn full(self) -> Runtime {
+        match self {
+            Runtime::Lean => Runtime::Dynamic,
+            Runtime::LeanIntl => Runtime::DynamicIntl,
+            r => r,
+        }
+    }
+
     fn lib_name(self) -> &'static str {
         match (self, cfg!(windows)) {
             (Runtime::Typed, true) => "overture_rt.lib",
@@ -18,6 +29,10 @@ impl Runtime {
             (Runtime::Dynamic, false) => "liboverture_dynrt.a",
             (Runtime::DynamicIntl, true) => "overture_dynrt-intl.lib",
             (Runtime::DynamicIntl, false) => "liboverture_dynrt-intl.a",
+            (Runtime::Lean, true) => "overture_dynrt-lean.lib",
+            (Runtime::Lean, false) => "liboverture_dynrt-lean.a",
+            (Runtime::LeanIntl, true) => "overture_dynrt-lean-intl.lib",
+            (Runtime::LeanIntl, false) => "liboverture_dynrt-lean-intl.a",
         }
     }
 
@@ -27,6 +42,7 @@ impl Runtime {
             Runtime::Typed => o.build_rt_lib.as_ref(),
             Runtime::Dynamic => o.build_dynrt_lib.as_ref(),
             Runtime::DynamicIntl => o.build_dynrt_intl_lib.as_ref(),
+            Runtime::Lean | Runtime::LeanIntl => None,
         }
     }
 }
@@ -70,7 +86,7 @@ pub fn link_with(obj: &[u8], out: &Path, target: Option<&str>, runtime: Runtime)
             bail!("cross-linking for `{t}` is not wired up: use `--emit obj` and link with your platform toolchain (Xcode / NDK)");
         }
     }
-    let rt = find_lib(runtime)?;
+    let rt = find_lib(runtime).or_else(|e| if runtime.full() as u8 != runtime as u8 { find_lib(runtime.full()) } else { Err(e) })?;
     let obj_path = out.with_extension(if cfg!(windows) { "obj" } else { "o" });
     std::fs::write(&obj_path, obj)?;
     let exe = if cfg!(windows) && out.extension().is_none() { out.with_extension("exe") } else { out.to_path_buf() };

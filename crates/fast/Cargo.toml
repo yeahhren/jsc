@@ -14,4 +14,4 @@ cranelift-frontend = "0.138.1"
 cranelift-jit = "0.138.1"
 cranelift-module = "0.138.1"
 cranelift-native = "0.138.1"
-overture-engine = { path = "../engine" }
+overture-engine = { path = "../engine", default-features = false }

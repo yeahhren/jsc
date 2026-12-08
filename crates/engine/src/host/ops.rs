@@ -780,14 +780,38 @@ pub fn lookup(name: &str) -> Option<OpFn> {
         "child.kill" => super::child::kill,
         "zlib.run" => zlib_run,
         "zlib.crc32" => zlib_crc32,
+        #[cfg(feature = "sqlite")]
         "sqlite.open" => super::sqlite::open,
+        #[cfg(not(feature = "sqlite"))]
+        "sqlite.open" => sqlite_unavailable,
+        #[cfg(feature = "sqlite")]
         "sqlite.close" => super::sqlite::close,
+        #[cfg(not(feature = "sqlite"))]
+        "sqlite.close" => sqlite_unavailable,
+        #[cfg(feature = "sqlite")]
         "sqlite.exec" => super::sqlite::exec,
+        #[cfg(not(feature = "sqlite"))]
+        "sqlite.exec" => sqlite_unavailable,
+        #[cfg(feature = "sqlite")]
         "sqlite.run" => super::sqlite::run,
+        #[cfg(not(feature = "sqlite"))]
+        "sqlite.run" => sqlite_unavailable,
+        #[cfg(feature = "sqlite")]
         "sqlite.query" => super::sqlite::query,
+        #[cfg(not(feature = "sqlite"))]
+        "sqlite.query" => sqlite_unavailable,
+        #[cfg(feature = "sqlite")]
         "sqlite.info" => super::sqlite::info,
+        #[cfg(not(feature = "sqlite"))]
+        "sqlite.info" => sqlite_unavailable,
+        #[cfg(feature = "sqlite")]
         "sqlite.serialize" => super::sqlite::serialize,
+        #[cfg(not(feature = "sqlite"))]
+        "sqlite.serialize" => sqlite_unavailable,
+        #[cfg(feature = "sqlite")]
         "sqlite.version" => super::sqlite::version,
+        #[cfg(not(feature = "sqlite"))]
+        "sqlite.version" => sqlite_unavailable,
         "net.lookup" => super::net::lookup,
         "net.connect" => super::net::connect,
         "net.listen" => super::net::listen,
@@ -808,10 +832,12 @@ pub fn lookup(name: &str) -> Option<OpFn> {
     })
 }
 
+#[cfg(feature = "compress")]
 fn zlib_fault(e: std::io::Error) -> Fault {
     Fault { kind: 0, code: "Z_DATA_ERROR".into(), message: e.to_string(), syscall: String::new(), path: None, errno: -3 }
 }
 
+#[cfg(feature = "compress")]
 pub fn zlib_run(a: &[Data]) -> OpResult {
     use flate2::read::{DeflateDecoder, GzDecoder, MultiGzDecoder, ZlibDecoder};
     use flate2::write::{DeflateEncoder, GzEncoder, ZlibEncoder};
@@ -870,6 +896,7 @@ pub fn zlib_run(a: &[Data]) -> OpResult {
     Ok(Data::Bytes(out))
 }
 
+#[cfg(feature = "compress")]
 pub fn zlib_crc32(a: &[Data]) -> OpResult {
     let data = arg(a, 0).bytes()?;
     let init = match arg(a, 1) {
@@ -882,6 +909,7 @@ pub fn zlib_crc32(a: &[Data]) -> OpResult {
     Ok(Data::Num(h.sum() as f64))
 }
 
+#[cfg(feature = "password")]
 pub fn password_hash(a: &[Data]) -> OpResult {
     use argon2::password_hash::{PasswordHasher, SaltString};
     let alg = arg(a, 0).str()?;
@@ -915,6 +943,7 @@ pub fn password_hash(a: &[Data]) -> OpResult {
     Ok(Data::Str(h.to_string()))
 }
 
+#[cfg(feature = "password")]
 pub fn password_verify(a: &[Data]) -> OpResult {
     use argon2::password_hash::{PasswordHash, PasswordVerifier};
     let pw = arg(a, 0).bytes()?;
@@ -926,4 +955,33 @@ pub fn password_verify(a: &[Data]) -> OpResult {
         return Err(Fault::new("ERR_PASSWORD", "invalid password hash"));
     };
     Ok(Data::Bool(argon2::Argon2::default().verify_password(&pw, &parsed).is_ok()))
+}
+
+fn disabled(what: &str) -> Fault {
+    Fault::new("ERR_FEATURE_DISABLED", format!("{what} support is not linked into this build"))
+}
+
+#[cfg(not(feature = "compress"))]
+pub fn zlib_run(_: &[Data]) -> OpResult {
+    Err(disabled("zlib"))
+}
+
+#[cfg(not(feature = "compress"))]
+pub fn zlib_crc32(_: &[Data]) -> OpResult {
+    Err(disabled("zlib"))
+}
+
+#[cfg(not(feature = "password"))]
+pub fn password_hash(_: &[Data]) -> OpResult {
+    Err(disabled("password hashing"))
+}
+
+#[cfg(not(feature = "password"))]
+pub fn password_verify(_: &[Data]) -> OpResult {
+    Err(disabled("password hashing"))
+}
+
+#[cfg(not(feature = "sqlite"))]
+pub fn sqlite_unavailable(_: &[Data]) -> OpResult {
+    Err(disabled("SQLite"))
 }
