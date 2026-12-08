@@ -64,7 +64,7 @@ pub fn threshold() -> i32 {
     if cached != 0 {
         return cached as i32;
     }
-    let v = std::env::var("JSC_HOT").ok().and_then(|s| s.parse::<usize>().ok()).filter(|n| *n > 0).unwrap_or(2000);
+    let v = std::env::var("JSC_HOT").ok().and_then(|s| s.parse::<usize>().ok()).filter(|n| *n > 0).unwrap_or(300);
     LIMIT.store(v, Ordering::Relaxed);
     v as i32
 }
@@ -116,7 +116,7 @@ pub unsafe fn tick(code: *const FuncCode, pc: u32) -> bool {
     let Some(h) = hot_of(code) else { return false };
     match h.state {
         STATE_COUNTING => {
-            h.count = h.count.saturating_sub(4);
+            h.count = h.count.saturating_sub(100);
             if h.count <= 0 {
                 fire(code, if pc == NO_OSR { -1 } else { pc as i32 });
             }

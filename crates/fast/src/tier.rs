@@ -75,11 +75,13 @@ fn verbose() -> bool {
 
 fn make_isa() -> Result<OwnedTargetIsa> {
     let mut flags = settings::builder();
-    flags.set("opt_level", "speed")?;
+    let opt = std::env::var("JSC_T2_OPT").unwrap_or_else(|_| "speed".to_string());
+    flags.set("opt_level", &opt)?;
     flags.set("is_pic", "false")?;
     flags.set("enable_verifier", "false")?;
     flags.set("preserve_frame_pointers", "false")?;
-    flags.set("regalloc_algorithm", "backtracking")?;
+    let ra = std::env::var("JSC_T2_RA").unwrap_or_else(|_| "backtracking".to_string());
+    flags.set("regalloc_algorithm", &ra)?;
     let flags = settings::Flags::new(flags);
     let b = cranelift_native::builder().map_err(|e| anyhow!("host not supported: {e}"))?;
     Ok(b.finish(flags)?)
@@ -145,9 +147,16 @@ impl Worker {
     }
 }
 
-fn worker_loop(rx: Receiver<Job>, tx: Sender<Done>) {
+fn worker_loop(rx: std::sync::Arc<std::sync::Mutex<Receiver<Job>>>, tx: Sender<Done>) {
     let mut w = Worker::new().ok();
-    for job in rx {
+    loop {
+        let job = match rx.lock() {
+            Ok(g) => match g.recv() {
+                Ok(j) => j,
+                Err(_) => return,
+            },
+            Err(_) => return,
+        };
         let t0 = std::time::Instant::now();
         let (code, osr_pc) = (job.code, job.osr_pc);
         let result = match &mut w {
@@ -371,8 +380,17 @@ impl Main {
         let _ = crate::layout();
         let (jtx, jrx) = channel::<Job>();
         let (dtx, drx) = channel::<Done>();
-        let spawned = std::thread::Builder::new().name("jsc-tier".into()).stack_size(64 << 20).spawn(move || worker_loop(jrx, dtx));
-        if spawned.is_err() {
+        let jrx = std::sync::Arc::new(std::sync::Mutex::new(jrx));
+        let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2);
+        let want = std::env::var("JSC_T2_THREADS").ok().and_then(|s| s.parse::<usize>().ok()).unwrap_or_else(|| cores.saturating_sub(1).clamp(1, 2));
+        let mut started = 0;
+        for k in 0..want {
+            let (r, d) = (jrx.clone(), dtx.clone());
+            if std::thread::Builder::new().name(format!("jsc-tier-{k}")).stack_size(64 << 20).spawn(move || worker_loop(r, d)).is_ok() {
+                started += 1;
+            }
+        }
+        if started == 0 {
             return false;
         }
         self.tx = Some(jtx);
@@ -479,5 +497,11 @@ pub unsafe fn init(root: &Rc<FuncCode>, site_table: *const usize, targets: &[u8]
     jsc_engine::tier::set_hook(hook);
     jsc_engine::tier::set_drain(drain);
     jsc_engine::tier::attach_hot(root, &hots);
-    MAIN.with(|m| *m.borrow_mut() = Some(Main { pending: Pending { codes, rows, targets: tg }, index, keep: Vec::new(), tx: None, rx: None }));
+    MAIN.with(|m| {
+        let mut main = Main { pending: Pending { codes, rows, targets: tg }, index, keep: Vec::new(), tx: None, rx: None };
+        if jsc_engine::tier::enabled() {
+            main.spawn();
+        }
+        *m.borrow_mut() = Some(main);
+    });
 }

@@ -323,6 +323,7 @@ pub fn define<M: Module>(
         Mode::Osr { .. } => emit::osr_sig(cc),
     };
     let mut pure_ok = true;
+    let t_ir = std::time::Instant::now();
     {
         let mut b = FunctionBuilder::new(&mut ctx.func, fbc);
         let mut hrefs = HashMap::new();
@@ -414,7 +415,11 @@ pub fn define<M: Module>(
     if defer_push(id, ctx) {
         return Ok(true);
     }
+    let t_cg = std::time::Instant::now();
     module.define_function(id, ctx).map_err(|e| anyhow!("fast codegen failed: {e:?}"))?;
+    if std::env::var_os("JSC_TIER_LOG").is_some() {
+        eprintln!("define {}: ir {:?} codegen {:?} insts {}", code.name.to_string(), t_cg.duration_since(t_ir), t_cg.elapsed(), ctx.func.dfg.num_insts());
+    }
     if asm {
         if let Some(c) = ctx.compiled_code() {
             if let Some(v) = &c.vcode {
