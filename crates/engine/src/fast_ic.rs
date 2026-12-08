@@ -278,7 +278,7 @@ pub unsafe extern "C" fn ov_f_setprop_ic(vm: *mut Vm, ctx: *const FastCtx, idx: 
         if before != 0 && named_ok(&d.class) && !matches!(key, PropKey::Index(_)) {
             if let Some(i) = d.props.find_named(&key) {
                 if let Some(p) = d.props.val_at(i).filter(|p| p.val().is_some()) {
-                    if p.flags & WRITABLE != 0 {
+                    if p.flags & WRITABLE != 0 && !(matches!(d.class, Class::Array) && i == 0) {
                         c.kind = KIND_OWN_WRITE;
                         c.shape = before;
                         c.idx = i as u32;

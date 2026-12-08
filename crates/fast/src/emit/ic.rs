@@ -627,7 +627,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
     }
 
     pub(super) fn emit_setprop(&mut self, idx: u32, n: usize, stmt: bool, borrowed: Option<Value>) {
-        if self.try_setprop_t2(idx, n, stmt, borrowed) {
+        let is_length = self.code.strs[idx as usize].units().iter().copied().eq("length".encode_utf16());
+        if !is_length && self.try_setprop_t2(idx, n, stmt, borrowed) {
             return;
         }
         self.fwd.clear();
@@ -635,7 +636,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let v = self.pos(n - 1);
         let ab = borrowed.unwrap_or(a);
         let memo_l = self.cur_ref.take().filter(|r| self.spec && borrowed.is_some() && self.layout.is_some() && self.objmemo.contains_key(r));
-        let Some(l) = self.layout else {
+        let layout = if is_length { None } else { self.layout };
+        let Some(l) = layout else {
             if borrowed.is_some() {
                 self.copy_or_clone(a, ab);
             }
@@ -1549,6 +1551,17 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.br(he, hb, wr);
         self.b.switch_to_block(hb);
         self.hole_guard(&l, o, slow);
+        let dict = self.b.ins().load(types::I64, TRUSTED, o, l.dict as i32);
+        let nodict = self.blk();
+        self.b.ins().brif(dict, slow, &[], nodict, &[]);
+        self.b.switch_to_block(nodict);
+        let avp = self.b.ins().load(types::I64, TRUSTED, o, l.vals_ptr as i32);
+        let alen = self.b.ins().load(types::F64, TRUSTED, avp, 0);
+        let idxf = self.b.ins().fcvt_from_sint(types::F64, ii);
+        let below = self.b.ins().fcmp(FloatCC::LessThan, idxf, alen);
+        let inl = self.blk();
+        self.br(below, inl, slow);
+        self.b.switch_to_block(inl);
         self.b.ins().jump(wr, &[]);
         self.b.switch_to_block(wr);
         let v = self.pos(n - 1);
