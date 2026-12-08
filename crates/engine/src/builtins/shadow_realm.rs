@@ -61,7 +61,7 @@ fn copy_name_and_length(vm: &mut Vm, wrapper: &Obj, target: &Obj) -> JsResult<()
 fn wrap_function(vm: &mut Vm, target: Obj, target_realm: u32) -> JsResult<Obj> {
     let wrapper_realm = vm.realm;
     let callee = target.clone();
-    let wrapper = vm.native_fn("", 0, move |vm, this, args, _| {
+    let wrapper = vm.native_fn_rooted("", 0, Rc::new(target.clone()), move |vm, this, args, _| {
         let mut wrapped = Vec::with_capacity(args.len());
         for a in args {
             wrapped.push(wrap_into(vm, target_realm, wrapper_realm, a.clone())?);

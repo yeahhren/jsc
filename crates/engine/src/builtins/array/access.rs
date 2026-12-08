@@ -546,7 +546,8 @@ pub fn init(vm: &mut Vm, proto: &Obj) {
         Some(crate::property::Slot::Data(v)) => v,
         _ => Value::Undefined,
     };
-    vm.def_fn(proto, "toString", 0, move |vm, this, _, _| to_string(vm, this, &fallback));
+    let f = vm.native_fn_rooted("toString", 0, std::rc::Rc::new(fallback.clone()), move |vm, this, _, _| to_string(vm, this, &fallback));
+    proto.set_raw("toString", Value::Obj(f), crate::property::HIDDEN);
     vm.def_fn(proto, "toLocaleString", 0, |vm, this, args, _| to_locale_string(vm, this, args));
 }
 

@@ -29,7 +29,7 @@ pub fn init(vm: &mut Vm) {
     vm.def_fn(&ctor, "revocable", 2, |vm, _, args, _| {
         let proxy = create(vm, &arg(args, 0), &arg(args, 1))?;
         let held = proxy.clone();
-        let revoker = vm.native_fn("", 0, move |_, _, _, _| {
+        let revoker = vm.native_fn_rooted("", 0, std::rc::Rc::new(proxy.clone()), move |_, _, _, _| {
             revoke(&held);
             Ok(Value::Undefined)
         });

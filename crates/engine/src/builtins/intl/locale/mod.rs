@@ -23,3 +23,5 @@ pub fn init(vm: &mut Vm, ns: &Obj) {
     methods::init(vm, &proto);
     info::init(vm, &proto);
 }
+
+crate::slots_leaf!(LocaleData);

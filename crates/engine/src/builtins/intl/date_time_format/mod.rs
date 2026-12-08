@@ -83,3 +83,9 @@ pub fn init(vm: &mut Vm, ns: &Obj) {
     });
     proto::init(vm, &proto);
 }
+
+impl crate::gc::trace::Slots for DateTimeFormatData {
+    fn trace_slots(&self, t: &mut dyn crate::gc::trace::Tracer) {
+        crate::gc::trace::Trace::trace(&self.bound, t);
+    }
+}

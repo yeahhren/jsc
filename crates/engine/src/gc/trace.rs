@@ -57,7 +57,21 @@ macro_rules! host_traced {
     };
 }
 
-impl<T: 'static> HostData for std::rc::Rc<T> {
+pub trait Slots: 'static {
+    fn trace_slots(&self, _t: &mut dyn Tracer) {}
+}
+
+#[macro_export]
+macro_rules! slots_leaf {
+    ($($t:ty),* $(,)?) => {
+        $(impl $crate::gc::trace::Slots for $t {})*
+    };
+}
+
+impl<T: Slots> HostData for std::rc::Rc<T> {
+    fn trace(&self, t: &mut dyn Tracer) {
+        (**self).trace_slots(t)
+    }
     fn as_any(&self) -> &dyn Any {
         self
     }

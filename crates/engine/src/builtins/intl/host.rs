@@ -4,7 +4,7 @@ use crate::value::{JsResult, Value};
 use crate::vm::Vm;
 use std::rc::Rc;
 
-pub fn slot<T: 'static>(v: &Value) -> Option<Rc<T>> {
+pub fn slot<T: crate::gc::trace::Slots>(v: &Value) -> Option<Rc<T>> {
     let View::Obj(o) = v.view() else {
         return None;
     };
@@ -14,14 +14,14 @@ pub fn slot<T: 'static>(v: &Value) -> Option<Rc<T>> {
     }
 }
 
-pub fn this_slot<T: 'static>(vm: &mut Vm, this: &Value, method: &str) -> JsResult<Rc<T>> {
+pub fn this_slot<T: crate::gc::trace::Slots>(vm: &mut Vm, this: &Value, method: &str) -> JsResult<Rc<T>> {
     match slot::<T>(this) {
         Some(d) => Ok(d),
         None => vm.type_error(&format!("{method} called on incompatible receiver")),
     }
 }
 
-pub fn new_instance<T: 'static>(proto: Obj, data: T) -> Obj {
+pub fn new_instance<T: crate::gc::trace::Slots>(proto: Obj, data: T) -> Obj {
     Obj::new(Some(proto), Class::Host(Box::new(Rc::new(data))))
 }
 
