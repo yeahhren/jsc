@@ -41,6 +41,7 @@ pub struct Plan {
     pub unread: Vec<bool>,
     pub entry_da: HashMap<usize, Vec<u64>>,
     pub spec: bool,
+    pub try_at: Vec<Option<usize>>,
 }
 
 pub fn generic_effect(op: &Op) -> Option<(usize, usize)> {
@@ -58,6 +59,9 @@ pub fn generic_effect(op: &Op) -> Option<(usize, usize)> {
         CopyRest(n) => (*n as usize + 1, 1),
         DeclareGlobalLex(..) | CheckGlobalLex(_) | CheckGlobalVar(_) | CheckGlobalFunc(_) | DeclareGlobalVar(_) => (0, 0),
         InitGlobalLex(_) | DeclareGlobalFunc(_) => (1, 0),
+        GetIterator => (1, 2),
+        IterClose => (2, 0),
+        IterCloseSilent => (3, 1),
         _ => return None,
     })
 }
@@ -90,6 +94,8 @@ pub fn effect(op: &Op) -> Option<(usize, usize)> {
         GuardFn(..) | GuardProp(..) => (1, 0),
         HofGuard(..) => (0, 0),
         HofElem(_) => (2, 1),
+        ForOfNext(_) => (2, 3),
+        TryStart(_) | TryEnd => (0, 0),
         JumpIfFalse(_) | JumpIfTrue(_) => (1, 0),
         JumpIfFalseKeep(_) | JumpIfTrueKeep(_) | JumpIfNotNullishKeep(_) | JumpIfNotUndefinedKeep(_) => (1, 1),
         Call(n) => (*n as usize + 2, 1),
@@ -213,6 +219,10 @@ pub fn is_leader_boundary(op: &Op) -> bool {
             | Op::JumpIfNotUndefinedKeep(_)
             | Op::Return
             | Op::Throw
+            | Op::HofGuard(..)
+            | Op::HofElem(_)
+            | Op::ForOfNext(_)
+            | Op::TryStart(_)
     )
 }
 
@@ -224,6 +234,8 @@ pub fn target_of(op: &Op) -> Option<u32> {
         | Op::GuardProp(_, t)
         | Op::HofGuard(_, t)
         | Op::HofElem(t)
+        | Op::ForOfNext(t)
+        | Op::TryStart(t)
         | Op::JumpIfFalse(t)
         | Op::JumpIfTrue(t)
         | Op::JumpIfFalseKeep(t)
@@ -261,6 +273,7 @@ pub fn build_with(code: &FuncCode, hints: &[u8]) -> Option<Plan> {
     }
     let mut depth = vec![-1i32; n];
     let mut scopes: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let mut hs: Vec<Vec<usize>> = vec![Vec::new(); n];
     let mut base: HashMap<usize, usize> = HashMap::new();
     let mut locals: Vec<LocalInfo> = Vec::new();
     let mut leaders = vec![false; n + 1];
@@ -287,7 +300,14 @@ pub fn build_with(code: &FuncCode, hints: &[u8]) -> Option<Plan> {
         let nd = d - pops + pushes;
         max_depth = max_depth.max(nd).max(d);
         let mut sc = scopes[pc].clone();
+        let mut hc = hs[pc].clone();
         match op {
+            Op::TryStart(_) => hc.push(pc),
+            Op::TryEnd => {
+                if hc.pop().is_none() {
+                    return None;
+                }
+            }
             Op::PushScope(l) => {
                 let layout = code.layouts.get(*l as usize)?;
                 if !base.contains_key(&pc) {
@@ -334,6 +354,10 @@ pub fn build_with(code: &FuncCode, hints: &[u8]) -> Option<Plan> {
                 succs.push((*t as usize, nd as i32 - 1));
                 succs.push((fall, nd as i32));
             }
+            Op::ForOfNext(t) => {
+                succs.push((*t as usize, nd as i32 - 3));
+                succs.push((fall, nd as i32));
+            }
             Op::JumpIfFalseKeep(t) | Op::JumpIfTrueKeep(t) | Op::JumpIfNotNullishKeep(t) | Op::JumpIfNotUndefinedKeep(t) => {
                 succs.push((*t as usize, nd as i32));
                 succs.push((fall, nd as i32 - 1));
@@ -356,8 +380,23 @@ pub fn build_with(code: &FuncCode, hints: &[u8]) -> Option<Plan> {
             if depth[s] == -1 {
                 depth[s] = sd;
                 scopes[s] = sc.clone();
+                hs[s] = hc.clone();
                 work.push(s);
-            } else if depth[s] != sd || scopes[s] != sc {
+            } else if depth[s] != sd || scopes[s] != sc || hs[s] != hc {
+                return None;
+            }
+        }
+        if let Op::TryStart(t) = op {
+            let s = *t as usize;
+            let sd = nd as i32 + 1;
+            let outer = hs[pc].clone();
+            max_depth = max_depth.max(sd as usize);
+            if depth[s] == -1 {
+                depth[s] = sd;
+                scopes[s] = sc.clone();
+                hs[s] = outer;
+                work.push(s);
+            } else if depth[s] != sd || scopes[s] != sc || hs[s] != outer {
                 return None;
             }
         }
@@ -369,8 +408,13 @@ pub fn build_with(code: &FuncCode, hints: &[u8]) -> Option<Plan> {
             num_class[i] = false;
         }
     }
+    let try_at: Vec<Option<usize>> = hs.iter().map(|h| h.last().copied()).collect();
+    let has_try = code.ops.iter().enumerate().any(|(pc, o)| depth[pc] >= 0 && matches!(o, Op::TryStart(_)));
     let env_mode = code.ops.iter().enumerate().any(|(pc, o)| matches!(o, Op::Closure(i) if depth[pc] >= 0 && captures(&code.funcs[*i as usize])));
-    let mut plan = Plan { depth, scopes, max_depth, locals, base, leaders, num_class, env_mode, spec_class: Vec::new(), int_class: Vec::new(), unread: Vec::new(), entry_da: HashMap::new(), spec: false };
+    if env_mode && has_try {
+        return None;
+    }
+    let mut plan = Plan { depth, scopes, max_depth, locals, base, leaders, num_class, env_mode, spec_class: Vec::new(), int_class: Vec::new(), unread: Vec::new(), entry_da: HashMap::new(), spec: false, try_at };
     classify(code, &mut plan, hints);
     if env_mode {
         plan.num_class.iter_mut().for_each(|c| *c = false);

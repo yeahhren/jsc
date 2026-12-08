@@ -464,6 +464,35 @@ pub unsafe extern "C" fn jsc_f_hofelem(vm: *mut Vm, base: *mut Value) -> u32 {
     }
 }
 
+#[no_mangle]
+pub unsafe extern "C" fn jsc_f_forof_next(vm: *mut Vm, base: *mut Value, exc: *mut Value) -> u32 {
+    let vm = &mut *vm;
+    let stepped = match crate::builtins::array::step_fast(vm, &*base, &*base.add(1)) {
+        Some(r) => r,
+        None => {
+            let rec = crate::iter::IterRecord { iter: (*base).clone(), next: (*base.add(1)).clone() };
+            vm.iterator_step(&rec)
+        }
+    };
+    match stepped {
+        Ok(Some(v)) => {
+            std::ptr::write(base.add(2), v);
+            0
+        }
+        Ok(None) => {
+            std::ptr::drop_in_place(base);
+            std::ptr::write(base, Value::Undefined);
+            std::ptr::drop_in_place(base.add(1));
+            std::ptr::write(base.add(1), Value::Undefined);
+            2
+        }
+        Err(e) => {
+            std::ptr::write(exc, e);
+            1
+        }
+    }
+}
+
 pub fn symbols() -> Vec<(&'static str, usize)> {
     vec![
         ("jsc_f_getprop_ic", jsc_f_getprop_ic as *const () as usize),
@@ -476,5 +505,6 @@ pub fn symbols() -> Vec<(&'static str, usize)> {
         ("jsc_f_setelem_ic", jsc_f_setelem_ic as *const () as usize),
         ("jsc_f_hofguard", jsc_f_hofguard as *const () as usize),
         ("jsc_f_hofelem", jsc_f_hofelem as *const () as usize),
+        ("jsc_f_forof_next", jsc_f_forof_next as *const () as usize),
     ]
 }

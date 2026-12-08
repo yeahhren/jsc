@@ -60,27 +60,41 @@ fn next(vm: &mut Vm, this: &Value) -> JsResult<Value> {
     Ok(vm.create_iter_result(result, false))
 }
 
-pub fn step_fast(vm: &mut Vm, iter: &Value, next_fn: &Value) -> Option<crate::value::JsResult<Option<Value>>> {
+pub fn step_fast(vm: &mut Vm, iter: &Value, next_fn: &Value) -> Option<JsResult<Option<Value>>> {
     let View::Obj(nf) = next_fn.view() else { return None };
     let known = vm.intr.protos.get("ArrayIterator.next")?;
     if !known.ptr_eq(nf) {
         return None;
     }
-    let (target, index, kind) = host_state::<ArrayIter, _>(iter, |s| (s.target.clone(), s.index, s.kind))?;
-    let Some(target) = target else { return Some(Ok(None)) };
-    if !matches!(kind, Kind::Values) {
-        return None;
-    }
-    let len = match super::dense_array_len(&target) {
-        Some(n) => n,
-        None => return None,
-    };
-    if index >= len {
-        host_state::<ArrayIter, _>(iter, |s| s.target = None);
-        return Some(Ok(None));
-    }
-    host_state::<ArrayIter, _>(iter, |s| s.index = index + 1.0);
-    Some(get_index(vm, &target, index).map(Some))
+    host_state::<ArrayIter, _>(iter, |s| {
+        if s.target.is_none() {
+            return Some(None);
+        }
+        if !matches!(s.kind, Kind::Values) {
+            return None;
+        }
+        let i = s.index;
+        let r = {
+            let d = s.target.as_ref()?.borrow();
+            if !matches!(d.class, Class::Array) {
+                return None;
+            }
+            let len = d.props.array_len()? as f64;
+            if i >= len {
+                Some(None)
+            } else {
+                Some(Some(d.props.elems().get(i as usize)?))
+            }
+        };
+        match &r {
+            Some(None) => s.target = None,
+            Some(Some(_)) => s.index = i + 1.0,
+            None => {}
+        }
+        r
+    })
+    .flatten()
+    .map(Ok)
 }
 
 pub fn init(vm: &mut Vm, proto: &Obj) {

@@ -765,6 +765,8 @@ pub(super) fn set_target(op: &mut Op, t: u32) {
         | Op::GuardProp(_, x)
         | Op::HofGuard(_, x)
         | Op::HofElem(x)
+        | Op::ForOfNext(x)
+        | Op::TryStart(x)
         | Op::JumpIfFalse(x)
         | Op::JumpIfTrue(x)
         | Op::JumpIfFalseKeep(x)
