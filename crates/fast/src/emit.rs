@@ -179,6 +179,7 @@ pub struct Emitter<'a, 'b> {
     lenmemo: HashMap<usize, (Variable, Variable)>,
     objmemo: HashMap<usize, ObjMemo>,
     fcache: HashMap<(usize, Vec<u16>), FieldMemo>,
+    evc: Option<(Variable, Variable, Variable)>,
     cur_ref: Option<usize>,
     num_arity: Option<usize>,
     num_params: Vec<Value>,
@@ -340,6 +341,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             lenmemo: HashMap::new(),
             objmemo: HashMap::new(),
             fcache: HashMap::new(),
+            evc: None,
             cur_ref: None,
             num_arity: None,
             num_params: Vec::new(),
@@ -812,13 +814,25 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.kill_memos();
     }
 
+    fn evc_vars(&mut self) -> (Variable, Variable, Variable) {
+        if let Some(v) = self.evc {
+            return v;
+        }
+        let v = (self.b.declare_var(types::I64), self.b.declare_var(types::F64), self.b.declare_var(types::I8));
+        self.evc = Some(v);
+        v
+    }
+
     fn kill_memos(&mut self) {
         self.known.clear();
         self.fwd.clear();
-        if self.lenmemo.is_empty() && self.objmemo.is_empty() && self.fcache.is_empty() {
+        if self.lenmemo.is_empty() && self.objmemo.is_empty() && self.fcache.is_empty() && self.evc.is_none() {
             return;
         }
         let z = self.b.ins().iconst(types::I8, 0);
+        if let Some((_, _, ok)) = self.evc {
+            self.b.def_var(ok, z);
+        }
         let mut vars: Vec<Variable> = self.lenmemo.values().map(|v| v.0).collect();
         vars.extend(self.objmemo.values().map(|m| m.valid));
         vars.extend(self.fcache.values().map(|m| m.valid));
@@ -3739,6 +3753,10 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 } else {
                     self.materialize(i);
                     let src = self.pos(i);
+                    if let Some((_, _, ok)) = self.evc {
+                        let z = self.b.ins().iconst(types::I8, 0);
+                        self.b.def_var(ok, z);
+                    }
                     self.emit_setouter(*h, *sl, src);
                 }
                 self.env_ovr = None;

@@ -329,6 +329,31 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 self.b.ins().jump(join, &[]);
             }
             self.b.switch_to_block(objb);
+            if borrowed.is_some() {
+                let nonarr = self.blk();
+                let c1 = self.blk();
+                let isobj = self.is_obj_tag(a);
+                self.br(isobj, c1, nonarr);
+                self.b.switch_to_block(c1);
+                let ao = self.load_ptr(a);
+                let af = self.b.ins().load(types::I8, TRUSTED, ao, l.array as i32);
+                let c2 = self.blk();
+                self.br(af, c2, nonarr);
+                self.b.switch_to_block(c2);
+                let ad = self.b.ins().load(types::I64, TRUSTED, ao, l.dict as i32);
+                let c3 = self.blk();
+                self.b.ins().brif(ad, nonarr, &[], c3, &[]);
+                self.b.switch_to_block(c3);
+                let avp = self.b.ins().load(types::I64, TRUSTED, ao, l.vals_ptr as i32);
+                let ax = self.b.ins().load(types::F64, TRUSTED, avp, 0);
+                if want_num {
+                    self.b.ins().jump(join, &[ax.into()]);
+                } else {
+                    self.store_num(dst, ax);
+                    self.b.ins().jump(join, &[]);
+                }
+                self.b.switch_to_block(nonarr);
+            }
         }
         else if !want_num {
             self.emit_str_proto_read(&l, a, dst, borrowed, cache, slow, join);
@@ -862,11 +887,32 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.append_block_param(join, types::F64);
         let vars = self.env_at(&l, hops);
         let addr = self.b.ins().iadd_imm_s(vars, slot as i64 * VSZ as i64);
+        let promote = self.spec && !self.env_mode && self.env_ovr.is_some();
+        let cached = promote.then(|| self.evc_vars());
+        if let Some((va, vv, vk)) = cached {
+            let ok = self.b.use_var(vk);
+            let ea = self.b.use_var(va);
+            let same = self.b.ins().icmp(IntCC::Equal, ea, addr);
+            let both = self.b.ins().band(ok, same);
+            let hitb = self.blk();
+            let missb = self.blk();
+            self.br(both, hitb, missb);
+            self.b.switch_to_block(hitb);
+            let cv = self.b.use_var(vv);
+            self.b.ins().jump(join, &[cv.into()]);
+            self.b.switch_to_block(missb);
+        }
         let isn = self.tag_eq(addr, 3);
         let rd = self.blk();
         self.br(isn, rd, slow);
         self.b.switch_to_block(rd);
         let x = self.b.ins().load(types::F64, TRUSTED, addr, 0);
+        if let Some((va, vv, vk)) = cached {
+            let one = self.b.ins().iconst(types::I8, 1);
+            self.b.def_var(va, addr);
+            self.b.def_var(vv, x);
+            self.b.def_var(vk, one);
+        }
         self.b.ins().jump(join, &[x.into()]);
         self.b.switch_to_block(slow);
         let st = if self.env_mode || self.env_ovr.is_some() {
@@ -896,6 +942,21 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let join = self.blk();
         let vars = self.env_at(&l, hops);
         let addr = self.b.ins().iadd_imm_s(vars, slot as i64 * VSZ as i64);
+        if self.spec && !self.env_mode && self.env_ovr.is_some() {
+            let (va, vv, vk) = self.evc_vars();
+            let ok = self.b.use_var(vk);
+            let ea = self.b.use_var(va);
+            let same = self.b.ins().icmp(IntCC::Equal, ea, addr);
+            let both = self.b.ins().band(ok, same);
+            let hitb = self.blk();
+            let chk = self.blk();
+            self.br(both, hitb, chk);
+            self.b.switch_to_block(hitb);
+            self.store_num(addr, x);
+            self.b.def_var(vv, x);
+            self.b.ins().jump(join, &[]);
+            self.b.switch_to_block(chk);
+        }
         let vt = self.load_tag(addr);
         let lo = self.b.ins().icmp_imm(IntCC::UnsignedLessThan, vt, jsc_engine::value::T_STR as i64);
         let em = self.word_eq(addr, jsc_engine::value::EMPTY_BITS);
@@ -904,8 +965,20 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.br(ok, fastb, slowb);
         self.b.switch_to_block(fastb);
         self.store_num(addr, x);
+        if self.spec && !self.env_mode && self.env_ovr.is_some() {
+            let (va, vv, vk) = self.evc_vars();
+            let one = self.b.ins().iconst(types::I8, 1);
+            self.b.def_var(va, addr);
+            self.b.def_var(vv, x);
+            self.b.def_var(vk, one);
+        }
         self.b.ins().jump(join, &[]);
         self.b.switch_to_block(slowb);
+        if self.spec && !self.env_mode && self.env_ovr.is_some() {
+            let (_, _, vk) = self.evc_vars();
+            let z = self.b.ins().iconst(types::I8, 0);
+            self.b.def_var(vk, z);
+        }
         self.store_num(src, x);
         self.emit_setouter(hops, slot, src);
         self.b.ins().jump(join, &[]);
