@@ -178,8 +178,11 @@ pub struct Emitter<'a, 'b> {
     inline_refs: Vec<FuncRef>,
     lenmemo: HashMap<usize, (Variable, Variable)>,
     objmemo: HashMap<usize, ObjMemo>,
+    cgmemo: HashMap<(usize, u32), Variable>,
     fcache: HashMap<(usize, Vec<u16>), FieldMemo>,
-    evc: Option<(Variable, Variable, Variable)>,
+    evc: HashMap<(u32, u32, u32), (Variable, Variable, Variable)>,
+    evkey: Option<(u32, u32, u32)>,
+    undef_at: Option<usize>,
     cur_ref: Option<usize>,
     num_arity: Option<usize>,
     num_params: Vec<Value>,
@@ -340,8 +343,11 @@ impl<'a, 'b> Emitter<'a, 'b> {
             inline_refs: Vec::new(),
             lenmemo: HashMap::new(),
             objmemo: HashMap::new(),
+            cgmemo: HashMap::new(),
             fcache: HashMap::new(),
-            evc: None,
+            evc: HashMap::new(),
+            evkey: None,
+            undef_at: None,
             cur_ref: None,
             num_arity: None,
             num_params: Vec::new(),
@@ -560,12 +566,18 @@ impl<'a, 'b> Emitter<'a, 'b> {
         }
     }
 
-    fn guard_call_ok(&mut self, tidx: u32, argc: u32, tgt: u32) -> (Value, Value) {
+    fn guard_call_prep(&mut self, argc: u32) -> Option<usize> {
         let base = self.stack.len() - (argc as usize + 2);
+        let src = if let Opd::Ref(l, _) = self.stack[base] { Some(l) } else { None };
         if !matches!(self.stack[base], Opd::Ref(..)) {
             self.materialize(base);
         }
         self.materialize(base + 1);
+        src
+    }
+
+    fn guard_call_ok(&mut self, tidx: u32, argc: u32, tgt: u32) -> (Value, Value) {
+        let base = self.stack.len() - (argc as usize + 2);
         let a = self.operand_addr(base);
         let saved = self.cur_pc;
         self.cur_pc = tgt as usize;
@@ -595,6 +607,45 @@ impl<'a, 'b> Emitter<'a, 'b> {
         (self.b.ins().band(c1, c2), cache)
     }
 
+    fn cg_var(&mut self, l: usize, tidx: u32) -> Variable {
+        if let Some(v) = self.cgmemo.get(&(l, tidx)) {
+            return *v;
+        }
+        let v = self.b.declare_var(types::I8);
+        self.cgmemo.insert((l, tidx), v);
+        v
+    }
+
+    fn guard_call_branch(&mut self, tidx: u32, argc: u32, tgt: u32, stub: ir::Block, fill: Option<ir::Block>) {
+        let src = self.guard_call_prep(argc);
+        let memo = if self.spec { src.map(|l| self.cg_var(l, tidx)) } else { None };
+        let cont = self.blk();
+        if let Some(mv) = memo {
+            let v = self.b.use_var(mv);
+            let chk = self.blk();
+            self.b.ins().brif(v, cont, &[], chk, &[]);
+            self.b.switch_to_block(chk);
+        }
+        let (ok, cache) = self.guard_call_ok(tidx, argc, tgt);
+        let pass = self.blk();
+        self.b.ins().brif(ok, pass, &[], stub, &[]);
+        if let Some(slow) = fill {
+            self.b.switch_to_block(stub);
+            for i in 0..self.stack.len() {
+                self.spill_operand(i);
+            }
+            self.b.ins().jump(slow, &[]);
+        }
+        self.b.switch_to_block(pass);
+        self.guard_call_env(tidx, cache);
+        if let Some(mv) = memo {
+            let one = self.b.ins().iconst(types::I8, 1);
+            self.b.def_var(mv, one);
+        }
+        self.b.ins().jump(cont, &[]);
+        self.b.switch_to_block(cont);
+    }
+
     fn guard_call_env(&mut self, tidx: u32, cache: Value) {
         if self.inline_codes.is_some() {
             let ep = self.b.ins().load(types::I64, TRUSTED, cache, jsc_engine::fast::CC_ENV);
@@ -607,18 +658,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
         if self.spec && self.try_guard_fuse(pc, tidx, argc, tgt) {
             return;
         }
-        let (ok, cache) = self.guard_call_ok(tidx, argc, tgt);
-        let cont = self.blk();
         let stub = self.blk();
         let slow = self.target(tgt);
-        self.b.ins().brif(ok, cont, &[], stub, &[]);
-        self.b.switch_to_block(stub);
-        for i in 0..self.stack.len() {
-            self.spill_operand(i);
-        }
-        self.b.ins().jump(slow, &[]);
-        self.b.switch_to_block(cont);
-        self.guard_call_env(tidx, cache);
+        self.guard_call_branch(tidx, argc, tgt, stub, Some(slow));
     }
 
     fn try_guard_fuse(&mut self, pc: usize, tidx: u32, argc: u32, tgt: u32) -> bool {
@@ -661,12 +703,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
         for i in 0..base {
             self.materialize_ref(i);
         }
-        let (ok, cache) = self.guard_call_ok(tidx, argc, tgt);
-        let cont = self.blk();
         let stub = self.blk();
-        self.b.ins().brif(ok, cont, &[], stub, &[]);
-        self.b.switch_to_block(cont);
-        self.guard_call_env(tidx, cache);
+        self.guard_call_branch(tidx, argc, tgt, stub, None);
         let snap = self.stack.clone();
         if let Opd::Ref(..) = self.stack[base] {
             let z = self.b.ins().f64const(0.0);
@@ -814,28 +852,41 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.kill_memos();
     }
 
-    fn evc_vars(&mut self) -> (Variable, Variable, Variable) {
-        if let Some(v) = self.evc {
-            return v;
+    fn evc_vars(&mut self, k: (u32, u32, u32)) -> (Variable, Variable, Variable) {
+        if let Some(v) = self.evc.get(&k) {
+            return *v;
         }
         let v = (self.b.declare_var(types::I64), self.b.declare_var(types::F64), self.b.declare_var(types::I8));
-        self.evc = Some(v);
+        self.evc.insert(k, v);
         v
+    }
+
+    fn evc_kill(&mut self, except: Option<(u32, u32, u32)>) {
+        if self.evc.is_empty() {
+            return;
+        }
+        let z = self.b.ins().iconst(types::I8, 0);
+        let vs: Vec<Variable> = self.evc.iter().filter(|(k, _)| Some(**k) != except).map(|(_, v)| v.2).collect();
+        for v in vs {
+            self.b.def_var(v, z);
+        }
     }
 
     fn kill_memos(&mut self) {
         self.known.clear();
         self.fwd.clear();
-        if self.lenmemo.is_empty() && self.objmemo.is_empty() && self.fcache.is_empty() && self.evc.is_none() {
+        if self.lenmemo.is_empty() && self.objmemo.is_empty() && self.fcache.is_empty() && self.cgmemo.is_empty() && self.evc.is_empty() {
             return;
         }
         let z = self.b.ins().iconst(types::I8, 0);
-        if let Some((_, _, ok)) = self.evc {
-            self.b.def_var(ok, z);
+        let ev: Vec<Variable> = self.evc.values().map(|v| v.2).collect();
+        for v in ev {
+            self.b.def_var(v, z);
         }
         let mut vars: Vec<Variable> = self.lenmemo.values().map(|v| v.0).collect();
         vars.extend(self.objmemo.values().map(|m| m.valid));
         vars.extend(self.fcache.values().map(|m| m.valid));
+        vars.extend(self.cgmemo.values().copied());
         for v in vars {
             self.b.def_var(v, z);
         }
@@ -853,6 +904,10 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.b.def_var(v, z);
         }
         self.fc_kill(|k| k.0 == l);
+        let cg: Vec<Variable> = self.cgmemo.iter().filter(|(k, _)| k.0 == l).map(|(_, v)| *v).collect();
+        for v in cg {
+            self.b.def_var(v, z);
+        }
     }
 
     fn fc_kill(&mut self, pred: impl Fn(&(usize, Vec<u16>)) -> bool) {
@@ -3704,6 +3759,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let code = self.code;
         let op = &code.ops[pc];
         self.unwind = self.catch_block(pc);
+        if !matches!(op, Op::GuardCall(..) | Op::InitVar(..) | Op::PushScope(_) | Op::Pop | Op::Undefined | Op::Null | Op::Nop | Op::CopyScope) {
+            self.undef_at = None;
+        }
         if self.has_ints && self.spec {
             if self.int_op(pc) {
                 return;
@@ -3730,6 +3788,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 let ev = self.ovr_var(*t);
                 let ep = self.b.use_var(ev);
                 self.env_ovr = Some(ep);
+                self.evkey = Some((*t, *h, *sl));
                 let p = self.stack.len();
                 self.stack.push(Opd::Mem);
                 let dst = self.pos(p);
@@ -3741,11 +3800,13 @@ impl<'a, 'b> Emitter<'a, 'b> {
                     self.emit_getouter(*h, *sl, dst);
                 }
                 self.env_ovr = None;
+                self.evkey = None;
             }
             Op::SetVarEnv(t, h, sl) => {
                 let ev = self.ovr_var(*t);
                 let ep = self.b.use_var(ev);
                 self.env_ovr = Some(ep);
+                self.evkey = Some((*t, *h, *sl));
                 let i = self.stack.len() - 1;
                 if let (Opd::Num(x), true) = (self.stack[i], self.layout.is_some()) {
                     let src = self.pos(i);
@@ -3753,13 +3814,10 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 } else {
                     self.materialize(i);
                     let src = self.pos(i);
-                    if let Some((_, _, ok)) = self.evc {
-                        let z = self.b.ins().iconst(types::I8, 0);
-                        self.b.def_var(ok, z);
-                    }
                     self.emit_setouter(*h, *sl, src);
                 }
                 self.env_ovr = None;
+                self.evkey = None;
                 self.stack.pop();
             }
             Op::GuardFn(t, g) => self.emit_guard_value(true, *t, *g),
@@ -3830,6 +3888,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 self.stack.push(Opd::Mem);
                 let a = self.pos(i);
                 self.store_tag(a, if matches!(op, Op::Null) { 1 } else { 0 });
+                self.undef_at = Some(i);
             }
             Op::True | Op::False => {
                 let v = self.b.ins().iconst(types::I8, matches!(op, Op::True) as i64);
@@ -3849,8 +3908,12 @@ impl<'a, 'b> Emitter<'a, 'b> {
             Op::Pop => {
                 let i = self.stack.len() - 1;
                 if let Opd::Mem = self.stack[i] {
-                    let a = self.pos(i);
-                    self.drop_at(a);
+                    if self.undef_at == Some(i) {
+                        self.undef_at = None;
+                    } else {
+                        let a = self.pos(i);
+                        self.drop_at(a);
+                    }
                 }
                 self.stack.pop();
             }
@@ -3977,8 +4040,12 @@ impl<'a, 'b> Emitter<'a, 'b> {
                             self.b.def_var(v, x);
                         } else if self.plan.unread[l] && (is_init || !self.plan.locals[l].tdz) {
                             if let Opd::Mem = self.stack[i] {
-                                let a = self.pos(i);
-                                self.drop_at(a);
+                                if self.undef_at == Some(i) {
+                                    self.undef_at = None;
+                                } else {
+                                    let a = self.pos(i);
+                                    self.drop_at(a);
+                                }
                             }
                             self.stack.pop();
                             return;

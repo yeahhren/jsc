@@ -885,23 +885,20 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let slow = self.blk();
         let join = self.blk();
         self.b.append_block_param(join, types::F64);
-        let vars = self.env_at(&l, hops);
-        let addr = self.b.ins().iadd_imm_s(vars, slot as i64 * VSZ as i64);
-        let promote = self.spec && !self.env_mode && self.env_ovr.is_some();
-        let cached = promote.then(|| self.evc_vars());
-        if let Some((va, vv, vk)) = cached {
+        let key = if self.spec && !self.env_mode && self.env_ovr.is_some() { self.evkey } else { None };
+        let cached = key.map(|k| self.evc_vars(k));
+        if let Some((_, vv, vk)) = cached {
             let ok = self.b.use_var(vk);
-            let ea = self.b.use_var(va);
-            let same = self.b.ins().icmp(IntCC::Equal, ea, addr);
-            let both = self.b.ins().band(ok, same);
             let hitb = self.blk();
             let missb = self.blk();
-            self.br(both, hitb, missb);
+            self.br(ok, hitb, missb);
             self.b.switch_to_block(hitb);
             let cv = self.b.use_var(vv);
             self.b.ins().jump(join, &[cv.into()]);
             self.b.switch_to_block(missb);
         }
+        let vars = self.env_at(&l, hops);
+        let addr = self.b.ins().iadd_imm_s(vars, slot as i64 * VSZ as i64);
         let isn = self.tag_eq(addr, 3);
         let rd = self.blk();
         self.br(isn, rd, slow);
@@ -940,23 +937,23 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let fastb = self.blk();
         let slowb = self.blk();
         let join = self.blk();
-        let vars = self.env_at(&l, hops);
-        let addr = self.b.ins().iadd_imm_s(vars, slot as i64 * VSZ as i64);
-        if self.spec && !self.env_mode && self.env_ovr.is_some() {
-            let (va, vv, vk) = self.evc_vars();
-            let ok = self.b.use_var(vk);
-            let ea = self.b.use_var(va);
-            let same = self.b.ins().icmp(IntCC::Equal, ea, addr);
-            let both = self.b.ins().band(ok, same);
+        let key = if self.spec && !self.env_mode && self.env_ovr.is_some() { self.evkey } else { None };
+        self.evc_kill(key);
+        let cached = key.map(|k| self.evc_vars(k));
+        if let Some((va, vv, vk)) = cached {
+            let v = self.b.use_var(vk);
             let hitb = self.blk();
             let chk = self.blk();
-            self.br(both, hitb, chk);
+            self.br(v, hitb, chk);
             self.b.switch_to_block(hitb);
-            self.store_num(addr, x);
+            let ea = self.b.use_var(va);
+            self.store_num(ea, x);
             self.b.def_var(vv, x);
             self.b.ins().jump(join, &[]);
             self.b.switch_to_block(chk);
         }
+        let vars = self.env_at(&l, hops);
+        let addr = self.b.ins().iadd_imm_s(vars, slot as i64 * VSZ as i64);
         let vt = self.load_tag(addr);
         let lo = self.b.ins().icmp_imm(IntCC::UnsignedLessThan, vt, jsc_engine::value::T_STR as i64);
         let em = self.word_eq(addr, jsc_engine::value::EMPTY_BITS);
@@ -965,8 +962,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.br(ok, fastb, slowb);
         self.b.switch_to_block(fastb);
         self.store_num(addr, x);
-        if self.spec && !self.env_mode && self.env_ovr.is_some() {
-            let (va, vv, vk) = self.evc_vars();
+        if let Some((va, vv, vk)) = cached {
             let one = self.b.ins().iconst(types::I8, 1);
             self.b.def_var(va, addr);
             self.b.def_var(vv, x);
@@ -974,8 +970,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         }
         self.b.ins().jump(join, &[]);
         self.b.switch_to_block(slowb);
-        if self.spec && !self.env_mode && self.env_ovr.is_some() {
-            let (_, _, vk) = self.evc_vars();
+        if let Some((_, _, vk)) = cached {
             let z = self.b.ins().iconst(types::I8, 0);
             self.b.def_var(vk, z);
         }
@@ -987,6 +982,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
 
     pub(super) fn emit_initouter(&mut self, hops: u32, slot: u32, src: Value) {
         let l = self.layout.expect("env mode layout");
+        self.evc_kill(None);
         let vars = self.env_at(&l, hops);
         let addr = self.b.ins().iadd_imm_s(vars, slot as i64 * VSZ as i64);
         let vt = self.load_tag(addr);
@@ -1004,6 +1000,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.check(st);
             return;
         };
+        self.evc_kill(None);
         let cur = self.cur_env_raw();
         let slow = self.blk();
         let join = self.blk();
