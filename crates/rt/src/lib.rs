@@ -879,7 +879,7 @@ pub unsafe extern "C" fn rt_print_array(arr: *const Hdr, base: u32, levels: u32)
 
 pub fn rt_panic_str(msg: &str) -> ! {
     flush_out();
-    eprintln!("Uncaught {msg}");
+    overture_base::log::warn("rt", format_args!("Uncaught {msg}"));
     std::process::exit(1);
 }
 
@@ -899,13 +899,13 @@ pub extern "C" fn rt_live_objects() -> i64 {
 #[no_mangle]
 pub extern "C" fn rt_shutdown() -> i32 {
     flush_out();
-    if std::env::var_os("OVERTURE_LEAKCHECK").is_some() {
+    if overture_base::options().debug_leak_check {
         let live = heap().live;
         if live != 0 {
-            eprintln!("[rt] LEAK: {live} object(s) still alive at exit");
+            overture_base::log::warn("rt", format_args!("LEAK: {live} object(s) still alive at exit"));
             return 3;
         }
-        eprintln!("[rt] leak check: 0 objects alive");
+        overture_base::log::warn("rt", format_args!("leak check: 0 objects alive"));
     }
     0
 }

@@ -21,11 +21,12 @@ impl Runtime {
         }
     }
 
-    fn env_var(self) -> &'static str {
+    fn configured(self) -> Option<&'static String> {
+        let o = overture_base::options();
         match self {
-            Runtime::Typed => "OVERTURE_RT_LIB",
-            Runtime::Dynamic => "OVERTURE_DYNRT_LIB",
-            Runtime::DynamicIntl => "OVERTURE_DYNRT_INTL_LIB",
+            Runtime::Typed => o.build_rt_lib.as_ref(),
+            Runtime::Dynamic => o.build_dynrt_lib.as_ref(),
+            Runtime::DynamicIntl => o.build_dynrt_intl_lib.as_ref(),
         }
     }
 }
@@ -35,7 +36,7 @@ pub fn find_runtime_lib() -> Result<PathBuf> {
 }
 
 pub fn find_lib(rt: Runtime) -> Result<PathBuf> {
-    if let Ok(p) = std::env::var(rt.env_var()) {
+    if let Some(p) = rt.configured() {
         return Ok(PathBuf::from(p));
     }
     let name = rt.lib_name();
@@ -56,7 +57,7 @@ pub fn find_lib(rt: Runtime) -> Result<PathBuf> {
             dir = dir.and_then(|d| d.parent().map(|p| p.to_path_buf()));
         }
     }
-    bail!("cannot find the runtime library `{name}`; build it with `cargo build -p overture-rt --release` or set OVERTURE_RT_LIB")
+    bail!("cannot find the runtime library `{name}`; build it with `cargo build -p overture-rt --release` or set build.rt-lib in overture.toml")
 }
 
 pub fn link_executable(obj: &[u8], out: &Path, target: Option<&str>) -> Result<PathBuf> {
@@ -84,7 +85,7 @@ pub fn link_with(obj: &[u8], out: &Path, target: Option<&str>, runtime: Runtime)
             .arg("/SUBSYSTEM:CONSOLE")
             .arg("/OPT:REF")
             .arg("/OPT:ICF")
-            .args(if std::env::var("OVERTURE_LINK_DEBUG").is_ok() { vec!["/DEBUG"] } else { vec![] })
+            .args(if overture_base::options().debug_link { vec!["/DEBUG"] } else { vec![] })
             .arg(&obj_path)
             .arg(&rt)
             .args([

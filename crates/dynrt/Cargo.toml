@@ -13,6 +13,7 @@ default = []
 intl = ["overture-engine/intl"]
 
 [dependencies]
+overture-base = { path = "../base" }
 overture-engine = { path = "../engine", default-features = false }
 overture-fast = { path = "../fast" }
 mimalloc = "0.1.52"

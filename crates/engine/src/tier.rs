@@ -64,13 +64,13 @@ pub fn threshold() -> i32 {
     if cached != 0 {
         return cached as i32;
     }
-    let v = std::env::var("OVERTURE_HOT").ok().and_then(|s| s.parse::<usize>().ok()).filter(|n| *n > 0).unwrap_or(300);
+    let v = overture_base::options().tier_hot.max(1);
     LIMIT.store(v, Ordering::Relaxed);
     v as i32
 }
 
 pub fn enabled() -> bool {
-    std::env::var_os("OVERTURE_NO_TIER").is_none() && HOOK.load(Ordering::Acquire) != 0
+    overture_base::options().tier_enabled && HOOK.load(Ordering::Acquire) != 0
 }
 
 pub fn attach_hot(root: &Rc<FuncCode>, hots: &[usize]) {

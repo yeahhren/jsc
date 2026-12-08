@@ -92,9 +92,9 @@ pub fn init(young_mb: usize, min_old_mb: usize) {
         space::init(young_mb);
         c.stack_hi = sys::stack_high();
         c.old_limit = min_old_mb << 20;
-        c.trace = std::env::var_os("OVERTURE_GC_TRACE").is_some();
-        c.verify = std::env::var_os("OVERTURE_GC_VERIFY").is_some();
-        c.enabled = std::env::var_os("OVERTURE_GC_OFF").is_none();
+        c.trace = overture_base::log::enabled(overture_base::log::Level::Trace, "gc");
+        c.verify = overture_base::options().gc_verify;
+        c.enabled = overture_base::options().gc_enabled;
     }
 }
 
@@ -463,8 +463,8 @@ pub unsafe fn minor(vm: &mut Vm) {
     c.pause_total_us += us;
     c.pause_max_us = c.pause_max_us.max(us);
     if c.trace {
-        eprintln!("[gc]   roots={}us trace={}us", t_roots, t_trace - t_roots);
-        eprintln!("[gc] minor #{} {}us promoted={}KB old={}MB handles={}", c.minors, us, promoted >> 10, space::account().1 >> 20, space::handle_stats());
+        overture_base::log::trace("gc", format_args!("  roots={}us trace={}us", t_roots, t_trace - t_roots));
+        overture_base::log::trace("gc", format_args!("minor #{} {}us promoted={}KB old={}MB handles={}", c.minors, us, promoted >> 10, space::account().1 >> 20, space::handle_stats()));
     }
 }
 
@@ -595,7 +595,7 @@ pub unsafe fn start_major(vm: &mut Vm) {
     }
     trace_vm_roots(vm, &mut m);
     if c.trace {
-        eprintln!("[gc] major start gray={}", c.gray.len());
+        overture_base::log::trace("gc", format_args!("major start gray={}", c.gray.len()));
     }
 }
 
@@ -775,7 +775,7 @@ unsafe fn end_cycle() {
     let sp = &mut *SPACE.get();
     c.old_live = sp.old_regions << REGION_SHIFT;
     if c.trace {
-        eprintln!("[gc] major end live={}MB limit={}MB regions={}", c.old_live >> 20, c.old_limit >> 20, sp.old_regions);
+        overture_base::log::trace("gc", format_args!("major end live={}MB limit={}MB regions={}", c.old_live >> 20, c.old_limit >> 20, sp.old_regions));
     }
 }
 
@@ -865,7 +865,7 @@ pub unsafe fn step(vm: &mut Vm) {
     c.pause_total_us += us;
     c.pause_max_us = c.pause_max_us.max(us);
     if c.trace && us > 1500 {
-        eprintln!("[gc] slow slice phase={} {}us", c.phase, us);
+        overture_base::log::trace("gc", format_args!("slow slice phase={} {}us", c.phase, us));
     }
 }
 
@@ -897,7 +897,7 @@ impl Verify {
                 } else {
                     "env".to_string()
                 };
-                eprintln!("[gc-verify:{}] holder {} ({}) -> child {}: {}", s.label, s.holder, desc, idx, why);
+                overture_base::log::error("gc", format_args!("verify:{}] holder {} ({}) -> child {}: {}", s.label, s.holder, desc, idx, why));
             }
         };
         if !is_live_index(idx) {
@@ -975,7 +975,7 @@ pub unsafe fn verify_heap(label: &'static str) {
                             if !(*ch).has(F_OLD) {
                                 v.errors += 1;
                                 if v.errors <= 10 {
-                                    eprintln!("[gc-verify:{}] holder {} elems below lo={} has young child {}", label, idx, e.lo(), o.0.idx());
+                                    overture_base::log::error("gc", format_args!("verify:{}] holder {} elems below lo={} has young child {}", label, idx, e.lo(), o.0.idx()));
                                 }
                             }
                         }
@@ -985,7 +985,7 @@ pub unsafe fn verify_heap(label: &'static str) {
         });
     }
     if v.errors != 0 {
-        eprintln!("[gc-verify:{}] {} errors in {} cells ({} stale)", label, v.errors, cells, stale);
+        overture_base::log::error("gc", format_args!("verify:{}] {} errors in {} cells ({} stale)", label, v.errors, cells, stale));
         std::process::abort();
     }
 }
@@ -999,7 +999,7 @@ pub fn poll(vm: &mut Vm) {
         if c.stack_hi == 0 {
             c.stack_hi = sys::stack_high();
         }
-        if c.verify && std::env::var_os("OVERTURE_GC_VERIFY_TICK").is_some() {
+        if c.verify && overture_base::options().gc_verify_tick {
             verify_heap("tick");
         }
         if space::requested() {

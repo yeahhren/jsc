@@ -687,8 +687,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
 
     fn try_guard_fuse(&mut self, pc: usize, tidx: u32, argc: u32, tgt: u32) -> bool {
         let r = self.try_guard_fuse_inner(pc, tidx, argc, tgt);
-        if std::env::var_os("OVERTURE_DBG_FUSE").is_some() {
-            eprintln!("guard fuse pc={pc} tgt={tgt} -> {r}");
+        if overture_base::log::enabled(overture_base::log::Level::Debug, "emit") {
+            overture_base::log::debug("emit", format_args!("guard fuse pc={pc} tgt={tgt} -> {r}"));
         }
         r
     }
@@ -1026,7 +1026,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 continue;
             }
             match (&self.code.ops[pc], self.code.ops.get(pc + 1)) {
-                (Op::GetVar(h, s), Some(Op::GetProp(idx))) if self.is_length(*idx as u32) && std::env::var_os("OVERTURE_NO_MEMO").is_none() => {
+                (Op::GetVar(h, s), Some(Op::GetProp(idx))) if self.is_length(*idx as u32) && overture_base::options().opt_guard_memo => {
                     if let Ok(l) = self.local_index(pc, *h, *s) {
                         if self.mem_of[l].is_some() && self.var_s[l].is_none() && !self.lenmemo.contains_key(&l) {
                             let vv = self.b.declare_var(types::I8);
@@ -1042,7 +1042,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 _ => {}
             }
         }
-        if std::env::var_os("OVERTURE_NO_FCACHE").is_none() {
+        if overture_base::options().opt_field_cache {
             let z8 = self.b.ins().iconst(types::I8, 0);
             let zi = self.b.ins().iconst(types::I64, 0);
             for pc in 0..n {
@@ -1073,7 +1073,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 self.fcache.insert(key, m);
             }
         }
-        if std::env::var_os("OVERTURE_NO_OBJMEMO").is_none() {
+        if overture_base::options().opt_object_memo {
             let z8 = self.b.ins().iconst(types::I8, 0);
             let mut made = 0;
             for l in 0..self.plan.locals.len() {
@@ -1637,8 +1637,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.emit_body();
         let dead: Vec<(usize, ir::Block)> = self.blocks.iter().filter(|(_, b)| !self.b.func.layout.is_block_inserted(**b)).map(|(p, b)| (*p, *b)).collect();
         for (dpc, blk) in dead {
-            if std::env::var_os("OVERTURE_DBG_BAIL").is_some() {
-                eprintln!("dead bail target pc={} op={:?} depth={}", dpc, self.code.ops[dpc], self.plan.depth[dpc]);
+            if overture_base::log::enabled(overture_base::log::Level::Debug, "emit") {
+                overture_base::log::debug("emit", format_args!("dead bail target pc={} op={:?} depth={}", dpc, self.code.ops[dpc], self.plan.depth[dpc]));
             }
             self.b.switch_to_block(blk);
             self.b.ins().trap(TrapCode::unwrap_user(7));
@@ -2743,8 +2743,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
             return *b;
         }
         let b = self.blk();
-        if std::env::var_os("OVERTURE_DBG_BAIL").is_some() {
-            eprintln!("gblock new resume={} spec={} cur_pc={} op={:?}", pc, self.spec, self.cur_pc, self.code.ops.get(self.cur_pc));
+        if overture_base::log::enabled(overture_base::log::Level::Debug, "emit") {
+            overture_base::log::debug("emit", format_args!("gblock new resume={} spec={} cur_pc={} op={:?}", pc, self.spec, self.cur_pc, self.code.ops.get(self.cur_pc)));
         }
         self.gmap.insert(pc, b);
         b
@@ -3366,8 +3366,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 *((p + PC_IDX as usize) as *const u32),
             )
         };
-        if std::env::var_os("OVERTURE_DBG_PUSH").is_some() {
-            eprintln!("push_macro pc={pc} intr={intr} nobj={nobj:#x} shape={shape:#x} kind={kind} holder={holder:#x} hshape={hshape:#x}");
+        if overture_base::log::enabled(overture_base::log::Level::Debug, "emit") {
+            overture_base::log::debug("emit", format_args!("push_macro pc={pc} intr={intr} nobj={nobj:#x} shape={shape:#x} kind={kind} holder={holder:#x} hshape={hshape:#x}"));
         }
         if intr != 32 || nobj == 0 || shape == 0 || kind != 2 || holder == 0 || hshape == 0 {
             return false;

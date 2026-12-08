@@ -136,10 +136,10 @@ impl<'a> Sim<'a> {
     pub fn solve(&mut self) -> bool {
         for _ in 0..48 {
             self.reset();
-            let dbg = std::env::var_os("OVERTURE_EA_DEBUG").is_some();
+            let dbg = overture_base::log::enabled(overture_base::log::Level::Debug, "ea");
             if self.run().is_err() {
                 if dbg {
-                    eprintln!("ea iter fail changed={} out={} alias={:?}", self.f.changed, self.out.len(), self.f.alias);
+                    overture_base::log::debug("ea", format_args!("ea iter fail changed={} out={} alias={:?}", self.f.changed, self.out.len(), self.f.alias));
                 }
                 if self.f.changed {
                     continue;
@@ -147,7 +147,7 @@ impl<'a> Sim<'a> {
                 return false;
             }
             if dbg {
-                eprintln!("ea iter ok changed={} out={}", self.f.changed, self.out.len());
+                overture_base::log::debug("ea", format_args!("ea iter ok changed={} out={}", self.f.changed, self.out.len()));
             }
             self.verify_reads();
             if !self.f.changed {

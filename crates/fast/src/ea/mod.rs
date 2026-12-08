@@ -90,17 +90,17 @@ pub fn run(prog: &Prog, idx: usize) -> Option<Expanded> {
     if p.env_mode {
         return None;
     }
-    let dbg = std::env::var_os("OVERTURE_EA_DEBUG").is_some();
+    let dbg = overture_base::log::enabled(overture_base::log::Level::Debug, "ea");
     let Some(start) = pick_start(prog, idx) else {
         if dbg {
-            eprintln!("ea {}: no start", code.name.to_string());
+            overture_base::log::debug("ea", format_args!("ea {}: no start", code.name.to_string()));
         }
         return None;
     };
     let mut sim = Sim::new(prog, idx, start);
     if !sim.solve() {
         if dbg {
-            eprintln!("ea {}: solve failed start={start} bans={:?} virt={:?} unvirt={:?} allocs={}", code.name.to_string(), sim.f.bans, sim.f.virt, sim.f.unvirt, sim.allocs);
+            overture_base::log::debug("ea", format_args!("ea {}: solve failed start={start} bans={:?} virt={:?} unvirt={:?} allocs={}", code.name.to_string(), sim.f.bans, sim.f.virt, sim.f.unvirt, sim.allocs));
         }
         return None;
     }
@@ -190,7 +190,7 @@ pub fn run(prog: &Prog, idx: usize) -> Option<Expanded> {
     let new = copy_code(&code, ops, strs, sim.layouts.clone(), fn_layout);
     plan::build(&new)?;
     if dbg {
-        eprintln!("ea {}: applied start={start} allocs={} guards={}", code.name.to_string(), sim.allocs, sim.gfn.len());
+        overture_base::log::debug("ea", format_args!("ea {}: applied start={start} allocs={} guards={}", code.name.to_string(), sim.allocs, sim.gfn.len()));
     }
     Some(Expanded { code: new, targets: sim.targets.clone() })
 }

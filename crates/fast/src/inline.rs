@@ -16,10 +16,10 @@ pub enum Lto {
 static LTO_MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(1);
 
 pub fn set_lto(m: Lto) {
-    let m = match std::env::var("OVERTURE_LTO").as_deref() {
-        Ok("off") => Lto::Off,
-        Ok("thin") => Lto::Thin,
-        Ok("aggressive") => Lto::Aggressive,
+    let m = match overture_base::options().opt_lto.as_deref() {
+        Some("off") => Lto::Off,
+        Some("thin") => Lto::Thin,
+        Some("aggressive") => Lto::Aggressive,
         _ => m,
     };
     LTO_MODE.store(m as u8, std::sync::atomic::Ordering::Relaxed);
@@ -1089,13 +1089,13 @@ pub struct Tree {
 
 pub fn expand_tree(root: &Rc<FuncCode>) -> Tree {
     let all = overture_engine::aot::flatten(root);
-    if std::env::var_os("OVERTURE_NO_INLINE").is_some() {
+    if !overture_base::options().opt_inline {
         return Tree { root: root.clone(), targets: vec![Vec::new(); all.len()] };
     }
     let definable: Vec<bool> = all.iter().map(|c| super::definable(c)).collect();
     let index = Index::build(&all);
     let prog = super::ea::Prog::build(&all, &definable);
-    let use_ea = std::env::var_os("OVERTURE_NO_EA").is_none();
+    let use_ea = overture_base::options().opt_escape;
     let mut exps: Vec<Option<Expanded>> = (0..all.len())
         .map(|i| {
             if !definable[i] {

@@ -206,7 +206,7 @@ pub fn defer_take() -> Vec<(FuncId, cranelift_codegen::ir::Function)> {
 }
 
 pub fn defer_push(id: FuncId, ctx: &mut Context) -> bool {
-    if std::env::var_os("OVERTURE_DUMP_ASM").is_some() {
+    if overture_base::options().dumps("asm") {
         return false;
     }
     DEFER.with(|d| match d.borrow_mut().as_mut() {
@@ -293,7 +293,7 @@ pub fn define<M: Module>(
     targets: &[FuncId],
     mut mode: Mode,
 ) -> Result<bool> {
-    if std::env::var_os("OVERTURE_DUMP_OPS").is_some() {
+    if overture_base::options().dumps("ops") {
         eprintln!("-- define {} kind={:?} ops={}", code.name.to_string(), code.kind, code.ops.len());
     }
     let hints: &[u8] = match sites {
@@ -302,7 +302,7 @@ pub fn define<M: Module>(
         _ => &[],
     };
     let Some(plan) = plan::build_with(code, hints) else { return Ok(false) };
-    if std::env::var_os("OVERTURE_DUMP_OPS").is_some() {
+    if overture_base::options().dumps("ops") {
         eprintln!("== {} kind={:?} this={:?}", code.name.to_string(), code.kind, code.this_slot);
         eprintln!("num={:?} spec={:?} int={:?} spec_on={} hints={:?}", plan.num_class, plan.spec_class, plan.int_class, plan.spec, hints);
         for (l, li) in plan.locals.iter().enumerate() {
@@ -405,10 +405,10 @@ pub fn define<M: Module>(
         }
         return Ok(false);
     }
-    if std::env::var_os("OVERTURE_DUMP_IR").is_some() {
+    if overture_base::options().dumps("ir") {
         eprintln!("{}", ctx.func.display());
     }
-    let asm = std::env::var_os("OVERTURE_DUMP_ASM").is_some();
+    let asm = overture_base::options().dumps("asm");
     if asm {
         ctx.set_disasm(true);
     }
@@ -417,8 +417,8 @@ pub fn define<M: Module>(
     }
     let t_cg = std::time::Instant::now();
     module.define_function(id, ctx).map_err(|e| anyhow!("fast codegen failed: {e:?}"))?;
-    if std::env::var_os("OVERTURE_TIER_LOG").is_some() {
-        eprintln!("define {}: ir {:?} codegen {:?} insts {}", code.name.to_string(), t_cg.duration_since(t_ir), t_cg.elapsed(), ctx.func.dfg.num_insts());
+    if overture_base::log::enabled(overture_base::log::Level::Debug, "tier") {
+        overture_base::log::debug("tier", format_args!("define {}: ir {:?} codegen {:?} insts {}", code.name.to_string(), t_cg.duration_since(t_ir), t_cg.elapsed(), ctx.func.dfg.num_insts()));
     }
     if asm {
         if let Some(c) = ctx.compiled_code() {

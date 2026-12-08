@@ -159,7 +159,7 @@ impl Labels {
 }
 
 pub fn rewrite(code: &FuncCode) -> Option<FuncCode> {
-    if std::env::var_os("OVERTURE_NO_HOF").is_some() {
+    if !overture_base::options().opt_hof {
         return None;
     }
     let p = plan::build(code)?;
@@ -167,22 +167,22 @@ pub fn rewrite(code: &FuncCode) -> Option<FuncCode> {
         return None;
     }
     let found = find_sites(code, &p);
-    let dbg = std::env::var_os("OVERTURE_DBG_HOF").is_some();
+    let dbg = overture_base::log::enabled(overture_base::log::Level::Debug, "hof");
     if dbg {
-        eprintln!("hof {}: {} sites", code.name.to_string(), found.len());
+        overture_base::log::debug("hof", format_args!("hof {}: {} sites", code.name.to_string(), found.len()));
     }
     let mut chosen: Vec<(HofSite, plan::Plan)> = Vec::new();
     for s in found {
         let Some(cf) = code.funcs.get(s.func) else { continue };
         if !cf.simple_params || cf.param_count > Hof::of(s.id).cb_args() {
             if dbg {
-                eprintln!("hof reject params simple={} n={}", cf.simple_params, cf.param_count);
+                overture_base::log::debug("hof", format_args!("hof reject params simple={} n={}", cf.simple_params, cf.param_count));
             }
             continue;
         }
         let Some(cp) = callee_plan(cf, code.strict, false) else {
             if dbg {
-                eprintln!("hof reject callee_plan strict={}/{} ops={} kind={:?}", cf.strict, code.strict, cf.ops.len(), cf.kind);
+                overture_base::log::debug("hof", format_args!("hof reject callee_plan strict={}/{} ops={} kind={:?}", cf.strict, code.strict, cf.ops.len(), cf.kind));
             }
             continue;
         };
@@ -236,9 +236,9 @@ pub fn rewrite(code: &FuncCode) -> Option<FuncCode> {
     let rewritten = copy_code(code, out, strs, layouts, code.fn_layout.clone());
     if plan::build(&rewritten).is_none() {
         if dbg {
-            eprintln!("hof {}: rewritten plan failed ({} ops)", code.name.to_string(), rewritten.ops.len());
+            overture_base::log::debug("hof", format_args!("hof {}: rewritten plan failed ({} ops)", code.name.to_string(), rewritten.ops.len()));
             for (i, o) in rewritten.ops.iter().enumerate() {
-                eprintln!("  {i}: {o:?}");
+                overture_base::log::debug("hof", format_args!("  {i}: {o:?}"));
             }
         }
         return None;
@@ -247,7 +247,7 @@ pub fn rewrite(code: &FuncCode) -> Option<FuncCode> {
 }
 
 fn kernel_of(callee: &FuncCode, cp: &plan::Plan, kind: Hof) -> Option<Kernel> {
-    if std::env::var_os("OVERTURE_NO_HOFVEC").is_some() || !matches!(kind, Hof::Map | Hof::Filter) {
+    if !overture_base::options().opt_hof_kernels || !matches!(kind, Hof::Map | Hof::Filter) {
         return None;
     }
     let mut st: Vec<(Vec<Tok>, bool)> = Vec::new();
@@ -382,11 +382,11 @@ fn emit_hof(
     out.push(Op::Num(0.0));
     out.push(Op::InitVar(0, IDX));
     let kopt = kernel_of(callee, cp, kind);
-    if std::env::var_os("OVERTURE_DBG_HOF").is_some() {
-        eprintln!("hof kernel {:?}: {}", site.id, kopt.is_some());
+    if overture_base::log::enabled(overture_base::log::Level::Debug, "hof") {
+        overture_base::log::debug("hof", format_args!("hof kernel {:?}: {}", site.id, kopt.is_some()));
         if kopt.is_none() {
             for (i, o) in callee.ops.iter().enumerate() {
-                eprintln!("  {i}: {o:?} depth={}", cp.depth[i]);
+                overture_base::log::debug("hof", format_args!("  {i}: {o:?} depth={}", cp.depth[i]));
             }
         }
     }

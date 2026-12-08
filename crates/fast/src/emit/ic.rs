@@ -1208,7 +1208,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
 
     fn key_integral(&self) -> bool {
         let pc = self.cur_pc;
-        if !self.plan.spec || self.env_mode || pc < 3 || std::env::var_os("OVERTURE_NO_IDX").is_some() {
+        if !self.plan.spec || self.env_mode || pc < 3 || !overture_base::options().opt_integral_index {
             return false;
         }
         let ints = |l: usize| self.plan.idx_class.get(l).copied().unwrap_or(false);

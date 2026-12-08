@@ -14,7 +14,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let n = self.plan.locals.len();
         self.ivar = vec![None; n];
         self.has_ints = false;
-        if !self.plan.spec || self.env_mode || self.pure_self.is_some() || std::env::var_os("OVERTURE_INT").is_none() {
+        if !self.plan.spec || self.env_mode || self.pure_self.is_some() || !overture_base::options().opt_int_typing {
             return;
         }
         for l in 0..n {

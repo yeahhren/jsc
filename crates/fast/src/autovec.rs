@@ -377,7 +377,7 @@ fn hops(p: &Plan, at: usize, l: usize) -> Option<(u32, u32)> {
 }
 
 pub fn rewrite(code: &FuncCode) -> Option<FuncCode> {
-    if std::env::var_os("OVERTURE_NO_VEC").is_some() {
+    if !overture_base::options().opt_vectorize {
         return None;
     }
     let p = plan::build(code)?;

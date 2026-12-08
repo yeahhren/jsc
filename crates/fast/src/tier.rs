@@ -70,17 +70,17 @@ thread_local! {
 
 fn verbose() -> bool {
     static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *V.get_or_init(|| std::env::var_os("OVERTURE_TIER_LOG").is_some())
+    *V.get_or_init(|| overture_base::log::enabled(overture_base::log::Level::Debug, "tier"))
 }
 
 fn make_isa() -> Result<OwnedTargetIsa> {
     let mut flags = settings::builder();
-    let opt = std::env::var("OVERTURE_T2_OPT").unwrap_or_else(|_| "speed".to_string());
+    let opt = overture_base::options().tier_opt.clone();
     flags.set("opt_level", &opt)?;
     flags.set("is_pic", "false")?;
     flags.set("enable_verifier", "false")?;
     flags.set("preserve_frame_pointers", "false")?;
-    let ra = std::env::var("OVERTURE_T2_RA").unwrap_or_else(|_| "backtracking".to_string());
+    let ra = overture_base::options().tier_regalloc.clone();
     flags.set("regalloc_algorithm", &ra)?;
     let flags = settings::Flags::new(flags);
     let b = cranelift_native::builder().map_err(|e| anyhow!("host not supported: {e}"))?;
@@ -124,7 +124,7 @@ impl Worker {
             None => crate::Mode::Fast,
         };
         let fc = unsafe { &*(a.fc as *const FuncCode) };
-        let r = catch_unwind(AssertUnwindSafe(|| self.build(fc, &a.sites, mode)));
+        let r = overture_base::crash::guarded(AssertUnwindSafe(|| self.build(fc, &a.sites, mode)));
         match r {
             Ok(r) => r,
             Err(_) => {
@@ -166,9 +166,9 @@ fn worker_loop(rx: std::sync::Arc<std::sync::Mutex<Receiver<Job>>>, tx: Sender<D
         if verbose() {
             let name = unsafe { (*(code as *const FuncCode)).name.to_string() };
             match (&result, osr_pc) {
-                (Ok(_), Some(pc)) => eprintln!("tier: osr unit for {name} at {pc} in {:?}", t0.elapsed()),
-                (Ok(_), None) => eprintln!("tier: compiled {name} in {:?}", t0.elapsed()),
-                (Err(e), _) => eprintln!("tier: compile of {name} failed: {e}"),
+                (Ok(_), Some(pc)) => overture_base::log::debug("tier", format_args!("tier: osr unit for {name} at {pc} in {:?}", t0.elapsed())),
+                (Ok(_), None) => overture_base::log::debug("tier", format_args!("tier: compiled {name} in {:?}", t0.elapsed())),
+                (Err(e), _) => overture_base::log::debug("tier", format_args!("tier: compile of {name} failed: {e}")),
             }
         }
         if tx.send(Done { code, osr_pc, result }).is_err() {
@@ -211,10 +211,10 @@ impl Main {
 
     fn hints_of(&self, i: usize) -> Vec<u8> {
         let v: Vec<u8> = (0..self.pending.codes[i].ops.len()).map(|pc| self.hint_at(i, pc)).collect();
-        if std::env::var_os("OVERTURE_DBG_HINTS").is_some() {
+        if overture_base::log::enabled(overture_base::log::Level::Debug, "hints") {
             let p = self.pending.rows[i].prof;
             let raw: Vec<u8> = if p == 0 { Vec::new() } else { (0..self.pending.codes[i].ops.len() * 2).map(|k| unsafe { *((p + k) as *const u8) }).collect() };
-            eprintln!("hints fn#{i} prof={p:#x} hints={v:?} raw={raw:?}");
+            overture_base::log::debug("tier", format_args!("hints fn#{i} prof={p:#x} hints={v:?} raw={raw:?}"));
         }
         v
     }
@@ -277,7 +277,7 @@ impl Main {
     }
 
     fn plan_fb(&mut self, i: usize, osr: Option<usize>) -> Option<(Rc<FuncCode>, SiteAddrs, Option<(usize, emit::OsrMap)>)> {
-        if std::env::var_os("OVERTURE_NO_FB_INLINE").is_some() {
+        if !overture_base::options().tier_fb_inline {
             return None;
         }
         let chosen = self.chosen(i);
@@ -382,7 +382,7 @@ impl Main {
         let (dtx, drx) = channel::<Done>();
         let jrx = std::sync::Arc::new(std::sync::Mutex::new(jrx));
         let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2);
-        let want = std::env::var("OVERTURE_T2_THREADS").ok().and_then(|s| s.parse::<usize>().ok()).unwrap_or_else(|| cores.saturating_sub(1).clamp(1, 2));
+        let want = overture_base::options().tier_threads.unwrap_or_else(|| cores.saturating_sub(1).clamp(1, 2));
         let mut started = 0;
         for k in 0..want {
             let (r, d) = (jrx.clone(), dtx.clone());

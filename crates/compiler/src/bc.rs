@@ -113,7 +113,7 @@ impl NativeJit {
             triple: None,
             opt_speed: optimize,
             pic: false,
-            verify: std::env::var_os("OVERTURE_VERIFY").is_some(),
+            verify: overture_base::options().debug_verify,
             native_cpu: true,
             fast_regalloc: !optimize,
         })?;
@@ -135,21 +135,21 @@ impl NativeJit {
         let mut fast_ids: Vec<Option<FuncId>> = Vec::with_capacity(all.len());
         let mut ctx = self.module.make_context();
         let mut fbc = FunctionBuilderContext::new();
-        let use_fast = std::env::var("OVERTURE_NO_FAST").is_err();
-        let max_fast: usize = std::env::var("OVERTURE_FAST_MAX").ok().and_then(|v| v.parse().ok()).unwrap_or(usize::MAX);
+        let use_fast = overture_base::options().opt_fast;
+        let max_fast: usize = overture_base::options().opt_fast_max;
         for (fi, code) in all.iter().enumerate() {
             self.counter += 1;
             let id = self.module.declare_function(&format!("ov_native_{}", self.counter), Linkage::Local, &native_sig(self.cc))?;
             define_function(&mut self.module, &mut ctx, &mut fbc, id, self.step, code, self.cc, self.frontend)?;
             ids.push(id);
             let mut fid = None;
-            if std::env::var_os("OVERTURE_TIER_LOG").is_some() {
-                eprintln!("fn {fi} {} kind={:?} ops={} eligible={}", code.name.to_string(), code.kind, code.ops.len(), crate::fast::eligible(code));
+            if overture_base::log::enabled(overture_base::log::Level::Debug, "tier") {
+                overture_base::log::debug("tier", format_args!("fn {fi} {} kind={:?} ops={} eligible={}", code.name.to_string(), code.kind, code.ops.len(), crate::fast::eligible(code)));
             }
-            let skip = std::env::var("OVERTURE_FAST_SKIP").map(|v| v.split(',').any(|n| n == code.name.to_string())).unwrap_or(false);
+            let skip = overture_base::options().opt_fast_skip.iter().any(|n| *n == code.name.to_string());
             if use_fast && !skip && fi < max_fast && crate::fast::eligible(code) {
                 let f = self.module.declare_function(&format!("overture_fast_{}", self.counter), Linkage::Local, &crate::fast::emit::fast_sig(self.cc))?;
-                let attempt = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let attempt = overture_base::crash::guarded(std::panic::AssertUnwindSafe(|| {
                     crate::fast::define(&mut self.module, &mut ctx, &mut fbc, f, &self.helpers, code, self.cc, self.frontend, None, &[], crate::fast::Mode::Fast)
                 }));
                 match attempt {
@@ -161,8 +161,8 @@ impl NativeJit {
                     Err(_) => {
                         ctx.clear();
                         fbc = FunctionBuilderContext::new();
-                        if std::env::var_os("OVERTURE_TIER_LOG").is_some() {
-                            eprintln!("fast codegen panicked for {} ({} ops); using the bytecode stepper", code.name.to_string(), code.ops.len());
+                        if overture_base::log::enabled(overture_base::log::Level::Debug, "tier") {
+                            overture_base::log::debug("tier", format_args!("fast codegen panicked for {} ({} ops); using the bytecode stepper", code.name.to_string(), code.ops.len()));
                         }
                     }
                 }
@@ -200,7 +200,7 @@ fn hook(root: &Rc<FuncCode>) {
     JIT.with(|j| {
         if let Some(jit) = j.borrow_mut().as_mut() {
             if let Err(e) = jit.compile_tree(root) {
-                eprintln!("native compile failed, using interpreter: {e}");
+                overture_base::log::debug("tier", format_args!("native compile failed, using interpreter: {e}"));
             }
         }
     });

@@ -24,6 +24,8 @@ extern "C" {
     static ov_shape_keys_len: u64;
     static ov_prime: u8;
     static ov_prime_len: u64;
+    static ov_options: u8;
+    static ov_options_len: u64;
 }
 
 const STACK_BYTES: usize = 256 * 1024 * 1024;
@@ -52,7 +54,23 @@ fn layout_matches() -> bool {
     matches!(overture_engine::layout::measure(), Some(l) if l.to_bytes() == baked)
 }
 
+fn init_options() {
+    let mut o = overture_base::Options::default();
+    let baked = unsafe { std::slice::from_raw_parts(&ov_options as *const u8, ov_options_len as usize) };
+    if let Ok(s) = std::str::from_utf8(baked) {
+        let _ = o.apply(s);
+    }
+    if let Ok(v) = std::env::var("OVERTURE_OPTIONS") {
+        if let Err(e) = o.apply(&v) {
+            eprintln!("overture: ignoring OVERTURE_OPTIONS: {e}");
+        }
+    }
+    overture_base::options::init(o);
+    overture_base::crash::install("overture", env!("CARGO_PKG_VERSION"));
+}
+
 fn run() -> i32 {
+    init_options();
     overture_engine::gc::init_engine_thread();
     if !layout_matches() {
         eprintln!("runtime layout does not match the compiled image");
