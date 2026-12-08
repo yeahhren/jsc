@@ -184,6 +184,7 @@ pub struct Emitter<'a, 'b> {
     cgmemo: HashMap<(usize, u32), Variable>,
     mathmemo: HashMap<(u64, u32, u64), Variable>,
     elmemo: HashMap<usize, (Variable, Variable)>,
+    pmemo: HashMap<usize, (Variable, Variable, Variable)>,
     elem_ref: Option<usize>,
     memo_ready: std::collections::HashSet<usize>,
     math_shapes: Vec<u64>,
@@ -360,6 +361,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             cgmemo: HashMap::new(),
             mathmemo: HashMap::new(),
             elmemo: HashMap::new(),
+            pmemo: HashMap::new(),
             elem_ref: None,
             memo_ready: std::collections::HashSet::new(),
             math_shapes: Vec::new(),
@@ -897,7 +899,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.known.clear();
         self.wchk.clear();
         self.fwd.clear();
-        if self.lenmemo.is_empty() && self.objmemo.is_empty() && self.fcache.is_empty() && self.cgmemo.is_empty() && self.evc.is_empty() && self.mathmemo.is_empty() && self.elmemo.is_empty() {
+        if self.lenmemo.is_empty() && self.objmemo.is_empty() && self.fcache.is_empty() && self.cgmemo.is_empty() && self.evc.is_empty() && self.mathmemo.is_empty() && self.elmemo.is_empty() && self.pmemo.is_empty() {
             return;
         }
         let z = self.b.ins().iconst(types::I8, 0);
@@ -911,6 +913,19 @@ impl<'a, 'b> Emitter<'a, 'b> {
         vars.extend(self.cgmemo.values().copied());
         vars.extend(self.mathmemo.values().copied());
         vars.extend(self.elmemo.values().map(|v| v.0));
+        vars.extend(self.pmemo.values().map(|v| v.0));
+        for v in vars {
+            self.b.def_var(v, z);
+        }
+    }
+
+    fn kill_after_push(&mut self) {
+        self.fwd.clear();
+        if self.lenmemo.is_empty() {
+            return;
+        }
+        let z = self.b.ins().iconst(types::I8, 0);
+        let vars: Vec<Variable> = self.lenmemo.values().map(|v| v.0).collect();
         for v in vars {
             self.b.def_var(v, z);
         }
@@ -925,6 +940,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.b.def_var(vv, z);
         }
         if let Some((vv, _)) = self.elmemo.get(&l).copied() {
+            self.b.def_var(vv, z);
+        }
+        if let Some((vv, _, _)) = self.pmemo.get(&l).copied() {
             self.b.def_var(vv, z);
         }
         if let Some(m) = self.objmemo.get(&l) {
@@ -1067,6 +1085,11 @@ impl<'a, 'b> Emitter<'a, 'b> {
                     self.b.def_var(e.0, z8);
                     self.b.def_var(e.1, zo);
                     self.elmemo.insert(l, e);
+                    let pv = (self.b.declare_var(types::I8), self.b.declare_var(types::I64), self.b.declare_var(types::I64));
+                    self.b.def_var(pv.0, z8);
+                    self.b.def_var(pv.1, zo);
+                    self.b.def_var(pv.2, zo);
+                    self.pmemo.insert(l, pv);
                     self.memo_ready.insert(l);
                     made += 1;
                 }
@@ -3292,7 +3315,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             return false;
         }
         let Some(l) = self.layout else { return false };
-        let Some(&Opd::Ref(_, src)) = self.stack.last() else { return false };
+        let Some(&Opd::Ref(rl, src)) = self.stack.last() else { return false };
         let code = self.code;
         let ops = &code.ops;
         let (Some(Op::GetProp(pidx)), Some(Op::Swap)) = (ops.get(pc + 1), ops.get(pc + 2)) else { return false };
@@ -3353,6 +3376,23 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.cold_on();
         let bb = self.blk();
         self.cold_off();
+        let pm = if self.mem_of[rl].is_some() && self.var_s[rl].is_none() { self.pmemo.get(&rl).copied() } else { None };
+        let gj = self.blk();
+        self.b.append_block_param(gj, types::I64);
+        self.b.append_block_param(gj, types::I64);
+        let chain = self.blk();
+        if let Some((vv, ov, pv)) = pm {
+            let valid = self.b.use_var(vv);
+            let hit = self.blk();
+            self.b.ins().brif(valid, hit, &[], chain, &[]);
+            self.b.switch_to_block(hit);
+            let ho = self.b.use_var(ov);
+            let hv = self.b.use_var(pv);
+            self.b.ins().jump(gj, &[ho.into(), hv.into()]);
+        } else {
+            self.b.ins().jump(chain, &[]);
+        }
+        self.b.switch_to_block(chain);
         let isobj = self.tag_eq(src, 7);
         let c1 = self.blk();
         self.br(isobj, c1, bb);
@@ -3404,6 +3444,16 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let c10 = self.blk();
         self.br(wr, c10, bb);
         self.b.switch_to_block(c10);
+        if let Some((vv, ov, pv)) = pm {
+            let one = self.b.ins().iconst(types::I8, 1);
+            self.b.def_var(ov, o);
+            self.b.def_var(pv, vp);
+            self.b.def_var(vv, one);
+        }
+        self.b.ins().jump(gj, &[o.into(), vp.into()]);
+        self.b.switch_to_block(gj);
+        let o = self.b.block_params(gj)[0];
+        let vp = self.b.block_params(gj)[1];
         let n = self.b.ins().load(types::F64, TRUSTED, vp, 0);
         let elen = self.b.ins().load(types::I64, TRUSTED, o, l.elems_len as i32);
         let ecap = self.b.ins().load(types::I64, TRUSTED, o, l.elems_cap as i32);
@@ -3493,7 +3543,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.ins().jump(join, &[n2.into()]);
         self.b.switch_to_block(join);
         let nres = self.b.block_params(join)[0];
-        self.kill_memos();
+        self.kill_after_push();
         if stmt {
             self.skip_to = Some(callpc + 1);
         } else {
@@ -3636,8 +3686,12 @@ impl<'a, 'b> Emitter<'a, 'b> {
     fn array_push_priv(&mut self) -> bool {
         let Some(l) = self.layout else { return false };
         let n = self.stack.len();
+        let mut target: Option<usize> = None;
         let (src, borrowed) = match self.stack[n - 2] {
-            Opd::Ref(_, s) => (s, true),
+            Opd::Ref(rl, s) => {
+                target = Some(rl);
+                (s, true)
+            }
             Opd::Mem => (self.pos(n - 2), false),
             _ => return false,
         };
@@ -3731,7 +3785,10 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.ins().jump(join, &[]);
         self.cold_off();
         self.b.switch_to_block(join);
-        self.kill_memos();
+        match target {
+            Some(rl) => self.kill_memo_of(rl),
+            None => self.kill_memos(),
+        }
         self.stack.pop();
         true
     }

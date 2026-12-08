@@ -244,7 +244,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
     }
 
     fn try_setprop_t2(&mut self, idx: u32, n: usize, stmt: bool, borrowed: Option<Value>) -> bool {
-        if !self.t2like() || !self.spec || self.is_length(idx) {
+        if !self.t2like() || !self.spec || self.is_length(idx) || self.code.strs[idx as usize].units().iter().copied().eq("push".encode_utf16()) {
             return false;
         }
         let (Some(ab), Some(rl), Some(l)) = (borrowed, self.cur_ref, self.layout) else { return false };
@@ -647,7 +647,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             }
             return;
         };
-        if self.spec && self.code.strs[idx as usize].units().iter().copied().eq("length".encode_utf16()) {
+        if self.spec && (self.code.strs[idx as usize].units().iter().copied().eq("length".encode_utf16()) || self.code.strs[idx as usize].units().iter().copied().eq("push".encode_utf16())) {
             self.kill_memos();
         }
         let cache = self.prop_site();
