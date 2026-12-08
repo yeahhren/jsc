@@ -1,6 +1,7 @@
 pub mod emit;
 pub mod tier;
 pub mod plan;
+pub mod predict;
 
 use anyhow::{anyhow, Result};
 use cranelift_codegen::ir::{types, AbiParam, Signature};
@@ -11,6 +12,7 @@ use cranelift_module::{DataId, FuncId, Linkage, Module};
 use jsc_engine::bytecode::Op;
 use jsc_engine::bytecode::FuncCode;
 use std::collections::HashMap;
+use std::rc::Rc;
 
 pub const HELPERS: &[(&str, &str, bool)] = &[
     ("jsc_f_clone", "pp", false),
@@ -249,6 +251,8 @@ pub struct SiteData {
     pub flag: Option<DataId>,
     pub hot: Option<DataId>,
     pub prof: Option<DataId>,
+    pub shapes: Option<DataId>,
+    pub pred: Option<Rc<predict::FnPred>>,
 }
 
 pub struct SiteAddrs {
@@ -294,6 +298,7 @@ pub fn define<M: Module>(
     }
     let hints: &[u8] = match sites {
         Some(Sites::Addrs(sa)) => &sa.hints,
+        Some(Sites::Packed(sd)) => sd.pred.as_ref().map(|p| &p.hints[..]).unwrap_or(&[]),
         _ => &[],
     };
     let Some(plan) = plan::build_with(code, hints) else { return Ok(false) };
@@ -339,6 +344,14 @@ pub fn define<M: Module>(
                 em.set_sites(calls, globals, props, flag, hot);
                 let prof = sd.prof.map(|d| module.declare_data_in_func(d, em.b.func));
                 em.set_prof(prof);
+                if matches!(mode, Mode::Fast) {
+                    if let (Some(p), Some(t)) = (&sd.pred, sd.shapes) {
+                        if !p.props.is_empty() {
+                            let gv = module.declare_data_in_func(t, em.b.func);
+                            em.set_pred(p.clone(), gv);
+                        }
+                    }
+                }
             }
             Some(Sites::Addrs(sa)) => {
                 em.set_sites(emit::Pool::Addrs(sa.calls.clone()), emit::Pool::Addrs(sa.globals.clone()), emit::Pool::Addrs(sa.props.clone()), None, None);

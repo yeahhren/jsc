@@ -19,6 +19,11 @@ extern "C" {
     static jsc_site_table: usize;
     static jsc_target_table: u8;
     static jsc_target_table_len: u64;
+    static mut jsc_shape_table: u64;
+    static jsc_shape_keys: u8;
+    static jsc_shape_keys_len: u64;
+    static jsc_prime: u8;
+    static jsc_prime_len: u64;
 }
 
 const STACK_BYTES: usize = 256 * 1024 * 1024;
@@ -66,6 +71,13 @@ fn run() -> i32 {
     let sampler = prof::start();
     let mut vm = Vm::new();
     vm.set_stack_budget(64 << 20);
+    unsafe {
+        let keys = std::slice::from_raw_parts(&jsc_shape_keys as *const u8, jsc_shape_keys_len as usize);
+        let table = std::ptr::addr_of_mut!(jsc_shape_table);
+        jsc_fast::predict::init_shapes(keys, table);
+        let prime = std::slice::from_raw_parts(&jsc_prime as *const u8, jsc_prime_len as usize);
+        jsc_fast::predict::prime(prime, &jsc_site_table as *const usize, table as *const u64);
+    }
     let outcome = vm.run_code(code).and_then(|_| vm.run_event_loop());
     #[cfg(windows)]
     if let Some(s) = sampler {

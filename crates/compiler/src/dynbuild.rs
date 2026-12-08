@@ -33,6 +33,19 @@ pub fn native_object(root: &Rc<FuncCode>, image: &[u8], inline_targets: &[Vec<us
     let mut fbc = FunctionBuilderContext::new();
     let mut entries = Vec::with_capacity(all.len());
     let mut site_rows: Vec<[Option<cranelift_module::DataId>; crate::fast::SITE_COLS]> = Vec::with_capacity(all.len());
+    let predict_on = std::env::var("JSC_PREDICT").map(|v| v != "off").unwrap_or(true);
+    let prediction = if predict_on { crate::fast::predict::run(&all) } else { crate::fast::predict::Prediction::default() };
+    if std::env::var_os("JSC_PREDICT_LOG").is_some() {
+        eprintln!("predict: {} shapes {:?}", prediction.shapes.len(), prediction.shapes);
+        for (i, f) in prediction.funcs.iter().enumerate() {
+            let h = f.hints.iter().filter(|x| **x != 0).count();
+            if h > 0 || !f.props.is_empty() {
+                eprintln!("predict: fn#{i} {} hints={h} props={:?}", all[i].name.to_string(), f.props);
+            }
+        }
+    }
+    let shape_tab = module.declare_data("jsc_shape_table", Linkage::Export, true, false)?;
+    let have_shapes = !prediction.shapes.is_empty();
     let definable: Vec<bool> = all.iter().map(|c| crate::fast::definable(c)).collect();
     let mut fids = Vec::with_capacity(all.len());
     let mut arities: Vec<Option<usize>> = Vec::with_capacity(all.len());
@@ -55,7 +68,7 @@ pub fn native_object(root: &Rc<FuncCode>, image: &[u8], inline_targets: &[Vec<us
             let hot = site_data(&mut module, "hot", i, 1, jsc_engine::tier::HOT_SIZE)?;
             let prof = site_data(&mut module, "prof", i, code.ops.len() * 2, 1)?;
             site_rows.push([calls, globals, props, hot, prof]);
-            let sd = crate::fast::SiteData { calls, globals, props, flag, hot, prof };
+            let sd = crate::fast::SiteData { calls, globals, props, flag, hot, prof, shapes: if have_shapes { Some(shape_tab) } else { None }, pred: prediction.funcs.get(i).cloned() };
             let sites = crate::fast::Sites::Packed(&sd);
             let done = crate::fast::define(&mut module, &mut ctx, &mut fbc, fid, &helpers, code, cc, frontend, Some(&sites), &targets, crate::fast::Mode::Fast)?;
             if done {
@@ -149,6 +162,27 @@ pub fn native_object(root: &Rc<FuncCode>, image: &[u8], inline_targets: &[Vec<us
     let mut d = DataDescription::new();
     d.define((entries.len() as u64).to_le_bytes().to_vec().into_boxed_slice());
     module.define_data(count, &d)?;
+    let mut d = DataDescription::new();
+    d.define(vec![0u8; prediction.shapes.len().max(1) * 8].into_boxed_slice());
+    module.define_data(shape_tab, &d)?;
+    let keys = crate::fast::predict::encode_shapes(&prediction);
+    let sk = module.declare_data("jsc_shape_keys", Linkage::Export, false, false)?;
+    let mut d = DataDescription::new();
+    d.define(keys.clone().into_boxed_slice());
+    module.define_data(sk, &d)?;
+    let skl = module.declare_data("jsc_shape_keys_len", Linkage::Export, false, false)?;
+    let mut d = DataDescription::new();
+    d.define((keys.len() as u64).to_le_bytes().to_vec().into_boxed_slice());
+    module.define_data(skl, &d)?;
+    let prime = crate::fast::predict::encode_prime(&prediction, &all);
+    let pr = module.declare_data("jsc_prime", Linkage::Export, false, false)?;
+    let mut d = DataDescription::new();
+    d.define(prime.clone().into_boxed_slice());
+    module.define_data(pr, &d)?;
+    let prl = module.declare_data("jsc_prime_len", Linkage::Export, false, false)?;
+    let mut d = DataDescription::new();
+    d.define((prime.len() as u64).to_le_bytes().to_vec().into_boxed_slice());
+    module.define_data(prl, &d)?;
     let lay = module.declare_data("jsc_layout", Linkage::Export, false, false)?;
     let mut d = DataDescription::new();
     let bytes = crate::fast::layout().map(|l| l.to_bytes()).unwrap_or_default();

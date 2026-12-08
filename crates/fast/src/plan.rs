@@ -42,6 +42,7 @@ pub struct Plan {
     pub entry_da: HashMap<usize, Vec<u64>>,
     pub spec: bool,
     pub try_at: Vec<Option<usize>>,
+    pub da_ok: Vec<bool>,
 }
 
 pub fn generic_effect(op: &Op) -> Option<(usize, usize)> {
@@ -197,6 +198,7 @@ pub fn use_class(op: &Op, idx: usize) -> Use {
 
 pub const HINT_NUM: u8 = 1;
 pub const HINT_OTHER: u8 = 2;
+pub const HINT_RNUM: u8 = 4;
 
 pub fn use_of(code: &FuncCode, pc: usize, hints: &[u8]) -> Use {
     match consumer(code, pc) {
@@ -421,7 +423,7 @@ pub fn build_with(code: &FuncCode, hints: &[u8]) -> Option<Plan> {
     if env_mode && has_try {
         return None;
     }
-    let mut plan = Plan { depth, scopes, max_depth, locals, base, leaders, num_class, env_mode, spec_class: Vec::new(), int_class: Vec::new(), unread: Vec::new(), entry_da: HashMap::new(), spec: false, try_at };
+    let mut plan = Plan { depth, scopes, max_depth, locals, base, leaders, num_class, env_mode, spec_class: Vec::new(), int_class: Vec::new(), unread: Vec::new(), entry_da: HashMap::new(), spec: false, try_at, da_ok: Vec::new() };
     classify(code, &mut plan, hints);
     if env_mode {
         plan.num_class.iter_mut().for_each(|c| *c = false);
@@ -558,7 +560,7 @@ fn captures(code: &FuncCode) -> bool {
     })
 }
 
-fn block_starts(code: &FuncCode, plan: &Plan) -> Vec<usize> {
+pub fn block_starts(code: &FuncCode, plan: &Plan) -> Vec<usize> {
     (0..code.ops.len()).filter(|pc| plan.leaders[*pc] && plan.depth[*pc] >= 0).collect()
 }
 
@@ -683,6 +685,7 @@ fn classify(code: &FuncCode, plan: &mut Plan, hints: &[u8]) {
     }
 
     let da_ok = plan.num_class.clone();
+    plan.da_ok = da_ok.clone();
     plan.entry_da = entry_da;
     loop {
         let mut demoted = false;
@@ -786,7 +789,10 @@ fn spec_classify(code: &FuncCode, plan: &mut Plan, da_ok: Vec<bool>, hints: &[u8
                         let b = if pops >= 2 { tys[n - 1] } else { Ty::Any };
                         tys.truncate(n - pops);
                         if pushes == 1 {
-                            let t = if pops == 2 { spec_ty_of(op, a, b) } else if pops == 1 { spec_ty_of(op, a, Ty::Any) } else { spec_ty_of(op, Ty::Any, Ty::Any) };
+                            let mut t = if pops == 2 { spec_ty_of(op, a, b) } else if pops == 1 { spec_ty_of(op, a, Ty::Any) } else { spec_ty_of(op, Ty::Any, Ty::Any) };
+                            if t == Ty::Any && hints.get(pc).is_some_and(|h| h & HINT_RNUM != 0) {
+                                t = Ty::Num;
+                            }
                             tys.push(t);
                         } else {
                             tys.extend(std::iter::repeat(Ty::Any).take(pushes));

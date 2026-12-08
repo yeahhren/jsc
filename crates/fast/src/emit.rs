@@ -138,6 +138,8 @@ pub struct Emitter<'a, 'b> {
     prof_site: Option<ir::GlobalValue>,
     inline_codes: Option<Vec<usize>>,
     pub tier2: bool,
+    pred: Option<std::rc::Rc<crate::predict::FnPred>>,
+    shape_tab: Option<ir::GlobalValue>,
     osr_pc: Option<usize>,
     osr_frame: Value,
     osr_xfer: Value,
@@ -312,6 +314,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
             prof_site: None,
             inline_codes: None,
             tier2: false,
+            pred: None,
+            shape_tab: None,
             osr_pc: None,
             osr_frame: dummy,
             osr_xfer: dummy,
@@ -2410,6 +2414,30 @@ impl<'a, 'b> Emitter<'a, 'b> {
             }
         }
         false
+    }
+
+    pub fn set_pred(&mut self, p: std::rc::Rc<crate::predict::FnPred>, tab: ir::GlobalValue) {
+        self.pred = Some(p);
+        self.shape_tab = Some(tab);
+    }
+
+    pub(super) fn t2like(&self) -> bool {
+        self.tier2 || (self.pred.is_some() && self.shape_tab.is_some())
+    }
+
+    pub(super) fn shape_val(&mut self, shape: u64) -> Value {
+        if crate::predict::is_sym(shape) {
+            if let Some(gv) = self.shape_tab {
+                let base = self.b.ins().symbol_value(types::I64, gv);
+                return self.b.ins().load(types::I64, TRUSTED, base, (crate::predict::sym_id(shape) as i64 * 8) as i32);
+            }
+        }
+        self.b.ins().iconst(types::I64, shape as i64)
+    }
+
+    pub(super) fn shape_eq(&mut self, sh: Value, shape: u64) -> Value {
+        let k = self.shape_val(shape);
+        self.b.ins().icmp(IntCC::Equal, sh, k)
     }
 
     pub fn set_sites(&mut self, calls: Pool, globals: Pool, props: Pool, flag: Option<ir::GlobalValue>, hot: Option<ir::GlobalValue>) {

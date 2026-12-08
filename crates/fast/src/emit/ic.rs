@@ -83,7 +83,11 @@ impl<'a, 'b> Emitter<'a, 'b> {
 
     pub(super) fn fb_own(&self, want: u32) -> Option<(u64, u32)> {
         if !self.tier2 {
-            return None;
+            let sp = self.pred.as_ref()?.props.get(&self.cur_pc)?;
+            if sp.write != (want == KIND_OWN_WRITE as u32) || self.shape_tab.is_none() {
+                return None;
+            }
+            return Some((crate::predict::sym(sp.shape), sp.idx));
         }
         let Some(super::Site::Addr(a)) = self.memo.get(&(2u8, self.cur_pc)).copied() else { return None };
         let (shape, kind, idx) = unsafe {
@@ -150,7 +154,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let m0 = self.obj_memo(rl);
         let mvalid = if self.memo_ready.contains(&rl) { self.b.use_var(m0.valid) } else { self.b.ins().iconst(types::I8, 0) };
         let msh = self.b.use_var(m0.sh);
-        let meq = self.b.ins().icmp_imm(IntCC::Equal, msh, shape as i64);
+        let meq = self.shape_eq(msh, shape);
         let mhit = self.b.ins().band(mvalid, meq);
         let mh = self.blk();
         let full = self.blk();
@@ -170,7 +174,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.switch_to_block(c1);
         let o = self.load_obj(a);
         let sh = self.b.ins().load(types::I64, TRUSTED, o, l.shape as i32);
-        let eq = self.b.ins().icmp_imm(IntCC::Equal, sh, shape as i64);
+        let eq = self.shape_eq(sh, shape);
         let c2 = self.blk();
         self.br(eq, c2, bb);
         self.b.switch_to_block(c2);
@@ -200,7 +204,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
     }
 
     fn try_getprop_t2(&mut self, idx: u32, i: usize, borrowed: Option<Value>, want_num: bool) -> bool {
-        if !self.tier2 || !self.spec || self.is_length(idx) {
+        if !self.t2like() || !self.spec || self.is_length(idx) {
             return false;
         }
         let (Some(a), Some(rl), Some(l)) = (borrowed, self.cur_ref, self.layout) else { return false };
@@ -239,7 +243,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
     }
 
     fn try_setprop_t2(&mut self, idx: u32, n: usize, stmt: bool, borrowed: Option<Value>) -> bool {
-        if !self.tier2 || !self.spec || self.is_length(idx) {
+        if !self.t2like() || !self.spec || self.is_length(idx) {
             return false;
         }
         let (Some(ab), Some(rl), Some(l)) = (borrowed, self.cur_ref, self.layout) else { return false };
@@ -286,10 +290,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let o = self.load_obj(a);
         let sh = self.b.ins().load(types::I64, TRUSTED, o, l.shape as i32);
         let eq = match fb {
-            Some((k, _)) => {
-                let kc = self.b.ins().iconst(types::I64, k as i64);
-                self.b.ins().icmp(IntCC::Equal, sh, kc)
-            }
+            Some((k, _)) => self.shape_eq(sh, k),
             None => {
                 let cs = self.b.ins().load(types::I64, TRUSTED, cache, PC_SHAPE);
                 self.b.ins().icmp(IntCC::Equal, sh, cs)
@@ -415,7 +416,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.b.switch_to_block(mh);
             let msh = self.b.use_var(m.sh);
             let meq = match fb {
-                Some((k, _)) => self.b.ins().icmp_imm(IntCC::Equal, msh, k as i64),
+                Some((k, _)) => self.shape_eq(msh, k),
                 None => {
                     let mcs = self.b.ins().load(types::I64, TRUSTED, cache, PC_SHAPE);
                     self.b.ins().icmp(IntCC::Equal, msh, mcs)
@@ -689,7 +690,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.b.switch_to_block(mh);
             let msh = self.b.use_var(m.sh);
             let meq = match fb {
-                Some((k, _)) => self.b.ins().icmp_imm(IntCC::Equal, msh, k as i64),
+                Some((k, _)) => self.shape_eq(msh, k),
                 None => {
                     let mcs = self.b.ins().load(types::I64, TRUSTED, cache, PC_SHAPE);
                     self.b.ins().icmp(IntCC::Equal, msh, mcs)
