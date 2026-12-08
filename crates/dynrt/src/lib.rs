@@ -102,7 +102,7 @@ fn run() -> i32 {
         s.finish();
     }
     match outcome {
-        Ok(_) => 0,
+        Ok(_) => vm.run_exit_hook().unwrap_or(0),
         Err(e) => {
             eprintln!("Uncaught {}", inspect(&mut vm, &e));
             1

@@ -4,6 +4,7 @@ var __defs = [];
 var __cache = [];
 var __files = {};
 var __entry = -1;
+if (typeof global === "undefined") Object.defineProperty(globalThis, "global", { value: globalThis, writable: true, configurable: true });
 function __ov_export(o, g) {
   var keys = Object.keys(g);
   for (var i = 0; i < keys.length; i++) {
@@ -92,6 +93,19 @@ function __load(id) {
     resolve: function (s) { var t = deps[s]; return t === undefined ? s : "file:///" + __defs[t].file.replace(/^\//, ""); } };
   d.fn.call(d.esm ? undefined : module.exports, module.exports, module, require, dyn, meta, d.file, d.dir);
   return module.exports;
+}
+function __global(name, id, exp) {
+  Object.defineProperty(globalThis, name, {
+    configurable: true,
+    enumerable: false,
+    get: function () {
+      var m = __load(id);
+      var v = exp === "" ? m : m[exp];
+      Object.defineProperty(globalThis, name, { value: v, writable: true, configurable: true, enumerable: false });
+      return v;
+    },
+    set: function (v) { Object.defineProperty(globalThis, name, { value: v, writable: true, configurable: true, enumerable: false }); },
+  });
 }
 function __run(id) {
   __entry = id;

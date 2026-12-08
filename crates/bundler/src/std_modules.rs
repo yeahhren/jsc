@@ -1,7 +1,7 @@
+include!(concat!(env!("OUT_DIR"), "/std_index.rs"));
+
 pub fn get(name: &str) -> Option<&'static str> {
-    match name {
-        _ => None,
-    }
+    lookup(name)
 }
 
 pub fn unimplemented(name: &str) -> String {

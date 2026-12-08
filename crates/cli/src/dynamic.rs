@@ -13,7 +13,7 @@ pub fn run(file: &Path, jit: bool) -> Result<i32> {
     }
     let result = vm.run_script(&source).and_then(|_| vm.run_event_loop());
     match result {
-        Ok(_) => Ok(0),
+        Ok(_) => Ok(vm.run_exit_hook().unwrap_or(0)),
         Err(e) => {
             eprintln!("Uncaught {}", inspect(&mut vm, &e));
             Ok(1)

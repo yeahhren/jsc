@@ -10,6 +10,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 pub struct Rewritten {
+    pub globals: Vec<String>,
     pub code: String,
     pub deps: Vec<String>,
     pub is_esm: bool,
@@ -188,9 +189,10 @@ pub fn rewrite(path: &Path, js: &str) -> Result<Rewritten> {
     let mut getters: Vec<(String, String)> = Vec::new();
     let mut stars: Vec<String> = Vec::new();
 
+    let sem = SemanticBuilder::new().with_build_nodes(true).build(&program);
+    let semantic = sem.semantic;
+    let globals: Vec<String> = semantic.scoping().root_unresolved_references().keys().map(|k| k.to_string()).collect();
     if is_esm {
-        let sem = SemanticBuilder::new().with_build_nodes(true).build(&program);
-        let semantic = sem.semantic;
         let mut imports: HashMap<String, ImportInfo> = HashMap::new();
         let mut counter = 0usize;
         let mut sources: HashMap<String, String> = HashMap::new();
@@ -368,5 +370,5 @@ pub fn rewrite(path: &Path, js: &str) -> Result<Rewritten> {
         }
     }
     code.push_str(&body);
-    Ok(Rewritten { code, deps, is_esm, has_tla: scan.tla })
+    Ok(Rewritten { globals, code, deps, is_esm, has_tla: scan.tla })
 }
