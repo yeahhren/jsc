@@ -2,7 +2,7 @@ use crate::bytecode::FuncCode;
 use crate::fast::{CallCache, FastCtx, FastFn};
 use crate::vm::Vm;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 #[repr(C)]
 pub struct Hot {
@@ -27,9 +27,33 @@ pub const STATE_DONE: u32 = 2;
 pub const STATE_FAILED: u32 = 3;
 
 pub type Hook = fn(*const FuncCode, i32, bool);
+pub type Drain = fn();
+
+const POLL_EVERY: i32 = 512;
 
 static HOOK: AtomicUsize = AtomicUsize::new(0);
+static DRAIN: AtomicUsize = AtomicUsize::new(0);
+static READY: AtomicBool = AtomicBool::new(false);
 static LIMIT: AtomicUsize = AtomicUsize::new(0);
+
+pub fn set_drain(f: Drain) {
+    DRAIN.store(f as usize, Ordering::Release);
+}
+
+pub fn signal_ready() {
+    READY.store(true, Ordering::Release);
+}
+
+#[inline]
+pub fn poll() {
+    if READY.load(Ordering::Relaxed) && READY.swap(false, Ordering::AcqRel) {
+        let d = DRAIN.load(Ordering::Acquire);
+        if d != 0 {
+            let f: Drain = unsafe { std::mem::transmute::<usize, Drain>(d) };
+            f();
+        }
+    }
+}
 
 pub fn set_hook(f: Hook) {
     HOOK.store(f as usize, Ordering::Release);
@@ -74,6 +98,10 @@ pub unsafe fn fire(code: *const FuncCode, pc: i32) {
         return;
     }
     h.state = STATE_QUEUED;
+    h.count = POLL_EVERY;
+    if pc >= 0 {
+        h.osr_tried = 1;
+    }
     let hook = HOOK.load(Ordering::Acquire);
     if hook == 0 {
         h.state = STATE_FAILED;
@@ -81,13 +109,10 @@ pub unsafe fn fire(code: *const FuncCode, pc: i32) {
     }
     let f: Hook = std::mem::transmute::<usize, Hook>(hook);
     f(code, pc, true);
-    let h = hot_of(code).unwrap();
-    if h.state == STATE_QUEUED {
-        h.state = STATE_FAILED;
-    }
 }
 
 pub unsafe fn tick(code: *const FuncCode, pc: u32) -> bool {
+    poll();
     let Some(h) = hot_of(code) else { return false };
     match h.state {
         STATE_COUNTING => {
@@ -96,7 +121,7 @@ pub unsafe fn tick(code: *const FuncCode, pc: u32) -> bool {
                 fire(code, if pc == NO_OSR { -1 } else { pc as i32 });
             }
         }
-        STATE_DONE => {
+        STATE_DONE | STATE_QUEUED => {
             if pc != NO_OSR && h.osr_fn == 0 && h.osr_tried == 0 {
                 h.osr_tried = 1;
                 let hook = HOOK.load(Ordering::Acquire);
@@ -116,18 +141,6 @@ pub unsafe fn install_osr(code: *const FuncCode, f: usize, pc: u32) {
     if let Some(h) = hot_of(code) {
         h.osr_pc = pc;
         h.osr_fn = f;
-    }
-}
-
-pub unsafe fn osr_ready(code: *const FuncCode) -> bool {
-    hot_of(code).is_some_and(|h| h.osr_fn != 0)
-}
-
-pub unsafe fn requeue(code: *const FuncCode) {
-    if let Some(h) = hot_of(code) {
-        h.state = STATE_COUNTING;
-        h.count = threshold();
-        h.osr_tried = 1;
     }
 }
 
@@ -157,7 +170,11 @@ pub fn mark_failed(code: *const FuncCode) {
 #[no_mangle]
 pub unsafe extern "C" fn jsc_f_hot(_vm: *mut Vm, ctx: *const FastCtx) -> usize {
     let code = (*ctx).code;
-    fire(code, -1);
+    poll();
+    match hot_of(code) {
+        Some(h) if h.state == STATE_QUEUED => h.count = POLL_EVERY,
+        _ => fire(code, -1),
+    }
     match hot_of(code) {
         Some(h) => h.tier2,
         None => 0,

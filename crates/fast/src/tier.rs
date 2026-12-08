@@ -10,7 +10,9 @@ use jsc_engine::bytecode::{FuncCode, Op};
 use jsc_engine::fast::{CallCache, FastFn};
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::rc::Rc;
+use std::sync::mpsc::{channel, Receiver, Sender};
 
 struct Row {
     calls: usize,
@@ -25,7 +27,33 @@ struct Pending {
     targets: Vec<Vec<usize>>,
 }
 
-struct Manager {
+struct Attempt {
+    fc: usize,
+    sites: SiteAddrs,
+    osr: Option<(usize, Option<emit::OsrMap>)>,
+}
+
+struct Job {
+    code: usize,
+    osr_pc: Option<usize>,
+    attempts: Vec<Attempt>,
+}
+
+struct Done {
+    code: usize,
+    osr_pc: Option<usize>,
+    result: std::result::Result<usize, String>,
+}
+
+struct Main {
+    pending: Pending,
+    index: HashMap<usize, usize>,
+    keep: Vec<Rc<FuncCode>>,
+    tx: Option<Sender<Job>>,
+    rx: Option<Receiver<Done>>,
+}
+
+struct Worker {
     module: JITModule,
     helpers: HashMap<&'static str, FuncId>,
     cc: CallConv,
@@ -33,15 +61,16 @@ struct Manager {
     ctx: Context,
     fbc: FunctionBuilderContext,
     counter: usize,
-    index: HashMap<usize, usize>,
-    pending: Pending,
-    keep: Vec<Rc<FuncCode>>,
     _isa: OwnedTargetIsa,
 }
 
 thread_local! {
-    static STATE: RefCell<Option<Pending>> = const { RefCell::new(None) };
-    static MANAGER: RefCell<Option<Manager>> = const { RefCell::new(None) };
+    static MAIN: RefCell<Option<Main>> = const { RefCell::new(None) };
+}
+
+fn verbose() -> bool {
+    static V: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *V.get_or_init(|| std::env::var_os("JSC_TIER_LOG").is_some())
 }
 
 fn make_isa() -> Result<OwnedTargetIsa> {
@@ -56,8 +85,8 @@ fn make_isa() -> Result<OwnedTargetIsa> {
     Ok(b.finish(flags)?)
 }
 
-impl Manager {
-    fn new(pending: Pending) -> Result<Self> {
+impl Worker {
+    fn new() -> Result<Self> {
         let isa = make_isa()?;
         let mut jb = JITBuilder::with_isa(isa.clone(), default_libcall_names());
         for (name, addr) in jsc_engine::aot::helper_symbols() {
@@ -67,14 +96,80 @@ impl Manager {
         let cc = isa.default_call_conv();
         let frontend = isa.frontend_config();
         let helpers = crate::declare_helpers(&mut module, cc)?;
-        let mut index = HashMap::new();
-        for (i, c) in pending.codes.iter().enumerate() {
-            index.insert(&**c as *const FuncCode as usize, i);
-        }
         let ctx = module.make_context();
-        Ok(Manager { module, helpers, cc, frontend, ctx, fbc: FunctionBuilderContext::new(), counter: 0, index, pending, keep: Vec::new(), _isa: isa })
+        Ok(Worker { module, helpers, cc, frontend, ctx, fbc: FunctionBuilderContext::new(), counter: 0, _isa: isa })
     }
 
+    fn build(&mut self, fc: &FuncCode, sites: &SiteAddrs, mode: crate::Mode) -> Result<usize> {
+        self.counter += 1;
+        let sig = match &mode {
+            crate::Mode::Osr { .. } => emit::osr_sig(self.cc),
+            _ => emit::fast_sig(self.cc),
+        };
+        let id = self.module.declare_function(&format!("jsc_t2_{}", self.counter), Linkage::Local, &sig)?;
+        let wrapped = Sites::Addrs(sites);
+        let ok = crate::define(&mut self.module, &mut self.ctx, &mut self.fbc, id, &self.helpers, fc, self.cc, self.frontend, Some(&wrapped), &[], mode)?;
+        if !ok {
+            return Err(anyhow!("not definable"));
+        }
+        self.module.finalize_definitions()?;
+        Ok(self.module.get_finalized_function(id) as usize)
+    }
+
+    fn attempt(&mut self, a: Attempt) -> Result<usize> {
+        let mode = match a.osr {
+            Some((pc, map)) => crate::Mode::Osr { pc, map },
+            None => crate::Mode::Fast,
+        };
+        let fc = unsafe { &*(a.fc as *const FuncCode) };
+        let r = catch_unwind(AssertUnwindSafe(|| self.build(fc, &a.sites, mode)));
+        match r {
+            Ok(r) => r,
+            Err(_) => {
+                self.ctx = self.module.make_context();
+                self.fbc = FunctionBuilderContext::new();
+                Err(anyhow!("codegen panicked"))
+            }
+        }
+    }
+
+    fn run(&mut self, job: Job) -> std::result::Result<usize, String> {
+        let mut last = String::from("no attempt");
+        for a in job.attempts {
+            match self.attempt(a) {
+                Ok(f) => return Ok(f),
+                Err(e) => last = e.to_string(),
+            }
+        }
+        Err(last)
+    }
+}
+
+fn worker_loop(rx: Receiver<Job>, tx: Sender<Done>) {
+    let mut w = Worker::new().ok();
+    for job in rx {
+        let t0 = std::time::Instant::now();
+        let (code, osr_pc) = (job.code, job.osr_pc);
+        let result = match &mut w {
+            Some(w) => w.run(job),
+            None => Err("tier init failed".to_string()),
+        };
+        if verbose() {
+            let name = unsafe { (*(code as *const FuncCode)).name.to_string() };
+            match (&result, osr_pc) {
+                (Ok(_), Some(pc)) => eprintln!("tier: osr unit for {name} at {pc} in {:?}", t0.elapsed()),
+                (Ok(_), None) => eprintln!("tier: compiled {name} in {:?}", t0.elapsed()),
+                (Err(e), _) => eprintln!("tier: compile of {name} failed: {e}"),
+            }
+        }
+        if tx.send(Done { code, osr_pc, result }).is_err() {
+            return;
+        }
+        jsc_engine::tier::signal_ready();
+    }
+}
+
+impl Main {
     fn addrs(&self, i: usize) -> SiteAddrs {
         let code = &self.pending.codes[i];
         let row = &self.pending.rows[i];
@@ -122,22 +217,6 @@ impl Manager {
             }
         }
         v
-    }
-
-    fn build(&mut self, fc: &FuncCode, sites: &SiteAddrs, mode: crate::Mode) -> Result<usize> {
-        self.counter += 1;
-        let sig = match &mode {
-            crate::Mode::Osr { .. } => emit::osr_sig(self.cc),
-            _ => emit::fast_sig(self.cc),
-        };
-        let id = self.module.declare_function(&format!("jsc_t2_{}", self.counter), Linkage::Local, &sig)?;
-        let wrapped = Sites::Addrs(sites);
-        let ok = crate::define(&mut self.module, &mut self.ctx, &mut self.fbc, id, &self.helpers, fc, self.cc, self.frontend, Some(&wrapped), &[], mode)?;
-        if !ok {
-            return Err(anyhow!("not definable"));
-        }
-        self.module.finalize_definitions()?;
-        Ok(self.module.get_finalized_function(id) as usize)
     }
 
     fn chosen(&self, i: usize) -> Vec<(usize, usize)> {
@@ -279,87 +358,89 @@ impl Manager {
         Some((code, sites, map))
     }
 
-    fn compile(&mut self, code: *const FuncCode, osr: Option<usize>) -> Result<usize> {
-        let i = *self.index.get(&(code as usize)).ok_or_else(|| anyhow!("unknown function"))?;
-        if let Some((fc, sites, map)) = self.plan_fb(i, osr) {
-            let mode = match (osr, map) {
-                (Some(_), Some((pc, m))) => crate::Mode::Osr { pc, map: Some(m) },
-                _ => crate::Mode::Fast,
-            };
-            if let Ok(f) = self.build(&fc, &sites, mode) {
-                return Ok(f);
-            }
+    fn spawn(&mut self) -> bool {
+        if self.tx.is_some() {
+            return true;
         }
-        let fc = self.pending.codes[i].clone();
-        let sites = self.addrs(i);
-        let mode = match osr {
-            Some(pc) => crate::Mode::Osr { pc, map: None },
-            None => crate::Mode::Fast,
-        };
-        self.build(&fc, &sites, mode)
+        let (jtx, jrx) = channel::<Job>();
+        let (dtx, drx) = channel::<Done>();
+        let spawned = std::thread::Builder::new().name("jsc-tier".into()).stack_size(64 << 20).spawn(move || worker_loop(jrx, dtx));
+        if spawned.is_err() {
+            return false;
+        }
+        self.tx = Some(jtx);
+        self.rx = Some(drx);
+        true
+    }
+
+    fn submit(&mut self, code: *const FuncCode, osr_pc: Option<usize>) -> bool {
+        let Some(&i) = self.index.get(&(code as usize)) else { return false };
+        let mut attempts = Vec::new();
+        if let Some((fc, sites, map)) = self.plan_fb(i, osr_pc) {
+            let osr = match (osr_pc, map) {
+                (Some(_), Some((pc, m))) => Some((pc, Some(m))),
+                _ => None,
+            };
+            attempts.push(Attempt { fc: Rc::as_ptr(&fc) as usize, sites, osr });
+        }
+        attempts.push(Attempt { fc: code as usize, sites: self.addrs(i), osr: osr_pc.map(|pc| (pc, None)) });
+        match &self.tx {
+            Some(tx) => tx.send(Job { code: code as usize, osr_pc, attempts }).is_ok(),
+            None => false,
+        }
+    }
+
+    fn finish(&mut self, d: Done) {
+        let code = d.code as *const FuncCode;
+        match (d.result, d.osr_pc) {
+            (Ok(f), Some(pc)) => unsafe { jsc_engine::tier::install_osr(code, f, pc as u32) },
+            (Ok(f), None) => {
+                let calls = self.all_call_caches();
+                unsafe { jsc_engine::tier::install(code, std::mem::transmute::<usize, FastFn>(f), &calls) };
+            }
+            (Err(_), Some(_)) => {}
+            (Err(_), None) => jsc_engine::tier::mark_failed(code),
+        }
     }
 }
 
+fn drain() {
+    MAIN.with(|m| {
+        let Ok(mut g) = m.try_borrow_mut() else { return };
+        let Some(main) = g.as_mut() else { return };
+        let done: Vec<Done> = match &main.rx {
+            Some(rx) => rx.try_iter().collect(),
+            None => return,
+        };
+        for d in done {
+            main.finish(d);
+        }
+    });
+}
+
 fn hook(code: *const FuncCode, pc: i32, normal: bool) {
-    let verbose = std::env::var_os("JSC_TIER_LOG").is_some();
-    MANAGER.with(|m| {
-        let mut slot = m.borrow_mut();
-        if slot.is_none() {
-            let Some(p) = STATE.with(|s| s.borrow_mut().take()) else {
-                jsc_engine::tier::mark_failed(code);
-                return;
-            };
-            match Manager::new(p) {
-                Ok(mgr) => *slot = Some(mgr),
-                Err(e) => {
-                    if verbose {
-                        eprintln!("tier: init failed: {e}");
-                    }
-                    jsc_engine::tier::mark_failed(code);
-                    return;
-                }
-            }
+    MAIN.with(|m| {
+        let Ok(mut g) = m.try_borrow_mut() else {
+            jsc_engine::tier::mark_failed(code);
+            return;
+        };
+        let Some(main) = g.as_mut() else {
+            jsc_engine::tier::mark_failed(code);
+            return;
+        };
+        if !main.spawn() {
+            jsc_engine::tier::mark_failed(code);
+            return;
         }
-        let mgr = slot.as_mut().unwrap();
-        let name = unsafe { (*code).name.to_string() };
-        let loop_first = normal && pc >= 0 && !unsafe { jsc_engine::tier::osr_ready(code) };
-        if normal && !loop_first {
-            let t0 = std::time::Instant::now();
-            match mgr.compile(code, None) {
-                Ok(f) => {
-                    let calls = mgr.all_call_caches();
-                    unsafe { jsc_engine::tier::install(code, std::mem::transmute::<usize, FastFn>(f), &calls) };
-                    if verbose {
-                        eprintln!("tier: compiled {name} in {:?}", t0.elapsed());
-                    }
-                }
-                Err(e) => {
-                    if verbose {
-                        eprintln!("tier: compile of {name} failed: {e}");
-                    }
-                    jsc_engine::tier::mark_failed(code);
-                    return;
-                }
-            }
+        let mut ok = true;
+        if pc >= 0 {
+            main.submit(code, Some(pc as usize));
         }
-        if pc >= 0 && (loop_first || !normal) {
-            let t0 = std::time::Instant::now();
-            match mgr.compile(code, Some(pc as usize)) {
-                Ok(f) => {
-                    unsafe { jsc_engine::tier::install_osr(code, f, pc as u32) };
-                    if loop_first {
-                        unsafe { jsc_engine::tier::requeue(code) };
-                    }
-                    if verbose {
-                        eprintln!("tier: osr unit for {name} at {pc} in {:?}", t0.elapsed());
-                    }
-                }
-                Err(e) => {
-                    if verbose {
-                        eprintln!("tier: osr compile of {name} failed: {e}");
-                    }
-                }
-            }
+        if normal {
+            ok = main.submit(code, None);
+        }
+        if !ok {
+            jsc_engine::tier::mark_failed(code);
         }
     });
 }
@@ -384,7 +465,12 @@ pub unsafe fn init(root: &Rc<FuncCode>, site_table: *const usize, targets: &[u8]
         }
         tg.push(v);
     }
+    let mut index = HashMap::new();
+    for (i, c) in codes.iter().enumerate() {
+        index.insert(&**c as *const FuncCode as usize, i);
+    }
     jsc_engine::tier::set_hook(hook);
+    jsc_engine::tier::set_drain(drain);
     jsc_engine::tier::attach_hot(root, &hots);
-    STATE.with(|s| *s.borrow_mut() = Some(Pending { codes, rows, targets: tg }));
+    MAIN.with(|m| *m.borrow_mut() = Some(Main { pending: Pending { codes, rows, targets: tg }, index, keep: Vec::new(), tx: None, rx: None }));
 }
