@@ -515,6 +515,11 @@ impl PropMap {
         self.vals.attach_inline(buf, cap);
     }
 
+    #[inline]
+    pub unsafe fn relocate_inline(&mut self, buf: *mut Prop) {
+        self.vals.relocate_inline(buf);
+    }
+
     pub fn gen_now(&self) -> u32 {
         self.gen
     }

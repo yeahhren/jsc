@@ -16,7 +16,12 @@ impl Vm {
         constructor: bool,
         f: impl Fn(&mut Vm, &Value, &[Value], Option<&Obj>) -> JsResult<Value> + 'static,
     ) -> Obj {
-        let kind = FuncKind::Native(NativeFunc { call: Rc::new(f), constructor, realm: self.realm, html_dda: false, intr: Default::default(), fast: Default::default(), roots: None });
+        let kind = FuncKind::Native(NativeFunc { call: Rc::new(move |vm: &mut Vm, this: &Value, args: &[Value], nt: Option<&Obj>| {
+            vm.native_depth += 1;
+            let r = f(vm, this, args, nt);
+            vm.native_depth -= 1;
+            r
+        }), constructor, realm: self.realm, html_dda: false, intr: Default::default(), fast: Default::default(), roots: None });
         let o = Obj::new(Some(self.intr.function_proto.clone()), Class::Function(Box::new(kind)));
         o.set_raw("length", Value::Num(length as f64), CONFIGURABLE);
         o.set_raw("name", Value::str(name), CONFIGURABLE);
@@ -27,7 +32,12 @@ impl Vm {
         &mut self,
         f: impl Fn(&mut Vm, &Value, &[Value], Option<&Obj>) -> JsResult<Value> + 'static,
     ) -> Obj {
-        let kind = FuncKind::Native(NativeFunc { call: Rc::new(f), constructor: false, realm: self.realm, html_dda: true, intr: Default::default(), fast: Default::default(), roots: None });
+        let kind = FuncKind::Native(NativeFunc { call: Rc::new(move |vm: &mut Vm, this: &Value, args: &[Value], nt: Option<&Obj>| {
+            vm.native_depth += 1;
+            let r = f(vm, this, args, nt);
+            vm.native_depth -= 1;
+            r
+        }), constructor: false, realm: self.realm, html_dda: true, intr: Default::default(), fast: Default::default(), roots: None });
         Obj::new(Some(self.intr.function_proto.clone()), Class::Function(Box::new(kind)))
     }
 

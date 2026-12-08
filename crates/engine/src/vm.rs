@@ -105,6 +105,9 @@ pub struct Vm {
     pub aborted: bool,
     pub modules: FxHashMap<Rc<str>, Rc<crate::module::Module>>,
     pub script_origin: Rc<str>,
+    pub frames: Vec<*const crate::interp::Frame>,
+    pub temp_roots: Vec<Rc<dyn crate::gc::capture::HandlerFn>>,
+    pub native_depth: u32,
 }
 
 pub fn blank_realm() -> RealmState {
@@ -165,6 +168,9 @@ impl Vm {
             aborted: false,
             modules: FxHashMap::default(),
             script_origin: Rc::from(""),
+            frames: Vec::new(),
+            temp_roots: Vec::new(),
+            native_depth: 0,
         };
         vm.intr.array_proto.set_raw("length", Value::Num(0.0), crate::property::WRITABLE);
         crate::builtins::init(&mut vm);

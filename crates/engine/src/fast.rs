@@ -738,6 +738,7 @@ pub unsafe extern "C" fn jsc_f_tick(vm: *mut Vm, exc: *mut Value, ctx: *const Fa
     let osr = crate::tier::tick((*ctx).code, pc);
     let vm = &mut *vm;
     vm.ticks = vm.ticks.wrapping_add(1024);
+    crate::gc::collect::poll(vm);
     if vm.deadline_exceeded() {
         let r: JsResult<()> = vm.range_error("Execution time limit exceeded");
         return done_unit(r, exc);

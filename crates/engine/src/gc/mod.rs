@@ -1,17 +1,40 @@
-mod galloc;
-mod heap;
-mod mark;
-mod marker;
-mod raw;
+mod global;
+pub mod capture;
+pub mod collect;
+pub mod handle;
+pub mod roots;
+pub mod space;
 mod sys;
 pub mod trace;
-pub mod capture;
-pub mod roots;
-pub mod weak;
 
-pub use galloc::{alloc_nz, GcAlloc};
-
+use std::alloc::{GlobalAlloc, Layout};
 use std::sync::atomic::{AtomicBool, Ordering};
+
+static MI: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+pub struct GcAlloc;
+
+unsafe impl GlobalAlloc for GcAlloc {
+    #[inline]
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        MI.alloc(layout)
+    }
+
+    #[inline]
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        MI.alloc_zeroed(layout)
+    }
+
+    #[inline]
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        MI.dealloc(ptr, layout)
+    }
+
+    #[inline]
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        MI.realloc(ptr, layout, new_size)
+    }
+}
 
 static OWNED: AtomicBool = AtomicBool::new(false);
 
@@ -23,64 +46,30 @@ pub fn init_engine_thread() -> bool {
     if std::env::var_os("JSC_CRASH_TRACE").is_some() {
         crate::crash::install();
     }
-    unsafe {
-        let h = &mut *heap::HEAP.get();
-        if !h.ready {
-            let env = |k: &str, d: usize| std::env::var(k).ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(d).max(1);
-            h.init(env("JSC_GC_MIN_MB", 64), env("JSC_GC_NURSERY_MB", 16));
-            h.generational = std::env::var_os("JSC_GC_NO_GEN").is_none();
-            h.concurrent = std::env::var_os("JSC_GC_NO_CONC").is_none();
-            heap::TRACE.store(std::env::var_os("JSC_GC_TRACE").is_some(), Ordering::Relaxed);
-        }
-        if h.ready {
-            h.stack_hi = sys::stack_high();
-            galloc::set_engine(true);
-            return true;
-        }
-    }
-    OWNED.store(false, Ordering::Release);
-    false
+    let env = |k: &str, d: usize| std::env::var(k).ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(d).max(1);
+    collect::init(env("JSC_GC_NURSERY_MB", 8), env("JSC_GC_MIN_MB", 64));
+    true
 }
 
 pub fn release_engine_thread() {
-    if galloc::on_engine() {
-        galloc::set_engine(false);
-        OWNED.store(false, Ordering::Release);
-    }
+    OWNED.store(false, Ordering::Release);
 }
 
 pub fn active() -> bool {
-    galloc::on_engine()
-}
-
-pub fn collect() {
-    if galloc::on_engine() {
-        unsafe { (*heap::HEAP.get()).collect() };
-    }
+    OWNED.load(Ordering::Acquire)
 }
 
 pub fn collections() -> usize {
-    unsafe { (*heap::HEAP.get()).collections }
+    let (minors, majors, _, _) = collect::stats();
+    minors + majors
 }
 
 pub fn live_blocks() -> usize {
-    unsafe { (*heap::HEAP.get()).in_use }
+    space::handle_stats()
 }
 
 pub fn pin_addr(addr: usize, len: usize) {
-    unsafe {
-        let h = &mut *heap::HEAP.get();
-        if !h.ready {
-            return;
-        }
-        heap::lock_pins();
-        if heap::contains(addr as *const u8) {
-            h.pins.push(addr);
-        } else {
-            h.ranges.push((addr, len));
-        }
-        heap::unlock_pins();
-    }
+    collect::add_range(addr, len);
 }
 
 pub fn pin<T>(b: Box<T>) -> *mut T {

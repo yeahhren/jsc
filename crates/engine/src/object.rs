@@ -160,7 +160,9 @@ impl Obj {
         self.0.data.borrow()
     }
 
+    #[inline(always)]
     pub fn borrow_mut(&self) -> RefMut<'_, ObjData> {
+        self.0.barrier();
         self.0.data.borrow_mut()
     }
 
@@ -226,8 +228,9 @@ impl Obj {
         self.borrow_mut().props.insert(key.into(), Prop::data(value, flags));
     }
 
+    #[inline(always)]
     pub fn id(&self) -> usize {
-        self.0.as_ptr() as usize
+        self.0.idx() as usize
     }
 }
 

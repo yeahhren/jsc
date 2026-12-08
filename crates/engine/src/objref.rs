@@ -1,12 +1,13 @@
+use crate::gc::handle::{self, Header, K_OBJ, T_OBJ};
 use crate::object::ObjCell;
+use std::num::NonZeroU64;
 use std::ops::Deref;
-use std::ptr::NonNull;
 
 pub const MAX_INLINE: usize = 12;
 
 #[repr(C)]
 pub struct ObjBox {
-    pad: [usize; 2],
+    hdr: Header,
     cell: ObjCell,
     inline: [std::mem::MaybeUninit<crate::property::Prop>; 0],
 }
@@ -15,21 +16,27 @@ pub const HEADER: usize = std::mem::offset_of!(ObjBox, cell);
 
 #[derive(Clone, Copy)]
 #[repr(transparent)]
-pub struct ObjRef(NonNull<ObjBox>);
+pub struct ObjRef(NonZeroU64);
 
-const TAG: u64 = crate::value::T_OBJ << crate::value::TAG_SHIFT;
-
-#[inline(always)]
-fn tagged(p: *mut ObjBox) -> NonNull<ObjBox> {
-    unsafe { NonNull::new_unchecked((p as u64 | TAG) as *mut ObjBox) }
+pub struct ObjWeak {
+    idx: u32,
+    gen: u32,
 }
 
 #[inline(always)]
-fn plain(p: NonNull<ObjBox>) -> *mut ObjBox {
-    (p.as_ptr() as u64 & crate::value::PTR_MASK) as *mut ObjBox
+pub unsafe fn alloc_cell(kind: u8, total: usize) -> (*mut u8, u32) {
+    let p = crate::gc::space::alloc_young(total);
+    let idx = handle::alloc(p.add(handle::HEADER));
+    (p as *mut Header).write(Header::new(idx, kind, 0, total));
+    (p.add(handle::HEADER), idx)
 }
 
-pub struct ObjWeak(u32);
+pub unsafe fn relocate_cell(payload: *mut u8) {
+    let p = payload.sub(HEADER) as *mut ObjBox;
+    let buf = std::ptr::addr_of_mut!((*p).inline) as *mut crate::property::Prop;
+    let d = (*p).cell.data.as_ptr();
+    (*d).props.relocate_inline(buf);
+}
 
 impl ObjRef {
     #[inline(always)]
@@ -37,13 +44,9 @@ impl ObjRef {
         let n = n.min(MAX_INLINE);
         unsafe {
             let prop = std::mem::size_of::<crate::property::Prop>();
-            let size = std::mem::size_of::<ObjBox>() + n * prop;
-            let layout = std::alloc::Layout::from_size_align_unchecked(size, std::mem::align_of::<ObjBox>());
-            let p = crate::gc::alloc_nz(layout) as *mut ObjBox;
-            if p.is_null() {
-                std::alloc::handle_alloc_error(layout);
-            }
-            std::ptr::addr_of_mut!((*p).pad).write([1 << 62, 0]);
+            let total = (std::mem::size_of::<ObjBox>() + n * prop + 15) & !15;
+            let (payload, idx) = alloc_cell(K_OBJ, total);
+            let p = payload.sub(HEADER) as *mut ObjBox;
             std::ptr::addr_of_mut!((*p).cell).write(cell);
             let buf = std::ptr::addr_of_mut!((*p).inline) as *mut crate::property::Prop;
             if n > 0 {
@@ -51,23 +54,38 @@ impl ObjRef {
                 let d = (*p).cell.data.as_ptr();
                 (*d).props.attach_inline(buf, n);
             }
-            ObjRef(tagged(p))
+            ObjRef::from_idx(idx)
         }
     }
 
-    #[inline]
+    #[inline(always)]
+    pub fn from_idx(idx: u32) -> ObjRef {
+        ObjRef(unsafe { NonZeroU64::new_unchecked(handle::word_of(T_OBJ, idx)) })
+    }
+
+    #[inline(always)]
+    pub fn idx(&self) -> u32 {
+        self.0.get() as u32
+    }
+
+    #[inline(always)]
+    pub fn from_word(w: u64) -> ObjRef {
+        ObjRef(unsafe { NonZeroU64::new_unchecked(w) })
+    }
+
+    #[inline(always)]
     pub fn as_ptr(&self) -> *const ObjCell {
-        unsafe { &(*plain(self.0)).cell as *const ObjCell }
+        unsafe { *handle::base().add(self.idx() as usize) as *const ObjCell }
     }
 
     #[inline(always)]
     pub fn word(&self) -> u64 {
-        self.0.as_ptr() as u64
+        self.0.get()
     }
 
     #[inline(always)]
     pub fn raw_addr(&self) -> usize {
-        plain(self.0) as usize
+        self.as_ptr() as usize
     }
 
     #[inline]
@@ -76,43 +94,46 @@ impl ObjRef {
     }
 
     pub fn downgrade(&self) -> ObjWeak {
-        ObjWeak(crate::gc::weak::new(plain(self.0) as usize))
+        ObjWeak { idx: self.idx(), gen: unsafe { handle::generation(self.idx()) } }
     }
 
     pub unsafe fn from_raw(cell: *const ObjCell) -> ObjRef {
-        ObjRef(tagged((cell as *mut u8).sub(HEADER) as *mut ObjBox))
+        let h = handle::header_of(cell as *mut u8);
+        ObjRef::from_idx((*h).idx())
+    }
+
+    #[inline(always)]
+    pub fn barrier(&self) {
+        crate::gc::collect::barrier(self.idx());
     }
 }
 
 impl Deref for ObjRef {
     type Target = ObjCell;
 
-    #[inline]
+    #[inline(always)]
     fn deref(&self) -> &ObjCell {
-        unsafe { &(*plain(self.0)).cell }
+        unsafe { &*self.as_ptr() }
     }
 }
 
 impl ObjWeak {
     pub fn upgrade(&self) -> Option<ObjRef> {
-        let a = crate::gc::weak::get(self.0);
-        NonNull::new(a as *mut ObjBox).map(|p| ObjRef(tagged(p.as_ptr())))
+        if self.is_alive() {
+            crate::gc::collect::shade_weak(self.idx);
+            Some(ObjRef::from_idx(self.idx))
+        } else {
+            None
+        }
     }
 
     pub fn is_alive(&self) -> bool {
-        crate::gc::weak::get(self.0) != 0
+        self.idx != 0 && handle::is_live_index(self.idx) && unsafe { handle::generation(self.idx) } == self.gen && !crate::gc::collect::pending_dead(self.idx)
     }
 }
 
 impl Clone for ObjWeak {
     fn clone(&self) -> ObjWeak {
-        crate::gc::weak::retain(self.0);
-        ObjWeak(self.0)
-    }
-}
-
-impl Drop for ObjWeak {
-    fn drop(&mut self) {
-        crate::gc::weak::release(self.0);
+        ObjWeak { idx: self.idx, gen: self.gen }
     }
 }

@@ -67,3 +67,9 @@ non-moving; it needs write-watch as its only barrier.
   their whole region (region is promoted in place).
 - **Native-closure and job captures cannot be forgotten**: `gc::capture::{job, handler, continuation}` and
   `native_fn_rooted` take the captured state as a `Trace` value that the closure receives by reference.
+
+## Compressed references (default, not optional)
+`Obj`/`Env` payload is a 32-bit handle index (max 2^27 live cells, table is 1 GiB virtual). The cell address is only in the
+handle table, so the managed heap is not limited by 32-bit addressing and moving a cell never touches a holder. The word is
+kept NaN-boxed/tagged (T_OBJ/T_ENV in the top 16 bits) in registers, stack and `Value` so the stack scan can recognise it;
+containers that only ever hold objects may store the bare `u32` (`ObjRef::idx`).

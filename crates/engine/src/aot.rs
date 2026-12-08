@@ -70,6 +70,9 @@ unsafe fn step_guarded(vm: *mut Vm, f: *mut Frame, i: u32) -> u32 {
     let (vm, f) = (&mut *vm, &mut *f);
     f.pc = i as usize;
     vm.ticks = vm.ticks.wrapping_add(1);
+    if vm.ticks & 0xFFF == 0 {
+        crate::gc::collect::poll(vm);
+    }
     if (vm.ticks & 0xFFF == 0 || vm.aborted) && vm.deadline_exceeded() {
         f.handlers.clear();
         let r = vm.range_error::<()>("Execution time limit exceeded");
@@ -90,4 +93,21 @@ pub fn helper_symbols() -> Vec<(&'static str, usize)> {
     let mut v = vec![("jsc_step", jsc_step as usize)];
     v.extend(crate::fast::symbols());
     v
+}
+
+pub fn trace_roots(t: &mut dyn crate::gc::trace::Tracer) {
+    use crate::gc::trace::Trace;
+    OUTCOME.with(|o| {
+        if let Ok(b) = o.try_borrow() {
+            if let Some(Ok(flow)) = b.as_ref() {
+                match flow {
+                    Flow::Return(v) | Flow::Yield(v) | Flow::YieldResult(v) | Flow::Await(v) => v.trace(t),
+                    _ => {}
+                }
+            }
+            if let Some(Err(v)) = b.as_ref() {
+                v.trace(t);
+            }
+        }
+    });
 }

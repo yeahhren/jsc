@@ -95,13 +95,26 @@ impl Frame {
     }
 }
 
+struct FrameGuard(*mut Vm);
+
+impl Drop for FrameGuard {
+    fn drop(&mut self) {
+        unsafe { (*self.0).frames.pop() };
+    }
+}
+
 pub fn run(vm: &mut Vm, f: &mut Frame) -> JsResult<Flow> {
+    vm.frames.push(f as *const Frame);
+    let _guard = FrameGuard(vm as *mut Vm);
     if let Some(n) = f.code.native.get() {
         return unsafe { crate::aot::run_native(vm, f, n) };
     }
     let code = f.code.clone();
     loop {
         vm.ticks = vm.ticks.wrapping_add(1);
+        if vm.ticks & 0xFFF == 0 {
+            crate::gc::collect::poll(vm);
+        }
         if (vm.ticks & 0xFFF == 0 || vm.aborted) && vm.deadline_exceeded() {
             f.handlers.clear();
             return vm.range_error("Execution time limit exceeded");

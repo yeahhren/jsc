@@ -64,6 +64,13 @@ impl PVec {
         self.inl = true;
     }
 
+    #[inline]
+    pub unsafe fn relocate_inline(&mut self, buf: *mut Prop) {
+        if self.inl {
+            self.ptr = buf;
+        }
+    }
+
     #[cold]
     fn grow(&mut self, min: usize) {
         let new_cap = min.max(self.cap * 2).max(4);
