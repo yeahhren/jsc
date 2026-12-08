@@ -2499,7 +2499,6 @@ impl<'a, 'b> Emitter<'a, 'b> {
     fn osr_ok(&self) -> bool {
         self.num_arity.is_none()
             && !self.env_mode
-            && self.gen_ss.is_none()
             && self.hot_site.is_some()
             && self.osr_ss.is_some()
             && self.pure_self.is_none()
@@ -2526,6 +2525,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             let x = self.b.use_var(v);
             self.b.ins().store(TRUSTED, x, xs, (k * 8) as i32);
         }
+        self.gen_cleanup();
         let hot = self.b.ins().symbol_value(types::I64, self.hot_site.unwrap());
         let fnp = self.b.ins().load(types::I64, TRUSTED, hot, jsc_engine::tier::HOT_OSR);
         let sig = self.b.import_signature(osr_sig(self.cc));
@@ -2540,6 +2540,11 @@ impl<'a, 'b> Emitter<'a, 'b> {
     fn emit_osr_entry(&mut self, smap: &HashMap<usize, ir::Block>) {
         let pc = self.osr_pc.unwrap();
         let (frame, xfer) = (self.osr_frame, self.osr_xfer);
+        if let Some(g) = self.gen_ss {
+            let a = self.b.ins().stack_addr(types::I64, g, 0);
+            let z = self.b.ins().iconst(types::I8, 0);
+            self.b.ins().store(TRUSTED, z, a, 0);
+        }
         if let Some(map) = self.osr_map.take() {
             for i in 0..self.total {
                 let a = self.addr(i);
