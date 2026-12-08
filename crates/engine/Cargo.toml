@@ -14,6 +14,8 @@ intl = ["dep:icu_locale", "dep:icu_collator", "dep:icu_segmenter", "dep:icu_deci
 [dependencies]
 flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
 brotli = "9.1.5"
+libffi = "5"
+libloading = "0.8"
 rusqlite = { version = "0.37", features = ["bundled"] }
 argon2 = { version = "0.5", features = ["std", "password-hash"] }
 bcrypt = "0.17"

@@ -1,4 +1,5 @@
 mod child;
+mod ffi;
 mod net;
 mod sqlite;
 mod ops;
@@ -467,5 +468,6 @@ pub fn install(vm: &mut Vm) {
         }
     });
     vm.def_fn(&host, "format", 0, |vm, _, args, _| Ok(Value::str(&crate::builtins::format_log(vm, args))));
+    ffi::install(vm, &host);
     install_global(vm, "__host", Value::Obj(host));
 }
