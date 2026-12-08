@@ -805,6 +805,10 @@ impl PropMap {
         self.for_each_obj_props(f);
     }
 
+    pub fn for_each_obj_props_pub(&self, f: &mut dyn FnMut(&Obj)) {
+        self.for_each_obj_props(f)
+    }
+
     fn for_each_obj_props(&self, f: &mut dyn FnMut(&Obj)) {
         let mut each = |p: &Prop| match p.slot() {
             SlotRef::Data(v) => {

@@ -21,6 +21,9 @@ pub struct Collector {
     pub remset: Vec<u32>,
     pub gray: Vec<u32>,
     pub regray: Vec<u32>,
+    pub partial: Option<(u32, usize)>,
+    pub rounds: u32,
+    pub retained: Vec<u32>,
     pub ephem: Vec<(u32, Value)>,
     pub sweep: Vec<u32>,
     pub sweep_pos: usize,
@@ -47,6 +50,9 @@ pub static COLL: Global<Collector> = Global::new(Collector {
     remset: Vec::new(),
     gray: Vec::new(),
     regray: Vec::new(),
+    partial: None,
+    rounds: 0,
+    retained: Vec::new(),
     ephem: Vec::new(),
     sweep: Vec::new(),
     sweep_pos: 0,
@@ -424,6 +430,9 @@ pub unsafe fn minor(vm: &mut Vm) {
     let mut stack_idx: Vec<u32> = Vec::new();
     scan_stack(&mut |w| handle_roots(w, &mut |i| stack_idx.push(i)));
     scan_ranges(&mut |w| handle_roots(w, &mut |i| stack_idx.push(i)));
+    if c.phase == P_IDLE || c.phase == P_MARK {
+        reclaim_retained();
+    }
     let mut m = Minor { work: &mut work, marking, promoted: 0 };
     for i in stack_idx.iter() {
         m.visit(*i);
@@ -456,6 +465,56 @@ pub unsafe fn minor(vm: &mut Vm) {
     if c.trace {
         eprintln!("[gc]   roots={}us trace={}us", t_roots, t_trace - t_roots);
         eprintln!("[gc] minor #{} {}us promoted={}KB old={}MB handles={}", c.minors, us, promoted >> 10, space::account().1 >> 20, space::handle_stats());
+    }
+}
+
+unsafe fn reclaim_retained() {
+    let c = coll();
+    if c.retained.is_empty() {
+        return;
+    }
+    let sp = &mut *SPACE.get();
+    let list = std::mem::take(&mut c.retained);
+    for ri in list {
+        let r = &sp.regions[ri as usize];
+        if r.kind != R_OLD {
+            continue;
+        }
+        if r.flags & RF_PINNED != 0 {
+            c.retained.push(ri);
+            continue;
+        }
+        let mut all_moved = true;
+        for_each_cell(ri, &mut |p, h| {
+            if h.has(F_DEAD) {
+                return;
+            }
+            let idx = h.idx();
+            if *base().add(idx as usize) != p as u64 {
+                return;
+            }
+            let busy = if h.kind() == K_OBJ {
+                (*(p as *const ObjCell)).data.try_borrow_mut().is_err()
+            } else {
+                (*(p as *const RefCell<EnvData>)).try_borrow_mut().is_err()
+            };
+            if busy {
+                all_moved = false;
+                return;
+            }
+            let size = h.size as usize;
+            let np = alloc_old(size);
+            std::ptr::copy_nonoverlapping(h as *const Header as *const u8, np, size);
+            let npayload = np.add(HEADER);
+            set_payload(idx, npayload);
+            relocate((*(np as *mut Header)).kind(), npayload);
+            h.set_flag(F_DEAD);
+        });
+        if all_moved {
+            release_region(ri);
+        } else {
+            c.retained.push(ri);
+        }
     }
 }
 
@@ -499,6 +558,9 @@ unsafe fn finish_young() {
         } else if live == 0 {
             release_region(ri);
         } else {
+            if pinned {
+                coll().retained.push(ri);
+            }
             let r = &mut sp.regions[ri as usize];
             r.kind = R_OLD;
             r.flags = 0;
@@ -514,6 +576,8 @@ pub unsafe fn start_major(vm: &mut Vm) {
     clear_pins();
     c.gray.clear();
     c.regray.clear();
+    c.partial = None;
+    c.rounds = 0;
     c.ephem.clear();
     {
         let bits = mark_bits();
@@ -535,16 +599,66 @@ pub unsafe fn start_major(vm: &mut Vm) {
     }
 }
 
+const CHUNK: usize = 8192;
+
+unsafe fn scan_elems_chunk(idx: u32, from: usize, m: &mut Major) -> Option<usize> {
+    let p = payload(idx);
+    let cell = &*(p as *const ObjCell);
+    let d = &*cell.data.as_ptr();
+    let Some(vs) = d.props.elems().vals() else {
+        return None;
+    };
+    if from >= vs.len() {
+        return None;
+    }
+    let end = (from + CHUNK).min(vs.len());
+    for v in &vs[from..end] {
+        if let Some(o) = v.as_object() {
+            m.visit(o.0.idx());
+        }
+    }
+    if end < vs.len() {
+        Some(end)
+    } else {
+        None
+    }
+}
+
 unsafe fn drain(budget_us: u64, m: &mut Major) -> bool {
     let c = coll();
     let t0 = Instant::now();
     let mut n = 0u32;
-    while let Some(idx) = c.gray.pop() {
+    loop {
+        if let Some((pidx, off)) = c.partial.take() {
+            if let Some(next) = scan_elems_chunk(pidx, off, m) {
+                c.partial = Some((pidx, next));
+            }
+            if budget_us != 0 && t0.elapsed().as_micros() as u64 >= budget_us {
+                return false;
+            }
+            continue;
+        }
+        let Some(idx) = c.gray.pop() else { break };
         let h = header(idx);
         (*h).clear_flag(F_GRAY);
-        trace_cell(idx, m);
+        let big = (*h).kind() == K_OBJ && {
+            let cell = &*(payload(idx) as *const ObjCell);
+            (*cell.data.as_ptr()).props.elems().vals().map_or(false, |v| v.len() > CHUNK)
+        };
+        if big {
+            let cell = &*(payload(idx) as *const ObjCell);
+            let d = &*cell.data.as_ptr();
+            d.proto.trace(m);
+            d.props.for_each_obj_props_pub(&mut |o| m.visit(o.0.idx()));
+            d.class.trace(m);
+            if let Some(next) = scan_elems_chunk(idx, 0, m) {
+                c.partial = Some((idx, next));
+            }
+        } else {
+            trace_cell(idx, m);
+        }
         n += 1;
-        if n & 63 == 0 && budget_us != 0 && t0.elapsed().as_micros() as u64 >= budget_us {
+        if (n & 63 == 0 || big) && budget_us != 0 && t0.elapsed().as_micros() as u64 >= budget_us {
             return false;
         }
     }
@@ -726,7 +840,13 @@ pub unsafe fn step(vm: &mut Vm) {
             let mut m = Major { ephem_seen: 0 };
             let done = drain(c.slice_us, &mut m);
             if done {
-                finish_marking(vm);
+                if c.rounds < 4 && c.regray.len() > 16 {
+                    c.rounds += 1;
+                    let rg = std::mem::take(&mut c.regray);
+                    c.gray.extend(rg);
+                } else {
+                    finish_marking(vm);
+                }
             }
         }
         P_SWEEP => {
