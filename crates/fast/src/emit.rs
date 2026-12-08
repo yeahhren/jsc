@@ -145,6 +145,7 @@ pub struct Emitter<'a, 'b> {
     fwd: HashMap<(usize, u32), Fwd>,
     tdz_ok: std::collections::HashSet<usize>,
     clean: std::collections::HashSet<usize>,
+    pub(super) hof_skip: Option<u32>,
     skip_to: Option<usize>,
     fused_join: Option<usize>,
     math_fused: Option<usize>,
@@ -303,6 +304,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             fwd: HashMap::new(),
             tdz_ok: std::collections::HashSet::new(),
             clean: std::collections::HashSet::new(),
+            hof_skip: None,
             skip_to: None,
             fused_join: None,
             math_fused: None,
@@ -751,6 +753,30 @@ impl<'a, 'b> Emitter<'a, 'b> {
         };
         self.drop_at(a);
         self.stack.pop();
+        let cont = self.blk();
+        let stub = self.blk();
+        let slow = self.target(tgt);
+        self.b.ins().brif(ok, cont, &[], stub, &[]);
+        self.b.switch_to_block(stub);
+        for k in 0..self.stack.len() {
+            self.spill_operand(k);
+        }
+        self.b.ins().jump(slow, &[]);
+        self.b.switch_to_block(cont);
+    }
+
+    fn emit_hof_guard(&mut self, id: u32, tgt: u32) {
+        let i = self.stack.len() - 1;
+        let a = match self.stack[i] {
+            Opd::Ref(_, src) => src,
+            _ => {
+                self.materialize(i);
+                self.pos(i)
+            }
+        };
+        let vm = self.vm;
+        let k = self.iconst32(id as i64);
+        let ok = self.call("jsc_f_hofguard", &[vm, a, k]).unwrap();
         let cont = self.blk();
         let stub = self.blk();
         let slow = self.target(tgt);
@@ -3472,6 +3498,23 @@ impl<'a, 'b> Emitter<'a, 'b> {
             }
             Op::GuardFn(t, g) => self.emit_guard_value(true, *t, *g),
             Op::GuardProp(i, g) => self.emit_guard_value(false, *i, *g),
+            Op::HofGuard(id, g) => self.emit_hof_guard(*id, *g),
+            Op::HofElem(t) => {
+                let n = self.stack.len();
+                let borrowed = match self.stack[n - 2] {
+                    Opd::Ref(_, src) => Some(src),
+                    _ => None,
+                };
+                if borrowed.is_some() {
+                    self.stack[n - 2] = Opd::Mem;
+                } else {
+                    self.materialize(n - 2);
+                }
+                self.hof_skip = Some(*t);
+                self.emit_getelem(n, borrowed, false);
+                self.hof_skip = None;
+                self.stack.pop();
+            }
             Op::Undefined | Op::Null => {
                 let i = self.stack.len();
                 self.stack.push(Opd::Mem);

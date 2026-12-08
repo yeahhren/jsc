@@ -1198,6 +1198,10 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 self.copy_or_clone(a, ab);
             }
             self.materialize(n - 1);
+            if self.hof_skip.is_some() {
+                self.hof_slow(n, a);
+                return;
+            }
             self.helper_stmt("jsc_f_getelem_ic", &[], a, false);
             return;
         };
@@ -1243,6 +1247,22 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.emit_getelem_slow(n, a, ab, borrowed, slow, join, false);
     }
 
+    fn hof_slow(&mut self, n: usize, a: Value) {
+        let Some(t) = self.hof_skip.take() else { return };
+        let vm = self.vm;
+        let st = self.call("jsc_f_hofelem", &[vm, a]).unwrap();
+        let skipb = self.blk();
+        let okb = self.blk();
+        self.b.ins().brif(st, skipb, &[], okb, &[]);
+        self.b.switch_to_block(skipb);
+        for k in 0..n - 2 {
+            self.spill_operand(k);
+        }
+        let tb = self.target(t);
+        self.b.ins().jump(tb, &[]);
+        self.b.switch_to_block(okb);
+    }
+
     fn emit_getelem_slow(&mut self, n: usize, a: Value, ab: Value, borrowed: Option<Value>, slow: ir::Block, join: ir::Block, wn: bool) {
         self.b.switch_to_block(slow);
         self.b.set_cold_block(slow);
@@ -1250,6 +1270,13 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.spill_key(n - 1);
         if borrowed.is_some() {
             self.copy_or_clone(a, ab);
+        }
+        if self.hof_skip.is_some() {
+            self.hof_slow(n, a);
+            self.b.ins().jump(join, &[]);
+            self.cold_off();
+            self.b.switch_to_block(join);
+            return;
         }
         let (vm, exc) = (self.vm, self.exc());
         let st = self.call("jsc_f_getelem_ic", &[vm, a, exc]).unwrap();

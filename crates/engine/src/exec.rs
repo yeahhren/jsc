@@ -316,8 +316,11 @@ pub fn step_slow(vm: &mut Vm, f: &mut Frame, code: &crate::bytecode::FuncCode) -
         Op::CopyScope => {
             f.env = f.env.as_ref().map(|e| e.copy());
         }
-        Op::GuardCall(_, _, t) => {
+        Op::GuardCall(_, _, t) | Op::HofGuard(_, t) => {
             f.pc = *t as usize;
+        }
+        Op::HofElem(_) => {
+            return vm.type_error("internal: tier-2 only opcode");
         }
         Op::GetVarEnv(..) | Op::SetVarEnv(..) => {
             return vm.type_error("internal: tier-2 only opcode");

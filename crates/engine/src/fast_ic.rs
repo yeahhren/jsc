@@ -419,6 +419,51 @@ pub unsafe extern "C" fn jsc_f_setelem_ic(vm: *mut Vm, ctx: *const FastCtx, base
     crate::fast::jsc_f_setelem(vm, ctx, base, exc)
 }
 
+#[no_mangle]
+pub unsafe extern "C" fn jsc_f_hofguard(vm: *mut Vm, v: *const Value, id: u32) -> u32 {
+    crate::builtins::fastnative::hof_guard(&mut *vm, &*v, id) as u32
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn jsc_f_hofelem(vm: *mut Vm, base: *mut Value) -> u32 {
+    let (o, i) = match ((&*base).view(), (&*base.add(1)).view()) {
+        (View::Obj(o), View::Num(n)) => (o.clone(), *n),
+        _ => {
+            std::ptr::drop_in_place(base);
+            std::ptr::write(base, Value::Undefined);
+            return 1;
+        }
+    };
+    let found = {
+        let d = &*o.0.data.as_ptr();
+        if d.props.is_sparse() {
+            None
+        } else if i >= 0.0 && (i as usize) as f64 == i {
+            Some(d.props.elems().get(i as usize))
+        } else {
+            Some(None)
+        }
+    };
+    let r = match found {
+        Some(r) => r,
+        None => match crate::builtins::array::has_index(&mut *vm, &o, i) {
+            Ok(true) => crate::builtins::array::get_index(&mut *vm, &o, i).ok(),
+            _ => None,
+        },
+    };
+    std::ptr::drop_in_place(base);
+    match r {
+        Some(v) => {
+            std::ptr::write(base, v);
+            0
+        }
+        None => {
+            std::ptr::write(base, Value::Undefined);
+            1
+        }
+    }
+}
+
 pub fn symbols() -> Vec<(&'static str, usize)> {
     vec![
         ("jsc_f_getprop_ic", jsc_f_getprop_ic as *const () as usize),
@@ -429,5 +474,7 @@ pub fn symbols() -> Vec<(&'static str, usize)> {
         ("jsc_f_arraypush", jsc_f_arraypush as *const () as usize),
         ("jsc_f_getelem_ic", jsc_f_getelem_ic as *const () as usize),
         ("jsc_f_setelem_ic", jsc_f_setelem_ic as *const () as usize),
+        ("jsc_f_hofguard", jsc_f_hofguard as *const () as usize),
+        ("jsc_f_hofelem", jsc_f_hofelem as *const () as usize),
     ]
 }

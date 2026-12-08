@@ -667,6 +667,60 @@ fn mark(obj: &Obj, name: &str, f: Fast) {
     }
 }
 
+pub const HOF_NAMES: [&str; 8] = ["map", "filter", "forEach", "reduce", "some", "every", "find", "findIndex"];
+
+pub fn hof_guard(vm: &mut Vm, recv: &Value, id: u32) -> bool {
+    let Some(name) = HOF_NAMES.get(id as usize) else { return false };
+    let View::Obj(o) = recv.view() else { return false };
+    if !unsafe { plain_array(vm as *mut Vm, o) } {
+        return false;
+    }
+    let Some(want) = vm.intr.protos.get(hof_key(id)) else { return false };
+    let ap = &vm.intr.array_proto;
+    if !ap.borrow().props.no_indexed() || !vm.intr.object_proto.borrow().props.no_indexed() {
+        return false;
+    }
+    let Some(p) = ap.get_own(&PropKey::from(*name)) else { return false };
+    let Slot::Data(fv) = p.into_slot() else { return false };
+    match fv.view() {
+        View::Obj(f) if f.ptr_eq(want) => {}
+        _ => return false,
+    }
+    if id < 2 {
+        let Some(ctor) = vm.intr.ctors.get("Array") else { return false };
+        let Some(p) = ap.get_own(&PropKey::from("constructor")) else { return false };
+        let Slot::Data(cv) = p.into_slot() else { return false };
+        if !matches!(cv.view(), View::Obj(c) if c.ptr_eq(ctor)) {
+            return false;
+        }
+    }
+    true
+}
+
+fn hof_key(id: u32) -> &'static str {
+    match id {
+        0 => "Array.prototype.map",
+        1 => "Array.prototype.filter",
+        2 => "Array.prototype.forEach",
+        3 => "Array.prototype.reduce",
+        4 => "Array.prototype.some",
+        5 => "Array.prototype.every",
+        6 => "Array.prototype.find",
+        _ => "Array.prototype.findIndex",
+    }
+}
+
+fn register_hofs(vm: &mut Vm) {
+    let arrays = vm.intr.array_proto.clone();
+    for (i, name) in HOF_NAMES.iter().enumerate() {
+        let Some(p) = arrays.get_own(&PropKey::from(*name)) else { continue };
+        let Slot::Data(fv) = p.into_slot() else { continue };
+        if let View::Obj(f) = fv.view() {
+            vm.intr.protos.insert(hof_key(i as u32), f.clone());
+        }
+    }
+}
+
 pub fn install(vm: &mut Vm) {
     let strings = vm.intr.string_proto.clone();
     let arrays = vm.intr.array_proto.clone();
@@ -681,6 +735,7 @@ pub fn install(vm: &mut Vm) {
     for (name, f) in table {
         mark(&strings, name, f);
     }
+    register_hofs(vm);
     inline_id(&strings, "charCodeAt", 30);
     mark(&arrays, "push", push);
     inline_id(&arrays, "push", 32);

@@ -1,0 +1,375 @@
+use super::inline::{callee_plan, copy_code, emit_site, set_target, Site};
+use super::plan;
+use jsc_engine::bytecode::{FuncCode, Op, ScopeLayout};
+use jsc_engine::string::JsStr;
+use std::rc::Rc;
+
+const NAMES: [&str; 8] = ["map", "filter", "forEach", "reduce", "some", "every", "find", "findIndex"];
+const MAX_SITES: usize = 6;
+const MAX_TOTAL_OPS: usize = 6000;
+
+const ARR: u32 = 0;
+const ACC: u32 = 1;
+const IDX: u32 = 2;
+const LEN: u32 = 3;
+const CUR: u32 = 4;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Hof {
+    Map,
+    Filter,
+    ForEach,
+    Reduce,
+    Some,
+    Every,
+    Find,
+    FindIndex,
+}
+
+impl Hof {
+    fn of(id: usize) -> Hof {
+        match id {
+            0 => Hof::Map,
+            1 => Hof::Filter,
+            2 => Hof::ForEach,
+            3 => Hof::Reduce,
+            4 => Hof::Some,
+            5 => Hof::Every,
+            6 => Hof::Find,
+            _ => Hof::FindIndex,
+        }
+    }
+
+    fn argc(self) -> u32 {
+        if self == Hof::Reduce {
+            2
+        } else {
+            1
+        }
+    }
+
+    fn cb_args(self) -> u32 {
+        if self == Hof::Reduce {
+            4
+        } else {
+            3
+        }
+    }
+}
+
+struct HofSite {
+    pc: usize,
+    end: usize,
+    id: usize,
+    func: usize,
+    name: u32,
+    init: Option<Op>,
+}
+
+fn simple_init(op: &Op) -> bool {
+    matches!(op, Op::Num(_) | Op::Undefined | Op::Null | Op::True | Op::False | Op::Str(_) | Op::GetVar(..))
+}
+
+fn find_sites(code: &FuncCode, p: &plan::Plan) -> Vec<HofSite> {
+    let n = code.ops.len();
+    let mut sites: Vec<HofSite> = Vec::new();
+    let mut pc = 0;
+    while pc + 5 < n && sites.len() < MAX_SITES {
+        let next = pc + 1;
+        if p.depth[pc] < 0 || !matches!(code.ops[pc], Op::Dup) {
+            pc = next;
+            continue;
+        }
+        let (Op::GetProp(s), Op::Swap, Op::Closure(k)) = (&code.ops[pc + 1], &code.ops[pc + 2], &code.ops[pc + 3]) else {
+            pc = next;
+            continue;
+        };
+        let Some(name) = code.strs.get(*s as usize) else {
+            pc = next;
+            continue;
+        };
+        let Some(id) = NAMES.iter().position(|x| name.units().iter().copied().eq(x.encode_utf16())) else {
+            pc = next;
+            continue;
+        };
+        let kind = Hof::of(id);
+        let (init, call_pc) = if kind == Hof::Reduce {
+            if !simple_init(&code.ops[pc + 4]) {
+                pc = next;
+                continue;
+            }
+            (Some(code.ops[pc + 4].clone()), pc + 5)
+        } else {
+            (None, pc + 4)
+        };
+        if call_pc >= n || !matches!(code.ops[call_pc], Op::Call(c) if c == kind.argc()) {
+            pc = next;
+            continue;
+        }
+        if (pc + 1..=call_pc).any(|q| p.leaders[q] || p.depth[q] < 0) {
+            pc = next;
+            continue;
+        }
+        sites.push(HofSite { pc, end: call_pc, id, func: *k as usize, name: *s, init });
+        pc = call_pc + 1;
+    }
+    sites
+}
+
+fn intern(strs: &mut Vec<JsStr>, s: &str) -> u32 {
+    let js = JsStr::from(s);
+    if let Some(i) = strs.iter().position(|x| x.units() == js.units()) {
+        return i as u32;
+    }
+    strs.push(js);
+    (strs.len() - 1) as u32
+}
+
+struct Labels {
+    refs: Vec<(usize, usize)>,
+    pos: Vec<usize>,
+}
+
+const L_EXIT: usize = 0;
+const L_SKIP: usize = 1;
+const L_INC: usize = 2;
+const L_FB: usize = 3;
+const L_END: usize = 4;
+
+impl Labels {
+    fn new() -> Labels {
+        Labels { refs: Vec::new(), pos: vec![usize::MAX; 5] }
+    }
+
+    fn at(&mut self, out: &mut Vec<Op>, l: usize, op: Op) {
+        self.refs.push((out.len(), l));
+        out.push(op);
+    }
+
+    fn place(&mut self, out: &Vec<Op>, l: usize) {
+        self.pos[l] = out.len();
+    }
+
+    fn resolve(&self, out: &mut [Op]) {
+        for (i, l) in &self.refs {
+            set_target(&mut out[*i], self.pos[*l] as u32);
+        }
+    }
+}
+
+pub fn rewrite(code: &FuncCode) -> Option<FuncCode> {
+    if std::env::var_os("JSC_NO_HOF").is_some() {
+        return None;
+    }
+    let p = plan::build(code)?;
+    if p.env_mode {
+        return None;
+    }
+    let found = find_sites(code, &p);
+    let mut chosen: Vec<(HofSite, plan::Plan)> = Vec::new();
+    for s in found {
+        let Some(cf) = code.funcs.get(s.func) else { continue };
+        if !cf.simple_params || cf.param_count > Hof::of(s.id).cb_args() {
+            continue;
+        }
+        let Some(cp) = callee_plan(cf, code.strict, false) else { continue };
+        chosen.push((s, cp));
+    }
+    if chosen.is_empty() {
+        return None;
+    }
+
+    let mut layouts: Vec<Rc<ScopeLayout>> = code.layouts.clone();
+    let mut strs: Vec<JsStr> = code.strs.clone();
+    let len_s = intern(&mut strs, "length");
+    layouts.push(ScopeLayout::new(vec![JsStr::from(""); 6], vec![false; 6], Vec::new()));
+    let loop_layout = (layouts.len() - 1) as u32;
+
+    let n_ops = code.ops.len();
+    let mut out: Vec<Op> = Vec::new();
+    let mut newpc: Vec<usize> = vec![0; n_ops + 1];
+    let mut caller_jumps: Vec<usize> = Vec::new();
+    let mut si = 0;
+    let mut pc = 0;
+    while pc < n_ops {
+        newpc[pc] = out.len();
+        if si < chosen.len() && chosen[si].0.pc == pc {
+            let (site, cp) = (&chosen[si].0, &chosen[si].1);
+            let callee = &*code.funcs[site.func];
+            emit_hof(&mut out, &mut layouts, &mut strs, site, callee, cp, loop_layout, len_s);
+            for q in pc + 1..=site.end {
+                newpc[q] = out.len();
+            }
+            pc = site.end + 1;
+            si += 1;
+            continue;
+        }
+        let op = code.ops[pc].clone();
+        if plan::target_of(&op).is_some() {
+            caller_jumps.push(out.len());
+        }
+        out.push(op);
+        pc += 1;
+    }
+    newpc[n_ops] = out.len();
+    for i in caller_jumps {
+        if let Some(t) = plan::target_of(&out[i]) {
+            set_target(&mut out[i], newpc[t as usize] as u32);
+        }
+    }
+    if out.len() > MAX_TOTAL_OPS {
+        return None;
+    }
+    let rewritten = copy_code(code, out, strs, layouts, code.fn_layout.clone());
+    plan::build(&rewritten)?;
+    Some(rewritten)
+}
+
+fn emit_hof(
+    out: &mut Vec<Op>,
+    layouts: &mut Vec<Rc<ScopeLayout>>,
+    strs: &mut Vec<JsStr>,
+    site: &HofSite,
+    callee: &FuncCode,
+    cp: &plan::Plan,
+    loop_layout: u32,
+    len_s: u32,
+) {
+    let kind = Hof::of(site.id);
+    let mut lb = Labels::new();
+    lb.at(out, L_FB, Op::HofGuard(site.id as u32, 0));
+    out.push(Op::PushScope(loop_layout));
+    out.push(Op::InitVar(0, ARR));
+    out.push(Op::GetVar(0, ARR));
+    out.push(Op::GetProp(len_s));
+    out.push(Op::Plus);
+    out.push(Op::InitVar(0, LEN));
+    match kind {
+        Hof::Map | Hof::Filter => {
+            out.push(Op::NewArray);
+            out.push(Op::InitVar(0, ACC));
+        }
+        Hof::Some => {
+            out.push(Op::False);
+            out.push(Op::InitVar(0, ACC));
+        }
+        Hof::Every => {
+            out.push(Op::True);
+            out.push(Op::InitVar(0, ACC));
+        }
+        Hof::Find => {
+            out.push(Op::Undefined);
+            out.push(Op::InitVar(0, ACC));
+        }
+        Hof::FindIndex => {
+            out.push(Op::Num(-1.0));
+            out.push(Op::InitVar(0, ACC));
+        }
+        Hof::Reduce => {
+            if let Some(init) = &site.init {
+                out.push(init.clone());
+            }
+            out.push(Op::InitVar(0, ACC));
+        }
+        Hof::ForEach => {}
+    }
+    out.push(Op::Num(0.0));
+    out.push(Op::InitVar(0, IDX));
+    let lp = out.len() as u32;
+    out.push(Op::GetVar(0, IDX));
+    out.push(Op::GetVar(0, LEN));
+    out.push(Op::Lt);
+    lb.at(out, L_EXIT, Op::JumpIfFalse(0));
+    out.push(Op::GetVar(0, ARR));
+    out.push(Op::GetVar(0, IDX));
+    match kind {
+        Hof::Find | Hof::FindIndex => out.push(Op::GetElem),
+        _ => lb.at(out, if kind == Hof::Map { L_SKIP } else { L_INC }, Op::HofElem(0)),
+    }
+    match kind {
+        Hof::Map | Hof::ForEach => {}
+        Hof::Reduce => {
+            out.push(Op::SetVar(0, CUR));
+            out.push(Op::GetVar(0, ACC));
+            out.push(Op::GetVar(0, CUR));
+        }
+        _ => {
+            out.push(Op::SetVar(0, CUR));
+            out.push(Op::GetVar(0, CUR));
+        }
+    }
+    out.push(Op::GetVar(0, IDX));
+    out.push(Op::GetVar(0, ARR));
+    let cs = Site { pc: 0, argc: kind.cb_args(), callee: 0, absorb: None };
+    emit_site(out, layouts, strs, &mut Vec::new(), &cs, callee, cp, None, 0, false, &mut Vec::new(), false);
+    match kind {
+        Hof::Map => {
+            out.push(Op::GetVar(0, ACC));
+            out.push(Op::Swap);
+            out.push(Op::ArrayPush);
+            out.push(Op::Pop);
+            lb.at(out, L_INC, Op::Jump(0));
+            lb.place(out, L_SKIP);
+            out.push(Op::GetVar(0, ACC));
+            out.push(Op::ArrayHole);
+            out.push(Op::Pop);
+        }
+        Hof::ForEach => out.push(Op::Pop),
+        Hof::Reduce => out.push(Op::SetVar(0, ACC)),
+        Hof::Filter => {
+            lb.at(out, L_INC, Op::JumpIfFalse(0));
+            out.push(Op::GetVar(0, ACC));
+            out.push(Op::GetVar(0, CUR));
+            out.push(Op::ArrayPush);
+            out.push(Op::Pop);
+        }
+        Hof::Some => {
+            lb.at(out, L_INC, Op::JumpIfFalse(0));
+            out.push(Op::True);
+            out.push(Op::SetVar(0, ACC));
+            lb.at(out, L_EXIT, Op::Jump(0));
+        }
+        Hof::Every => {
+            lb.at(out, L_INC, Op::JumpIfTrue(0));
+            out.push(Op::False);
+            out.push(Op::SetVar(0, ACC));
+            lb.at(out, L_EXIT, Op::Jump(0));
+        }
+        Hof::Find => {
+            lb.at(out, L_INC, Op::JumpIfFalse(0));
+            out.push(Op::GetVar(0, CUR));
+            out.push(Op::SetVar(0, ACC));
+            lb.at(out, L_EXIT, Op::Jump(0));
+        }
+        Hof::FindIndex => {
+            lb.at(out, L_INC, Op::JumpIfFalse(0));
+            out.push(Op::GetVar(0, IDX));
+            out.push(Op::SetVar(0, ACC));
+            lb.at(out, L_EXIT, Op::Jump(0));
+        }
+    }
+    lb.place(out, L_INC);
+    out.push(Op::GetVar(0, IDX));
+    out.push(Op::Inc);
+    out.push(Op::SetVar(0, IDX));
+    out.push(Op::Jump(lp));
+    lb.place(out, L_EXIT);
+    if kind == Hof::ForEach {
+        out.push(Op::Undefined);
+    } else {
+        out.push(Op::GetVar(0, ACC));
+    }
+    out.push(Op::PopScope);
+    lb.at(out, L_END, Op::Jump(0));
+    lb.place(out, L_FB);
+    out.push(Op::Dup);
+    out.push(Op::GetProp(site.name));
+    out.push(Op::Swap);
+    out.push(Op::Closure(site.func as u32));
+    if let Some(init) = &site.init {
+        out.push(init.clone());
+    }
+    out.push(Op::Call(kind.argc()));
+    lb.place(out, L_END);
+    lb.resolve(out);
+}

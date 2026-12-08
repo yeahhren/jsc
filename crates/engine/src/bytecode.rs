@@ -203,6 +203,8 @@ pub enum Op {
     DynamicImportSource,
     Debugger,
     Nop,
+    HofGuard(u32, u32),
+    HofElem(u32),
 }
 
 #[derive(Clone, Debug)]

@@ -125,7 +125,7 @@ fn blacklisted_in_literal(op: &Op) -> bool {
     )
 }
 
-fn callee_plan(c: &FuncCode, caller_strict: bool, fb: bool) -> Option<Plan> {
+pub(super) fn callee_plan(c: &FuncCode, caller_strict: bool, fb: bool) -> Option<Plan> {
     if !matches!(c.kind, ClosureKind::Normal | ClosureKind::Arrow | ClosureKind::Method) {
         return None;
     }
@@ -223,14 +223,14 @@ enum Kind {
     Method,
 }
 
-struct Site {
-    pc: usize,
-    argc: u32,
-    callee: usize,
-    absorb: Option<usize>,
+pub(super) struct Site {
+    pub(super) pc: usize,
+    pub(super) argc: u32,
+    pub(super) callee: usize,
+    pub(super) absorb: Option<usize>,
 }
 
-struct Obj {
+pub(super) struct Obj {
     local: usize,
     sid: usize,
     names: Vec<JsStr>,
@@ -535,7 +535,7 @@ pub fn expand(all: &[Rc<FuncCode>], ix: &Index, idx: usize, definable: &[bool]) 
             let callee = &*all[site.callee];
             let cp = &callee_plans[&site.callee];
             let absorb = site.absorb.map(|oi| &objs[oi]);
-            emit_site(&mut out, &mut layouts, &mut strs, &mut targets, site, callee, cp, absorb, caller.strs.len(), false, &mut Vec::new());
+            emit_site(&mut out, &mut layouts, &mut strs, &mut targets, site, callee, cp, absorb, caller.strs.len(), false, &mut Vec::new(), true);
             if site.absorb.is_some() {
                 skip_to = pc + 2;
                 newpc[pc + 1] = out.len();
@@ -563,26 +563,8 @@ pub fn expand(all: &[Rc<FuncCode>], ix: &Index, idx: usize, definable: &[bool]) 
     }
     newpc[n_ops] = out.len();
     for i in caller_jumps {
-        let t = match &out[i] {
-            Op::Jump(t)
-            | Op::JumpIfFalse(t)
-            | Op::JumpIfTrue(t)
-            | Op::JumpIfFalseKeep(t)
-            | Op::JumpIfTrueKeep(t)
-            | Op::JumpIfNotNullishKeep(t)
-            | Op::JumpIfNotUndefinedKeep(t) => *t,
-            _ => continue,
-        };
-        let nt = newpc[t as usize] as u32;
-        match &mut out[i] {
-            Op::Jump(x)
-            | Op::JumpIfFalse(x)
-            | Op::JumpIfTrue(x)
-            | Op::JumpIfFalseKeep(x)
-            | Op::JumpIfTrueKeep(x)
-            | Op::JumpIfNotNullishKeep(x)
-            | Op::JumpIfNotUndefinedKeep(x) => *x = nt,
-            _ => {}
+        if let Some(t) = plan::target_of(&out[i]) {
+            set_target(&mut out[i], newpc[t as usize] as u32);
         }
     }
     if out.len() > MAX_TOTAL_OPS {
@@ -595,7 +577,7 @@ pub fn expand(all: &[Rc<FuncCode>], ix: &Index, idx: usize, definable: &[bool]) 
     Some(Expanded { code, targets })
 }
 
-fn emit_site(
+pub(super) fn emit_site(
     out: &mut Vec<Op>,
     layouts: &mut Vec<Rc<ScopeLayout>>,
     strs: &mut Vec<JsStr>,
@@ -607,21 +589,31 @@ fn emit_site(
     caller_strs: usize,
     fb: bool,
     trace: &mut Vec<(usize, usize)>,
+    guard: bool,
 ) {
     let _ = caller_strs;
     let n = site.argc;
     let tidx = targets.len() as u32;
-    targets.push(site.callee);
+    if guard {
+        targets.push(site.callee);
+    }
     let guard_at = out.len();
-    out.push(Op::GuardCall(tidx, n, 0));
+    if guard {
+        out.push(Op::GuardCall(tidx, n, 0));
+    }
     let s_layout = ScopeLayout::new(vec![JsStr::from(""); n as usize + 1], vec![false; n as usize + 1], Vec::new());
     layouts.push(s_layout);
     out.push(Op::PushScope((layouts.len() - 1) as u32));
     for k in (0..n).rev() {
         out.push(Op::InitVar(0, k));
     }
+    if !guard {
+        out.push(Op::Undefined);
+    }
     out.push(Op::InitVar(0, n));
-    out.push(Op::Pop);
+    if guard {
+        out.push(Op::Pop);
+    }
     layouts.push(callee.fn_layout.clone());
     out.push(Op::PushScope((layouts.len() - 1) as u32));
     if let Some(ts) = callee.this_slot {
@@ -734,7 +726,9 @@ fn emit_site(
         }
     }
     let slow = out.len() as u32;
-    out.push(Op::Call(n));
+    if guard {
+        out.push(Op::Call(n));
+    }
     if let (Some(o), Some(_)) = (absorb, &lit) {
         for (fi, name) in o.names.iter().enumerate() {
             let sidx = strs.iter().position(|s| s.units() == name.units()).unwrap_or_else(|| {
@@ -751,7 +745,9 @@ fn emit_site(
     for e in ends {
         out[e] = Op::Jump(end);
     }
-    out[guard_at] = Op::GuardCall(tidx, n, slow);
+    if guard {
+        out[guard_at] = Op::GuardCall(tidx, n, slow);
+    }
 }
 
 pub struct FbExpanded {
@@ -761,12 +757,14 @@ pub struct FbExpanded {
     pub origin: Vec<Option<(usize, usize)>>,
 }
 
-fn set_target(op: &mut Op, t: u32) {
+pub(super) fn set_target(op: &mut Op, t: u32) {
     match op {
         Op::Jump(x)
         | Op::GuardCall(_, _, x)
         | Op::GuardFn(_, x)
         | Op::GuardProp(_, x)
+        | Op::HofGuard(_, x)
+        | Op::HofElem(x)
         | Op::JumpIfFalse(x)
         | Op::JumpIfTrue(x)
         | Op::JumpIfFalseKeep(x)
@@ -827,7 +825,7 @@ pub fn expand_fb(all: &[Rc<FuncCode>], idx: usize, chosen: &[(usize, usize)], ba
             let callee = &*all[site.callee];
             let start = out.len();
             let mut trace = Vec::new();
-            emit_site(&mut out, &mut layouts, &mut strs, &mut targets, site, callee, &cps[&site.callee], None, 0, true, &mut trace);
+            emit_site(&mut out, &mut layouts, &mut strs, &mut targets, site, callee, &cps[&site.callee], None, 0, true, &mut trace, true);
             org.resize(out.len(), None);
             for (j, k) in trace {
                 org[j] = Some((site.callee, k));
@@ -877,12 +875,14 @@ pub fn expand_tree(root: &Rc<FuncCode>) -> Tree {
             if !definable[i] {
                 return None;
             }
-            if use_ea {
-                if let Some(e) = super::ea::run(&prog, i) {
-                    return Some(e);
-                }
+            let base = if use_ea { super::ea::run(&prog, i) } else { None };
+            let base = base.or_else(|| expand(&all, &index, i, &definable));
+            let hofd = super::hof::rewrite(base.as_ref().map(|e| &e.code).unwrap_or(&*all[i]));
+            match (base, hofd) {
+                (Some(e), Some(code)) => Some(Expanded { code, targets: e.targets }),
+                (None, Some(code)) => Some(Expanded { code, targets: Vec::new() }),
+                (e, None) => e,
             }
-            expand(&all, &index, i, &definable)
         })
         .collect();
     let targets = exps.iter().map(|e| e.as_ref().map(|x| x.targets.clone()).unwrap_or_default()).collect();
