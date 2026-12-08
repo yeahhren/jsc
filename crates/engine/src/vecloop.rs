@@ -258,6 +258,14 @@ pub enum Tok {
     Div,
     Mod,
     Neg,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    Eq,
+    Ne,
+    Not,
+    Idx,
 }
 
 #[derive(Clone, Debug)]
@@ -273,6 +281,7 @@ pub struct Kernel {
     pub n_sc: usize,
     pub n_acc: usize,
     pub le: bool,
+    pub mode: u8,
     pub stmts: Vec<Stmt>,
 }
 
@@ -303,7 +312,7 @@ pub fn decode(u: &[u16]) -> Option<Kernel> {
 }
 
 fn encode_raw(k: &Kernel) -> Vec<u16> {
-    let mut o: Vec<u16> = vec![k.n_arr as u16, k.n_sc as u16, k.n_acc as u16, k.le as u16, k.stmts.len() as u16];
+    let mut o: Vec<u16> = vec![k.n_arr as u16, k.n_sc as u16, k.n_acc as u16, k.le as u16 | (k.mode as u16) << 1, k.stmts.len() as u16];
     for s in &k.stmts {
         o.push(if s.store { 1 } else { 2 });
         o.push(s.target as u16);
@@ -333,6 +342,14 @@ fn encode_raw(k: &Kernel) -> Vec<u16> {
                 Tok::Div => o.push(7),
                 Tok::Mod => o.push(8),
                 Tok::Neg => o.push(9),
+                Tok::Lt => o.push(10),
+                Tok::Le => o.push(11),
+                Tok::Gt => o.push(12),
+                Tok::Ge => o.push(13),
+                Tok::Eq => o.push(14),
+                Tok::Ne => o.push(15),
+                Tok::Not => o.push(16),
+                Tok::Idx => o.push(17),
             }
         }
     }
@@ -349,7 +366,9 @@ fn decode_raw(u: &[u16]) -> Option<Kernel> {
     let n_arr = next()? as usize;
     let n_sc = next()? as usize;
     let n_acc = next()? as usize;
-    let le = next()? != 0;
+    let lw = next()?;
+    let le = lw & 1 != 0;
+    let mode = (lw >> 1) as u8;
     let n = next()? as usize;
     let mut stmts = Vec::with_capacity(n);
     for _ in 0..n {
@@ -378,13 +397,21 @@ fn decode_raw(u: &[u16]) -> Option<Kernel> {
                 7 => Tok::Div,
                 8 => Tok::Mod,
                 9 => Tok::Neg,
+                10 => Tok::Lt,
+                11 => Tok::Le,
+                12 => Tok::Gt,
+                13 => Tok::Ge,
+                14 => Tok::Eq,
+                15 => Tok::Ne,
+                16 => Tok::Not,
+                17 => Tok::Idx,
                 _ => return None,
             };
             toks.push(t);
         }
         stmts.push(Stmt { store: kind == 1, target, toks });
     }
-    Some(Kernel { n_arr, n_sc, n_acc, le, stmts })
+    Some(Kernel { n_arr, n_sc, n_acc, le, mode, stmts })
 }
 
 fn num_of(v: &Value) -> Option<f64> {
@@ -396,7 +423,31 @@ fn num_of(v: &Value) -> Option<f64> {
 
 fn eval(k: &Kernel, toks: &[Tok], spans: &[Span], scalars: &[f64], lo: usize, base: usize, len: usize, pool: &mut Vec<Vec<f64>>) -> Option<usize> {
     let mut sp = 0usize;
-    for t in toks {
+    let mut ti = 0usize;
+    while ti < toks.len() {
+        let t = &toks[ti];
+        ti += 1;
+        if let (Tok::Const(c), Some(op)) = (t, toks.get(ti)) {
+            if sp >= 1 && !matches!(op, Tok::Load(..) | Tok::Sc(_) | Tok::Const(_) | Tok::Neg | Tok::Not | Tok::Idx) {
+                let c = *c;
+                let a = &mut pool[sp - 1][..len];
+                match op {
+                    Tok::Add => a.iter_mut().for_each(|x| *x += c),
+                    Tok::Sub => a.iter_mut().for_each(|x| *x -= c),
+                    Tok::Mul => a.iter_mut().for_each(|x| *x *= c),
+                    Tok::Div => a.iter_mut().for_each(|x| *x /= c),
+                    Tok::Lt => a.iter_mut().for_each(|x| *x = (*x < c) as u8 as f64),
+                    Tok::Le => a.iter_mut().for_each(|x| *x = (*x <= c) as u8 as f64),
+                    Tok::Gt => a.iter_mut().for_each(|x| *x = (*x > c) as u8 as f64),
+                    Tok::Ge => a.iter_mut().for_each(|x| *x = (*x >= c) as u8 as f64),
+                    Tok::Eq => a.iter_mut().for_each(|x| *x = (*x == c) as u8 as f64),
+                    Tok::Ne => a.iter_mut().for_each(|x| *x = (*x != c) as u8 as f64),
+                    _ => a.iter_mut().for_each(|x| *x %= c),
+                }
+                ti += 1;
+                continue;
+            }
+        }
         match t {
             Tok::Load(a, off) => {
                 if sp >= MAX_STACK {
@@ -421,6 +472,24 @@ fn eval(k: &Kernel, toks: &[Tok], spans: &[Span], scalars: &[f64], lo: usize, ba
                 pool[sp][..len].fill(*c);
                 sp += 1;
             }
+            Tok::Idx => {
+                if sp >= MAX_STACK {
+                    return None;
+                }
+                let s0 = (lo + base) as f64;
+                for (j, x) in pool[sp][..len].iter_mut().enumerate() {
+                    *x = s0 + j as f64;
+                }
+                sp += 1;
+            }
+            Tok::Not => {
+                if sp == 0 {
+                    return None;
+                }
+                for x in pool[sp - 1][..len].iter_mut() {
+                    *x = if *x == 0.0 || *x != *x { 1.0 } else { 0.0 };
+                }
+            }
             Tok::Neg => {
                 if sp == 0 {
                     return None;
@@ -441,6 +510,12 @@ fn eval(k: &Kernel, toks: &[Tok], spans: &[Span], scalars: &[f64], lo: usize, ba
                     Tok::Sub => a.iter_mut().zip(b).for_each(|(x, y)| *x -= *y),
                     Tok::Mul => a.iter_mut().zip(b).for_each(|(x, y)| *x *= *y),
                     Tok::Div => a.iter_mut().zip(b).for_each(|(x, y)| *x /= *y),
+                    Tok::Lt => a.iter_mut().zip(b).for_each(|(x, y)| *x = (*x < *y) as u8 as f64),
+                    Tok::Le => a.iter_mut().zip(b).for_each(|(x, y)| *x = (*x <= *y) as u8 as f64),
+                    Tok::Gt => a.iter_mut().zip(b).for_each(|(x, y)| *x = (*x > *y) as u8 as f64),
+                    Tok::Ge => a.iter_mut().zip(b).for_each(|(x, y)| *x = (*x >= *y) as u8 as f64),
+                    Tok::Eq => a.iter_mut().zip(b).for_each(|(x, y)| *x = (*x == *y) as u8 as f64),
+                    Tok::Ne => a.iter_mut().zip(b).for_each(|(x, y)| *x = (*x != *y) as u8 as f64),
                     _ => a.iter_mut().zip(b).for_each(|(x, y)| *x %= *y),
                 }
                 sp -= 1;
@@ -484,7 +559,13 @@ fn validate(k: &Kernel) -> bool {
                     }
                     sp += 1;
                 }
-                Tok::Neg => {
+                Tok::Idx => {
+                    if sp >= MAX_STACK {
+                        return false;
+                    }
+                    sp += 1;
+                }
+                Tok::Neg | Tok::Not => {
                     if sp == 0 {
                         return false;
                     }
@@ -508,6 +589,9 @@ pub fn run(k: &Kernel, vals: &mut [Value]) -> Option<usize> {
     let need = 2 + k.n_arr + k.n_sc + k.n_acc;
     if vals.len() != need || !validate(k) {
         return None;
+    }
+    if k.mode != 0 {
+        return run_hof(k, vals);
     }
     let lo_f = num_of(&vals[0])?;
     let hi_f = num_of(&vals[1])?;
@@ -636,4 +720,143 @@ pub fn run(k: &Kernel, vals: &mut [Value]) -> Option<usize> {
         vals[1 + i] = Value::Num(*a);
     }
     Some(1 + k.n_acc)
+}
+
+thread_local! {
+    static POOL: std::cell::RefCell<Vec<Vec<f64>>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn run_hof(k: &Kernel, vals: &mut [Value]) -> Option<usize> {
+    let mut pool = POOL.with(|p| std::mem::take(&mut *p.borrow_mut()));
+    if pool.len() != MAX_STACK {
+        pool = (0..MAX_STACK).map(|_| vec![0.0; BLOCK]).collect();
+    }
+    let r = run_hof_in(k, vals, &mut pool);
+    POOL.with(|p| *p.borrow_mut() = pool);
+    r
+}
+
+fn run_hof_in(k: &Kernel, vals: &mut [Value], pool: &mut Vec<Vec<f64>>) -> Option<usize> {
+    if k.n_arr != 2 || k.n_sc != 0 || k.n_acc != 0 || k.stmts.len() != 1 || k.mode > 2 {
+        return None;
+    }
+    let len_f = num_of(&vals[1])?;
+    if !(len_f >= MIN_TRIPS as f64 && len_f <= 1.0e9) || len_f.fract() != 0.0 {
+        return None;
+    }
+    let count = len_f as usize;
+    let View::Obj(inp) = vals[2].view() else { return None };
+    let View::Obj(acc) = vals[3].view() else { return None };
+    let sp = span_of(inp)?;
+    if !matches!(sp.ty, Ty::Arr | Ty::ArrI) || sp.len != count {
+        return None;
+    }
+    unsafe {
+        match sp.ty {
+            Ty::Arr => {
+                let xs = std::slice::from_raw_parts(sp.ptr as *const u64, count);
+                let mut h = 0u64;
+                for x in xs {
+                    h |= (*x == crate::elems::HOLE_BITS) as u64;
+                }
+                if h != 0 {
+                    return None;
+                }
+            }
+            _ => {
+                let xs = std::slice::from_raw_parts(sp.ptr as *const i32, count);
+                let mut h = 0u32;
+                for x in xs {
+                    h |= (*x == crate::elems::HOLE_INT) as u32;
+                }
+                if h != 0 {
+                    return None;
+                }
+            }
+        }
+    }
+    {
+        let a = acc.borrow();
+        if !matches!(a.class, Class::Array) || !a.props.array_empty_plain() {
+            return None;
+        }
+    }
+    let spans = [sp];
+    let toks = &k.stmts[0].toks;
+    let mut base = 0usize;
+    let out = if k.mode == 1 {
+        let mut oi: Vec<i32> = Vec::with_capacity(count);
+        let mut od: Vec<f64> = Vec::new();
+        let mut dbl = false;
+        while base < count {
+            let len = (count - base).min(BLOCK);
+            let top = eval(k, toks, &spans, &[], 0, base, len, pool)?;
+            let r = &pool[top][..len];
+            if !dbl {
+                let mut ok = true;
+                for x in r {
+                    ok &= crate::elems::as_i32(*x).is_some();
+                }
+                if ok {
+                    oi.extend(r.iter().map(|x| *x as i32));
+                } else {
+                    dbl = true;
+                    od.reserve_exact(count);
+                    od.extend(oi.iter().map(|x| *x as f64));
+                    od.extend_from_slice(r);
+                }
+            } else {
+                od.extend_from_slice(r);
+            }
+            base += len;
+        }
+        if dbl {
+            crate::elems::Packed::D(od)
+        } else {
+            crate::elems::Packed::I(oi)
+        }
+    } else if sp.ty == Ty::ArrI {
+        let src = unsafe { std::slice::from_raw_parts(sp.ptr as *const i32, count) };
+        let mut oi: Vec<i32> = Vec::with_capacity(count + 1);
+        let op = oi.as_mut_ptr();
+        let mut n = 0usize;
+        while base < count {
+            let len = (count - base).min(BLOCK);
+            let top = eval(k, toks, &spans, &[], 0, base, len, pool)?;
+            let r = &pool[top][..len];
+            let s = &src[base..base + len];
+            for j in 0..len {
+                let t = r[j];
+                unsafe { *op.add(n) = s[j] };
+                n += (t != 0.0 && t == t) as usize;
+            }
+            base += len;
+        }
+        unsafe { oi.set_len(n) };
+        crate::elems::Packed::I(oi)
+    } else {
+        let src = unsafe { std::slice::from_raw_parts(sp.ptr as *const f64, count) };
+        let mut od: Vec<f64> = Vec::with_capacity(count + 1);
+        let op = od.as_mut_ptr();
+        let mut n = 0usize;
+        while base < count {
+            let len = (count - base).min(BLOCK);
+            let top = eval(k, toks, &spans, &[], 0, base, len, pool)?;
+            let r = &pool[top][..len];
+            let s = &src[base..base + len];
+            for j in 0..len {
+                let t = r[j];
+                unsafe { *op.add(n) = s[j] };
+                n += (t != 0.0 && t == t) as usize;
+            }
+            base += len;
+        }
+        unsafe { od.set_len(n) };
+        crate::elems::Packed::D(od)
+    };
+    let mut a = acc.borrow_mut();
+    if !a.props.array_install_packed(out) {
+        return None;
+    }
+    Some(0)
 }

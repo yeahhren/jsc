@@ -10,6 +10,11 @@ pub const HOLE_INT: i32 = i32::MIN;
 pub const HOLE_BITS: u64 = 0x7FF0_0000_DEAD_BEEF;
 pub const HOLE_BOOL: u8 = 2;
 
+pub enum Packed {
+    I(Vec<i32>),
+    D(Vec<f64>),
+}
+
 #[repr(C)]
 pub struct Elems {
     ptr: *mut u8,
@@ -408,6 +413,38 @@ impl Elems {
                 }
             }),
         })
+    }
+
+    pub fn install_packed(&mut self, v: Packed) {
+        *self = Elems::default();
+        match v {
+            Packed::I(x) if !x.is_empty() => {
+                self.put_vec(x);
+                self.kind = INT;
+            }
+            Packed::D(x) if !x.is_empty() => {
+                let out: Vec<f64> = x.into_iter().map(|x| if x != x { f64::NAN } else { x }).collect();
+                self.put_vec(out);
+                self.kind = DBL;
+            }
+            _ => {}
+        }
+    }
+
+    pub fn install_nums(&mut self, v: Vec<f64>) {
+        *self = Elems::default();
+        if v.is_empty() {
+            return;
+        }
+        if v.iter().all(|x| as_i32(*x).is_some()) {
+            let out: Vec<i32> = v.iter().map(|x| *x as i32).collect();
+            self.put_vec(out);
+            self.kind = INT;
+        } else {
+            let out: Vec<f64> = v.into_iter().map(|x| if x != x { f64::NAN } else { x }).collect();
+            self.put_vec(out);
+            self.kind = DBL;
+        }
     }
 
     pub fn reserve_nums(&mut self, n: usize) {

@@ -362,6 +362,23 @@ impl PropMap {
         }
     }
 
+    pub fn array_empty_plain(&self) -> bool {
+        !self.sparse && self.dict.is_none() && self.elems.is_empty() && matches!(self.vals.first(), Some(p) if p.flags & WRITABLE != 0 && p.num() == Some(0.0))
+    }
+
+    pub fn array_install_packed(&mut self, v: crate::elems::Packed) -> bool {
+        if !self.array_empty_plain() {
+            return false;
+        }
+        let n = match &v {
+            crate::elems::Packed::I(x) => x.len(),
+            crate::elems::Packed::D(x) => x.len(),
+        } as f64;
+        self.elems.install_packed(v);
+        *self.vals[0].num_mut().unwrap() = n;
+        true
+    }
+
     pub fn array_push_hole(&mut self) -> bool {
         if self.sparse || self.dict.is_some() {
             return false;

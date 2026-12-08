@@ -365,7 +365,7 @@ fn analyze(code: &FuncCode, p: &Plan, top: usize, pj: usize) -> Option<Cand> {
     if 2 + arrays.len() + scalars.len() + accs.len() > MAX_OPERANDS {
         return None;
     }
-    let kernel = Kernel { n_arr: arrays.len(), n_sc: scalars.len(), n_acc: accs.len(), le, stmts };
+    let kernel = Kernel { n_arr: arrays.len(), n_sc: scalars.len(), n_acc: accs.len(), le, mode: 0, stmts };
     Some(Cand { top, pj, i, bound, arrays, scalars, accs, kernel })
 }
 

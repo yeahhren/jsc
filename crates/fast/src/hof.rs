@@ -2,6 +2,7 @@ use super::inline::{callee_plan, copy_code, emit_site, set_target, Site};
 use super::plan;
 use jsc_engine::bytecode::{FuncCode, Op, ScopeLayout};
 use jsc_engine::string::JsStr;
+use jsc_engine::vecloop::{encode, Kernel, Stmt, Tok};
 use std::rc::Rc;
 
 const NAMES: [&str; 8] = ["map", "filter", "forEach", "reduce", "some", "every", "find", "findIndex"];
@@ -245,6 +246,86 @@ pub fn rewrite(code: &FuncCode) -> Option<FuncCode> {
     Some(rewritten)
 }
 
+fn kernel_of(callee: &FuncCode, cp: &plan::Plan, kind: Hof) -> Option<Kernel> {
+    if std::env::var_os("JSC_NO_HOFVEC").is_some() || !matches!(kind, Hof::Map | Hof::Filter) {
+        return None;
+    }
+    let mut st: Vec<(Vec<Tok>, bool)> = Vec::new();
+    let mut done: Option<(Vec<Tok>, bool)> = None;
+    let mut slots: std::collections::HashMap<u32, Vec<Tok>> = std::collections::HashMap::new();
+    for (pc, op) in callee.ops.iter().enumerate() {
+        if cp.depth[pc] < 0 {
+            continue;
+        }
+        if done.is_some() {
+            return None;
+        }
+        if plan::target_of(op).is_some() {
+            return None;
+        }
+        match op {
+            Op::Nop | Op::Plus | Op::ToNumeric => {}
+            Op::GetArg(0) => st.push((vec![Tok::Load(0, 0)], false)),
+            Op::GetArg(1) => st.push((vec![Tok::Idx], false)),
+            Op::Num(c) => st.push((vec![Tok::Const(*c)], false)),
+            Op::InitVar(0, s) => {
+                let (a, _) = st.pop()?;
+                if a.len() != 1 || !matches!(a[0], Tok::Load(..) | Tok::Idx) || slots.contains_key(s) {
+                    return None;
+                }
+                slots.insert(*s, a);
+            }
+            Op::GetVar(0, s) => st.push((slots.get(s)?.clone(), false)),
+            Op::Neg => {
+                let (mut a, _) = st.pop()?;
+                a.push(Tok::Neg);
+                st.push((a, false));
+            }
+            Op::Not => {
+                let (mut a, _) = st.pop()?;
+                a.push(Tok::Not);
+                st.push((a, true));
+            }
+            Op::Add | Op::Sub | Op::Mul | Op::Div | Op::Mod | Op::Lt | Op::Le | Op::Gt | Op::Ge | Op::Eq | Op::Ne | Op::StrictEq | Op::StrictNe => {
+                let (b, bb) = st.pop()?;
+                let (mut a, ab) = st.pop()?;
+                let (t, isb) = match op {
+                    Op::Add => (Tok::Add, false),
+                    Op::Sub => (Tok::Sub, false),
+                    Op::Mul => (Tok::Mul, false),
+                    Op::Div => (Tok::Div, false),
+                    Op::Mod => (Tok::Mod, false),
+                    Op::Lt => (Tok::Lt, true),
+                    Op::Le => (Tok::Le, true),
+                    Op::Gt => (Tok::Gt, true),
+                    Op::Ge => (Tok::Ge, true),
+                    Op::Eq | Op::StrictEq => (Tok::Eq, true),
+                    _ => (Tok::Ne, true),
+                };
+                if matches!(op, Op::Eq | Op::StrictEq | Op::Ne | Op::StrictNe) && (ab || bb) {
+                    return None;
+                }
+                a.extend(b);
+                a.push(t);
+                st.push((a, isb));
+            }
+            Op::Return => {
+                done = Some(st.pop()?);
+                if !st.is_empty() {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+    }
+    let (toks, isb) = done?;
+    if kind == Hof::Map && isb {
+        return None;
+    }
+    let mode = if kind == Hof::Map { 1 } else { 2 };
+    Some(Kernel { n_arr: 2, n_sc: 0, n_acc: 0, le: false, mode, stmts: vec![Stmt { store: true, target: 0, toks }] })
+}
+
 fn emit_hof(
     out: &mut Vec<Op>,
     layouts: &mut Vec<Rc<ScopeLayout>>,
@@ -300,6 +381,29 @@ fn emit_hof(
     }
     out.push(Op::Num(0.0));
     out.push(Op::InitVar(0, IDX));
+    let kopt = kernel_of(callee, cp, kind);
+    if std::env::var_os("JSC_DBG_HOF").is_some() {
+        eprintln!("hof kernel {:?}: {}", site.id, kopt.is_some());
+        if kopt.is_none() {
+            for (i, o) in callee.ops.iter().enumerate() {
+                eprintln!("  {i}: {o:?} depth={}", cp.depth[i]);
+            }
+        }
+    }
+    if let Some(kern) = kopt {
+        strs.push(JsStr::new(encode(&kern)));
+        let sidx = strs.len() - 1;
+        if sidx < 1 << 16 {
+            out.push(Op::Num(0.0));
+            out.push(Op::GetVar(0, LEN));
+            out.push(Op::GetVar(0, ARR));
+            out.push(Op::GetVar(0, ACC));
+            let kv = ((sidx as u32) << 16) | 4;
+            let at = out.len();
+            out.push(Op::VecLoop(kv, (at + 2) as u32));
+            lb.at(out, L_EXIT, Op::Jump(0));
+        }
+    }
     let lp = out.len() as u32;
     out.push(Op::GetVar(0, IDX));
     out.push(Op::GetVar(0, LEN));
