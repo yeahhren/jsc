@@ -15,6 +15,8 @@ pub struct Rewritten {
     pub deps: Vec<String>,
     pub is_esm: bool,
     pub has_tla: bool,
+    pub bun_props: Vec<String>,
+    pub bun_all: bool,
 }
 
 struct Edit {
@@ -30,9 +32,38 @@ struct Scan {
     metas: Vec<Span>,
     depth: u32,
     tla: bool,
+    bun_props: Vec<String>,
+    bun_all: bool,
 }
 
 impl<'a> Visit<'a> for Scan {
+    fn visit_static_member_expression(&mut self, it: &StaticMemberExpression<'a>) {
+        if let Expression::Identifier(id) = &it.object {
+            if id.name == "Bun" {
+                self.bun_props.push(it.property.name.to_string());
+                return;
+            }
+        }
+        walk::walk_static_member_expression(self, it);
+    }
+
+    fn visit_unary_expression(&mut self, it: &UnaryExpression<'a>) {
+        if it.operator == UnaryOperator::Typeof {
+            if let Expression::Identifier(id) = &it.argument {
+                if id.name == "Bun" {
+                    return;
+                }
+            }
+        }
+        walk::walk_unary_expression(self, it);
+    }
+
+    fn visit_identifier_reference(&mut self, it: &IdentifierReference<'a>) {
+        if it.name == "Bun" {
+            self.bun_all = true;
+        }
+    }
+
     fn visit_function(&mut self, it: &Function<'a>, flags: oxc_semantic::ScopeFlags) {
         self.depth += 1;
         walk::walk_function(self, it, flags);
@@ -370,5 +401,5 @@ pub fn rewrite(path: &Path, js: &str) -> Result<Rewritten> {
         }
     }
     code.push_str(&body);
-    Ok(Rewritten { globals, code, deps, is_esm, has_tla: scan.tla })
+    Ok(Rewritten { globals, code, deps, is_esm, has_tla: scan.tla, bun_props: scan.bun_props, bun_all: scan.bun_all })
 }

@@ -43,7 +43,25 @@ struct Graph<'a> {
     ids: HashMap<String, usize>,
     builtins: Vec<String>,
     globals_used: std::collections::BTreeSet<String>,
+    bun_props: std::collections::BTreeSet<String>,
+    bun_all: bool,
 }
+
+pub fn bun_feature(prop: &str) -> Option<&'static str> {
+    Some(match prop {
+        "serve" | "ServeOptions" => "bun:serve",
+        "$" | "Shell" | "ShellPromise" | "ShellError" => "bun:shell",
+        "spawn" | "spawnSync" => "bun:spawn",
+        "Glob" => "bun:glob",
+        "connect" | "listen" | "udpSocket" | "dns" => "bun:sockets",
+        "semver" => "bun:semver",
+        "TOML" | "YAML" | "JSONC" | "JSON5" => "bun:formats",
+        "hash" | "CryptoHasher" | "SHA1" | "SHA224" | "SHA256" | "SHA384" | "SHA512" | "SHA512_256" | "MD4" | "MD5" | "password" | "sha" => "bun:hash",
+        _ => return None,
+    })
+}
+
+const BUN_FEATURES: &[&str] = &["bun:serve", "bun:shell", "bun:spawn", "bun:glob", "bun:sockets", "bun:semver", "bun:formats", "bun:hash"];
 
 pub fn global_module(name: &str) -> Option<(&'static str, &'static str)> {
     Some(match name {
@@ -63,7 +81,24 @@ pub fn global_module(name: &str) -> Option<(&'static str, &'static str)> {
         "DOMException" => ("overture:web", "DOMException"),
         "structuredClone" => ("overture:web", "structuredClone"),
         "BroadcastChannel" => ("overture:web", "BroadcastChannel"),
-        "Bun" => ("bun:bun", "Bun"),
+        "ReadableStream" => ("overture:streams", "ReadableStream"),
+        "WritableStream" => ("overture:streams", "WritableStream"),
+        "TransformStream" => ("overture:streams", "TransformStream"),
+        "TextEncoderStream" => ("overture:streams", "TextEncoderStream"),
+        "TextDecoderStream" => ("overture:streams", "TextDecoderStream"),
+        "CountQueuingStrategy" => ("overture:streams", "CountQueuingStrategy"),
+        "ByteLengthQueuingStrategy" => ("overture:streams", "ByteLengthQueuingStrategy"),
+        "Blob" => ("overture:blob", "Blob"),
+        "File" => ("overture:blob", "File"),
+        "FormData" => ("overture:blob", "FormData"),
+        "Headers" => ("overture:fetch", "Headers"),
+        "Request" => ("overture:fetch", "Request"),
+        "Response" => ("overture:fetch", "Response"),
+        "fetch" => ("overture:fetch", "fetch"),
+        "WebSocket" => ("overture:ws", "WebSocket"),
+        "MessageEvent" => ("overture:ws", "MessageEvent"),
+        "CloseEvent" => ("overture:ws", "CloseEvent"),
+        "Bun" => ("bun:bun", ""),
         _ => return None,
     })
 }
@@ -93,8 +128,15 @@ impl<'a> Graph<'a> {
         } else {
             let p = path.clone().unwrap_or_else(|| PathBuf::from(&key));
             let rw = esm::rewrite(&p, &code)?;
+            if !key.starts_with("std:") {
+                self.bun_props.extend(rw.bun_props.iter().cloned());
+                self.bun_all |= rw.bun_all;
+            }
             (rw.code, rw.deps, rw.is_esm, rw.has_tla, rw.globals)
         };
+        if !key.starts_with("std:") && deps.iter().any(|d| d == "bun" || d == "bun:bun") {
+            self.bun_all = true;
+        }
         for g in &globals {
             if let Some((module, _)) = global_module(g) {
                 if key != format!("std:{module}") {
@@ -158,10 +200,25 @@ const RUNTIME: &str = include_str!("runtime.js");
 pub fn bundle(entry: &Path, opts: &BundleOptions) -> Result<Bundle> {
     let entry = entry.canonicalize().map_err(|e| anyhow!("cannot open {}: {e}", entry.display()))?;
     let entry = PathBuf::from(entry.to_string_lossy().trim_start_matches(r"\\?\"));
-    let mut g = Graph { opts, records: Vec::new(), ids: HashMap::new(), builtins: Vec::new(), globals_used: Default::default() };
+    let mut g = Graph { opts, records: Vec::new(), ids: HashMap::new(), builtins: Vec::new(), globals_used: Default::default(), bun_props: Default::default(), bun_all: false };
     let key = entry.to_string_lossy().replace('\\', "/");
     let js = load_file(&entry, opts);
     let root = g.add(key, Some(entry.clone()), js)?;
+    let mut bun_ext: Vec<(String, String, String)> = Vec::new();
+    if g.globals_used.contains("Bun") || g.bun_all {
+        let needed: Vec<&str> = if g.bun_all {
+            BUN_FEATURES.to_vec()
+        } else {
+            let mut v: Vec<&str> = g.bun_props.iter().filter_map(|p| bun_feature(p)).collect();
+            v.sort();
+            v.dedup();
+            v
+        };
+        for m in needed {
+            let id = g.module_for(m, Path::new("."), "bun")?;
+            bun_ext.push((m.to_string(), String::new(), id.to_string()));
+        }
+    }
     let records: Vec<Record> = g.records.into_iter().map(|r| r.expect("module graph entry")).collect();
     for (i, r) in records.iter().enumerate() {
         if r.tla && i != root {
@@ -197,6 +254,10 @@ pub fn bundle(entry: &Path, opts: &BundleOptions) -> Result<Bundle> {
                 out.push_str(&format!("__global({}, {mid}, {});\n", esm::quote(name), esm::quote(export)));
             }
         }
+    }
+    for (m, _, id) in &bun_ext {
+        out.push_str(&format!("__bunext({}, {id});
+", esm::quote(m)));
     }
     out.push_str(&format!("__run({root});\n}})();\n"));
     Ok(Bundle { code: out, modules: records.len(), builtins: g.builtins })

@@ -107,6 +107,11 @@ function __global(name, id, exp) {
     set: function (v) { Object.defineProperty(globalThis, name, { value: v, writable: true, configurable: true, enumerable: false }); },
   });
 }
+function __bunext(name, id) {
+  var t = globalThis.__ov_bun_ext;
+  if (!t) { t = {}; Object.defineProperty(globalThis, "__ov_bun_ext", { value: t, enumerable: false, configurable: true }); }
+  t[name] = function () { return __load(id); };
+}
 function __run(id) {
   __entry = id;
   var d = __defs[id];
