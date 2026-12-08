@@ -109,6 +109,38 @@ impl<'a, 'b> Emitter<'a, 'b> {
         bb
     }
 
+    fn load_num_checked(&mut self, slot: Value, bad: ir::Block) -> Value {
+        let x = self.b.ins().load(types::F64, TRUSTED, slot, 0);
+        let ok = self.blk();
+        self.cold_on();
+        let nanb = self.blk();
+        self.cold_off();
+        let ord = self.b.ins().fcmp(FloatCC::Ordered, x, x);
+        self.b.ins().brif(ord, ok, &[], nanb, &[]);
+        self.b.switch_to_block(nanb);
+        let tag = self.load_tag(slot);
+        let isn = self.tag_cmp(tag, 3);
+        self.b.ins().brif(isn, ok, &[], bad, &[]);
+        self.b.switch_to_block(ok);
+        x
+    }
+
+    fn load_f64_nohole(&mut self, addr: Value, bad: ir::Block) -> Value {
+        let x = self.b.ins().load(types::F64, TRUSTED, addr, 0);
+        let ok = self.blk();
+        self.cold_on();
+        let nanb = self.blk();
+        self.cold_off();
+        let ord = self.b.ins().fcmp(FloatCC::Ordered, x, x);
+        self.b.ins().brif(ord, ok, &[], nanb, &[]);
+        self.b.switch_to_block(nanb);
+        let bits = self.b.ins().load(types::I64, TRUSTED, addr, 0);
+        let hole = self.b.ins().icmp_imm(IntCC::Equal, bits, jsc_engine::elems::HOLE_BITS as i64);
+        self.b.ins().brif(hole, bad, &[], ok, &[]);
+        self.b.switch_to_block(ok);
+        x
+    }
+
     fn t2_known_vp(&mut self, rl: usize, shape: u64, a: Value, dst: Value, l: &Layout) -> Value {
         if let Some((k, vp)) = self.known.get(&rl).copied() {
             if k == shape {
@@ -163,6 +195,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let vp = self.b.block_params(mjoin)[0];
         self.fwd.retain(|k, _| k.0 != rl);
         self.known.insert(rl, (shape, vp));
+        self.wchk.remove(&rl);
         vp
     }
 
@@ -186,17 +219,13 @@ impl<'a, 'b> Emitter<'a, 'b> {
             }
         }
         let sa = self.b.ins().iadd_imm_s(vp, off as i64);
-        let tag = self.load_tag(sa);
         if want_num {
-            let isn = self.tag_cmp(tag, 3);
-            let ok = self.blk();
             let bb = self.t2_bail_block(dst, a);
-            self.br(isn, ok, bb);
-            self.b.switch_to_block(ok);
-            let x = self.b.ins().load(types::F64, TRUSTED, sa, 0);
+            let x = self.load_num_checked(sa, bb);
             self.fwd.insert((rl, ix), super::Fwd { shape, x, wok: false });
             self.stack[i] = Opd::Num(x);
         } else {
+            let tag = self.load_tag(sa);
             let okv = self.value_ok(tag, sa);
             let ok = self.blk();
             let bb = self.t2_bail_block(dst, a);
@@ -231,12 +260,13 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.br(isn, c1, bb);
             self.b.switch_to_block(c1);
         }
-        if !prior.is_some_and(|f| f.wok) {
-            let fl = self.b.ins().load(types::I8, TRUSTED, vp, off + l.prop_flags as i32);
-            let wr = self.b.ins().band_imm(fl, jsc_engine::property::WRITABLE as i64);
+        if !prior.is_some_and(|f| f.wok) && !self.wchk.contains(&rl) {
+            let o = self.load_obj(ab);
+            let ro = self.b.ins().load(types::I8, TRUSTED, o, l.has_ro as i32);
             let c2 = self.blk();
-            self.br(wr, c2, bb);
+            self.br(ro, bb, c2);
             self.b.switch_to_block(c2);
+            self.wchk.insert(rl);
         }
         let slot = sa;
         self.store_num(slot, x);
@@ -480,13 +510,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
 
         self.b.switch_to_block(hit);
         let slot = self.b.block_params(hit)[0];
-        let vt = self.load_tag(slot);
         if want_num {
-            let isn = self.tag_cmp(vt, 3);
-            let rdn = self.blk();
-            self.br(isn, rdn, slow);
-            self.b.switch_to_block(rdn);
-            let x = self.b.ins().load(types::F64, TRUSTED, slot, 0);
+            let x = self.load_num_checked(slot, slow);
             if borrowed.is_none() {
                 self.drop_obj_in(a, o);
             }
@@ -495,6 +520,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.stack[i] = Opd::Num(self.b.block_params(join)[0]);
             return;
         }
+        let vt = self.load_tag(slot);
         let ok = self.value_ok(vt, slot);
         let rd = self.blk();
         self.br(ok, rd, slow);
@@ -1254,12 +1280,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.switch_to_block(kd);
         let off = self.b.ins().imul_imm(ii, 8);
         let addr = self.b.ins().iadd(ep, off);
-        let bits = self.b.ins().load(types::I64, TRUSTED, addr, 0);
-        let hole = self.b.ins().icmp_imm(IntCC::Equal, bits, jsc_engine::elems::HOLE_BITS as i64);
-        let rd = self.blk();
-        self.b.ins().brif(hole, slow, &[], rd, &[]);
-        self.b.switch_to_block(rd);
-        let x = self.b.ins().load(types::F64, TRUSTED, addr, 0);
+        let x = self.load_f64_nohole(addr, slow);
         if wn {
             self.b.ins().jump(join, &[x.into()]);
         } else {

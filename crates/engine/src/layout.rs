@@ -26,6 +26,7 @@ pub struct Layout {
     pub prop_flags: u32,
     pub rc_hdr: u32,
     pub sparse: u32,
+    pub has_ro: u32,
 }
 
 pub const SIZE: usize = std::mem::size_of::<Layout>();
@@ -131,6 +132,7 @@ pub fn measure() -> Option<Layout> {
         prop_flags: std::ptr::addr_of!(sample.flags) as usize as u32 - pb as u32,
         rc_hdr: crate::property::RC_HDR as u32,
         sparse: (hdr + d.props.sparse_ptr() as usize - dbase) as u32,
+        has_ro: (hdr + d.props.has_ro_ptr() as usize - dbase) as u32,
     };
     if l.rc_hdr != 16 {
         return None;

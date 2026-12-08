@@ -304,6 +304,7 @@ pub struct PropMap {
     dict: Option<Box<Dict>>,
     elems: Elems,
     sparse: bool,
+    has_ro: bool,
     pub extensible: bool,
     pub plain: bool,
     pub array: bool,
@@ -573,6 +574,9 @@ impl PropMap {
         let p = (to + RC_HDR) as *const Shape;
         Rc::increment_strong_count(p);
         self.shape = Some(Rc::from_raw(p));
+        if prop.flags & WRITABLE == 0 {
+            self.has_ro = true;
+        }
         self.vals.push(prop);
     }
 
@@ -609,6 +613,14 @@ impl PropMap {
 
     pub fn sparse_ptr(&self) -> *const bool {
         std::ptr::addr_of!(self.sparse)
+    }
+
+    pub fn has_ro_ptr(&self) -> *const bool {
+        std::ptr::addr_of!(self.has_ro)
+    }
+
+    pub fn has_ro(&self) -> bool {
+        self.has_ro
     }
 
     pub fn get(&self, key: &PropKey) -> Option<PropRef<'_>> {
@@ -702,6 +714,9 @@ impl PropMap {
     }
 
     fn insert_stored(&mut self, key: PropKey, prop: Prop) -> Option<Prop> {
+        if prop.flags & WRITABLE == 0 {
+            self.has_ro = true;
+        }
         if let Some(d) = &mut self.dict {
             self.gen = next_gen();
             return d.insert(key, prop);
@@ -791,6 +806,7 @@ impl PropMap {
 
     pub fn values_mut(&mut self) -> Box<dyn Iterator<Item = &mut Prop> + '_> {
         self.spill();
+        self.has_ro = true;
         match &mut self.dict {
             Some(d) => Box::new(d.values_mut()),
             None => Box::new(self.vals.iter_mut()),

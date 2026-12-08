@@ -144,6 +144,7 @@ pub struct Emitter<'a, 'b> {
     osr_ss: Option<StackSlot>,
     osr_list: Vec<usize>,
     known: HashMap<usize, (u64, Value)>,
+    wchk: std::collections::HashSet<usize>,
     fwd: HashMap<(usize, u32), Fwd>,
     tdz_ok: std::collections::HashSet<usize>,
     clean: std::collections::HashSet<usize>,
@@ -317,6 +318,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             osr_ss,
             osr_list,
             known: HashMap::new(),
+            wchk: std::collections::HashSet::new(),
             fwd: HashMap::new(),
             tdz_ok: std::collections::HashSet::new(),
             clean: std::collections::HashSet::new(),
@@ -783,6 +785,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.stack.push(Opd::Mem);
         }
         self.known.clear();
+        self.wchk.clear();
         self.fwd.clear();
         self.tdz_ok.clear();
         self.clean.clear();
@@ -888,6 +891,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
 
     fn kill_memos(&mut self) {
         self.known.clear();
+        self.wchk.clear();
         self.fwd.clear();
         if self.lenmemo.is_empty() && self.objmemo.is_empty() && self.fcache.is_empty() && self.cgmemo.is_empty() && self.evc.is_empty() && self.mathmemo.is_empty() && self.elmemo.is_empty() {
             return;
@@ -910,6 +914,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
 
     fn kill_memo_of(&mut self, l: usize) {
         self.known.remove(&l);
+        self.wchk.remove(&l);
         self.fwd.retain(|k, _| k.0 != l);
         let z = self.b.ins().iconst(types::I8, 0);
         if let Some((vv, _)) = self.lenmemo.get(&l).copied() {
@@ -1582,6 +1587,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 self.stack = vec![Opd::Mem; self.plan.depth[ppc].max(0) as usize];
                 self.da = da;
                 self.known.clear();
+        self.wchk.clear();
                 self.fwd.clear();
                 self.tdz_ok.clear();
                 self.clean.clear();
@@ -1743,11 +1749,13 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 self.fused_join = None;
             } else if fall_only {
                 self.known.clear();
+        self.wchk.clear();
                 self.fwd.clear();
                 self.tdz_ok.clear();
                 self.clean.clear();
             } else if let Some(blk) = self.blocks.get(&pc).copied() {
                 self.known.clear();
+        self.wchk.clear();
                 self.fwd.clear();
                 self.tdz_ok.clear();
                 self.clean.clear();
