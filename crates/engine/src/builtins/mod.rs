@@ -50,6 +50,7 @@ use crate::vm::Vm;
 
 pub use arraybuffer::detach as detach_array_buffer;
 pub use inspect::inspect;
+pub use inspect::format_args as format_log;
 pub use regexp::legacy::LegacyRegExp;
 
 pub type NativeCall = dyn Fn(&mut Vm, &Value, &[Value], Option<&Obj>) -> JsResult<Value>;
@@ -145,6 +146,7 @@ pub fn init(vm: &mut Vm) {
     proxy::init(vm);
     reflect::init(vm);
     timers::init(vm);
+    crate::host::install(vm);
     uri::init(vm);
     base64::init(vm);
     console::init(vm);

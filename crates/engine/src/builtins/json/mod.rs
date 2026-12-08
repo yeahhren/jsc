@@ -1,6 +1,6 @@
 mod parse;
 pub mod raw;
-mod stringify;
+pub(crate) mod stringify;
 
 use super::install_global;
 use crate::property::{Prop, PropKey, CONFIGURABLE};

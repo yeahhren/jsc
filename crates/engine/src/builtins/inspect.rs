@@ -281,6 +281,28 @@ fn visible_keys(vm: &mut Vm, o: &Obj, skip_indices: bool) -> Vec<PropKey> {
         .collect()
 }
 
+fn custom_inspect(vm: &mut Vm, o: &Obj, level: usize) -> Option<String> {
+    let key = crate::string::JsStr::from("nodejs.util.inspect.custom");
+    let sym = vm.symbol_registry.get(&key)?.clone();
+    let f = vm.get(o, &PropKey::Sym(sym)).ok()?;
+    if !f.is_callable() {
+        return None;
+    }
+    let opts = vm.new_object();
+    let depth = Value::Num((MAX_DEPTH as f64) - level as f64);
+    let _ = vm.set(&opts, &PropKey::name("depth"), depth.clone(), &Value::Obj(opts.clone()));
+    let r = vm.call(&f, &Value::Obj(o.clone()), &[depth, Value::Obj(opts), Value::Undefined]).ok()?;
+    if let Some(s) = r.as_str() {
+        return Some(s.to_rust());
+    }
+    let same = matches!(r.view(), View::Obj(x) if x.ptr_eq(o));
+    if same {
+        return None;
+    }
+    let mut ctx = Ctx { seen: Vec::new(), circular: Vec::new(), indentation: 0, current_depth: 0 };
+    Some(format_value(vm, &mut ctx, &r, level, false))
+}
+
 fn format_object(vm: &mut Vm, ctx: &mut Ctx, o: &Obj, level: usize) -> String {
     if ctx.seen.iter().any(|s| s.ptr_eq(o)) {
         if !ctx.circular.iter().any(|c| c.ptr_eq(o)) {
@@ -288,6 +310,9 @@ fn format_object(vm: &mut Vm, ctx: &mut Ctx, o: &Obj, level: usize) -> String {
         }
         let idx = ctx.circular.iter().position(|c| c.ptr_eq(o)).unwrap_or(0) + 1;
         return format!("[Circular *{idx}]");
+    }
+    if let Some(text) = custom_inspect(vm, o, level) {
+        return text;
     }
     let ctor = constructor_name(vm, o);
     let is_callable = o.is_callable();
@@ -582,6 +607,27 @@ fn apply_format(vm: &mut Vm, template: &str, rest: &mut std::slice::Iter<'_, Val
                 let n = vm.to_number(arg).unwrap_or(f64::NAN);
                 let n = if spec == 'i' { n.trunc() } else { n };
                 out.push_str(&format_number(n));
+            }
+            'j' => {
+                let r = super::json::stringify::stringify(vm, &[arg.clone()]);
+                match r {
+                    Ok(v) => match v.as_str() {
+                        Some(t) => out.push_str(&t.to_rust()),
+                        None => out.push_str("undefined"),
+                    },
+                    Err(_) => out.push_str("[Circular]"),
+                }
+            }
+            'o' => {
+                let t = inspect(vm, arg);
+                match arg.view() {
+                    View::Obj(o) if matches!(o.borrow().class, Class::Array) && t != "[]" => {
+                        let n = vm.array_len(o);
+                        let body = t.trim_end_matches(" ]").to_string();
+                        out.push_str(&format!("{body}, [length]: {n} ]"));
+                    }
+                    _ => out.push_str(&t),
+                }
             }
             _ => out.push_str(&inspect(vm, arg)),
         }

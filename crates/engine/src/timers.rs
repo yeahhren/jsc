@@ -76,11 +76,20 @@ impl Vm {
     pub fn run_event_loop(&mut self) -> JsResult<()> {
         loop {
             self.run_jobs();
-            if !self.timers.keeps_alive() {
+            self.drain_host()?;
+            let host_alive = self.host.keeps_alive();
+            if !self.timers.keeps_alive() && !host_alive {
                 return Ok(());
             }
-            let Some(i) = self.timers.next() else {
-                return Ok(());
+            let next = self.timers.next();
+            if host_alive {
+                let wait = next.map(|i| self.timers.pending[i].due.saturating_duration_since(Instant::now()));
+                if self.wait_host(wait)? {
+                    continue;
+                }
+            }
+            let Some(i) = next else {
+                continue;
             };
             let due = self.timers.pending[i].due;
             let now = Instant::now();

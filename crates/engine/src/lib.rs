@@ -23,6 +23,7 @@ pub mod layout;
 pub mod exec_fast;
 pub mod generator;
 pub mod gc;
+pub mod host;
 pub mod interp;
 pub mod iter;
 pub mod module;

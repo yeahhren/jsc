@@ -66,6 +66,7 @@ pub fn trace_vm(vm: &Vm, t: &mut dyn Tracer) {
     for tm in vm.timers.pending.iter() {
         tm.trace(t);
     }
+    vm.host.trace(t);
     for m in vm.modules.values() {
         m.trace(t);
     }
