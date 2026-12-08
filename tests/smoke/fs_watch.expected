@@ -1,0 +1,4 @@
+change:a.txt change:b.txt rename:b.txt
+watchFile 1 8
+changes 1
+promises.watch saw c.txt: true

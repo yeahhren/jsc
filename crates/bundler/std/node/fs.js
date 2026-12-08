@@ -250,7 +250,89 @@ syncFns.opendirSync = (p) => {
   return { path: toPath(p), readSync: () => entries[i++] || null, closeSync() {}, [Symbol.iterator]() { return entries[Symbol.iterator](); } };
 };
 
-syncFns.watch = syncFns.watchFile = syncFns.unwatchFile = () => { throw new Error("fs.watch is not implemented yet"); };
+const POLL_MS = 50;
+function watchSnapshot(path, recursive) {
+  let st;
+  try { st = syncFns.statSync(path); } catch { return null; }
+  if (!st.isDirectory()) return new Map([["", st.mtimeMs + ":" + st.size]]);
+  const m = new Map();
+  const walk = (dir, prefix) => {
+    let ents;
+    try { ents = syncFns.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const e of ents) {
+      const rel = prefix ? prefix + "/" + e.name : e.name, full = dir + "/" + e.name;
+      let sig = "?";
+      try { const s2 = syncFns.statSync(full); sig = s2.mtimeMs + ":" + s2.size; } catch {}
+      m.set(rel, sig);
+      if (recursive && e.isDirectory()) walk(full, rel);
+    }
+  };
+  walk(path, "");
+  return m;
+}
+class FSWatcher extends require("node:events") {
+  constructor(path, opts, listener) {
+    super();
+    if (typeof opts === "function") { listener = opts; opts = {}; }
+    opts = typeof opts === "string" ? {} : opts || {};
+    this._path = toPath(path);
+    const base = this._path.replace(/[\/]+$/, "").split(/[\/]/).pop();
+    this._snap = watchSnapshot(this._path, !!opts.recursive);
+    if (this._snap === null) throw Object.assign(new Error("ENOENT: no such file or directory, watch '" + this._path + "'"), { code: "ENOENT", errno: -2, syscall: "watch", path: this._path });
+    if (listener) this.on("change", listener);
+    const enc = opts.encoding;
+    const name = (n) => (enc === "buffer" ? Buffer.from(n) : n);
+    this._timer = setInterval(() => {
+      const next = watchSnapshot(this._path, !!opts.recursive), prev = this._snap;
+      if (opts.signal && opts.signal.aborted) return this.close();
+      if (next === null) { this._snap = new Map(); if (prev.size) this.emit("change", "rename", name(base)); return; }
+      this._snap = next;
+      for (const [k, v] of next) {
+        if (!prev.has(k)) { this.emit("change", "rename", name(k || base)); this.emit("change", "change", name(k || base)); }
+        else if (prev.get(k) !== v) this.emit("change", "change", name(k || base));
+      }
+      for (const k of prev.keys()) if (!next.has(k)) this.emit("change", "rename", name(k || base));
+    }, POLL_MS);
+    if (opts.persistent === false) this._timer.unref();
+    if (opts.signal) opts.signal.addEventListener("abort", () => this.close(), { once: true });
+  }
+  close() { if (this._timer) { clearInterval(this._timer); this._timer = null; this.emit("close"); } }
+  ref() { this._timer && this._timer.ref(); return this; }
+  unref() { this._timer && this._timer.unref(); return this; }
+}
+syncFns.watch = (path, opts, listener) => new FSWatcher(path, opts, listener);
+
+const statWatchers = new Map();
+function statOrZero(p) {
+  try { return syncFns.statSync(p); } catch {
+    const z = new Date(0);
+    return Object.assign(new Stats({ dev: 0, mode: 0, nlink: 0, uid: 0, gid: 0, ino: 0, size: 0, atimeMs: 0, mtimeMs: 0, ctimeMs: 0, birthtimeMs: 0, type: "file" }, false), { atime: z, mtime: z, ctime: z, birthtime: z });
+  }
+}
+syncFns.watchFile = (path, opts, listener) => {
+  if (typeof opts === "function") { listener = opts; opts = {}; }
+  opts = opts || {};
+  const p = toPath(path);
+  let w = statWatchers.get(p);
+  if (!w) {
+    w = new (require("node:events"))();
+    w.prev = statOrZero(p);
+    w.timer = setInterval(() => {
+      const cur = statOrZero(p);
+      if (cur.mtimeMs !== w.prev.mtimeMs || cur.size !== w.prev.size) { const prev = w.prev; w.prev = cur; w.emit("change", cur, prev); }
+    }, Math.min(opts.interval || 5007, 250));
+    if (opts.persistent === false) w.timer.unref();
+    statWatchers.set(p, w);
+  }
+  if (listener) w.on("change", listener);
+  return w;
+};
+syncFns.unwatchFile = (path, listener) => {
+  const p = toPath(path), w = statWatchers.get(p);
+  if (!w) return;
+  if (listener) w.off("change", listener); else w.removeAllListeners("change");
+  if (!w.listenerCount("change")) { clearInterval(w.timer); statWatchers.delete(p); }
+};
 
 function mkFd(fd) {
   return {
@@ -288,7 +370,19 @@ const promises = {
   ...promiseFns,
   open: async (p, flags, mode) => mkFd(await promiseFns.open(p, flags, mode)),
   constants: undefined,
-  watch() { throw new Error("fs.promises.watch is not implemented yet"); },
+  watch(path, opts) {
+    const queue = [], waiters = [];
+    let done = false, err;
+    const w = new FSWatcher(path, opts || {});
+    w.on("change", (eventType, filename) => { const v = { value: { eventType, filename }, done: false }; const r = waiters.shift(); if (r) r.resolve(v); else queue.push(v); });
+    const finish = () => { done = true; for (const r of waiters.splice(0)) r.resolve({ value: undefined, done: true }); };
+    w.on("close", finish);
+    return {
+      [Symbol.asyncIterator]() { return this; },
+      next() { if (queue.length) return Promise.resolve(queue.shift()); if (done) return Promise.resolve({ value: undefined, done: true }); return new Promise((resolve) => waiters.push({ resolve })); },
+      return() { w.close(); finish(); return Promise.resolve({ value: undefined, done: true }); },
+    };
+  },
   opendir: async (p) => { const entries = await promiseFns.readdir(p, { withFileTypes: true }); return { path: toPath(p), async *[Symbol.asyncIterator]() { yield* entries; }, async read() { return entries.shift() || null; }, async close() {} }; },
 };
 promises.constants = { F_OK: 0, R_OK: 4, W_OK: 2, X_OK: 1, COPYFILE_EXCL: 1 };
