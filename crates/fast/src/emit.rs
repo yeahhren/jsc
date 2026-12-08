@@ -144,6 +144,7 @@ pub struct Emitter<'a, 'b> {
     known: HashMap<usize, (u64, Value)>,
     fwd: HashMap<(usize, u32), Fwd>,
     tdz_ok: std::collections::HashSet<usize>,
+    clean: std::collections::HashSet<usize>,
     skip_to: Option<usize>,
     fused_join: Option<usize>,
     math_fused: Option<usize>,
@@ -301,6 +302,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             known: HashMap::new(),
             fwd: HashMap::new(),
             tdz_ok: std::collections::HashSet::new(),
+            clean: std::collections::HashSet::new(),
             skip_to: None,
             fused_join: None,
             math_fused: None,
@@ -723,6 +725,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.known.clear();
         self.fwd.clear();
         self.tdz_ok.clear();
+        self.clean.clear();
         self.skip_to = Some(g);
         self.fused_join = Some(j);
         true
@@ -1409,6 +1412,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 self.known.clear();
                 self.fwd.clear();
                 self.tdz_ok.clear();
+                self.clean.clear();
                 self.emit_pad(ppc);
             }
             let dead: Vec<(usize, ir::Block)> = self.blocks.iter().filter(|(_, b)| !self.b.func.layout.is_block_inserted(**b)).map(|(p, b)| (*p, *b)).collect();
@@ -1474,6 +1478,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 self.known.clear();
                 self.fwd.clear();
                 self.tdz_ok.clear();
+                self.clean.clear();
                 if !self.terminated {
                     self.materialize_all();
                     self.b.ins().jump(blk, &[]);
@@ -2903,7 +2908,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         true
     }
 
-    fn math_fusion(&mut self, pc: usize) -> Option<(u64, u32, u64)> {
+    fn math_fusion(&mut self, pc: usize) -> Option<(u64, u32, u64, usize, u32, i64)> {
         if !self.tier2 || !self.spec || self.layout.is_none() {
             return None;
         }
@@ -2925,7 +2930,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             }
             q += 1;
         };
-        let (_, nobj) = self.fused_intr(callpc, argc)?;
+        let (id, nobj) = self.fused_intr(callpc, argc)?;
         let saved = self.cur_pc;
         self.cur_pc = pc + 2;
         let _ = self.prop_site();
@@ -2933,7 +2938,88 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.cur_pc = saved;
         let (shape, ix) = fb?;
         self.math_fused = Some(self.stack.len() - 1);
-        Some((shape, ix, nobj))
+        Some((shape, ix, nobj, callpc, argc, id))
+    }
+
+    fn math_macro(&mut self, pc: usize, idx: u32) -> bool {
+        let Some(l) = self.layout else { return false };
+        if !self.tier2 || !self.spec {
+            return false;
+        }
+        let Some((shape, ix, nobj, callpc, argc, id)) = self.math_fusion(pc) else { return false };
+        self.math_fused = None;
+        let mut args: Vec<Value> = Vec::new();
+        let mut kinds: Vec<(Option<usize>, f64)> = Vec::new();
+        for q in pc + 4..callpc {
+            match &self.code.ops[q] {
+                Op::Num(x) => kinds.push((None, *x)),
+                Op::GetVar(h, s) => match self.local_index(q, *h, *s) {
+                    Ok(lc) if self.var_of[lc].is_some() => kinds.push((Some(lc), 0.0)),
+                    _ => return false,
+                },
+                _ => return false,
+            }
+        }
+        if kinds.len() != argc as usize {
+            return false;
+        }
+        let saved = self.cur_pc;
+        self.cur_pc = pc;
+        let cache = self.site(false);
+        self.cur_pc = saved;
+        self.cold_on();
+        let bb = self.blk();
+        self.cold_off();
+        let (ok, slot) = self.global_guard(cache);
+        let c1 = self.blk();
+        self.br(ok, c1, bb);
+        self.b.switch_to_block(c1);
+        let w = self.load_word(slot);
+        let tag = self.load_tag(slot);
+        let isobj = self.tag_cmp(tag, 7);
+        let c2 = self.blk();
+        self.br(isobj, c2, bb);
+        self.b.switch_to_block(c2);
+        let o = self.mask_ptr(w);
+        let sh = self.b.ins().load(types::I64, TRUSTED, o, l.shape as i32);
+        let eq = self.b.ins().icmp_imm(IntCC::Equal, sh, shape as i64);
+        let c3 = self.blk();
+        self.br(eq, c3, bb);
+        self.b.switch_to_block(c3);
+        let plain = self.b.ins().load(types::I8, TRUSTED, o, l.plain as i32);
+        let c4 = self.blk();
+        self.br(plain, c4, bb);
+        self.b.switch_to_block(c4);
+        let vp = self.b.ins().load(types::I64, TRUSTED, o, l.vals_ptr as i32);
+        let fw = self.b.ins().load(types::I64, TRUSTED, vp, (ix as i64 * l.prop_size as i64) as i32);
+        let want = self.b.ins().iconst(types::I64, nobj as i64);
+        let same = self.b.ins().icmp(IntCC::Equal, fw, want);
+        let c5 = self.blk();
+        self.br(same, c5, bb);
+        let cur = c5;
+        self.b.switch_to_block(bb);
+        self.cold_on();
+        let saved_pc = self.cur_pc;
+        self.cur_pc = pc;
+        self.emit_bail_ex(pc, false);
+        self.cur_pc = saved_pc;
+        self.cold_off();
+        self.b.switch_to_block(cur);
+        let _ = idx;
+        for (lc, c) in kinds {
+            let v = match lc {
+                Some(lc) => {
+                    let var = self.var_of[lc].unwrap();
+                    self.b.use_var(var)
+                }
+                None => self.b.ins().f64const(c),
+            };
+            args.push(v);
+        }
+        let r = self.intr_calc(id, args[0], args.get(1).copied());
+        self.stack.push(Opd::Num(r));
+        self.skip_to = Some(callpc);
+        true
     }
 
     fn emit_math_head(&mut self, p: usize, shape: u64, ix: u32, nobj: u64, pc: usize) {
@@ -3348,7 +3434,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
                             }
                             self.flush_refs(Some(l));
                             self.kill_memo_of(l);
-                            self.drop_at(dst);
+                            if !(is_init && self.clean.contains(&l)) {
+                                self.drop_at(dst);
+                            }
                             match self.stack[i] {
                                 Opd::Num(x) => self.store_num(dst, x),
                                 Opd::Bool(x) => self.store_bool(dst, x),
@@ -3356,6 +3444,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                                     let src = self.pos(i);
                                     self.copy_val(dst, src);
                                     self.store_tag(src, 0);
+                                    self.clean.remove(&l);
                                 }
                             }
                             if is_init {
@@ -3406,24 +3495,30 @@ impl<'a, 'b> Emitter<'a, 'b> {
             }
             Op::PushScope(_) => {
                 self.tdz_ok.clear();
+                self.clean.clear();
                 self.flush_refs(None);
                 let locals: Vec<usize> = (0..self.plan.locals.len()).filter(|l| self.plan.locals[*l].sid == pc).collect();
                 for l in locals {
                     if self.mem_of[l].is_some() && !(self.plan.unread[l] && !self.plan.locals[l].tdz) {
                         let a = self.mem_local(l);
-                        self.drop_at(a);
-                        let t = if self.plan.locals[l].tdz { 8 } else { 0 };
-                        self.store_tag(a, t);
+                        if self.plan.locals[l].tdz {
+                            self.store_tag(a, 8);
+                        }
+                        self.clean.insert(l);
                     }
                 }
             }
             Op::PopScope => {
                 self.tdz_ok.clear();
+                self.clean.clear();
                 self.flush_refs(None);
                 let sid = *self.plan.scopes[pc].last().unwrap();
                 let locals: Vec<usize> = (0..self.plan.locals.len()).filter(|l| self.plan.locals[*l].sid == sid).collect();
                 for l in locals {
                     if self.mem_of[l].is_some() && !(self.plan.unread[l] && !self.plan.locals[l].tdz) {
+                        if self.spec && self.var_of[l].is_some() {
+                            continue;
+                        }
                         let a = self.mem_local(l);
                         self.drop_at(a);
                     }
@@ -3461,10 +3556,13 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 self.stack.pop();
             }
             Op::GetGlobal(idx) => {
+                if self.math_macro(pc, *idx as u32) {
+                    return;
+                }
                 let p = self.stack.len();
                 self.stack.push(Opd::Mem);
                 self.emit_getglobal(*idx as u32, p);
-                if let Some((shape, ix, nobj)) = self.math_fusion(pc) {
+                if let Some((shape, ix, nobj, ..)) = self.math_fusion(pc) {
                     self.emit_math_head(p, shape, ix, nobj, pc);
                     self.skip_to = Some(pc + 3);
                 }

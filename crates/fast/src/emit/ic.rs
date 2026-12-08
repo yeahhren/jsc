@@ -224,7 +224,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.store_num(slot, x);
         self.fwd.retain(|k, f| !(f.shape == shape && k.1 == ix && k.0 != rl));
         self.fwd.insert((rl, ix), super::Fwd { shape, x, wok: true });
-        self.setprop_tail(a, slot, slot, false, stmt);
+        if !stmt {
+            self.copy_or_clone(a, slot);
+        }
         true
     }
 
@@ -955,18 +957,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.switch_to_block(join);
     }
 
-    pub(super) fn emit_getglobal(&mut self, idx: u32, p: usize) {
-        let dst = self.pos(p);
-        let cache = self.site(false);
-        let (vm, ctx, exc) = (self.vm, self.ctx, self.exc());
-        let Some(l) = self.layout else {
-            let k = self.iconst32(idx as i64);
-            let st = self.call("jsc_f_getglobal_cached", &[vm, ctx, k, dst, exc, cache]).unwrap();
-            self.check(st);
-            return;
-        };
-        let slow = self.blk();
-        let join = self.blk();
+    pub(super) fn global_guard(&mut self, cache: Value) -> (Value, Value) {
+        let l = self.layout.unwrap();
+        let vm = self.vm;
         let slot = self.b.ins().load(types::I64, TRUSTED, cache, jsc_engine::fast::GC_SLOT);
         let nz = self.b.ins().icmp_imm(IntCC::NotEqual, slot, 0);
         let g = self.b.ins().load(types::I64, TRUSTED, vm, jsc_engine::fast::VM_GLOBAL);
@@ -983,6 +976,22 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let a1 = self.b.ins().band(e1, e2);
         let a2 = self.b.ins().band(a1, e3);
         let ok = self.b.ins().band(a2, nz);
+        (ok, slot)
+    }
+
+    pub(super) fn emit_getglobal(&mut self, idx: u32, p: usize) {
+        let dst = self.pos(p);
+        let cache = self.site(false);
+        let (vm, ctx, exc) = (self.vm, self.ctx, self.exc());
+        let Some(l) = self.layout else {
+            let k = self.iconst32(idx as i64);
+            let st = self.call("jsc_f_getglobal_cached", &[vm, ctx, k, dst, exc, cache]).unwrap();
+            self.check(st);
+            return;
+        };
+        let slow = self.blk();
+        let join = self.blk();
+        let (ok, slot) = self.global_guard(cache);
         let c1 = self.blk();
         self.br(ok, c1, slow);
         self.b.switch_to_block(c1);
