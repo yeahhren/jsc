@@ -1,3 +1,4 @@
+use crate::value::View;
 use crate::env::{Env, EnvKind};
 use crate::object::Obj;
 use crate::property::{Prop, PropKey, ENUMERABLE, WRITABLE};
@@ -79,7 +80,7 @@ impl Vm {
             return self.syntax_error(&format!("Identifier '{name}' has already been declared"));
         }
         let key = PropKey::from_jsstr(name.clone());
-        if self.global.get_own(&key).is_none() && !self.global.borrow().extensible {
+        if self.global.get_own(&key).is_none() && !self.global.borrow().props.extensible {
             return self.type_error("Cannot define global variable on a non-extensible global object");
         }
         Ok(())
@@ -93,7 +94,7 @@ impl Vm {
         let ok = match self.global.get_own(&key) {
             Some(p) if p.configurable() => true,
             Some(p) => !p.is_accessor() && p.writable() && p.enumerable(),
-            None => self.global.borrow().extensible,
+            None => self.global.borrow().props.extensible,
         };
         if !ok {
             return self.type_error(&format!("Cannot define global function '{name}'"));
@@ -157,8 +158,8 @@ impl Vm {
                 let key = PropKey::from_jsstr(name.clone());
                 if self.has_property(&o, &key)? {
                     let uk = PropKey::Sym(self.sym.unscopables.clone());
-                    let blocked = match self.get(&o, &uk)? {
-                        Value::Obj(u) => self.get(&u, &key)?.to_boolean(),
+                    let blocked = match self.get(&o, &uk)?.view() {
+                        View::Obj(u) => self.get(&u, &key)?.to_boolean(),
                         _ => false,
                     };
                     if !blocked {

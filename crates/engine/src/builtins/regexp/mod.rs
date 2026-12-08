@@ -2,6 +2,7 @@ mod accessors;
 pub mod legacy;
 mod symbols;
 
+use crate::value::View;
 use super::link_constructor;
 use super::string::get_substitution;
 use crate::native::arg;
@@ -27,7 +28,7 @@ pub fn regexp_parts(o: &Obj) -> Option<Compiled> {
 }
 
 fn this_regexp(vm: &mut Vm, this: &Value) -> JsResult<(Obj, Compiled)> {
-    if let Value::Obj(o) = this {
+    if let View::Obj(o) = this.view() {
         if let Some(c) = regexp_parts(o) {
             return Ok((o.clone(), c));
         }
@@ -57,22 +58,22 @@ fn construct(vm: &mut Vm, args: &[Value], nt: Option<&Obj>) -> JsResult<Value> {
     let pattern_is_regexp = super::string::is_regexp(vm, &pattern)?;
     let ctor = vm.intr.ctors.get("RegExp").cloned();
     if nt.is_none() && pattern_is_regexp && flags.is_undefined() {
-        if let Value::Obj(po) = &pattern {
+        if let View::Obj(po) = (&pattern).view() {
             let pc = vm.get_str(po, "constructor")?;
-            if let (Value::Obj(pc), Some(c)) = (&pc, &ctor) {
+            if let (View::Obj(pc), Some(c)) = ((&pc).view(), &ctor) {
                 if pc.ptr_eq(c) {
                     return Ok(pattern);
                 }
             }
         }
     }
-    let (p, f) = match &pattern {
-        Value::Obj(po) if regexp_parts(po).is_some() => {
+    let (p, f) = match (&pattern).view() {
+        View::Obj(po) if regexp_parts(po).is_some() => {
             let parts = regexp_parts(po).expect("regexp data");
             let f = if flags.is_undefined() { Value::Str(flag_string(&parts.flags)) } else { flags.clone() };
             (Value::Str(parts.source), f)
         }
-        Value::Obj(po) if pattern_is_regexp => {
+        View::Obj(po) if pattern_is_regexp => {
             let src = vm.get_str(po, "source")?;
             let f = if flags.is_undefined() { vm.get_str(po, "flags")? } else { flags.clone() };
             (src, f)
@@ -184,7 +185,7 @@ fn build_match(vm: &mut Vm, c: &Compiled, input: &JsStr, caps: &[usize]) -> JsRe
             let og = Obj::new(None, Class::Ordinary);
             for (name, g) in &c.program.names {
                 let key = PropKey::name(name);
-                if matches!(pairs[*g], Value::Obj(_)) || !og.borrow().props.contains_key(&key) {
+                if matches!(pairs[*g].view(), View::Obj(_)) || !og.borrow().props.contains_key(&key) {
                     og.set_raw(key, pairs[*g].clone(), ALL);
                 }
             }
@@ -274,14 +275,14 @@ pub fn init(vm: &mut Vm) {
         builtin_exec(vm, &o, &c, &s)
     });
     vm.def_fn(&proto, "test", 1, |vm, this, args, _| {
-        let Value::Obj(o) = this else {
+        let View::Obj(o) = this.view() else {
             return vm.type_error("RegExp.prototype.test called on incompatible receiver");
         };
         let s = vm.to_string(&arg(args, 0))?;
         Ok(Value::Bool(!regexp_exec(vm, o, &s)?.is_null()))
     });
     vm.def_fn(&proto, "toString", 0, |vm, this, _, _| {
-        let Value::Obj(o) = this else {
+        let View::Obj(o) = this.view() else {
             return vm.type_error("RegExp.prototype.toString called on incompatible receiver");
         };
         let source = vm.get_str(o, "source")?;
@@ -296,15 +297,15 @@ pub fn init(vm: &mut Vm) {
         if !allowed {
             return vm.type_error("RegExp.prototype.compile cannot be used on this receiver");
         }
-        let (p, f) = match &arg(args, 0) {
-            Value::Obj(po) if regexp_parts(po).is_some() => {
+        let (p, f) = match (&arg(args, 0)).view() {
+            View::Obj(po) if regexp_parts(po).is_some() => {
                 if !arg(args, 1).is_undefined() {
                     return vm.type_error("flags must be undefined when pattern is a RegExp");
                 }
                 let parts = regexp_parts(po).expect("regexp data");
                 (Value::Str(parts.source), Value::Str(flag_string(&parts.flags)))
             }
-            other => (other.clone(), arg(args, 1)),
+            other => (other.to_value(), arg(args, 1)),
         };
         initialize(vm, &o, &p, &f, true)?;
         Ok(this.clone())

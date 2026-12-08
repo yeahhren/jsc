@@ -33,7 +33,7 @@ fn build(vm: &mut Vm, m: &Rc<Module>, deferred: bool) -> Obj {
     let ns = Obj::new(None, Class::Namespace(Box::new(data)));
     let tag = if deferred { "Deferred Module" } else { "Module" };
     let mut d = ns.borrow_mut();
-    d.extensible = false;
+    d.props.extensible = false;
     d.props.insert(PropKey::Sym(vm.sym.to_string_tag.clone()), Prop::data(Value::str(tag), 0));
     drop(d);
     ns
@@ -114,8 +114,8 @@ pub fn define_own_property(vm: &mut Vm, o: &Obj, key: &PropKey, d: &Desc) -> JsR
     if d.configurable == Some(true) || d.enumerable == Some(false) || d.is_accessor() || d.writable == Some(false) {
         return Ok(false);
     }
-    match (&d.value, &current.slot) {
-        (Some(v), crate::property::Slot::Data(c)) => Ok(same_value(v, c)),
+    match (&d.value, &current.into_slot()) {
+        (Some(v), crate::property::Slot::Data(c)) => Ok(same_value(v, &c)),
         _ => Ok(true),
     }
 }
@@ -132,8 +132,11 @@ pub fn get_value(vm: &mut Vm, o: &Obj, key: &PropKey) -> JsResult<Value> {
     trigger(vm, o, key)?;
     if key.is_symbol() {
         return Ok(match vm.ordinary_get_own(o, key) {
-            Some(Prop { slot: crate::property::Slot::Data(v), .. }) => v,
-            _ => Value::Undefined,
+            Some(p) => match p.into_slot() {
+                crate::property::Slot::Data(v) => v,
+                _ => Value::Undefined,
+            },
+            None => Value::Undefined,
         });
     }
     match find(o, key) {

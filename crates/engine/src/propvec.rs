@@ -1,0 +1,143 @@
+use crate::property::Prop;
+use std::ops::{Deref, DerefMut};
+use std::ptr::NonNull;
+
+#[repr(C)]
+pub struct PVec {
+    ptr: *mut Prop,
+    len: usize,
+    cap: usize,
+    inl: bool,
+}
+
+pub const PTR_OFF: u32 = std::mem::offset_of!(PVec, ptr) as u32;
+pub const LEN_OFF: u32 = std::mem::offset_of!(PVec, len) as u32;
+pub const CAP_OFF: u32 = std::mem::offset_of!(PVec, cap) as u32;
+
+impl Default for PVec {
+    fn default() -> PVec {
+        PVec { ptr: NonNull::<Prop>::dangling().as_ptr(), len: 0, cap: 0, inl: false }
+    }
+}
+
+impl PVec {
+    pub fn from_vec(v: Vec<Prop>) -> PVec {
+        let mut v = std::mem::ManuallyDrop::new(v);
+        PVec { ptr: v.as_mut_ptr(), len: v.len(), cap: v.capacity(), inl: false }
+    }
+
+    pub fn into_vec(mut self) -> Vec<Prop> {
+        unsafe {
+            if self.inl {
+                let mut v = Vec::with_capacity(self.len);
+                std::ptr::copy_nonoverlapping(self.ptr, v.as_mut_ptr(), self.len);
+                v.set_len(self.len);
+                self.len = 0;
+                v
+            } else {
+                let v = Vec::from_raw_parts(self.ptr, self.len, self.cap);
+                self.ptr = NonNull::<Prop>::dangling().as_ptr();
+                self.len = 0;
+                self.cap = 0;
+                v
+            }
+        }
+    }
+
+    #[inline(always)]
+    pub unsafe fn attach_inline(&mut self, buf: *mut Prop, cap: usize) {
+        if self.len == 0 && self.cap == 0 && !self.inl {
+            self.ptr = buf;
+            self.cap = cap;
+            self.inl = true;
+            return;
+        }
+        if self.inl || self.len > cap {
+            return;
+        }
+        std::ptr::copy_nonoverlapping(self.ptr, buf, self.len);
+        if self.cap > 0 {
+            drop(Vec::from_raw_parts(self.ptr, 0, self.cap));
+        }
+        self.ptr = buf;
+        self.cap = cap;
+        self.inl = true;
+    }
+
+    #[inline]
+    pub unsafe fn relocate_inline(&mut self, buf: *mut Prop) {
+        if self.inl {
+            self.ptr = buf;
+        }
+    }
+
+    #[cold]
+    fn grow(&mut self, min: usize) {
+        let new_cap = min.max(self.cap * 2).max(4);
+        let mut v: Vec<Prop> = Vec::with_capacity(new_cap);
+        unsafe {
+            std::ptr::copy_nonoverlapping(self.ptr, v.as_mut_ptr(), self.len);
+            if !self.inl && self.cap > 0 {
+                drop(Vec::from_raw_parts(self.ptr, 0, self.cap));
+            }
+            let mut v = std::mem::ManuallyDrop::new(v);
+            self.ptr = v.as_mut_ptr();
+            self.cap = v.capacity();
+        }
+        self.inl = false;
+    }
+
+    #[inline]
+    pub fn push(&mut self, p: Prop) {
+        if self.len == self.cap {
+            self.grow(self.len + 1);
+        }
+        unsafe { self.ptr.add(self.len).write(p) };
+        self.len += 1;
+    }
+
+    pub fn reserve_exact(&mut self, n: usize) {
+        if self.len + n > self.cap {
+            self.grow(self.len + n);
+        }
+    }
+}
+
+impl Deref for PVec {
+    type Target = [Prop];
+
+    #[inline]
+    fn deref(&self) -> &[Prop] {
+        unsafe { std::slice::from_raw_parts(self.ptr, self.len) }
+    }
+}
+
+impl DerefMut for PVec {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut [Prop] {
+        unsafe { std::slice::from_raw_parts_mut(self.ptr, self.len) }
+    }
+}
+
+impl IntoIterator for PVec {
+    type Item = Prop;
+    type IntoIter = std::vec::IntoIter<Prop>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.into_vec().into_iter()
+    }
+}
+
+impl Drop for PVec {
+    fn drop(&mut self) {
+        unsafe {
+            if self.inl {
+                for i in 0..self.len {
+                    std::ptr::drop_in_place(self.ptr.add(i));
+                }
+            } else if self.cap > 0 {
+                drop(Vec::from_raw_parts(self.ptr, self.len, self.cap));
+            }
+        }
+    }
+}

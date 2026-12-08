@@ -35,3 +35,5 @@ pub fn init(vm: &mut Vm, ns: &Obj) {
     let (_, proto) = define_service(vm, ns, "DisplayNames", 2, |vm, _, args, nt| create(vm, args, nt));
     proto::init(vm, &proto);
 }
+
+crate::slots_leaf!(DisplayNamesData);

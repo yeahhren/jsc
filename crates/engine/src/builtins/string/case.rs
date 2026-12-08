@@ -1,3 +1,4 @@
+use crate::value::View;
 use super::this_str;
 use crate::native::arg;
 use crate::object::Obj;
@@ -40,9 +41,9 @@ fn lower(vm: &mut Vm, this: &Value) -> JsResult<Value> {
 
 fn normalize(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
     let s = this_str(vm, this)?;
-    let form = match arg(args, 0) {
-        Value::Undefined => "NFC".to_string(),
-        v => vm.to_string(&v)?.to_rust(),
+    let form = match arg(args, 0).view() {
+        View::Undefined => "NFC".to_string(),
+        v => vm.to_string(&v.to_value())?.to_rust(),
     };
     let apply: fn(&str) -> String = match form.as_str() {
         "NFC" => |t| t.nfc().collect(),

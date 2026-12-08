@@ -1,3 +1,5 @@
+use crate::gc::trace::{Trace, Tracer};
+use crate::value::View;
 use super::error::aggregate_error;
 use super::{link_constructor, species_constructor};
 use crate::native::arg;
@@ -10,8 +12,8 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 fn this_promise(vm: &mut Vm, this: &Value) -> JsResult<Obj> {
-    match this {
-        Value::Obj(o) if is_promise(this) => Ok(o.clone()),
+    match this.view() {
+        View::Obj(o) if is_promise(this) => Ok(o.clone()),
         _ => vm.type_error("Method Promise.prototype.then called on incompatible receiver"),
     }
 }
@@ -35,7 +37,7 @@ fn then(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
 }
 
 fn finally(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
-    let Value::Obj(p) = this else {
+    let View::Obj(p) = this.view() else {
         return vm.type_error("Promise.prototype.finally called on a non-object");
     };
     let default = vm.intr_ctor("Promise");
@@ -45,19 +47,19 @@ fn finally(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
         return vm.invoke(this, "then", &[on_finally.clone(), on_finally]);
     }
     let (f1, c1) = (on_finally.clone(), c.clone());
-    let then_finally = vm.native_fn("", 1, move |vm, _, args, _| {
+    let then_finally = vm.native_fn_rooted("", 1, Rc::new((f1.clone(), c1.clone())), move |vm, _, args, _| {
         let value = arg(args, 0);
         let result = vm.call(&f1, &Value::Undefined, &[])?;
         let promise = vm.promise_resolve(&c1, result)?;
-        let thunk = vm.native_fn("", 0, move |_, _, _, _| Ok(value.clone()));
+        let thunk = vm.native_fn_rooted("", 0, Rc::new(value.clone()), move |_, _, _, _| Ok(value.clone()));
         vm.invoke(&promise, "then", &[Value::Obj(thunk)])
     });
     let (f2, c2) = (on_finally, c);
-    let catch_finally = vm.native_fn("", 1, move |vm, _, args, _| {
+    let catch_finally = vm.native_fn_rooted("", 1, Rc::new((f2.clone(), c2.clone())), move |vm, _, args, _| {
         let reason = arg(args, 0);
         let result = vm.call(&f2, &Value::Undefined, &[])?;
         let promise = vm.promise_resolve(&c2, result)?;
-        let thrower = vm.native_fn("", 0, move |_, _, _, _| Err(reason.clone()));
+        let thrower = vm.native_fn_rooted("", 0, Rc::new(reason.clone()), move |_, _, _, _| Err(reason.clone()));
         vm.invoke(&promise, "then", &[Value::Obj(thrower)])
     });
     vm.invoke(this, "then", &[Value::Obj(then_finally), Value::Obj(catch_finally)])
@@ -78,6 +80,12 @@ fn settle_entry(vm: &mut Vm, status: &str, key: &str, v: Value) -> Value {
     Value::Obj(o)
 }
 
+impl Trace for Aggregate {
+    fn trace(&self, t: &mut dyn Tracer) {
+        self.values.trace(t);
+    }
+}
+
 struct Aggregate {
     values: RefCell<Vec<Value>>,
     remaining: Cell<usize>,
@@ -85,7 +93,8 @@ struct Aggregate {
 
 fn element_fn(vm: &mut Vm, agg: Rc<Aggregate>, index: usize, mode: Mode, cap: Capability, rejected: bool) -> Obj {
     let called = Rc::new(Cell::new(false));
-    vm.native_fn("", 1, move |vm, _, args, _| {
+    let roots: Rc<dyn Trace> = Rc::new((agg.clone(), cap.clone()));
+    vm.native_fn_rooted("", 1, roots, move |vm, _, args, _| {
         if called.replace(true) {
             return Ok(Value::Undefined);
         }
@@ -111,7 +120,7 @@ fn element_fn(vm: &mut Vm, agg: Rc<Aggregate>, index: usize, mode: Mode, cap: Ca
 }
 
 fn combine(vm: &mut Vm, c: &Value, iterable: Value, mode: Mode, cap: &Capability) -> JsResult<()> {
-    let Value::Obj(co) = c else {
+    let View::Obj(co) = c.view() else {
         return vm.type_error("Promise combinator called on non-object");
     };
     let resolve = vm.get_str(co, "resolve")?;

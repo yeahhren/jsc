@@ -1,3 +1,4 @@
+use crate::value::View;
 use crate::builtins::array::is_array;
 use crate::convert::number_to_jsstr;
 use crate::native::arg;
@@ -49,7 +50,7 @@ pub fn quote(units: &[u16]) -> Vec<u16> {
 
 fn property_value(vm: &mut Vm, st: &mut State, holder: &Obj, key: &PropKey) -> JsResult<Option<Vec<u16>>> {
     let mut value = vm.get(holder, key)?;
-    if value.is_object() || matches!(value, Value::BigInt(_)) {
+    if value.is_object() || matches!(value.view(), View::BigInt(_)) {
         let to_json = vm.get_v(&value, &PropKey::name("toJSON"))?;
         if to_json.is_callable() {
             value = vm.call(&to_json, &value, &[key.to_value()])?;
@@ -59,13 +60,13 @@ fn property_value(vm: &mut Vm, st: &mut State, holder: &Obj, key: &PropKey) -> J
         value = vm.call(r, &Value::Obj(holder.clone()), &[key.to_value(), value])?;
     }
     if super::raw::is_raw_json(&value) {
-        if let Value::Obj(o) = &value {
-            if let Value::Str(s) = vm.get_str(o, "rawJSON")? {
+        if let View::Obj(o) = (&value).view() {
+            if let View::Str(s) = vm.get_str(o, "rawJSON")?.view() {
                 return Ok(Some(s.units().to_vec()));
             }
         }
     }
-    if let Value::Obj(o) = &value {
+    if let View::Obj(o) = (&value).view() {
         let unwrapped = match &o.borrow().class {
             Class::Number(_) => Some(0),
             Class::String(_) => Some(1),
@@ -85,14 +86,14 @@ fn property_value(vm: &mut Vm, st: &mut State, holder: &Obj, key: &PropKey) -> J
             None => value,
         };
     }
-    Ok(match &value {
-        Value::Null => Some(utf16("null")),
-        Value::Bool(true) => Some(utf16("true")),
-        Value::Bool(false) => Some(utf16("false")),
-        Value::Str(s) => Some(quote(s.units())),
-        Value::BigInt(_) => return vm.type_error("Do not know how to serialize a BigInt"),
-        Value::Num(n) => Some(if n.is_finite() { number_to_jsstr(*n).units().to_vec() } else { utf16("null") }),
-        Value::Obj(o) if !o.is_callable() => {
+    Ok(match (&value).view() {
+        View::Null => Some(utf16("null")),
+        View::Bool(true) => Some(utf16("true")),
+        View::Bool(false) => Some(utf16("false")),
+        View::Str(s) => Some(quote(s.units())),
+        View::BigInt(_) => return vm.type_error("Do not know how to serialize a BigInt"),
+        View::Num(n) => Some(if n.is_finite() { number_to_jsstr(*n).units().to_vec() } else { utf16("null") }),
+        View::Obj(o) if !o.is_callable() => {
             if is_array(vm, &value)? {
                 Some(serialize_array(vm, st, o)?)
             } else {
@@ -197,9 +198,9 @@ fn build_allowed(vm: &mut Vm, list: &Obj) -> JsResult<Vec<PropKey>> {
     let mut keys: Vec<PropKey> = Vec::new();
     for i in 0..len {
         let v = vm.get(list, &PropKey::Index(i))?;
-        let item = match &v {
-            Value::Str(_) | Value::Num(_) => Some(vm.to_string(&v)?),
-            Value::Obj(o) if matches!(o.borrow().class, Class::String(_) | Class::Number(_)) => Some(vm.to_string(&v)?),
+        let item = match (&v).view() {
+            View::Str(_) | View::Num(_) => Some(vm.to_string(&v)?),
+            View::Obj(o) if matches!(o.borrow().class, Class::String(_) | Class::Number(_)) => Some(vm.to_string(&v)?),
             _ => None,
         };
         if let Some(s) = item {
@@ -214,7 +215,7 @@ fn build_allowed(vm: &mut Vm, list: &Obj) -> JsResult<Vec<PropKey>> {
 
 pub fn stringify(vm: &mut Vm, args: &[Value]) -> JsResult<Value> {
     let mut st = State { replacer: None, allowed: None, gap: Vec::new(), indent: Vec::new(), stack: Vec::new() };
-    if let Value::Obj(r) = &arg(args, 1) {
+    if let View::Obj(r) = (&arg(args, 1)).view() {
         if r.is_callable() {
             st.replacer = Some(Value::Obj(r.clone()));
         } else if is_array(vm, &Value::Obj(r.clone()))? {
@@ -222,7 +223,7 @@ pub fn stringify(vm: &mut Vm, args: &[Value]) -> JsResult<Value> {
         }
     }
     let mut space = arg(args, 2);
-    if let Value::Obj(o) = &space {
+    if let View::Obj(o) = (&space).view() {
         let kind = match &o.borrow().class {
             Class::Number(_) => 1,
             Class::String(_) => 2,
@@ -234,12 +235,12 @@ pub fn stringify(vm: &mut Vm, args: &[Value]) -> JsResult<Value> {
             _ => space,
         };
     }
-    match &space {
-        Value::Num(n) => {
+    match (&space).view() {
+        View::Num(n) => {
             let count = n.trunc().clamp(0.0, 10.0) as usize;
             st.gap = vec![0x20; count];
         }
-        Value::Str(s) => st.gap = s.units().iter().take(10).copied().collect(),
+        View::Str(s) => st.gap = s.units().iter().take(10).copied().collect(),
         _ => {}
     }
     let wrapper = vm.new_object();

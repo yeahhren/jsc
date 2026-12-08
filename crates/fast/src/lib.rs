@@ -1,5 +1,7 @@
 pub mod emit;
+pub mod tier;
 pub mod plan;
+pub mod predict;
 
 use anyhow::{anyhow, Result};
 use cranelift_codegen::ir::{types, AbiParam, Signature};
@@ -10,6 +12,7 @@ use cranelift_module::{DataId, FuncId, Linkage, Module};
 use jsc_engine::bytecode::Op;
 use jsc_engine::bytecode::FuncCode;
 use std::collections::HashMap;
+use std::rc::Rc;
 
 pub const HELPERS: &[(&str, &str, bool)] = &[
     ("jsc_f_clone", "pp", false),
@@ -31,8 +34,13 @@ pub const HELPERS: &[(&str, &str, bool)] = &[
     ("jsc_f_newobject", "ppi", false),
     ("jsc_f_newarray", "pp", false),
     ("jsc_f_arraypush", "pp", false),
+    ("jsc_f_barrier", "p", false),
     ("jsc_f_getelem_ic", "ppp", true),
     ("jsc_f_setelem_ic", "pppp", true),
+    ("jsc_f_hofguard", "ppi", true),
+    ("jsc_f_hofelem", "pp", true),
+    ("jsc_f_forof_next", "ppp", true),
+    ("jsc_f_vecloop", "ppipp", true),
     ("jsc_f_getelem", "ppp", true),
     ("jsc_f_setelem", "pppp", true),
     ("jsc_f_call", "pipp", true),
@@ -45,33 +53,42 @@ pub const HELPERS: &[(&str, &str, bool)] = &[
     ("jsc_f_env_copy", "pp", false),
     ("jsc_f_env_release", "p", false),
     ("jsc_f_closure", "ppipp", false),
+    ("jsc_f_closure_plain", "ppip", false),
     ("jsc_f_getvar_env", "ppiipp", true),
     ("jsc_f_setvar_env", "ppiipp", true),
     ("jsc_f_getouter", "ppiipp", true),
     ("jsc_f_setouter", "ppiipp", true),
     ("jsc_f_special", "ppipp", true),
     ("jsc_f_loadthis", "pp", false),
-    ("jsc_f_tick", "pp", true),
+    ("jsc_f_tick", "pppi", true),
+    ("jsc_f_hot", "pp;", false),
+    ("jsc_f_guardcode", "ppp", true),
     ("jsc_f_cleanup", "pi", false),
     ("jsc_f_unwind", "pipp", false),
     ("jsc_f_op", "ppppiiip", true),
     ("jsc_f_gen_drop", "p", false),
     ("jsc_f_numop", "iff:", false),
     ("jsc_f_overflow", "p", false),
+    ("jsc_f_guardfn", "ppp", true),
+    ("jsc_f_guardprop", "ppip", true),
 ];
 
 fn helper_sig(cc: CallConv, params: &str, ret: bool) -> Signature {
     let mut s = Signature::new(cc);
     let mut fret = false;
+    let mut pret = false;
     for c in params.chars() {
         match c {
             'p' => s.params.push(AbiParam::new(types::I64)),
             'f' => s.params.push(AbiParam::new(types::F64)),
             ':' => fret = true,
+            ';' => pret = true,
             _ => s.params.push(AbiParam::new(types::I32)),
         }
     }
-    if fret {
+    if pret {
+        s.returns.push(AbiParam::new(types::I64));
+    } else if fret {
         s.returns.push(AbiParam::new(types::F64));
     } else if ret {
         s.returns.push(AbiParam::new(types::I32));
@@ -176,8 +193,35 @@ pub fn pure_arity(code: &FuncCode) -> Option<usize> {
     }
 }
 
+thread_local! {
+    static DEFER: std::cell::RefCell<Option<Vec<(FuncId, cranelift_codegen::ir::Function)>>> = const { std::cell::RefCell::new(None) };
+}
+
+pub fn defer_begin() {
+    DEFER.with(|d| *d.borrow_mut() = Some(Vec::new()));
+}
+
+pub fn defer_take() -> Vec<(FuncId, cranelift_codegen::ir::Function)> {
+    DEFER.with(|d| d.borrow_mut().take().unwrap_or_default())
+}
+
+pub fn defer_push(id: FuncId, ctx: &mut Context) -> bool {
+    if std::env::var_os("JSC_DUMP_ASM").is_some() {
+        return false;
+    }
+    DEFER.with(|d| match d.borrow_mut().as_mut() {
+        Some(v) => {
+            v.push((id, std::mem::replace(&mut ctx.func, cranelift_codegen::ir::Function::new())));
+            ctx.clear();
+            true
+        }
+        None => false,
+    })
+}
+
 pub enum Mode {
     Fast,
+    Osr { pc: usize, map: Option<emit::OsrMap> },
     Num { arity: usize, pure_target: Option<FuncId> },
     Pure { arity: usize, this_id: FuncId },
 }
@@ -194,13 +238,40 @@ pub fn definable(code: &FuncCode) -> bool {
 }
 
 pub mod inline;
+pub mod hof;
+pub mod autovec;
+pub mod ea;
+
+pub const SITE_COLS: usize = 5;
 
 pub struct SiteData {
-    pub calls: Vec<DataId>,
-    pub globals: Vec<DataId>,
-    pub props: Vec<DataId>,
+    pub calls: Option<DataId>,
+    pub globals: Option<DataId>,
+    pub props: Option<DataId>,
     pub flag: Option<DataId>,
+    pub hot: Option<DataId>,
+    pub prof: Option<DataId>,
+    pub shapes: Option<DataId>,
+    pub pred: Option<Rc<predict::FnPred>>,
 }
+
+pub struct SiteAddrs {
+    pub calls: Vec<usize>,
+    pub globals: Vec<usize>,
+    pub props: Vec<usize>,
+    pub codes: Vec<usize>,
+    pub code_ptr: Option<usize>,
+    pub hints: Vec<u8>,
+}
+
+pub enum Sites<'a> {
+    Packed(&'a SiteData),
+    Addrs(&'a SiteAddrs),
+}
+
+pub const CALL_STRIDE: usize = std::mem::size_of::<jsc_engine::fast::CallCache>();
+pub const GLOBAL_STRIDE: usize = std::mem::size_of::<jsc_engine::fast::GlobalCache>();
+pub const PROP_STRIDE: usize = jsc_engine::fast_ic::PROP_CACHE_SIZE;
 
 pub fn site_counts(code: &FuncCode) -> (usize, usize, usize) {
     let calls = code.ops.iter().filter(|o| matches!(o, Op::Call(_))).count();
@@ -218,11 +289,29 @@ pub fn define<M: Module>(
     code: &FuncCode,
     cc: CallConv,
     frontend: TargetFrontendConfig,
-    sites: Option<&SiteData>,
+    sites: Option<&Sites>,
     targets: &[FuncId],
-    mode: Mode,
+    mut mode: Mode,
 ) -> Result<bool> {
-    let Some(plan) = plan::build(code) else { return Ok(false) };
+    if std::env::var_os("JSC_DUMP_OPS").is_some() {
+        eprintln!("-- define {} kind={:?} ops={}", code.name.to_string(), code.kind, code.ops.len());
+    }
+    let hints: &[u8] = match sites {
+        Some(Sites::Addrs(sa)) => &sa.hints,
+        Some(Sites::Packed(sd)) => sd.pred.as_ref().map(|p| &p.hints[..]).unwrap_or(&[]),
+        _ => &[],
+    };
+    let Some(plan) = plan::build_with(code, hints) else { return Ok(false) };
+    if std::env::var_os("JSC_DUMP_OPS").is_some() {
+        eprintln!("== {} kind={:?} this={:?}", code.name.to_string(), code.kind, code.this_slot);
+        eprintln!("num={:?} spec={:?} int={:?} spec_on={} hints={:?}", plan.num_class, plan.spec_class, plan.int_class, plan.spec, hints);
+        for (l, li) in plan.locals.iter().enumerate() {
+            eprintln!("local {l}: sid={} slot={} tdz={} special={} num={} spec={}", li.sid, li.slot, li.tdz, li.special, plan.num_class[l], plan.spec_class[l]);
+        }
+        for (pc, op) in code.ops.iter().enumerate() {
+            eprintln!("{pc:4} d={:2} {op:?}", plan.depth[pc]);
+        }
+    }
     if plan.env_mode && layout().is_none() {
         return Ok(false);
     }
@@ -231,8 +320,10 @@ pub fn define<M: Module>(
         Mode::Num { arity, .. } => emit::num_sig(cc, *arity),
         Mode::Pure { arity, .. } => emit::pure_sig(cc, *arity),
         Mode::Fast => emit::fast_sig(cc),
+        Mode::Osr { .. } => emit::osr_sig(cc),
     };
     let mut pure_ok = true;
+    let t_ir = std::time::Instant::now();
     {
         let mut b = FunctionBuilder::new(&mut ctx.func, fbc);
         let mut hrefs = HashMap::new();
@@ -240,18 +331,48 @@ pub fn define<M: Module>(
             hrefs.insert(*name, module.declare_func_in_func(*fid, b.func));
         }
         let mut em = emit::Emitter::new(b, code, &plan, hrefs);
-        if let Some(sd) = sites {
-            let calls = sd.calls.iter().map(|d| module.declare_data_in_func(*d, em.b.func)).collect();
-            let globals = sd.globals.iter().map(|d| module.declare_data_in_func(*d, em.b.func)).collect();
-            let props = sd.props.iter().map(|d| module.declare_data_in_func(*d, em.b.func)).collect();
-            let flag = sd.flag.map(|d| module.declare_data_in_func(d, em.b.func));
-            em.set_sites(calls, globals, props, flag);
+        match sites {
+            Some(Sites::Packed(sd)) => {
+                let mut pool = |d: Option<DataId>, stride: usize, f: &mut emit::Emitter| match d {
+                    Some(d) => emit::Pool::Packed(module.declare_data_in_func(d, f.b.func), stride as i32),
+                    None => emit::Pool::Addrs(Vec::new()),
+                };
+                let calls = pool(sd.calls, CALL_STRIDE, &mut em);
+                let globals = pool(sd.globals, GLOBAL_STRIDE, &mut em);
+                let props = pool(sd.props, PROP_STRIDE, &mut em);
+                let flag = sd.flag.map(|d| module.declare_data_in_func(d, em.b.func));
+                let hot = sd.hot.map(|d| module.declare_data_in_func(d, em.b.func));
+                em.set_sites(calls, globals, props, flag, hot);
+                let prof = sd.prof.map(|d| module.declare_data_in_func(d, em.b.func));
+                em.set_prof(prof);
+                if matches!(mode, Mode::Fast) {
+                    if let (Some(p), Some(t)) = (&sd.pred, sd.shapes) {
+                        if !p.props.is_empty() {
+                            let gv = module.declare_data_in_func(t, em.b.func);
+                            em.set_pred(p.clone(), gv);
+                        }
+                    }
+                }
+            }
+            Some(Sites::Addrs(sa)) => {
+                em.set_sites(emit::Pool::Addrs(sa.calls.clone()), emit::Pool::Addrs(sa.globals.clone()), emit::Pool::Addrs(sa.props.clone()), None, None);
+                em.set_inline_codes(sa.codes.clone());
+                if let Some(p) = sa.code_ptr {
+                    em.set_ctx_code(p);
+                }
+                em.tier2 = true;
+            }
+            None => {}
         }
         let refs = targets.iter().map(|t| module.declare_func_in_func(*t, em.b.func)).collect();
         em.set_inline_targets(refs);
         em.set_layout(layout());
-        match &mode {
+        match &mut mode {
             Mode::Fast => em.run(frontend),
+            Mode::Osr { pc, map } => {
+                em.set_osr(*pc, map.take());
+                em.run(frontend);
+            }
             Mode::Num { arity, pure_target } => {
                 em.set_numeric(*arity);
                 if let Some(pt) = pure_target {
@@ -278,8 +399,10 @@ pub fn define<M: Module>(
             b.seal_all_blocks();
             b.finalize(frontend);
         }
-        module.define_function(id, ctx).map_err(|e| anyhow!("fast codegen failed: {e:?}"))?;
-        module.clear_context(ctx);
+        if !defer_push(id, ctx) {
+            module.define_function(id, ctx).map_err(|e| anyhow!("fast codegen failed: {e:?}"))?;
+            module.clear_context(ctx);
+        }
         return Ok(false);
     }
     if std::env::var_os("JSC_DUMP_IR").is_some() {
@@ -289,7 +412,14 @@ pub fn define<M: Module>(
     if asm {
         ctx.set_disasm(true);
     }
+    if defer_push(id, ctx) {
+        return Ok(true);
+    }
+    let t_cg = std::time::Instant::now();
     module.define_function(id, ctx).map_err(|e| anyhow!("fast codegen failed: {e:?}"))?;
+    if std::env::var_os("JSC_TIER_LOG").is_some() {
+        eprintln!("define {}: ir {:?} codegen {:?} insts {}", code.name.to_string(), t_cg.duration_since(t_ir), t_cg.elapsed(), ctx.func.dfg.num_insts());
+    }
     if asm {
         if let Some(c) = ctx.compiled_code() {
             if let Some(v) = &c.vcode {

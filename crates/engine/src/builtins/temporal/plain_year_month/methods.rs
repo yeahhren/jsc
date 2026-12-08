@@ -1,3 +1,4 @@
+use crate::value::View;
 use super::{new_plain_year_month, to_plain_year_month, YEAR_MONTH_FIELDS};
 use crate::builtins::intl::hooks::{temporal_to_locale_string, Temporal};
 use crate::builtins::temporal::arith::add_date_unbounded;
@@ -56,7 +57,7 @@ fn add_duration(vm: &mut Vm, ym: PlainYearMonthData, like: &Value, options: &Val
 }
 
 fn with(vm: &mut Vm, ym: PlainYearMonthData, like: &Value, options: &Value) -> JsResult<Value> {
-    let Value::Obj(o) = like else {
+    let View::Obj(o) = like.view() else {
         return vm.type_error("argument must be an object");
     };
     reject_calendar_or_zone(vm, o)?;
@@ -103,7 +104,7 @@ fn to_string(vm: &mut Vm, ym: PlainYearMonthData, options: &Value) -> JsResult<V
 }
 
 fn to_plain_date(vm: &mut Vm, ym: PlainYearMonthData, item: &Value) -> JsResult<Value> {
-    let Value::Obj(o) = item else {
+    let View::Obj(o) = item.view() else {
         return vm.type_error("argument must be an object");
     };
     let input = read_fields(vm, o, DAY, 0, false)?;

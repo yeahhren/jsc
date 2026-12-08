@@ -1,5 +1,5 @@
 use crate::object::{Class, Obj};
-use crate::property::{Prop, PropKey, Slot, ALL};
+use crate::property::{Prop, PropKey, ALL};
 use crate::value::Value;
 
 #[repr(C)]
@@ -16,6 +16,8 @@ pub struct Layout {
     pub elems_ptr: u32,
     pub elems_len: u32,
     pub elems_cap: u32,
+    pub elems_kind: u32,
+    pub elems_lo: u32,
     pub array: u32,
     pub plain: u32,
     pub extensible: u32,
@@ -23,6 +25,8 @@ pub struct Layout {
     pub prop_size: u32,
     pub prop_flags: u32,
     pub rc_hdr: u32,
+    pub sparse: u32,
+    pub has_ro: u32,
 }
 
 pub const SIZE: usize = std::mem::size_of::<Layout>();
@@ -52,14 +56,14 @@ fn measure_env() -> Option<(u32, u32)> {
     let parent = Env::new(ScopeLayout::empty(), None);
     let e = Env::new(ScopeLayout::new(names, vec![false; 3], vec![0; 3]), Some(parent));
     e.borrow_mut().vars.reserve(5);
-    let raw = unsafe { *(&e as *const Env as *const usize) };
+    let raw = e.cell_ptr() as usize;
     let d = e.borrow();
     let dbase = &*d as *const _ as usize;
-    let hdr = e.0.as_ptr() as usize - raw;
+    let hdr = dbase - raw;
     let (vp, _, _) = vec_words(&d.vars)?;
     let vars_off = hdr + std::ptr::addr_of!(d.vars) as usize - dbase + vp as usize;
     let par_off = hdr + std::ptr::addr_of!(d.parent) as usize - dbase;
-    let pw = unsafe { *((e.0.as_ptr() as usize + (std::ptr::addr_of!(d.parent) as usize - dbase)) as *const usize) };
+    let pw = unsafe { *((dbase + (std::ptr::addr_of!(d.parent) as usize - dbase)) as *const usize) };
     let prm = d.parent.as_ref().map(|p| unsafe { *(p as *const Env as *const usize) });
     if prm != Some(pw) {
         return None;
@@ -78,7 +82,7 @@ pub fn measure() -> Option<Layout> {
             d.props.insert(PropKey::Index(i), Prop::data(Value::Num(i as f64), ALL));
         }
     }
-    let raw = unsafe { *(&o as *const Obj as *const usize) };
+    let raw = o.0.as_ptr() as usize;
     let d = o.borrow();
     let dbase = &*d as *const _ as usize;
     let cell = o.0.data.as_ptr() as usize;
@@ -89,19 +93,19 @@ pub fn measure() -> Option<Layout> {
     let (shape_off, vals_off, elems_off, dict_off, gen_off) = d.props.probe();
     let props_off = std::ptr::addr_of!(d.props) as usize - dbase;
     let (vals, elems) = d.props.probe_vecs();
-    let (vp, vl, vc) = vec_words(vals)?;
-    let (ep, el, ec) = vec_words(elems)?;
+    let _ = vals;
+    let (vp, vl, vc) = (crate::propvec::PTR_OFF, crate::propvec::LEN_OFF, crate::propvec::CAP_OFF);
+    let (ep, el, ec, ek, elo) = elems.offsets();
+    let (ep, el, ec, ek, elo) = (ep as u32, el as u32, ec as u32, ek as u32, elo as u32);
     let env = measure_env()?;
     let sample = Prop::data(Value::Num(1.5), ALL);
     let pb = &sample as *const Prop as usize;
-    let tag = unsafe { *(pb as *const u8) };
-    let num = unsafe { *((pb + 8) as *const f64) };
-    if tag != 3 || num != 1.5 || !matches!(sample.slot, Slot::Data(_)) {
+    let word = unsafe { *(pb as *const u64) };
+    if word != Value::Num(1.5).to_bits() || sample.val().is_none() {
         return None;
     }
-    let acc = Slot::Accessor(Box::new(crate::property::Accessor { get: None, set: None }));
-    let acc_tag = unsafe { *(&acc as *const Slot as *const u8) };
-    if acc_tag < 9 {
+    let acc = Prop::accessor(None, None, 0);
+    if unsafe { *(&acc as *const Prop as *const u64) } >> 48 != crate::property::T_ACC {
         return None;
     }
     let base = (hdr + props_off) as u32;
@@ -118,13 +122,17 @@ pub fn measure() -> Option<Layout> {
         elems_ptr: rel(elems_off) + ep,
         elems_len: rel(elems_off) + el,
         elems_cap: rel(elems_off) + ec,
-        array: (hdr + std::ptr::addr_of!(d.array) as usize - dbase) as u32,
-        plain: (hdr + std::ptr::addr_of!(d.plain) as usize - dbase) as u32,
-        extensible: (hdr + std::ptr::addr_of!(d.extensible) as usize - dbase) as u32,
+        elems_kind: rel(elems_off) + ek,
+        elems_lo: rel(elems_off) + elo,
+        array: (hdr + std::ptr::addr_of!(d.props.array) as usize - dbase) as u32,
+        plain: (hdr + std::ptr::addr_of!(d.props.plain) as usize - dbase) as u32,
+        extensible: (hdr + std::ptr::addr_of!(d.props.extensible) as usize - dbase) as u32,
         proto: (hdr + std::ptr::addr_of!(d.proto) as usize - dbase) as u32,
         prop_size: std::mem::size_of::<Prop>() as u32,
         prop_flags: std::ptr::addr_of!(sample.flags) as usize as u32 - pb as u32,
         rc_hdr: crate::property::RC_HDR as u32,
+        sparse: (hdr + d.props.sparse_ptr() as usize - dbase) as u32,
+        has_ro: (hdr + d.props.has_ro_ptr() as usize - dbase) as u32,
     };
     if l.rc_hdr != 16 {
         return None;

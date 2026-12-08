@@ -1,3 +1,4 @@
+use crate::value::View;
 use super::{get_element, is_valid_index, set_element, view_of, write};
 use crate::builtins::arraybuffer::{is_fixed_length, is_immutable, is_shared};
 use crate::convert::{number_to_jsstr, string_to_number};
@@ -59,7 +60,7 @@ pub fn set(vm: &mut Vm, o: &Obj, index: f64, value: &Value, receiver: &Value) ->
     if is_immutable(&v.buffer) {
         return Ok(Err(false));
     }
-    if matches!(receiver, Value::Obj(r) if r.ptr_eq(o)) {
+    if matches!(receiver.view(), View::Obj(r) if r.ptr_eq(o)) {
         set_element(vm, &v, index, value)?;
         return Ok(Err(true));
     }

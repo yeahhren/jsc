@@ -1,7 +1,10 @@
+use crate::value::View;
 use crate::bytecode::ScopeLayout;
 use crate::object::Obj;
 use crate::value::Value;
+use crate::gc::handle::{self, Header, K_ENV, T_ENV};
 use std::cell::{Ref, RefCell, RefMut};
+use std::num::NonZeroU64;
 use std::rc::Rc;
 
 pub enum EnvKind {
@@ -16,31 +19,68 @@ pub struct EnvData {
     pub parent: Option<Env>,
 }
 
-#[derive(Clone)]
-pub struct Env(pub Rc<RefCell<EnvData>>);
+#[derive(Clone, Copy)]
+#[repr(transparent)]
+pub struct Env(NonZeroU64);
+
+#[repr(C)]
+struct EnvBox {
+    hdr: Header,
+    cell: RefCell<EnvData>,
+}
 
 impl Env {
+    fn alloc(data: EnvData) -> Env {
+        unsafe {
+            let (payload, idx) = crate::objref::alloc_cell(K_ENV, std::mem::size_of::<EnvBox>());
+            (payload as *mut RefCell<EnvData>).write(RefCell::new(data));
+            Env(NonZeroU64::new_unchecked(handle::word_of(T_ENV, idx)))
+        }
+    }
+
+    #[inline(always)]
+    pub fn idx(&self) -> u32 {
+        self.0.get() as u32
+    }
+
+    #[inline(always)]
+    pub fn word(&self) -> u64 {
+        self.0.get()
+    }
+
+    #[inline(always)]
+    pub fn from_idx(idx: u32) -> Env {
+        Env(unsafe { NonZeroU64::new_unchecked(handle::word_of(T_ENV, idx)) })
+    }
+
+    #[inline(always)]
+    pub fn cell_ptr(&self) -> *const RefCell<EnvData> {
+        unsafe { *handle::base().add(self.idx() as usize) as *const RefCell<EnvData> }
+    }
+
+    #[inline(always)]
+    pub fn ptr_eq(&self, other: &Env) -> bool {
+        self.0 == other.0
+    }
+
     pub fn new(layout: Rc<ScopeLayout>, parent: Option<Env>) -> Env {
         let vars = layout.tdz.iter().map(|t| if *t { Value::Empty } else { Value::Undefined }).collect();
-        Env(Rc::new(RefCell::new(EnvData { vars, layout, kind: EnvKind::Declarative, parent })))
+        Env::alloc(EnvData { vars, layout, kind: EnvKind::Declarative, parent })
     }
 
     pub fn with_object(obj: Obj, parent: Option<Env>) -> Env {
-        Env(Rc::new(RefCell::new(EnvData {
-            vars: Vec::new(),
-            layout: ScopeLayout::empty(),
-            kind: EnvKind::Object(obj),
-            parent,
-        })))
+        Env::alloc(EnvData { vars: Vec::new(), layout: ScopeLayout::empty(), kind: EnvKind::Object(obj), parent })
     }
 
     #[inline(always)]
     pub fn borrow(&self) -> Ref<'_, EnvData> {
-        self.0.borrow()
+        unsafe { (*self.cell_ptr()).borrow() }
     }
 
+    #[inline(always)]
     pub fn borrow_mut(&self) -> RefMut<'_, EnvData> {
-        self.0.borrow_mut()
+        crate::gc::collect::barrier(self.idx());
+        unsafe { (*self.cell_ptr()).borrow_mut() }
     }
 
     pub fn parent(&self) -> Option<Env> {
@@ -83,26 +123,24 @@ impl Env {
 
     #[inline(always)]
     pub fn get(&self, slot: usize) -> Value {
-        match &self.borrow().vars[slot] {
-            Value::Num(n) => Value::Num(*n),
-            other => other.clone(),
-        }
+        self.borrow().vars[slot].clone()
     }
 
     pub fn set(&self, slot: usize, v: Value) {
         self.borrow_mut().vars[slot] = v;
+
     }
 
     pub fn copy(&self) -> Env {
         let d = self.borrow();
-        Env(Rc::new(RefCell::new(EnvData {
+        Env::alloc(EnvData {
             vars: d.vars.clone(),
             layout: d.layout.clone(),
             kind: match &d.kind {
                 EnvKind::Declarative => EnvKind::Declarative,
-                EnvKind::Object(o) => EnvKind::Object(o.clone()),
+                EnvKind::Object(o) => EnvKind::Object(*o),
             },
-            parent: d.parent.clone(),
-        })))
+            parent: d.parent,
+        })
     }
 }

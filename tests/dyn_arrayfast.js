@@ -1,0 +1,22 @@
+const out = [];
+const show = a => JSON.stringify(a) + ' ' + a.length + ' ' + Object.keys(a).join(',');
+const h = [1, , 3, , 5]; out.push(show(h.slice())); out.push(show(h.slice(1, 4))); out.push(show(h.slice(-2))); out.push(show(h.slice(3, 1)));
+const long = [1, 2, 3]; long.length = 6; out.push(show(long.slice(1))); out.push(show(long.slice(4)));
+out.push(show([true, false, true].slice(1))); out.push(show([1.5, 'a', 2].slice(0, 2)));
+out.push(show(h.concat([7, , 9], 10, [11]))); out.push(show([].concat([], [1]))); out.push(show([1].concat(h, h)));
+out.push(show([1, 2].concat([true, false], ['s'])));
+class MyArr extends Array { }
+const m = MyArr.from([1, 2, 3]); out.push(m.slice(1) instanceof MyArr); out.push(m.map(x => x * 2) instanceof MyArr); out.push(m.filter(x => x > 1).constructor.name);
+out.push(m.concat([4]) instanceof MyArr);
+const sp = [1, 2]; sp[Symbol.isConcatSpreadable] = false; out.push(show([0].concat(sp)).length);
+const ns = { length: 2, 0: 'a', 1: 'b', [Symbol.isConcatSpreadable]: true }; out.push(show([0].concat(ns)));
+out.push(show(h.map(x => x * 2))); out.push(show(h.filter(x => x > 1))); out.push(show([1, 2, 3].map((x, i, a) => a.length + i)));
+const arr = [1, 2, 3, 4]; out.push(show(arr.map((x, i) => { if (i === 0) arr.pop(); return x; })));
+const arr2 = [1, 2, 3]; out.push(show(arr2.filter((x, i) => { if (i === 0) arr2.push(9); return true; })));
+out.push(show([3, 4].map(String))); out.push(show(['a', 'b'].map(s => s + 1))); out.push(show([1, 2, 3].map(x => x > 1)));
+const fz = Object.freeze([1, 2, 3]); out.push(show(fz.slice(1))); out.push(show(fz.concat([4]))); out.push(show(fz.map(x => x + 1)));
+Array.prototype[1] = 'P'; out.push(show([0, , 2].slice())); out.push(show([0, , 2].concat([5]))); delete Array.prototype[1];
+const sub = Object.create(Array.prototype); out.push(show(Array.prototype.slice.call({ length: 2, 0: 'x', 1: 'y' })));
+Object.defineProperty(Array, Symbol.species, { get() { return function (n) { return { length: 0, custom: true }; }; } });
+out.push(JSON.stringify([1, 2].slice()) + JSON.stringify([1, 2].map(x => x)));
+console.log(out.join('\n'));

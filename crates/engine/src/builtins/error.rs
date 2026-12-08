@@ -1,3 +1,4 @@
+use crate::value::View;
 use super::link_constructor;
 use crate::native::arg;
 use crate::object::{Class, Obj};
@@ -17,7 +18,7 @@ const KINDS: [(ErrorKind, &str, &str); 7] = [
 ];
 
 pub fn install_cause(vm: &mut Vm, e: &Obj, options: &Value) -> JsResult<()> {
-    if let Value::Obj(opts) = options {
+    if let View::Obj(opts) = options.view() {
         let key = PropKey::name("cause");
         if vm.has_property(opts, &key)? {
             let cause = vm.get(opts, &key)?;
@@ -48,16 +49,16 @@ pub fn construct_error(
 }
 
 fn error_to_string(vm: &mut Vm, this: &Value) -> JsResult<Value> {
-    let Value::Obj(o) = this else {
+    let View::Obj(o) = this.view() else {
         return vm.type_error("Error.prototype.toString called on non-object");
     };
-    let name = match vm.get_str(o, "name")? {
-        Value::Undefined => JsStr::from("Error"),
-        v => vm.to_string(&v)?,
+    let name = match vm.get_str(o, "name")?.view() {
+        View::Undefined => JsStr::from("Error"),
+        v => vm.to_string(&v.to_value())?,
     };
-    let msg = match vm.get_str(o, "message")? {
-        Value::Undefined => JsStr::empty(),
-        v => vm.to_string(&v)?,
+    let msg = match vm.get_str(o, "message")?.view() {
+        View::Undefined => JsStr::empty(),
+        v => vm.to_string(&v.to_value())?,
     };
     if name.is_empty() {
         return Ok(Value::Str(msg));
@@ -70,14 +71,14 @@ fn error_to_string(vm: &mut Vm, this: &Value) -> JsResult<Value> {
 
 fn init_stack(vm: &mut Vm, base_proto: &Obj) {
     let getter = vm.native_fn("get stack", 0, |vm, this, _, _| {
-        let Value::Obj(o) = this else {
+        let View::Obj(o) = this.view() else {
             return vm.type_error("Error.prototype.stack getter called on non-object");
         };
         if !matches!(o.borrow().class, Class::Error) {
             return Ok(Value::Undefined);
         }
         let header = match error_to_string(vm, this) {
-            Ok(Value::Str(s)) => s.to_rust(),
+            Ok(v) if v.is_str() => v.as_str().unwrap().to_rust(),
             _ => String::from("Error"),
         };
         Ok(Value::str(&format!("{header}
@@ -85,7 +86,7 @@ fn init_stack(vm: &mut Vm, base_proto: &Obj) {
     });
     let home = base_proto.clone();
     let setter = vm.native_fn("set stack", 1, move |vm, this, args, _| {
-        let Value::Obj(o) = this else {
+        let View::Obj(o) = this.view() else {
             return vm.type_error("Error.prototype.stack setter called on non-object");
         };
         if o.ptr_eq(&home) {
@@ -93,7 +94,7 @@ fn init_stack(vm: &mut Vm, base_proto: &Obj) {
         }
         let key = PropKey::name("stack");
         let value = arg(args, 0);
-        if !matches!(value, Value::Str(_)) {
+        if !matches!(value.view(), View::Str(_)) {
             return vm.type_error("Error.prototype.stack must be set to a string");
         }
         if vm.get_own_property(o, &key)?.is_none() {
@@ -136,7 +137,7 @@ pub fn init(vm: &mut Vm) {
     if let Some(base) = base_ctor {
         vm.def_fn(&base, "captureStackTrace", 1, |_, _, _, _| Ok(Value::Undefined));
         vm.def_fn(&base, "isError", 1, |_, _, args, _| {
-            Ok(Value::Bool(matches!(args.first(), Some(Value::Obj(o)) if matches!(o.borrow().class, Class::Error))))
+            Ok(Value::Bool(args.first().and_then(|v| v.as_object()).map_or(false, |o| matches!(o.borrow().class, Class::Error))))
         });
         init_aggregate(vm, &base_proto, &base);
         init_suppressed(vm, &base_proto, &base);
@@ -148,7 +149,7 @@ fn init_aggregate(vm: &mut Vm, base_proto: &Obj, base_ctor: &Obj) {
     let captured = proto.clone();
     let ctor = vm.native_ctor("AggregateError", 2, move |vm, _, args, nt| {
         let e = construct_error(vm, &captured, nt, &arg(args, 1), &arg(args, 2))?;
-        if let Value::Obj(o) = &e {
+        if let View::Obj(o) = (&e).view() {
             let list = vm.iterate_to_vec(&arg(args, 0))?;
             let errors = vm.new_array(list);
             o.set_raw("errors", Value::Obj(errors), HIDDEN);
@@ -166,7 +167,7 @@ fn init_suppressed(vm: &mut Vm, base_proto: &Obj, base_ctor: &Obj) {
     let captured = proto.clone();
     let ctor = vm.native_ctor("SuppressedError", 3, move |vm, _, args, nt| {
         let e = construct_error(vm, &captured, nt, &arg(args, 2), &Value::Undefined)?;
-        if let Value::Obj(o) = &e {
+        if let View::Obj(o) = (&e).view() {
             o.set_raw("error", arg(args, 0), HIDDEN);
             o.set_raw("suppressed", arg(args, 1), HIDDEN);
         }

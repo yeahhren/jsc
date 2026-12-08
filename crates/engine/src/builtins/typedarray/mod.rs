@@ -13,6 +13,7 @@ mod sort;
 
 pub use element::Kind;
 
+use crate::value::View;
 use crate::builtins::arraybuffer::{allocate_default, is_immutable, read_bytes, write_bytes, ViewData};
 use crate::builtins::species_constructor;
 use crate::object::{Class, Obj};
@@ -27,7 +28,7 @@ pub fn view_of(o: &Obj) -> Option<ViewData> {
 }
 
 pub fn this_view(vm: &mut Vm, this: &Value, method: &str) -> JsResult<(Obj, ViewData)> {
-    if let Value::Obj(o) = this {
+    if let View::Obj(o) = this.view() {
         if let Some(v) = view_of(o) {
             return Ok((o.clone(), v));
         }
@@ -139,7 +140,8 @@ pub fn create_from_constructor(vm: &mut Vm, ctor: &Value, args: &[Value], write:
     let created = vm.construct(ctor, args, None)?;
     let (o, v, len) =
         if write { validate_write(vm, &created, "constructor")? } else { validate(vm, &created, "constructor")? };
-    if let [Value::Num(n)] = args {
+    if let [Some(n)] = args.iter().map(|v| v.as_num()).collect::<Vec<_>>()[..] {
+        let n = &n;
         if (len as f64) < *n {
             return vm.type_error("Derived TypedArray constructor created an array which was too small");
         }

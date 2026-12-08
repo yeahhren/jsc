@@ -83,7 +83,7 @@ fn group_by(vm: &mut Vm, args: &[Value]) -> JsResult<Value> {
         };
         let existing = with_table(&map, true, |t| t.get(&key).cloned()).flatten();
         match existing {
-            Some(Value::Obj(group)) => vm.array_append(&group, v),
+            Some(g) if g.is_object() => vm.array_append(&g.as_object().unwrap().clone(), v),
             _ => {
                 let group = vm.new_array(vec![v]);
                 with_table(&map, true, |t| t.set(key, Value::Obj(group)));

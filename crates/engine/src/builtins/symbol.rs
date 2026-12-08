@@ -1,3 +1,4 @@
+use crate::value::View;
 use super::link_constructor;
 use crate::native::arg;
 use crate::object::Class;
@@ -8,9 +9,9 @@ use crate::value::{JsResult, Value};
 use crate::vm::Vm;
 
 fn this_symbol(vm: &mut Vm, this: &Value) -> JsResult<Symbol> {
-    let found = match this {
-        Value::Sym(s) => Some(s.clone()),
-        Value::Obj(o) => match &o.borrow().class {
+    let found = match this.view() {
+        View::Sym(s) => Some(s.clone()),
+        View::Obj(o) => match &o.borrow().class {
             Class::Symbol(s) => Some(s.clone()),
             _ => None,
         },
@@ -33,9 +34,9 @@ pub fn init(vm: &mut Vm) {
         if nt.is_some() {
             return vm.type_error("Symbol is not a constructor");
         }
-        let desc = match arg(args, 0) {
-            Value::Undefined => None,
-            v => Some(vm.to_string(&v)?),
+        let desc = match arg(args, 0).view() {
+            View::Undefined => None,
+            v => Some(vm.to_string(&v.to_value())?),
         };
         Ok(Value::Sym(Symbol::new(desc)))
     });
@@ -71,9 +72,9 @@ pub fn init(vm: &mut Vm) {
         vm.symbol_registry.insert(key, s.clone());
         Ok(Value::Sym(s))
     });
-    vm.def_fn(&ctor, "keyFor", 1, |vm, _, args, _| match arg(args, 0) {
-        Value::Sym(s) if s.0.registered => Ok(s.description().map_or(Value::Undefined, |d| Value::Str(d.clone()))),
-        Value::Sym(_) => Ok(Value::Undefined),
+    vm.def_fn(&ctor, "keyFor", 1, |vm, _, args, _| match arg(args, 0).view() {
+        View::Sym(s) if s.registered => Ok(s.description().map_or(Value::Undefined, |d| Value::Str(d.clone()))),
+        View::Sym(_) => Ok(Value::Undefined),
         _ => vm.type_error("not a symbol"),
     });
 

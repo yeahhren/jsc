@@ -1,3 +1,4 @@
+use crate::value::View;
 use crate::arith::Arith;
 use crate::bytecode::FuncCode;
 use crate::convert::strict_equals;
@@ -20,29 +21,21 @@ pub struct FastCtx {
 pub type FastFn = unsafe extern "C" fn(*mut Vm, *const FastCtx, *const Value, u32, *mut Value) -> u32;
 
 pub const VALUE_SIZE: usize = std::mem::size_of::<Value>();
-pub const TAG_UNDEFINED: u8 = 0;
-pub const TAG_NULL: u8 = 1;
-pub const TAG_BOOL: u8 = 2;
-pub const TAG_NUM: u8 = 3;
-pub const TAG_EMPTY: u8 = 8;
 
 pub fn layout_ok() -> bool {
+    use crate::value::*;
     let n = Value::Num(1.5);
     let b = Value::Bool(true);
-    let e = Value::Empty;
-    unsafe {
-        let pn = &n as *const Value as *const u8;
-        let pb = &b as *const Value as *const u8;
-        let pe = &e as *const Value as *const u8;
-        VALUE_SIZE == 16
-            && *pn == TAG_NUM
-            && *(pn.add(8) as *const f64) == 1.5
-            && *pb == TAG_BOOL
-            && *pb.add(1) == 1
-            && *pe == TAG_EMPTY
-            && *(&Value::Undefined as *const Value as *const u8) == TAG_UNDEFINED
-            && *(&Value::Null as *const Value as *const u8) == TAG_NULL
-    }
+    VALUE_SIZE == 8
+        && n.to_bits() == 1.5f64.to_bits()
+        && b.to_bits() == (T_BOOL << TAG_SHIFT) | 1
+        && Value::Bool(false).to_bits() == T_BOOL << TAG_SHIFT
+        && Value::Undefined.to_bits() == UNDEFINED_BITS
+        && Value::Null.to_bits() == NULL_BITS
+        && Value::Empty.to_bits() == EMPTY_BITS
+        && Value::Num(f64::NAN).is_num()
+        && Value::Num(-f64::NAN).is_num()
+        && (0.0f64 / std::hint::black_box(0.0f64)).to_bits() < NUM_LIMIT
 }
 
 #[inline]
@@ -98,7 +91,7 @@ pub unsafe extern "C" fn jsc_f_str(ctx: *const FastCtx, idx: u32, dst: *mut Valu
 #[no_mangle]
 pub unsafe extern "C" fn jsc_f_binop(vm: *mut Vm, op: u32, a: *mut Value, b: *mut Value, dst: *mut Value, exc: *mut Value) -> u32 {
     if op == 0 {
-        if let (Value::Str(x), Value::Str(y)) = (&*a, &*b) {
+        if let (View::Str(x), View::Str(y)) = ((&*a).view(), (&*b).view()) {
             let r = Value::Str(x.concat(y));
             take(a);
             take(b);
@@ -196,7 +189,7 @@ pub const GC_EPOCH: i32 = 12;
 pub const GC_REALM: i32 = 16;
 
 pub fn new_global_cache() -> usize {
-    Box::into_raw(Box::new(GlobalCache { slot: 0, gen: 0, epoch: 0, realm: 0, pad: 0 })) as usize
+    crate::gc::pin(Box::new(GlobalCache { slot: 0, gen: 0, epoch: 0, realm: 0, pad: 0 })) as usize
 }
 
 #[no_mangle]
@@ -212,9 +205,9 @@ pub unsafe extern "C" fn jsc_f_getglobal_cached(
     let name = &code(ctx).strs[idx as usize];
     let c = &mut *cache;
     if c.slot != 0 && c.epoch == vm.lex_epoch && c.realm == vm.realm && c.gen == vm.global.borrow().props.gen_now() {
-        let tag = (c.slot as *const u8).read();
-        if tag < 8 {
-            std::ptr::write(dst, (*(c.slot as *const Value)).clone());
+        let cur = &*(c.slot as *const Value);
+        if !cur.is_empty() && cur.tag() < crate::property::T_ACC {
+            std::ptr::write(dst, cur.clone());
             return 0;
         }
     }
@@ -263,7 +256,7 @@ pub unsafe extern "C" fn jsc_f_setprop(vm: *mut Vm, ctx: *const FastCtx, idx: u3
 
 #[no_mangle]
 pub unsafe extern "C" fn jsc_f_getelem(vm: *mut Vm, base: *mut Value, exc: *mut Value) -> u32 {
-    if let (Value::Obj(o), Value::Num(i)) = (&*base, &*base.add(1)) {
+    if let (View::Obj(o), View::Num(i)) = ((&*base).view(), (&*base.add(1)).view()) {
         if let Some(x) = crate::builtins::typedarray::direct::get(o, *i) {
             drop(take(base));
             std::ptr::write(base, Value::Num(x));
@@ -283,7 +276,7 @@ pub unsafe extern "C" fn jsc_f_getelem(vm: *mut Vm, base: *mut Value, exc: *mut 
 
 #[no_mangle]
 pub unsafe extern "C" fn jsc_f_setelem(vm: *mut Vm, ctx: *const FastCtx, base: *mut Value, exc: *mut Value) -> u32 {
-    if let (Value::Obj(o), Value::Num(i), Value::Num(x)) = (&*base, &*base.add(1), &*base.add(2)) {
+    if let (View::Obj(o), View::Num(i), View::Num(x)) = ((&*base).view(), (&*base.add(1)).view(), (&*base.add(2)).view()) {
         if crate::builtins::typedarray::direct::set(o, *i, *x) {
             let x = *x;
             drop(take(base));
@@ -343,13 +336,17 @@ const _: () = assert!(std::mem::offset_of!(CallCache, narity) == CC_NARITY as us
 const _: () = assert!(std::mem::offset_of!(CallCache, nf) == CC_NF as usize);
 pub const VM_DEPTH: i32 = std::mem::offset_of!(Vm, depth) as i32;
 pub const VM_MAX_DEPTH: i32 = std::mem::offset_of!(Vm, max_depth) as i32;
+pub const VM_STACK_LIMIT: i32 = std::mem::offset_of!(Vm, stack_limit) as i32;
+pub const VM_AP_WORD: i32 = std::mem::offset_of!(Vm, ap_word) as i32;
+pub const VM_OP_WORD: i32 = std::mem::offset_of!(Vm, op_word) as i32;
 pub const VM_REALM: i32 = std::mem::offset_of!(Vm, realm) as i32;
 pub const VM_EPOCH: i32 = std::mem::offset_of!(Vm, lex_epoch) as i32;
+pub const VM_HANDLES: i32 = std::mem::offset_of!(Vm, handles) as i32;
 pub const VM_GLOBAL: i32 = std::mem::offset_of!(Vm, global) as i32;
 
 
 pub fn new_call_cache() -> usize {
-    Box::into_raw(Box::new(CallCache { obj: 0, ff: 0, code: 0, env: 0, realm: 0, pad: 0, keep: None, nobj: 0, intr: 0, narity: 0, nf: 0, nfast: 0 })) as usize
+    crate::gc::pin(Box::new(CallCache { obj: 0, ff: 0, code: 0, env: 0, realm: 0, pad: 0, keep: None, nobj: 0, intr: 0, narity: 0, nf: 0, nfast: 0 })) as usize
 }
 
 unsafe fn fill_cache(cache: *mut CallCache, o: &Obj) {
@@ -388,7 +385,7 @@ unsafe fn fill_cache(cache: *mut CallCache, o: &Obj) {
 
 #[no_mangle]
 pub unsafe extern "C" fn jsc_f_call_cached(vm: *mut Vm, argc: u32, base: *mut Value, exc: *mut Value, cache: *mut CallCache) -> u32 {
-    if let Value::Obj(o) = &*base {
+    if let View::Obj(o) = (&*base).view() {
         let c = &mut *cache;
         c.pad = c.pad.wrapping_add(1);
         if c.pad & 15 == 1 {
@@ -419,6 +416,23 @@ pub extern "C" fn jsc_f_numop(op: u32, x: f64, y: f64) -> f64 {
         27 => to_int32_f64(x).wrapping_mul(to_int32_f64(y)) as f64,
         28 => x.tan(),
         29 => x.atan(),
+        40 => x.log2(),
+        41 => x.log10(),
+        42 => x.ln_1p(),
+        43 => x.exp_m1(),
+        44 => x.cbrt(),
+        45 => crate::builtins::math::js_sign(x),
+        46 => x as f32 as f64,
+        47 => x.asin(),
+        48 => x.acos(),
+        49 => x.sinh(),
+        50 => x.cosh(),
+        51 => x.tanh(),
+        52 => x.asinh(),
+        53 => x.acosh(),
+        54 => x.atanh(),
+        55 => to_uint32_f64(x).leading_zeros() as f64,
+        60 => x.hypot(y),
         _ => f64::NAN,
     }
 }
@@ -481,14 +495,11 @@ unsafe fn construct_direct(vm: &mut Vm, f: &Obj, args: &[Value]) -> Option<JsRes
         i
     };
     let proto = match fd.props.val_at(i) {
-        Some(crate::property::Prop { slot: crate::property::Slot::Data(Value::Obj(p)), .. }) => p.clone(),
+        Some(p) if p.val().is_some_and(|v| v.is_object()) => p.val().unwrap().as_object().unwrap().clone(),
         _ => return None,
     };
-    let obj = Obj::new(Some(proto), crate::object::Class::Ordinary);
     let cap = code.ctor_cap.get() as usize;
-    if cap > 0 {
-        obj.borrow_mut().props.reserve_named(cap);
-    }
+    let obj = Obj::with_inline(Some(proto), crate::object::Class::Ordinary, if cap > 0 { cap } else { 4 });
     let this = Value::Obj(obj);
     let ctx = FastCtx { code: code as *const FuncCode, env: &c.env, this: &this, func: f, nt: f };
     let mut out = std::mem::MaybeUninit::<Value>::uninit();
@@ -499,7 +510,7 @@ unsafe fn construct_direct(vm: &mut Vm, f: &Obj, args: &[Value]) -> Option<JsRes
     if st != 0 {
         return Some(Err(v));
     }
-    if let Value::Obj(o) = &this {
+    if let View::Obj(o) = (&this).view() {
         let n = o.borrow().props.named_count();
         if n > code.ctor_cap.get() as usize && n < 64 {
             code.ctor_cap.set(n as u8);
@@ -514,7 +525,7 @@ pub unsafe extern "C" fn jsc_f_new(vm: *mut Vm, argc: u32, base: *mut Value, exc
     let ctor = take(base);
     let n = argc as usize;
     let args = std::slice::from_raw_parts(base.add(1), n);
-    if let Value::Obj(f) = &ctor {
+    if let View::Obj(f) = (&ctor).view() {
         if let Some(r) = construct_direct(vm, f, args) {
             for i in 0..n {
                 take(base.add(1 + i));
@@ -522,7 +533,7 @@ pub unsafe extern "C" fn jsc_f_new(vm: *mut Vm, argc: u32, base: *mut Value, exc
             return done(r, base, exc);
         }
     }
-    let r = if matches!(&ctor, Value::Obj(o) if o.is_constructor()) {
+    let r = if matches!((&ctor).view(), View::Obj(o) if o.is_constructor()) {
         vm.construct(&ctor, args, None)
     } else {
         vm.type_error(&format!("{} is not a constructor", crate::exec::describe(&ctor)))
@@ -556,10 +567,10 @@ pub unsafe extern "C" fn jsc_f_env_enter(vm: *mut Vm, ctx: *const FastCtx, out: 
             let t = if c.strict {
                 this.clone()
             } else {
-                match this {
-                    Value::Undefined | Value::Null | Value::Empty => Value::Obj((*vm).global.clone()),
-                    Value::Obj(_) => this.clone(),
-                    other => Value::Obj((*vm).to_object(other)?),
+                match this.view() {
+                    View::Undefined | View::Null | View::Empty => Value::Obj((*vm).global.clone()),
+                    View::Obj(_) => this.clone(),
+                    _ => Value::Obj((*vm).to_object(this)?),
                 }
             };
             env.set(s as usize, t);
@@ -619,6 +630,13 @@ pub unsafe extern "C" fn jsc_f_closure(vm: *mut Vm, ctx: *const FastCtx, idx: u3
     let c = code(ctx).funcs[idx as usize].clone();
     let env = (*env_borrowed(cur)).clone();
     std::ptr::write(dst, Value::Obj((*vm).make_function(c, Some(env))));
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn jsc_f_closure_plain(vm: *mut Vm, ctx: *const FastCtx, idx: u32, dst: *mut Value) {
+    let c = code(ctx).funcs[idx as usize].clone();
+    let env = (*(*ctx).env).clone();
+    std::ptr::write(dst, Value::Obj((*vm).make_function(c, env)));
 }
 
 #[no_mangle]
@@ -701,10 +719,10 @@ pub unsafe extern "C" fn jsc_f_special(vm: *mut Vm, ctx: *const FastCtx, kind: u
             if code(ctx).strict {
                 Ok(this.clone())
             } else {
-                match this {
-                    Value::Undefined | Value::Null | Value::Empty => Ok(Value::Obj((*vm).global.clone())),
-                    Value::Obj(_) => Ok(this.clone()),
-                    other => (*vm).to_object(other).map(Value::Obj),
+                match this.view() {
+                    View::Undefined | View::Null | View::Empty => Ok(Value::Obj((*vm).global.clone())),
+                    View::Obj(_) => Ok(this.clone()),
+                    _ => (*vm).to_object(this).map(Value::Obj),
                 }
             }
         }
@@ -720,17 +738,20 @@ pub unsafe extern "C" fn jsc_f_loadthis(vm: *mut Vm, dst: *mut Value) {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn jsc_f_tick(vm: *mut Vm, exc: *mut Value) -> u32 {
+pub unsafe extern "C" fn jsc_f_tick(vm: *mut Vm, exc: *mut Value, ctx: *const FastCtx, pc: u32) -> u32 {
+    let osr = crate::tier::tick((*ctx).code, pc);
     let vm = &mut *vm;
     vm.ticks = vm.ticks.wrapping_add(1024);
+    crate::gc::collect::poll(vm);
     if vm.deadline_exceeded() {
         let r: JsResult<()> = vm.range_error("Execution time limit exceeded");
         return done_unit(r, exc);
     }
-    if crate::heap::collection_due() {
-        crate::heap::collect();
+    if osr {
+        2
+    } else {
+        0
     }
-    0
 }
 
 #[no_mangle]
@@ -855,6 +876,7 @@ fn symbols_core() -> Vec<(&'static str, usize)> {
         ("jsc_f_env_copy", jsc_f_env_copy as usize),
         ("jsc_f_env_release", jsc_f_env_release as usize),
         ("jsc_f_closure", jsc_f_closure as usize),
+        ("jsc_f_closure_plain", jsc_f_closure_plain as usize),
         ("jsc_f_getvar_env", jsc_f_getvar_env as usize),
         ("jsc_f_setvar_env", jsc_f_setvar_env as usize),
         ("jsc_f_getouter", jsc_f_getouter as usize),
@@ -862,6 +884,10 @@ fn symbols_core() -> Vec<(&'static str, usize)> {
         ("jsc_f_special", jsc_f_special as usize),
         ("jsc_f_loadthis", jsc_f_loadthis as usize),
         ("jsc_f_tick", jsc_f_tick as usize),
+        ("jsc_f_hot", crate::tier::jsc_f_hot as usize),
+        ("jsc_f_guardcode", jsc_f_guardcode as usize),
+        ("jsc_f_guardfn", jsc_f_guardfn as usize),
+        ("jsc_f_guardprop", jsc_f_guardprop as usize),
         ("jsc_f_cleanup", jsc_f_cleanup as usize),
         ("jsc_f_unwind", jsc_f_unwind as usize),
     ]
@@ -877,6 +903,44 @@ pub fn attach_fast(root: &Rc<FuncCode>, fns: &[Option<FastFn>]) {
     for (code, f) in crate::aot::flatten(root).iter().zip(fns) {
         if f.is_some() {
             code.fast.set(*f);
+        }
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn jsc_f_guardfn(vm: *mut Vm, v: *const Value, want: usize) -> u32 {
+    use crate::object::{Class, FuncKind};
+    let View::Obj(o) = (&*v).view() else { return 0 };
+    let d = &*o.0.data.as_ptr();
+    let Class::Function(k) = &d.class else { return 0 };
+    let FuncKind::Closure(c) = &**k else { return 0 };
+    (c.realm == (*vm).realm && c.code.fast.get().map(|f| f as usize) == Some(want)) as u32
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn jsc_f_guardcode(vm: *mut Vm, v: *const Value, want: usize) -> u32 {
+    use crate::object::{Class, FuncKind};
+    let View::Obj(o) = (&*v).view() else { return 0 };
+    let d = &*o.0.data.as_ptr();
+    let Class::Function(k) = &d.class else { return 0 };
+    let FuncKind::Closure(c) = &**k else { return 0 };
+    (c.realm == (*vm).realm && &*c.code as *const FuncCode as usize == want) as u32
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn jsc_f_guardprop(_vm: *mut Vm, ctx: *const FastCtx, idx: u32, v: *const Value) -> u32 {
+    use crate::object::Class;
+    let key = PropKey::from_jsstr(code(ctx).strs[idx as usize].clone());
+    let View::Obj(o) = (&*v).view() else { return 0 };
+    let mut cur = *o;
+    loop {
+        if matches!(cur.borrow().class, Class::Proxy(_)) || cur.get_own(&key).is_some() {
+            return 0;
+        }
+        let p = cur.borrow().proto;
+        match p {
+            Some(p) => cur = p,
+            None => return 1,
         }
     }
 }

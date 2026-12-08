@@ -89,6 +89,9 @@ pub fn define_function<M: Module>(
         b.seal_all_blocks();
         b.finalize(frontend);
     }
+    if crate::fast::defer_push(id, ctx) {
+        return Ok(());
+    }
     module.define_function(id, ctx).map_err(|e| anyhow!("native codegen failed: {e:?}"))?;
     module.clear_context(ctx);
     Ok(())
@@ -110,7 +113,7 @@ impl NativeJit {
             triple: None,
             opt_speed: optimize,
             pic: false,
-            verify: false,
+            verify: std::env::var_os("JSC_VERIFY").is_some(),
             native_cpu: true,
             fast_regalloc: !optimize,
         })?;
@@ -133,16 +136,35 @@ impl NativeJit {
         let mut ctx = self.module.make_context();
         let mut fbc = FunctionBuilderContext::new();
         let use_fast = std::env::var("JSC_NO_FAST").is_err();
-        for code in &all {
+        let max_fast: usize = std::env::var("JSC_FAST_MAX").ok().and_then(|v| v.parse().ok()).unwrap_or(usize::MAX);
+        for (fi, code) in all.iter().enumerate() {
             self.counter += 1;
             let id = self.module.declare_function(&format!("jsc_native_{}", self.counter), Linkage::Local, &native_sig(self.cc))?;
             define_function(&mut self.module, &mut ctx, &mut fbc, id, self.step, code, self.cc, self.frontend)?;
             ids.push(id);
             let mut fid = None;
-            if use_fast && crate::fast::eligible(code) {
+            if std::env::var_os("JSC_TIER_LOG").is_some() {
+                eprintln!("fn {fi} {} kind={:?} ops={} eligible={}", code.name.to_string(), code.kind, code.ops.len(), crate::fast::eligible(code));
+            }
+            let skip = std::env::var("JSC_FAST_SKIP").map(|v| v.split(',').any(|n| n == code.name.to_string())).unwrap_or(false);
+            if use_fast && !skip && fi < max_fast && crate::fast::eligible(code) {
                 let f = self.module.declare_function(&format!("jsc_fast_{}", self.counter), Linkage::Local, &crate::fast::emit::fast_sig(self.cc))?;
-                if crate::fast::define(&mut self.module, &mut ctx, &mut fbc, f, &self.helpers, code, self.cc, self.frontend, None, &[], crate::fast::Mode::Fast)? {
-                    fid = Some(f);
+                let attempt = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    crate::fast::define(&mut self.module, &mut ctx, &mut fbc, f, &self.helpers, code, self.cc, self.frontend, None, &[], crate::fast::Mode::Fast)
+                }));
+                match attempt {
+                    Ok(r) => {
+                        if r? {
+                            fid = Some(f);
+                        }
+                    }
+                    Err(_) => {
+                        ctx.clear();
+                        fbc = FunctionBuilderContext::new();
+                        if std::env::var_os("JSC_TIER_LOG").is_some() {
+                            eprintln!("fast codegen panicked for {} ({} ops); using the bytecode stepper", code.name.to_string(), code.ops.len());
+                        }
+                    }
                 }
             }
             fast_ids.push(fid);

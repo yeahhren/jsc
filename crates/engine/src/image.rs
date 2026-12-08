@@ -129,6 +129,7 @@ fn func_in(w: WireFunc, source: &Rc<str>, origin: &Rc<str>) -> Rc<FuncCode> {
         fast: Cell::new(None),
         num: Cell::new(0),
         ctor_cap: Cell::new(0),
+        hot: Cell::new(0),
     })
 }
 

@@ -1,3 +1,4 @@
+use crate::value::View;
 use crate::builtins::temporal::dur::Dur;
 use crate::builtins::temporal::host::{brand_of, create, DurationData};
 use crate::builtins::temporal::numeric::to_integer_if_integral;
@@ -56,9 +57,9 @@ pub fn to_duration(vm: &mut Vm, v: &Value) -> JsResult<Dur> {
     if let Some(d) = brand_of::<DurationData>(v) {
         return Ok(d.0);
     }
-    match v {
-        Value::Obj(o) => read_duration_fields(vm, o, None),
-        Value::Str(s) => match parse_duration(&s.to_rust()) {
+    match v.view() {
+        View::Obj(o) => read_duration_fields(vm, o, None),
+        View::Str(s) => match parse_duration(&s.to_rust()) {
             Some(d) => Ok(d),
             None => vm.range_error("invalid duration string"),
         },

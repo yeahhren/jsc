@@ -6,26 +6,25 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 const HELP: &str = "\
-jsc — ahead-of-time compiler for strict TypeScript/JavaScript (no GC, no VM)
+\x1b[31m jsc [dev]
+    > Ahead-of-time compiler for JavaScript
 
 USAGE
-  jsc build <file.ts> [-o out] [options]   compile to a native executable
-  jsc exec  <file.js> [--jit]              run any JavaScript on the dynamic engine (--jit: native code)
-  jsc run   <file.ts> [options]            compile in-memory (JIT) and run immediately
-  jsc dev   <file.ts> [options]            run with function-granular hot reload
-  jsc check <file.ts>                      type-check only
-  jsc mir   <file.ts> [--no-opt]           print the optimized mid-level IR
+  jsc build <file.ts> [-o out] [options]   Compile to a native executable
+  jsc exec  <file.js> [--jit]              Run any JavaScript on the dynamic engine (--jit: native code)
+  jsc run   <file.ts> [options]            Compile in-memory (JIT) and run immediately
+  jsc dev   <file.ts> [options]            Run with function-granular hot reload
 
 OPTIONS
-  --intl            (js) link the full Intl/Temporal runtime even if the program does not reference them
-  --no-opt          disable optimizations (fast compile)
-  --no-inline       disable the MIR inliner
-  --no-rc-opts      disable borrow inference / retain-release elision
-  --emit obj        write a relocatable object file instead of linking
-  --target <triple> cross-compile (e.g. aarch64-apple-ios, x86_64-unknown-linux-gnu)
-  --native          allow host-specific CPU features (not portable)
-  --time            print per-phase timings
-  --frames <n>      (dev) stop after n frames — for tests and CI
+  --intl            Link the full Intl/Temporal runtime even if the program does not reference them
+  --no-opt          Disable optimizations (fast compile)
+  --no-inline       Disable the MIR inliner
+  --lto <mode>      Whole-program optimisation: off, thin (default) or aggressive (closed world)
+  --no-rc-opts      Disable borrow inference / retain-release elision
+  --emit obj        Write a relocatable object file instead of linking
+  --target <triple> Cross-compile (e.g. aarch64-apple-ios, x86_64-unknown-linux-gnu)
+  --native          Allow host-specific CPU features (not portable)
+  --time            Print per-phase timings
 ";
 
 struct Args {
@@ -62,6 +61,15 @@ fn parse_args() -> Result<Args> {
             "--no-opt" => a.opts.optimize = false,
             "--no-inline" => a.opts.inline = false,
             "--no-rc-opts" => a.opts.rc_opts = false,
+            "--lto" => {
+                let v = it.next().unwrap_or_default();
+                a.opts.lto = match v.as_str() {
+                    "off" => jsc_compiler::fast::inline::Lto::Off,
+                    "thin" => jsc_compiler::fast::inline::Lto::Thin,
+                    "aggressive" | "full" => jsc_compiler::fast::inline::Lto::Aggressive,
+                    _ => bail!("--lto takes off, thin or aggressive"),
+                };
+            }
             "--native" => a.opts.native_cpu = true,
             "--verify" => a.opts.verify = true,
             "--time" => a.time = true,
@@ -93,12 +101,22 @@ fn parse_args() -> Result<Args> {
     Ok(a)
 }
 
+#[global_allocator]
+static ALLOC: jsc_engine::gc::GcAlloc = jsc_engine::gc::GcAlloc;
+
 fn ms(d: Duration) -> String {
     format!("{:.1}ms", d.as_secs_f64() * 1000.0)
 }
 
+const STACK_BYTES: usize = 256 * 1024 * 1024;
+
 fn main() {
-    if let Err(e) = real_main() {
+    let h = std::thread::Builder::new().stack_size(STACK_BYTES).spawn(real_main);
+    let r = match h {
+        Ok(h) => h.join().unwrap_or_else(|_| std::process::exit(70)),
+        Err(_) => real_main(),
+    };
+    if let Err(e) = r {
         eprintln!("{e}");
         std::process::exit(1);
     }
@@ -158,10 +176,7 @@ fn real_main() -> Result<()> {
             Ok(())
         }
         "exec" => {
-            if a.jit {
-                jsc_compiler::bc::enable_native_jit(true)?;
-            }
-            std::process::exit(dynamic::run(&file)?)
+            std::process::exit(dynamic::run(&file, a.jit)?)
         }
         "run" => run_jit(&file, &a),
         "dev" => dev(&file, &a),

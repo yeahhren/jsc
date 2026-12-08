@@ -1,3 +1,4 @@
+use crate::value::View;
 use super::cal::Cal;
 use super::dur::Dur;
 use super::iso::{IsoDate, IsoDateTime, IsoTime};
@@ -8,7 +9,7 @@ use crate::property::{PropKey, HIDDEN};
 use crate::value::{JsResult, Value};
 use crate::vm::Vm;
 
-pub trait Brand: Clone + 'static {
+pub trait Brand: Clone + crate::gc::trace::HostData + 'static {
     const NAME: &'static str;
     const CTOR: &'static str;
     const PROTO: &'static str;
@@ -16,6 +17,7 @@ pub trait Brand: Clone + 'static {
 
 macro_rules! brand {
     ($ty:ident, $name:literal) => {
+        crate::host_leaf!($ty);
         impl Brand for $ty {
             const NAME: &'static str = $name;
             const CTOR: &'static str = concat!("Temporal.", $name);
@@ -55,7 +57,7 @@ brand!(ZonedData, "ZonedDateTime");
 brand!(DurationData, "Duration");
 
 pub fn brand_of<T: Brand>(v: &Value) -> Option<T> {
-    let Value::Obj(o) = v else {
+    let View::Obj(o) = v.view() else {
         return None;
     };
     match &o.borrow().class {

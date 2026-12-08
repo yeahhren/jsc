@@ -1,3 +1,4 @@
+use crate::value::View;
 use super::{
     array_with_length, define_index, delete_index, get_index, has_index, is_array, length_of, put_index,
     relative_index, set_length, species_create, this_object, MAX_SAFE,
@@ -10,9 +11,9 @@ use crate::value::{JsResult, Value};
 use crate::vm::Vm;
 
 fn push(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
-    if let Value::Obj(o) = this {
+    if let View::Obj(o) = this.view() {
         let mut d = o.borrow_mut();
-        if matches!(d.class, Class::Array) && d.extensible && !d.props.is_sparse() {
+        if matches!(d.class, Class::Array) && d.props.extensible && !d.props.is_sparse() {
             let mut ok = true;
             for v in args {
                 if !d.props.array_push(v.clone()) {
@@ -107,7 +108,21 @@ fn slice(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
     let start = relative_index(vm, &arg(args, 0), len, 0.0)?;
     let end = relative_index(vm, &arg(args, 1), len, len)?;
     let count = (end - start).max(0.0);
-    let a = species_create(vm, &o, count)?;
+    let (a, fresh) = super::species_create_ex(vm, &o, count)?;
+    if fresh && super::dense_source(vm, &o) {
+        let part = {
+            let d = o.borrow();
+            let src = d.props.elems();
+            let mut out = crate::elems::Elems::default();
+            let s = (start as usize).min(src.len());
+            let e = (end as usize).min(src.len());
+            out.append_range(src, s, e);
+            out
+        };
+        if a.borrow_mut().props.array_install_elems(part, count).is_ok() {
+            return Ok(Value::Obj(a));
+        }
+    }
     let (mut k, mut n) = (start, 0.0);
     while k < end {
         if has_index(vm, &o, k)? {
@@ -180,7 +195,7 @@ fn move_element(vm: &mut Vm, o: &Obj, from: f64, to: f64) -> JsResult<()> {
 }
 
 fn is_concat_spreadable(vm: &mut Vm, v: &Value) -> JsResult<bool> {
-    let Value::Obj(o) = v else {
+    let View::Obj(o) = v.view() else {
         return Ok(false);
     };
     let key = PropKey::Sym(vm.sym.is_concat_spreadable.clone());
@@ -198,10 +213,20 @@ fn concat(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
     let items = std::iter::once(Value::Obj(o)).chain(args.iter().cloned());
     for item in items {
         if is_concat_spreadable(vm, &item)? {
-            let Value::Obj(e) = &item else { continue };
+            let View::Obj(e) = (&item).view() else { continue };
             let len = length_of(vm, e)?;
             if n + len > MAX_SAFE {
                 return vm.type_error("Invalid array length");
+            }
+            if super::dense_source(vm, e) && len < 1e9 && !e.ptr_eq(&a) {
+                let done = {
+                    let src = e.borrow();
+                    a.borrow_mut().props.array_extend(src.props.elems(), 0, len as usize)
+                };
+                if done {
+                    n += len;
+                    continue;
+                }
             }
             let mut k = 0.0;
             while k < len {
@@ -227,9 +252,9 @@ fn concat(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
 fn join(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
     let o = this_object(vm, this)?;
     let len = length_of(vm, &o)?;
-    let sep = match arg(args, 0) {
-        Value::Undefined => JsStr::from(","),
-        v => vm.to_string(&v)?,
+    let sep = match arg(args, 0).view() {
+        View::Undefined => JsStr::from(","),
+        v => vm.to_string(&v.to_value())?,
     };
     if vm.cycle_guard.contains(&o.id()) {
         return Ok(Value::str(""));
@@ -384,7 +409,7 @@ fn flatten(
                 element = vm.call(f, this_arg, &[element, Value::Num(k), Value::Obj(source.clone())])?;
             }
             if depth > 0.0 && is_array(vm, &element)? {
-                let Value::Obj(inner) = &element else { continue };
+                let View::Obj(inner) = (&element).view() else { continue };
                 let inner_len = length_of(vm, inner)?;
                 target_index = flatten(vm, target, inner, inner_len, target_index, depth - 1.0, None)?;
             } else {
@@ -403,9 +428,9 @@ fn flatten(
 fn flat(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
     let o = this_object(vm, this)?;
     let len = length_of(vm, &o)?;
-    let depth = match arg(args, 0) {
-        Value::Undefined => 1.0,
-        v => vm.to_integer_or_infinity(&v)?.max(0.0),
+    let depth = match arg(args, 0).view() {
+        View::Undefined => 1.0,
+        v => vm.to_integer_or_infinity(&v.to_value())?.max(0.0),
     };
     let a = species_create(vm, &o, 0.0)?;
     flatten(vm, &a, &o, len, 0.0, depth, None)?;
@@ -517,11 +542,12 @@ pub fn init(vm: &mut Vm, proto: &Obj) {
     vm.def_fn(proto, "toSpliced", 2, |vm, this, args, _| to_spliced(vm, this, args));
     vm.def_fn(proto, "with", 2, |vm, this, args, _| with(vm, this, args));
     let object_proto = vm.intr.object_proto.clone();
-    let fallback = match object_proto.get_own(&PropKey::name("toString")).map(|p| p.slot) {
+    let fallback = match object_proto.get_own(&PropKey::name("toString")).map(|p| p.into_slot()) {
         Some(crate::property::Slot::Data(v)) => v,
         _ => Value::Undefined,
     };
-    vm.def_fn(proto, "toString", 0, move |vm, this, _, _| to_string(vm, this, &fallback));
+    let f = vm.native_fn_rooted("toString", 0, std::rc::Rc::new(fallback.clone()), move |vm, this, _, _| to_string(vm, this, &fallback));
+    proto.set_raw("toString", Value::Obj(f), crate::property::HIDDEN);
     vm.def_fn(proto, "toLocaleString", 0, |vm, this, args, _| to_locale_string(vm, this, args));
 }
 
@@ -529,7 +555,7 @@ fn fill_dense(vm: &Vm, o: &Obj, start: usize, end: usize, v: &Value) -> bool {
     let ok = {
         let b = o.borrow();
         matches!(b.class, Class::Array)
-            && b.extensible
+            && b.props.extensible
             && b.proto.as_ref().is_some_and(|p| p.ptr_eq(&vm.intr.array_proto))
     };
     if !ok || !vm.intr.array_proto.borrow().props.no_indexed() || !vm.intr.object_proto.borrow().props.no_indexed() {

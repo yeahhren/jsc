@@ -1,3 +1,4 @@
+use crate::elems::Elems;
 use crate::object::Obj;
 use crate::string::JsStr;
 use crate::symbol::Symbol;
@@ -83,20 +84,119 @@ pub enum Slot {
     Accessor(Box<Accessor>),
 }
 
-#[derive(Clone)]
+pub enum SlotRef<'a> {
+    Data(&'a Value),
+    Accessor(&'a Accessor),
+}
+
+pub const T_ACC: u64 = 0xFFFF;
+
 #[repr(C)]
 pub struct Prop {
-    pub slot: Slot,
+    value: Value,
     pub flags: u8,
+}
+
+impl Clone for Prop {
+    fn clone(&self) -> Prop {
+        match self.slot() {
+            SlotRef::Data(v) => Prop::data(v.clone(), self.flags),
+            SlotRef::Accessor(a) => Prop::from_box(Box::new(a.clone()), self.flags),
+        }
+    }
+}
+
+impl Drop for Prop {
+    fn drop(&mut self) {
+        if let Some(p) = self.acc_ptr() {
+            drop(unsafe { Box::from_raw(p) });
+        }
+    }
 }
 
 impl Prop {
     pub fn data(value: Value, flags: u8) -> Prop {
-        Prop { slot: Slot::Data(value), flags }
+        Prop { value, flags }
     }
 
     pub fn accessor(get: Option<Obj>, set: Option<Obj>, flags: u8) -> Prop {
-        Prop { slot: Slot::Accessor(Box::new(Accessor { get, set })), flags: flags & !WRITABLE }
+        Prop::from_box(Box::new(Accessor { get, set }), flags & !WRITABLE)
+    }
+
+    fn from_box(b: Box<Accessor>, flags: u8) -> Prop {
+        let w = Box::into_raw(b) as u64 | (T_ACC << crate::value::TAG_SHIFT);
+        Prop { value: unsafe { Value::from_bits(w) }, flags }
+    }
+
+    #[inline(always)]
+    fn acc_ptr(&self) -> Option<*mut Accessor> {
+        if self.value.tag() == T_ACC {
+            Some((self.value.to_bits() & crate::value::PTR_MASK) as *mut Accessor)
+        } else {
+            None
+        }
+    }
+
+    #[inline(always)]
+    pub fn slot(&self) -> SlotRef<'_> {
+        match self.acc_ptr() {
+            Some(p) => SlotRef::Accessor(unsafe { &*p }),
+            None => SlotRef::Data(&self.value),
+        }
+    }
+
+    #[inline(always)]
+    pub fn val(&self) -> Option<&Value> {
+        if self.value.tag() == T_ACC {
+            None
+        } else {
+            Some(&self.value)
+        }
+    }
+
+    #[inline(always)]
+    pub fn val_mut(&mut self) -> Option<&mut Value> {
+        if self.value.tag() == T_ACC {
+            None
+        } else {
+            Some(&mut self.value)
+        }
+    }
+
+    #[inline(always)]
+    pub fn num(&self) -> Option<f64> {
+        self.value.as_num()
+    }
+
+    #[inline(always)]
+    pub fn num_mut(&mut self) -> Option<&mut f64> {
+        if self.value.is_num() {
+            Some(unsafe { &mut *(&mut self.value as *mut Value as *mut f64) })
+        } else {
+            None
+        }
+    }
+
+    pub fn accessor_ref(&self) -> Option<&Accessor> {
+        self.acc_ptr().map(|p| unsafe { &*p })
+    }
+
+    pub fn into_slot(self) -> Slot {
+        let me = std::mem::ManuallyDrop::new(self);
+        unsafe {
+            match me.acc_ptr() {
+                Some(p) => Slot::Accessor(Box::from_raw(p)),
+                None => Slot::Data(std::ptr::read(&me.value)),
+            }
+        }
+    }
+
+    pub fn set_slot(&mut self, s: Slot) {
+        let flags = self.flags;
+        *self = match s {
+            Slot::Data(v) => Prop::data(v, flags),
+            Slot::Accessor(a) => Prop::from_box(a, flags),
+        };
     }
 
     pub fn writable(&self) -> bool {
@@ -112,7 +212,7 @@ impl Prop {
     }
 
     pub fn is_accessor(&self) -> bool {
-        matches!(self.slot, Slot::Accessor(_))
+        self.value.tag() == T_ACC
     }
 }
 
@@ -138,9 +238,9 @@ impl Desc {
     }
 
     pub fn from_prop(p: &Prop) -> Desc {
-        match &p.slot {
-            Slot::Data(v) => Desc::data(v.clone(), p.flags),
-            Slot::Accessor(a) => Desc {
+        match p.slot() {
+            SlotRef::Data(v) => Desc::data(v.clone(), p.flags),
+            SlotRef::Accessor(a) => Desc {
                 get: Some(a.get.clone().map_or(Value::Undefined, Value::Obj)),
                 set: Some(a.set.clone().map_or(Value::Undefined, Value::Obj)),
                 enumerable: Some(p.enumerable()),
@@ -169,14 +269,14 @@ const DENSE_GAP: usize = 64;
 
 pub enum PropRef<'a> {
     Stored(&'a Prop),
-    Elem(&'a Value),
+    Elem(Value),
 }
 
 impl PropRef<'_> {
     pub fn to_prop(&self) -> Prop {
         match self {
             PropRef::Stored(p) => (*p).clone(),
-            PropRef::Elem(v) => Prop::data((*v).clone(), ALL),
+            PropRef::Elem(v) => Prop::data(v.clone(), ALL),
         }
     }
 
@@ -200,10 +300,14 @@ impl PropRef<'_> {
 #[repr(C)]
 pub struct PropMap {
     shape: Option<Rc<Shape>>,
-    vals: Vec<Prop>,
+    vals: crate::propvec::PVec,
     dict: Option<Box<Dict>>,
-    elems: Vec<Value>,
+    elems: Elems,
     sparse: bool,
+    has_ro: bool,
+    pub extensible: bool,
+    pub plain: bool,
+    pub array: bool,
     gen: u32,
 }
 
@@ -230,20 +334,15 @@ thread_local! {
 }
 
 impl PropMap {
-    pub fn array(elems: Vec<Value>, len: f64) -> PropMap {
-        PropMap {
-            shape: Some(ARRAY_SHAPE.with(|s| s.clone())),
-            vals: vec![Prop::data(Value::Num(len), WRITABLE)],
-            dict: None,
-            elems,
-            sparse: false,
-            gen: 0,
-        }
+    pub fn init_array(&mut self, elems: Vec<Value>, len: f64) {
+        self.shape = Some(ARRAY_SHAPE.with(|s| s.clone()));
+        self.vals.push(Prop::data(Value::Num(len), WRITABLE));
+        self.elems = Elems::from_values(elems);
     }
 
     pub fn array_len(&self) -> Option<u32> {
         match (self.dict.as_ref(), self.vals.first()) {
-            (None, Some(Prop { slot: Slot::Data(Value::Num(n)), .. })) => Some(*n as u32),
+            (None, Some(p)) => p.num().map(|n| n as u32),
             _ => None,
         }
     }
@@ -252,9 +351,10 @@ impl PropMap {
         if self.sparse || self.dict.is_some() {
             return false;
         }
+        let len = self.elems.len();
         match self.vals.first_mut() {
-            Some(Prop { slot: Slot::Data(Value::Num(n)), flags }) if *flags & WRITABLE != 0 && *n as usize == self.elems.len() => {
-                *n += 1.0;
+            Some(p) if p.flags & WRITABLE != 0 && p.num().is_some_and(|n| n as usize == len) => {
+                *p.num_mut().unwrap() += 1.0;
                 self.elems.push(v);
                 true
             }
@@ -262,31 +362,127 @@ impl PropMap {
         }
     }
 
+    pub fn array_empty_plain(&self) -> bool {
+        !self.sparse && self.dict.is_none() && self.elems.is_empty() && matches!(self.vals.first(), Some(p) if p.flags & WRITABLE != 0 && p.num() == Some(0.0))
+    }
+
+    pub fn array_install_packed(&mut self, v: crate::elems::Packed) -> bool {
+        if !self.array_empty_plain() {
+            return false;
+        }
+        let n = match &v {
+            crate::elems::Packed::I(x) => x.len(),
+            crate::elems::Packed::D(x) => x.len(),
+        } as f64;
+        self.elems.install_packed(v);
+        *self.vals[0].num_mut().unwrap() = n;
+        true
+    }
+
+    pub fn array_push_hole(&mut self) -> bool {
+        if self.sparse || self.dict.is_some() {
+            return false;
+        }
+        let len = self.elems.len();
+        match self.vals.first_mut() {
+            Some(p) if p.flags & WRITABLE != 0 && p.num().is_some_and(|n| n as usize == len) => {
+                *p.num_mut().unwrap() += 1.0;
+                self.elems.resize_holes(len + 1);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub fn array_store_hole(&mut self, i: usize, v: Value) -> Result<(), Value> {
+        if self.sparse || self.dict.is_some() || i >= self.elems.len() + DENSE_GAP {
+            return Err(v);
+        }
+        match self.vals.first().and_then(|p| p.num()) {
+            Some(n) if n > i as f64 => {}
+            _ => return Err(v),
+        }
+        if i < self.elems.len() {
+            if self.elems.present(i) {
+                return Err(v);
+            }
+            self.elems.set(i, v);
+        } else {
+            self.elems.resize_holes(i);
+            self.elems.push(v);
+        }
+        Ok(())
+    }
+
     pub fn array_pristine(&self) -> bool {
         if self.sparse || self.dict.is_some() || !self.elems.is_empty() || self.vals.len() != 1 {
             return false;
         }
-        matches!(self.vals.first(), Some(Prop { slot: Slot::Data(Value::Num(_)), flags }) if *flags & WRITABLE != 0)
+        matches!(self.vals.first(), Some(p) if p.num().is_some() && p.flags & WRITABLE != 0)
     }
 
     pub fn array_install(&mut self, elems: Vec<Value>) -> Result<(), Vec<Value>> {
         if !self.array_pristine() {
             return Err(elems);
         }
-        if let Some(Prop { slot: Slot::Data(Value::Num(n)), .. }) = self.vals.first_mut() {
+        if let Some(n) = self.vals.first_mut().and_then(|p| p.num_mut()) {
             *n = elems.len() as f64;
         }
-        self.elems = elems;
+        self.elems.install(elems);
         Ok(())
     }
 
-    pub fn array_pop(&mut self) -> Option<Value> {
-        if self.sparse || self.dict.is_some() || self.elems.last().map_or(true, |v| v.is_empty()) {
+    pub fn array_install_elems(&mut self, e: Elems, len: f64) -> Result<(), Elems> {
+        if !self.array_pristine() {
+            return Err(e);
+        }
+        if let Some(n) = self.vals.first_mut().and_then(|p| p.num_mut()) {
+            *n = len;
+        }
+        self.elems = e;
+        Ok(())
+    }
+
+    pub fn array_extend(&mut self, src: &Elems, s: usize, e: usize) -> bool {
+        if !self.array || self.sparse || self.dict.is_some() {
+            return false;
+        }
+        let len = self.elems.len();
+        match self.vals.first_mut() {
+            Some(p) if p.flags & WRITABLE != 0 && p.num().is_some_and(|n| n as usize == len) => {
+                self.elems.append_range(src, s, e);
+                *p.num_mut().unwrap() = self.elems.len() as f64;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub fn array_plain(&self) -> bool {
+        !self.sparse && self.dict.is_none() && self.vals.len() == 1 && self.array_len().is_some_and(|n| n as usize == self.elems.len())
+    }
+
+    pub fn array_shift(&mut self) -> Option<Value> {
+        if !self.array_plain() || self.elems.is_empty() || !self.elems.present(0) {
             return None;
         }
         match self.vals.first_mut() {
-            Some(Prop { slot: Slot::Data(Value::Num(n)), flags }) if *flags & WRITABLE != 0 && *n as usize == self.elems.len() => {
-                *n -= 1.0;
+            Some(p) if p.flags & WRITABLE != 0 => {
+                *p.num_mut().unwrap() -= 1.0;
+                self.elems.remove_first()
+            }
+            _ => None,
+        }
+    }
+
+    pub fn array_pop(&mut self) -> Option<Value> {
+        if self.sparse || self.dict.is_some() || !self.elems.last_present() {
+            return None;
+        }
+        let len = self.elems.len();
+        match self.vals.first_mut() {
+            Some(p) if p.flags & WRITABLE != 0 && p.num().is_some_and(|n| n as usize == len) => {
+                *p.num_mut().unwrap() -= 1.0;
                 self.elems.pop()
             }
             _ => None,
@@ -320,21 +516,26 @@ impl PropMap {
         if self.sparse || self.dict.is_some() || end > (1 << 27) || start > end {
             return false;
         }
-        match self.vals.first() {
-            Some(Prop { slot: Slot::Data(Value::Num(n)), .. }) if *n >= end as f64 => {}
+        match self.vals.first().and_then(|p| p.num()) {
+            Some(n) if n >= end as f64 => {}
             _ => return false,
         }
-        if self.elems.len() < end {
-            self.elems.resize(end, Value::Empty);
-        }
-        for slot in &mut self.elems[start..end] {
-            *slot = v.clone();
-        }
+        self.elems.fill(start, end, v);
         true
     }
 
-    pub fn probe_vecs(&self) -> (&Vec<Prop>, &Vec<Value>) {
+    pub fn probe_vecs(&self) -> (&crate::propvec::PVec, &Elems) {
         (&self.vals, &self.elems)
+    }
+
+    #[inline(always)]
+    pub unsafe fn attach_inline(&mut self, buf: *mut Prop, cap: usize) {
+        self.vals.attach_inline(buf, cap);
+    }
+
+    #[inline]
+    pub unsafe fn relocate_inline(&mut self, buf: *mut Prop) {
+        self.vals.relocate_inline(buf);
     }
 
     pub fn gen_now(&self) -> u32 {
@@ -390,6 +591,9 @@ impl PropMap {
         let p = (to + RC_HDR) as *const Shape;
         Rc::increment_strong_count(p);
         self.shape = Some(Rc::from_raw(p));
+        if prop.flags & WRITABLE == 0 {
+            self.has_ro = true;
+        }
         self.vals.push(prop);
     }
 
@@ -398,7 +602,7 @@ impl PropMap {
     }
 
     pub fn len(&self) -> usize {
-        self.elems.iter().filter(|v| !v.is_empty()).count() + self.named_len()
+        self.elems.present_count() + self.named_len()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -412,11 +616,11 @@ impl PropMap {
         }
     }
 
-    pub fn dense_elems(&self) -> &[Value] {
+    pub fn elems(&self) -> &Elems {
         &self.elems
     }
 
-    pub fn dense_elems_mut(&mut self) -> &mut Vec<Value> {
+    pub fn elems_mut(&mut self) -> &mut Elems {
         &mut self.elems
     }
 
@@ -424,10 +628,22 @@ impl PropMap {
         self.sparse
     }
 
+    pub fn sparse_ptr(&self) -> *const bool {
+        std::ptr::addr_of!(self.sparse)
+    }
+
+    pub fn has_ro_ptr(&self) -> *const bool {
+        std::ptr::addr_of!(self.has_ro)
+    }
+
+    pub fn has_ro(&self) -> bool {
+        self.has_ro
+    }
+
     pub fn get(&self, key: &PropKey) -> Option<PropRef<'_>> {
         if let PropKey::Index(i) = key {
             if !self.sparse {
-                return self.elems.get(*i as usize).filter(|v| !v.is_empty()).map(PropRef::Elem);
+                return self.elems.get(*i as usize).map(PropRef::Elem);
             }
         }
         self.stored(key).map(PropRef::Stored)
@@ -455,18 +671,16 @@ impl PropMap {
     pub fn set_data(&mut self, key: &PropKey, v: Value) -> bool {
         if let PropKey::Index(i) = key {
             if !self.sparse {
-                return match self.elems.get_mut(*i as usize) {
-                    Some(slot) if !slot.is_empty() => {
-                        *slot = v;
-                        true
-                    }
-                    _ => false,
-                };
+                if self.elems.present(*i as usize) {
+                    self.elems.set(*i as usize, v);
+                    return true;
+                }
+                return false;
             }
         }
         match self.get_mut(key) {
-            Some(Prop { slot: Slot::Data(slot), flags }) if *flags & WRITABLE != 0 => {
-                *slot = v;
+            Some(p) if p.flags & WRITABLE != 0 && p.val().is_some() => {
+                *p.val_mut().unwrap() = v;
                 true
             }
             _ => false,
@@ -501,22 +715,25 @@ impl PropMap {
     }
 
     fn insert_index(&mut self, i: usize, key: PropKey, prop: Prop) -> Option<Prop> {
-        let dense_ok = prop.flags == ALL && matches!(prop.slot, Slot::Data(_)) && i < self.elems.len() + DENSE_GAP;
+        let dense_ok = prop.flags == ALL && prop.val().is_some() && i < self.elems.len() + DENSE_GAP;
         if !dense_ok {
             self.spill();
             return self.insert_stored(key, prop);
         }
-        let Slot::Data(v) = prop.slot else { unreachable!() };
+        let Slot::Data(v) = prop.into_slot() else { unreachable!() };
         if i < self.elems.len() {
-            let old = std::mem::replace(&mut self.elems[i], v);
+            let old = self.elems.replace(i, v);
             return if old.is_empty() { None } else { Some(Prop::data(old, ALL)) };
         }
-        self.elems.resize(i, Value::Empty);
+        self.elems.resize_holes(i);
         self.elems.push(v);
         None
     }
 
     fn insert_stored(&mut self, key: PropKey, prop: Prop) -> Option<Prop> {
+        if prop.flags & WRITABLE == 0 {
+            self.has_ro = true;
+        }
         if let Some(d) = &mut self.dict {
             self.gen = next_gen();
             return d.insert(key, prop);
@@ -540,7 +757,7 @@ impl PropMap {
             return;
         }
         self.sparse = true;
-        for (i, v) in std::mem::take(&mut self.elems).into_iter().enumerate() {
+        for (i, v) in self.elems.take_values().into_iter().enumerate() {
             if !v.is_empty() {
                 self.insert_stored(PropKey::Index(i as u32), Prop::data(v, ALL));
             }
@@ -551,9 +768,12 @@ impl PropMap {
         if let PropKey::Index(i) = key {
             if !self.sparse {
                 let i = *i as usize;
-                let old = std::mem::replace(self.elems.get_mut(i)?, Value::Empty);
+                if i >= self.elems.len() {
+                    return None;
+                }
+                let old = self.elems.replace(i, Value::Empty);
                 if i + 1 == self.elems.len() {
-                    while self.elems.last().is_some_and(|v| v.is_empty()) {
+                    while self.elems.len() > 0 && !self.elems.last_present() {
                         self.elems.pop();
                     }
                 }
@@ -580,7 +800,7 @@ impl PropMap {
     }
 
     pub fn index_keys(&self) -> Vec<u32> {
-        let mut out: Vec<u32> = self.elems.iter().enumerate().filter(|(_, v)| !v.is_empty()).map(|(i, _)| i as u32).collect();
+        let mut out: Vec<u32> = self.elems.present_indices();
         out.extend(self.named_iter().filter_map(|(k, _)| if let PropKey::Index(i) = k { Some(*i) } else { None }));
         out
     }
@@ -603,6 +823,7 @@ impl PropMap {
 
     pub fn values_mut(&mut self) -> Box<dyn Iterator<Item = &mut Prop> + '_> {
         self.spill();
+        self.has_ro = true;
         match &mut self.dict {
             Some(d) => Box::new(d.values_mut()),
             None => Box::new(self.vals.iter_mut()),
@@ -610,17 +831,33 @@ impl PropMap {
     }
 
     pub fn for_each_obj(&self, f: &mut dyn FnMut(&Obj)) {
-        for v in &self.elems {
-            if let Value::Obj(o) = v {
-                f(o);
+        self.elems.for_each_obj(f);
+        self.for_each_obj_props(f);
+    }
+
+    pub fn for_each_obj_minor(&self, f: &mut dyn FnMut(&Obj)) {
+        let lo = self.elems.lo();
+        self.elems.for_each_obj_from(lo, f);
+        self.elems.clear_lo();
+        self.for_each_obj_props(f);
+    }
+
+    pub fn for_each_obj_props_pub(&self, f: &mut dyn FnMut(&Obj)) {
+        self.for_each_obj_props(f)
+    }
+
+    fn for_each_obj_props(&self, f: &mut dyn FnMut(&Obj)) {
+        let mut each = |p: &Prop| match p.slot() {
+            SlotRef::Data(v) => {
+                if let Some(o) = v.as_object() {
+                    f(o)
+                }
             }
-        }
-        for (_, p) in self.named_iter() {
-            match &p.slot {
-                Slot::Data(Value::Obj(o)) => f(o),
-                Slot::Data(_) => {}
-                Slot::Accessor(a) => a.get.iter().chain(a.set.iter()).for_each(&mut *f),
-            }
+            SlotRef::Accessor(a) => a.get.iter().chain(a.set.iter()).for_each(&mut *f),
+        };
+        match &self.dict {
+            Some(d) => d.values().for_each(&mut each),
+            None => self.vals.iter().for_each(&mut each),
         }
     }
 }
@@ -629,9 +866,10 @@ impl IntoIterator for PropMap {
     type Item = (PropKey, Prop);
     type IntoIter = std::vec::IntoIter<(PropKey, Prop)>;
 
-    fn into_iter(self) -> Self::IntoIter {
+    fn into_iter(mut self) -> Self::IntoIter {
         let mut items: Vec<(PropKey, Prop)> = self
             .elems
+            .take_values()
             .into_iter()
             .enumerate()
             .filter(|(_, v)| !v.is_empty())

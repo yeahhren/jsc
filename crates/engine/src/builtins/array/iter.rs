@@ -2,7 +2,8 @@ use super::{get_index, length_of};
 use crate::builtins::iterator::{define_iterator_proto, host_state};
 use crate::object::{Class, Obj};
 use crate::property::{Prop, PropKey, HIDDEN};
-use crate::value::{JsResult, Value};
+use crate::value::{JsResult, Value, View};
+use crate::gc::trace::{Trace, Tracer};
 use crate::vm::Vm;
 
 #[derive(Clone, Copy)]
@@ -60,8 +61,52 @@ fn next(vm: &mut Vm, this: &Value) -> JsResult<Value> {
     Ok(vm.create_iter_result(result, false))
 }
 
+pub fn step_fast(vm: &mut Vm, iter: &Value, next_fn: &Value) -> Option<JsResult<Option<Value>>> {
+    let View::Obj(nf) = next_fn.view() else { return None };
+    let known = vm.intr.protos.get("ArrayIterator.next")?;
+    if !known.ptr_eq(nf) {
+        return None;
+    }
+    host_state::<ArrayIter, _>(iter, |s| {
+        if s.target.is_none() {
+            return Some(None);
+        }
+        if !matches!(s.kind, Kind::Values) {
+            return None;
+        }
+        let i = s.index;
+        let r = {
+            let d = s.target.as_ref()?.borrow();
+            if !matches!(d.class, Class::Array) {
+                return None;
+            }
+            let len = d.props.array_len()? as f64;
+            if i >= len {
+                Some(None)
+            } else {
+                Some(Some(d.props.elems().get(i as usize)?))
+            }
+        };
+        match &r {
+            Some(None) => s.target = None,
+            Some(Some(_)) => s.index = i + 1.0,
+            None => {}
+        }
+        r
+    })
+    .flatten()
+    .map(Ok)
+}
+
 pub fn init(vm: &mut Vm, proto: &Obj) {
-    define_iterator_proto(vm, "ArrayIterator.prototype", "Array Iterator", next);
+    let ip = define_iterator_proto(vm, "ArrayIterator.prototype", "Array Iterator", next);
+    if let Some(p) = ip.get_own(&PropKey::name("next")) {
+        if let crate::property::Slot::Data(v) = p.into_slot() {
+            if let View::Obj(f) = v.view() {
+                vm.intr.protos.insert("ArrayIterator.next", f.clone());
+            }
+        }
+    }
     vm.def_fn(proto, "keys", 0, |vm, this, _, _| create(vm, this, Kind::Keys));
     vm.def_fn(proto, "entries", 0, |vm, this, _, _| create(vm, this, Kind::Entries));
     let values = vm.native_fn("values", 0, |vm, this, _, _| create(vm, this, Kind::Values));
@@ -69,3 +114,11 @@ pub fn init(vm: &mut Vm, proto: &Obj) {
     let key = PropKey::Sym(vm.sym.iterator.clone());
     proto.borrow_mut().props.insert(key, Prop::data(Value::Obj(values), HIDDEN));
 }
+
+impl Trace for ArrayIter {
+    fn trace(&self, t: &mut dyn Tracer) {
+        self.target.trace(t);
+    }
+}
+
+crate::host_traced!(ArrayIter);

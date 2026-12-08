@@ -1,3 +1,4 @@
+use crate::value::View;
 use crate::fast::FastCtx;
 use crate::object::{Class, Obj};
 use crate::property::{Prop, PropKey, Slot, ALL, WRITABLE};
@@ -35,11 +36,11 @@ pub const PC_H2SHAPE: i32 = 32;
 pub const PROP_CACHE_SIZE: usize = std::mem::size_of::<PropCache>();
 
 pub fn new_prop_cache() -> usize {
-    Box::into_raw(Box::new(PropCache { shape: 0, to: 0, holder: 0, hshape: 0, h2shape: 0, idx: 0, kind: 0, h2: 0 })) as usize
+    crate::gc::pin(Box::new(PropCache { shape: 0, to: 0, holder: 0, hshape: 0, h2shape: 0, idx: 0, kind: 0, h2: 0 })) as usize
 }
 
 pub fn obj_raw(o: &Obj) -> usize {
-    unsafe { *(o as *const Obj as *const usize) }
+    o.0.word() as usize
 }
 
 unsafe fn take(p: *mut Value) -> Value {
@@ -73,7 +74,7 @@ fn class_ok(c: &Class) -> bool {
 
 fn data_at(d: &crate::object::ObjData, i: usize) -> Option<&Value> {
     match d.props.val_at(i) {
-        Some(Prop { slot: Slot::Data(x), .. }) => Some(x),
+        Some(p) => p.val(),
         _ => None,
     }
 }
@@ -115,7 +116,7 @@ unsafe fn fill_read(o: &Obj, key: &PropKey, c: &mut PropCache) {
 #[no_mangle]
 pub unsafe extern "C" fn jsc_f_getprop_ic(vm: *mut Vm, ctx: *const FastCtx, idx: u32, slot: *mut Value, exc: *mut Value, cache: *mut PropCache) -> u32 {
     let c = &mut *cache;
-    if let Value::Obj(o) = &*slot {
+    if let View::Obj(o) = (&*slot).view() {
         if c.kind == KIND_OWN_READ || c.kind == KIND_PROTO_READ {
             let d = &*o.0.data.as_ptr();
             if d.props.shape_addr() == c.shape && named_ok(&d.class) {
@@ -142,7 +143,7 @@ pub unsafe extern "C" fn jsc_f_getprop_ic(vm: *mut Vm, ctx: *const FastCtx, idx:
             }
         }
     }
-    if let Value::Str(_) = &*slot {
+    if let View::Str(_) = (&*slot).view() {
         if c.kind == KIND_STR_PROTO {
             let h = &*(&(*vm).intr.string_proto.0).data.as_ptr();
             if h.props.shape_addr() == c.hshape {
@@ -157,9 +158,9 @@ pub unsafe extern "C" fn jsc_f_getprop_ic(vm: *mut Vm, ctx: *const FastCtx, idx:
     }
     let key = PropKey::from_jsstr(code(ctx).strs[idx as usize].clone());
     let o = take(slot);
-    if let Value::Obj(ob) = &o {
+    if let View::Obj(ob) = (&o).view() {
         fill_read(ob, &key, c);
-    } else if let Value::Str(_) = &o {
+    } else if let View::Str(_) = (&o).view() {
         if !matches!(key, PropKey::Index(_)) && key != PropKey::name("length") {
             let h = &*(&(*vm).intr.string_proto.0).data.as_ptr();
             let ha = h.props.shape_addr();
@@ -203,7 +204,7 @@ unsafe fn fill_add_checked(vm: &Vm, o: &Obj, key: &PropKey, before: usize, c: &m
     }
     let d = &*o.0.data.as_ptr();
     let after = d.props.shape_addr();
-    if after == 0 || after == before || !matches!(d.class, Class::Ordinary) || !d.extensible {
+    if after == 0 || after == before || !matches!(d.class, Class::Ordinary) || !d.props.extensible {
         return;
     }
     let Some(p) = &d.proto else { return };
@@ -240,22 +241,23 @@ unsafe fn fill_add_checked(vm: &Vm, o: &Obj, key: &PropKey, before: usize, c: &m
 #[no_mangle]
 pub unsafe extern "C" fn jsc_f_setprop_ic(vm: *mut Vm, ctx: *const FastCtx, idx: u32, base: *mut Value, exc: *mut Value, cache: *mut PropCache) -> u32 {
     let c = &mut *cache;
-    if let Value::Obj(o) = &*base {
+    if let View::Obj(o) = (&*base).view() {
         if c.kind == KIND_OWN_WRITE || c.kind == KIND_ADD_CHECKED {
+            o.0.barrier();
             let d = &mut *o.0.data.as_ptr();
             let sa = d.props.shape_addr();
             if sa != 0 && (if sa == 1 { 0 } else { sa }) == c.shape && !d.props.has_dict() && named_ok(&d.class) {
                 if c.kind == KIND_OWN_WRITE {
-                    if let Some(Prop { slot: Slot::Data(x), flags }) = d.props.val_at_mut(c.idx as usize) {
-                        if *flags & WRITABLE != 0 {
+                    if let Some(p) = d.props.val_at_mut(c.idx as usize) {
+                        if p.flags & WRITABLE != 0 && p.val().is_some() {
                             let v = take(base.add(1));
-                            *x = v.clone();
+                            *p.val_mut().unwrap() = v.clone();
                             std::ptr::drop_in_place(base);
                             std::ptr::write(base, v);
                             return 0;
                         }
                     }
-                } else if d.extensible && chain_ok(&*vm, d, c) {
+                } else if d.props.extensible && chain_ok(&*vm, d, c) {
                     let v = take(base.add(1));
                     d.props.push_with_shape(c.to, Prop::data(v.clone(), ALL));
                     std::ptr::drop_in_place(base);
@@ -270,13 +272,13 @@ pub unsafe extern "C" fn jsc_f_setprop_ic(vm: *mut Vm, ctx: *const FastCtx, idx:
     let o = take(base);
     let v = take(base.add(1));
     let mut before = 0;
-    if let Value::Obj(ob) = &o {
+    if let View::Obj(ob) = (&o).view() {
         let d = &*ob.0.data.as_ptr();
         before = d.props.shape_addr();
         if before != 0 && named_ok(&d.class) && !matches!(key, PropKey::Index(_)) {
             if let Some(i) = d.props.find_named(&key) {
-                if let Some(Prop { slot: Slot::Data(_), flags }) = d.props.val_at(i) {
-                    if *flags & WRITABLE != 0 {
+                if let Some(p) = d.props.val_at(i).filter(|p| p.val().is_some()) {
+                    if p.flags & WRITABLE != 0 {
                         c.kind = KIND_OWN_WRITE;
                         c.shape = before;
                         c.idx = i as u32;
@@ -287,7 +289,7 @@ pub unsafe extern "C" fn jsc_f_setprop_ic(vm: *mut Vm, ctx: *const FastCtx, idx:
     }
     let r = crate::exec::put_value(&mut *vm, &o, &key, v.clone(), cd.strict).map(|_| v);
     if r.is_ok() && c.kind != KIND_OWN_WRITE {
-        if let Value::Obj(ob) = &o {
+        if let View::Obj(ob) = (&o).view() {
             fill_add_checked(&*vm, ob, &key, before, c);
         }
     }
@@ -297,10 +299,11 @@ pub unsafe extern "C" fn jsc_f_setprop_ic(vm: *mut Vm, ctx: *const FastCtx, idx:
 #[no_mangle]
 pub unsafe extern "C" fn jsc_f_initprop_ic(vm: *mut Vm, ctx: *const FastCtx, idx: u32, base: *mut Value, exc: *mut Value, cache: *mut PropCache) -> u32 {
     let c = &mut *cache;
-    if let Value::Obj(o) = &*base {
+    if let View::Obj(o) = (&*base).view() {
         if c.kind == KIND_ADD_PLAIN {
+            o.0.barrier();
             let d = &mut *o.0.data.as_ptr();
-            if d.props.shape_word() == c.shape && !d.props.has_dict() && d.extensible && matches!(d.class, Class::Ordinary) {
+            if d.props.shape_word() == c.shape && !d.props.has_dict() && d.props.extensible && matches!(d.class, Class::Ordinary) {
                 let v = take(base.add(1));
                 d.props.push_with_shape(c.to, Prop::data(v, ALL));
                 return 0;
@@ -309,7 +312,8 @@ pub unsafe extern "C" fn jsc_f_initprop_ic(vm: *mut Vm, ctx: *const FastCtx, idx
     }
     let key = PropKey::from_jsstr(code(ctx).strs[idx as usize].clone());
     let v = take(base.add(1));
-    let Value::Obj(o) = (*base).clone() else { return 0 };
+    let binding = (*base).clone();
+    let View::Obj(o) = binding.view() else { return 0 };
     let before = (&*o.0.data.as_ptr()).props.shape_addr();
     match (*vm).define_value_prop(&o, &key, v) {
         Ok(()) => {
@@ -331,8 +335,7 @@ pub unsafe extern "C" fn jsc_f_initprop_ic(vm: *mut Vm, ctx: *const FastCtx, idx
 
 #[no_mangle]
 pub unsafe extern "C" fn jsc_f_newobject(vm: *mut Vm, dst: *mut Value, cap: u32) {
-    let o = (*vm).new_object();
-    o.borrow_mut().props.reserve_named(cap as usize);
+    let o = Obj::with_inline(Some((*vm).intr.object_proto.clone()), Class::Ordinary, cap as usize);
     std::ptr::write(dst, Value::Obj(o));
 }
 
@@ -342,32 +345,45 @@ pub unsafe extern "C" fn jsc_f_newarray(vm: *mut Vm, dst: *mut Value) {
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn jsc_f_barrier(cell: *mut u8) {
+    let h = crate::gc::handle::header_of(cell);
+    crate::gc::collect::barrier((*h).idx());
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn jsc_f_arraypush(vm: *mut Vm, base: *mut Value) {
     let v = take(base.add(1));
-    if let Value::Obj(a) = &*base {
+    if let View::Obj(a) = (&*base).view() {
         (*vm).array_append(a, v);
     }
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn jsc_f_getelem_ic(vm: *mut Vm, base: *mut Value, exc: *mut Value) -> u32 {
-    if let (Value::Obj(o), Value::Num(n)) = (&*base, &*base.add(1)) {
+    if let (View::Obj(o), View::Num(n)) = ((&*base).view(), (&*base.add(1)).view()) {
         let i = *n as usize;
         if i as f64 == *n {
             let d = &*o.0.data.as_ptr();
             if class_ok(&d.class) && !d.props.is_sparse() {
-                if let Some(v) = d.props.dense_elems().get(i) {
-                    if !v.is_empty() {
-                        let r = v.clone();
-                        std::ptr::drop_in_place(base);
-                        std::ptr::write(base, r);
-                        return 0;
-                    }
+                if let Some(r) = d.props.elems().get(i) {
+                    std::ptr::drop_in_place(base);
+                    std::ptr::write(base, r);
+                    return 0;
                 }
             }
         }
     }
-    if let (Value::Str(s), Value::Num(n)) = (&*base, &*base.add(1)) {
+    if let (View::Obj(o), View::Num(n)) = ((&*base).view(), (&*base.add(1)).view()) {
+        let i = *n as usize;
+        if i as f64 == *n {
+            if let Some(x) = crate::vecloop::typed_get(o, i) {
+                std::ptr::drop_in_place(base);
+                std::ptr::write(base, Value::Num(x));
+                return 0;
+            }
+        }
+    }
+    if let (View::Str(s), View::Num(n)) = ((&*base).view(), (&*base.add(1)).view()) {
         let i = *n as usize;
         if i as f64 == *n && i < s.len() {
             let r = Value::Str(crate::string::JsStr::single(s.units()[i]));
@@ -381,17 +397,17 @@ pub unsafe extern "C" fn jsc_f_getelem_ic(vm: *mut Vm, base: *mut Value, exc: *m
 
 #[no_mangle]
 pub unsafe extern "C" fn jsc_f_setelem_ic(vm: *mut Vm, ctx: *const FastCtx, base: *mut Value, exc: *mut Value) -> u32 {
-    if let (Value::Obj(o), Value::Num(n)) = (&*base, &*base.add(1)) {
+    if let (View::Obj(o), View::Num(n)) = ((&*base).view(), (&*base.add(1)).view()) {
         let i = *n as usize;
         if i as f64 == *n {
+            o.0.barrier();
             let d = &mut *o.0.data.as_ptr();
-            if class_ok(&d.class) && d.extensible && !d.props.is_sparse() {
-                let len = d.props.dense_elems().len();
+            if class_ok(&d.class) && d.props.extensible && !d.props.is_sparse() {
+                let len = d.props.elems().len();
                 if i < len {
-                    let slot = &mut d.props.dense_elems_mut()[i];
-                    if !slot.is_empty() {
+                    if d.props.elems().present(i) {
                         let v = take(base.add(2));
-                        *slot = v.clone();
+                        d.props.elems_mut().set(i, v.clone());
                         std::ptr::drop_in_place(base);
                         std::ptr::write(base, v);
                         return 0;
@@ -405,10 +421,127 @@ pub unsafe extern "C" fn jsc_f_setelem_ic(vm: *mut Vm, ctx: *const FastCtx, base
                     }
                     std::ptr::write(base.add(2), v);
                 }
+                if matches!(d.class, Class::Array) && d.proto.as_ref().is_some_and(|p| p.ptr_eq(&(*vm).intr.array_proto)) && (*vm).intr.array_proto.borrow().props.no_indexed() && (*vm).intr.object_proto.borrow().props.no_indexed() {
+                    let v = take(base.add(2));
+                    match d.props.array_store_hole(i, v.clone()) {
+                        Ok(()) => {
+                            std::ptr::drop_in_place(base);
+                            std::ptr::write(base, v);
+                            return 0;
+                        }
+                        Err(_) => std::ptr::write(base.add(2), v),
+                    }
+                }
             }
         }
     }
+    if let (View::Obj(o), View::Num(n), View::Num(x)) = ((&*base).view(), (&*base.add(1)).view(), (&*base.add(2)).view()) {
+        let i = *n as usize;
+        if i as f64 == *n && crate::vecloop::typed_set(o, i, *x) {
+            let v = Value::Num(*x);
+            std::ptr::drop_in_place(base);
+            std::ptr::write(base, v);
+            return 0;
+        }
+    }
     crate::fast::jsc_f_setelem(vm, ctx, base, exc)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn jsc_f_hofguard(vm: *mut Vm, v: *const Value, id: u32) -> u32 {
+    crate::builtins::fastnative::hof_guard(&mut *vm, &*v, id) as u32
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn jsc_f_hofelem(vm: *mut Vm, base: *mut Value) -> u32 {
+    let (o, i) = match ((&*base).view(), (&*base.add(1)).view()) {
+        (View::Obj(o), View::Num(n)) => (o.clone(), *n),
+        _ => {
+            std::ptr::drop_in_place(base);
+            std::ptr::write(base, Value::Undefined);
+            return 1;
+        }
+    };
+    let found = {
+        let d = &*o.0.data.as_ptr();
+        if d.props.is_sparse() {
+            None
+        } else if i >= 0.0 && (i as usize) as f64 == i {
+            Some(d.props.elems().get(i as usize))
+        } else {
+            Some(None)
+        }
+    };
+    let r = match found {
+        Some(r) => r,
+        None => match crate::builtins::array::has_index(&mut *vm, &o, i) {
+            Ok(true) => crate::builtins::array::get_index(&mut *vm, &o, i).ok(),
+            _ => None,
+        },
+    };
+    std::ptr::drop_in_place(base);
+    match r {
+        Some(v) => {
+            std::ptr::write(base, v);
+            0
+        }
+        None => {
+            std::ptr::write(base, Value::Undefined);
+            1
+        }
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn jsc_f_forof_next(vm: *mut Vm, base: *mut Value, exc: *mut Value) -> u32 {
+    let vm = &mut *vm;
+    let stepped = match crate::builtins::array::step_fast(vm, &*base, &*base.add(1)) {
+        Some(r) => r,
+        None => {
+            let rec = crate::iter::IterRecord { iter: (*base).clone(), next: (*base.add(1)).clone() };
+            vm.iterator_step(&rec)
+        }
+    };
+    match stepped {
+        Ok(Some(v)) => {
+            std::ptr::write(base.add(2), v);
+            0
+        }
+        Ok(None) => {
+            std::ptr::drop_in_place(base);
+            std::ptr::write(base, Value::Undefined);
+            std::ptr::drop_in_place(base.add(1));
+            std::ptr::write(base.add(1), Value::Undefined);
+            2
+        }
+        Err(e) => {
+            std::ptr::write(exc, e);
+            1
+        }
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn jsc_f_vecloop(_vm: *mut Vm, ctx: *const FastCtx, k: u32, base: *mut Value, _exc: *mut Value) -> u32 {
+    let m = (k & 0xff) as usize;
+    let r = ((k >> 8) & 0xff) as usize;
+    let idx = (k >> 16) as usize;
+    let code = &*(*ctx).code;
+    let vals = std::slice::from_raw_parts_mut(base, m);
+    let done = code.strs.get(idx).and_then(|s| crate::vecloop::decode(s.units())).and_then(|kern| crate::vecloop::run(&kern, vals));
+    let keep = match done {
+        Some(n) if n == r => r,
+        _ => 0,
+    };
+    for i in keep..m {
+        std::ptr::drop_in_place(base.add(i));
+        std::ptr::write(base.add(i), Value::Undefined);
+    }
+    if keep == r && done.is_some() {
+        0
+    } else {
+        2
+    }
 }
 
 pub fn symbols() -> Vec<(&'static str, usize)> {
@@ -419,7 +552,12 @@ pub fn symbols() -> Vec<(&'static str, usize)> {
         ("jsc_f_newobject", jsc_f_newobject as *const () as usize),
         ("jsc_f_newarray", jsc_f_newarray as *const () as usize),
         ("jsc_f_arraypush", jsc_f_arraypush as *const () as usize),
+        ("jsc_f_barrier", jsc_f_barrier as *const () as usize),
         ("jsc_f_getelem_ic", jsc_f_getelem_ic as *const () as usize),
         ("jsc_f_setelem_ic", jsc_f_setelem_ic as *const () as usize),
+        ("jsc_f_hofguard", jsc_f_hofguard as *const () as usize),
+        ("jsc_f_hofelem", jsc_f_hofelem as *const () as usize),
+        ("jsc_f_forof_next", jsc_f_forof_next as *const () as usize),
+        ("jsc_f_vecloop", jsc_f_vecloop as *const () as usize),
     ]
 }

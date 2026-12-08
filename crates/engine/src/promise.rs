@@ -1,3 +1,4 @@
+use crate::value::View;
 use crate::convert::strict_equals;
 use crate::native::arg;
 use crate::object::{Class, Obj};
@@ -6,7 +7,9 @@ use crate::vm::{ErrorKind, Vm};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-pub type NativeHandler = Rc<dyn Fn(&mut Vm, Value) -> JsResult<Value>>;
+pub use crate::gc::capture::NativeHandler;
+use crate::gc::capture::job;
+use crate::gc::trace::{Leaf, Trace, Tracer};
 
 #[derive(Clone)]
 pub enum Handler {
@@ -51,7 +54,7 @@ fn with_data<R>(o: &Obj, f: impl FnOnce(&mut PromiseData) -> R) -> Option<R> {
 }
 
 pub fn is_promise(v: &Value) -> bool {
-    matches!(v, Value::Obj(o) if with_data(o, |_| ()).is_some())
+    matches!(v.view(), View::Obj(o) if with_data(o, |_| ()).is_some())
 }
 
 pub fn promise_state(o: &Obj) -> Option<State> {
@@ -93,7 +96,7 @@ impl Vm {
     }
 
     fn enqueue_reaction(&mut self, r: Reaction, arg: Value, rejected: bool) {
-        self.enqueue(Box::new(move |vm| vm.run_reaction(r, arg, rejected)));
+        self.enqueue(job((r, arg, Leaf(rejected)), |vm, (r, arg, rejected)| vm.run_reaction(r, arg, rejected.0)));
     }
 
     fn run_reaction(&mut self, r: Reaction, value: Value, rejected: bool) -> JsResult<()> {
@@ -106,7 +109,12 @@ impl Vm {
                 }
             }
             Handler::Js(f) => self.call(f, &Value::Undefined, &[value]),
-            Handler::Native(f) => f(self, value),
+            Handler::Native(f) => {
+                self.temp_roots.push(f.clone());
+                let out = f.call(self, value);
+                self.temp_roots.pop();
+                out
+            }
         };
         let Some(cap) = r.cap else {
             return Ok(());
@@ -126,7 +134,7 @@ impl Vm {
     }
 
     pub fn resolve_promise(&mut self, p: &Obj, resolution: Value) {
-        let Value::Obj(r) = &resolution else {
+        let View::Obj(r) = (&resolution).view() else {
             return self.fulfill_promise(p, resolution);
         };
         if r.ptr_eq(p) {
@@ -138,7 +146,7 @@ impl Vm {
             Ok(then) if then.is_callable() => {
                 let target = p.clone();
                 let thenable = resolution.clone();
-                self.enqueue(Box::new(move |vm| {
+                self.enqueue(job((target, then, thenable), |vm, (target, then, thenable)| {
                     let (resolve, reject) = vm.resolving_functions(&target);
                     let args = [Value::Obj(resolve), Value::Obj(reject.clone())];
                     if let Err(e) = vm.call(&then, &thenable, &args) {
@@ -154,14 +162,14 @@ impl Vm {
     pub fn resolving_functions(&mut self, p: &Obj) -> (Obj, Obj) {
         let done = Rc::new(Cell::new(false));
         let (p1, d1) = (p.clone(), done.clone());
-        let resolve = self.native_fn("", 1, move |vm, _, args, _| {
+        let resolve = self.native_fn_rooted("", 1, Rc::new(p.clone()), move |vm, _, args, _| {
             if !d1.replace(true) {
                 vm.resolve_promise(&p1, arg(args, 0));
             }
             Ok(Value::Undefined)
         });
         let (p2, d2) = (p.clone(), done);
-        let reject = self.native_fn("", 1, move |vm, _, args, _| {
+        let reject = self.native_fn_rooted("", 1, Rc::new(p.clone()), move |vm, _, args, _| {
             if !d2.replace(true) {
                 vm.reject_promise(&p2, arg(args, 0));
             }
@@ -193,7 +201,7 @@ impl Vm {
 
     pub fn new_capability(&mut self, c: &Value) -> JsResult<Capability> {
         let intrinsic = self.intr.ctors.get("Promise").cloned();
-        if let (Some(ic), Value::Obj(co)) = (&intrinsic, c) {
+        if let (Some(ic), View::Obj(co)) = (&intrinsic, c.view()) {
             if ic.ptr_eq(co) {
                 let p = self.new_promise();
                 let (resolve, reject) = self.resolving_functions(&p);
@@ -204,12 +212,12 @@ impl Vm {
                 });
             }
         }
-        if !matches!(c, Value::Obj(o) if o.is_constructor()) {
+        if !matches!(c.view(), View::Obj(o) if o.is_constructor()) {
             return self.type_error("Promise capability constructor is not a constructor");
         }
         let slots: Rc<RefCell<(Value, Value)>> = Rc::new(RefCell::new((Value::Undefined, Value::Undefined)));
         let captured = slots.clone();
-        let executor = self.native_fn("", 2, move |vm, _, args, _| {
+        let executor = self.native_fn_rooted("", 2, slots.clone(), move |vm, _, args, _| {
             let mut s = captured.borrow_mut();
             if !s.0.is_undefined() || !s.1.is_undefined() {
                 return vm.type_error("Promise executor has already been invoked");
@@ -227,7 +235,7 @@ impl Vm {
     }
 
     pub fn promise_resolve(&mut self, c: &Value, x: Value) -> JsResult<Value> {
-        if let Value::Obj(o) = &x {
+        if let View::Obj(o) = (&x).view() {
             if is_promise(&x) {
                 let ctor = self.get_str(o, "constructor")?;
                 if strict_equals(&ctor, c) {
@@ -244,3 +252,20 @@ impl Vm {
         self.intr.ctors.get("Promise").map(|o| Value::Obj(o.clone()))
     }
 }
+
+impl Trace for Reaction {
+    fn trace(&self, t: &mut dyn Tracer) {
+        self.cap.trace(t);
+        self.handler.trace(t);
+    }
+}
+
+impl Trace for PromiseData {
+    fn trace(&self, t: &mut dyn Tracer) {
+        self.state.trace(t);
+        self.fulfill.iter().for_each(|r| r.trace(t));
+        self.reject.iter().for_each(|r| r.trace(t));
+    }
+}
+
+crate::host_traced!(PromiseData);

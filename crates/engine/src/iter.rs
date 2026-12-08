@@ -1,3 +1,4 @@
+use crate::value::View;
 use crate::object::Obj;
 use crate::property::PropKey;
 use crate::value::{JsResult, Value};
@@ -29,8 +30,11 @@ impl Vm {
     }
 
     pub fn iterator_step(&mut self, rec: &IterRecord) -> JsResult<Option<Value>> {
+        if let Some(r) = crate::builtins::array::step_fast(self, &rec.iter, &rec.next) {
+            return r;
+        }
         let r = self.call(&rec.next, &rec.iter, &[])?;
-        let Value::Obj(ro) = &r else {
+        let View::Obj(ro) = (&r).view() else {
             return self.type_error("Iterator result is not an object");
         };
         let done = self.get_str(ro, "done")?;

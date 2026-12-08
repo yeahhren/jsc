@@ -1,3 +1,4 @@
+use crate::value::View;
 use super::regexp_parts;
 use crate::object::Obj;
 use crate::property::{Prop, PropKey, CONFIGURABLE};
@@ -48,7 +49,7 @@ fn escape_source(source: &str) -> String {
 }
 
 fn flag_getter(vm: &mut Vm, this: &Value, name: &str, pick: fn(&crate::regexp::Flags) -> bool) -> JsResult<Value> {
-    let Value::Obj(o) = this else {
+    let View::Obj(o) = this.view() else {
         return vm.type_error(&format!("RegExp.prototype.{name} getter called on non-object"));
     };
     match regexp_parts(o) {
@@ -84,7 +85,7 @@ pub fn init(vm: &mut Vm, ctor: &Obj, proto: &Obj) {
         define_getter(vm, proto, name, move |vm, this| flag_getter(vm, this, name, pick));
     }
     define_getter(vm, proto, "flags", |vm, this| {
-        let Value::Obj(o) = this else {
+        let View::Obj(o) = this.view() else {
             return vm.type_error("RegExp.prototype.flags getter called on non-object");
         };
         let mut out = String::new();
@@ -105,7 +106,7 @@ pub fn init(vm: &mut Vm, ctor: &Obj, proto: &Obj) {
         Ok(Value::str(&out))
     });
     define_getter(vm, proto, "source", |vm, this| {
-        let Value::Obj(o) = this else {
+        let View::Obj(o) = this.view() else {
             return vm.type_error("RegExp.prototype.source getter called on non-object");
         };
         match regexp_parts(o) {

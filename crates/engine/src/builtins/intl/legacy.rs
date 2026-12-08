@@ -1,3 +1,4 @@
+use crate::value::View;
 use super::host::slot;
 use super::service::ctor_key;
 use crate::object::Obj;
@@ -12,8 +13,7 @@ const HOLDER: &str = "Intl.fallbackSymbol";
 
 fn fallback_symbol(vm: &mut Vm) -> Symbol {
     if let Some(holder) = vm.intr.protos.get(HOLDER) {
-        if let Some(crate::property::Slot::Data(Value::Sym(s))) =
-            holder.get_own(&PropKey::name("symbol")).map(|p| p.slot)
+        if let Some(s) = holder.get_own(&PropKey::name("symbol")).and_then(|p| match p.into_slot() { crate::property::Slot::Data(v) => v.as_sym().cloned(), _ => None })
         {
             return s;
         }
@@ -29,7 +29,7 @@ pub fn chain(vm: &mut Vm, name: &str, created: Obj, this: &Value, new_target: Op
     if new_target.is_none() {
         let ctor = vm.intr.ctors.get(ctor_key(name).as_str()).cloned().map_or(Value::Undefined, Value::Obj);
         if vm.ordinary_has_instance(&ctor, this)? {
-            if let Value::Obj(o) = this {
+            if let View::Obj(o) = this.view() {
                 let key = PropKey::Sym(fallback_symbol(vm));
                 if !vm.define_own_property(o, &key, &Desc::data(Value::Obj(created), 0))? {
                     return vm.type_error("Cannot define the legacy constructed symbol");
@@ -41,11 +41,11 @@ pub fn chain(vm: &mut Vm, name: &str, created: Obj, this: &Value, new_target: Op
     Ok(Value::Obj(created))
 }
 
-pub fn unwrap<T: 'static>(vm: &mut Vm, name: &str, this: &Value, method: &str) -> JsResult<Rc<T>> {
+pub fn unwrap<T: crate::gc::trace::Slots>(vm: &mut Vm, name: &str, this: &Value, method: &str) -> JsResult<Rc<T>> {
     if let Some(d) = slot::<T>(this) {
         return Ok(d);
     }
-    if let Value::Obj(o) = this {
+    if let View::Obj(o) = this.view() {
         let ctor = vm.intr.ctors.get(ctor_key(name).as_str()).cloned().map_or(Value::Undefined, Value::Obj);
         if vm.ordinary_has_instance(&ctor, this)? {
             let key = PropKey::Sym(fallback_symbol(vm));

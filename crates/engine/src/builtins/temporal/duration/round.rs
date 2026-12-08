@@ -1,3 +1,4 @@
+use crate::value::View;
 use super::convert::create_duration;
 use super::relative::{get_relative_to, Relative};
 use crate::builtins::temporal::arith::{add_internal_date, add_time, add_zoned};
@@ -86,10 +87,10 @@ fn round(vm: &mut Vm, d: Dur, round_to: &Value) -> JsResult<Value> {
 }
 
 fn total(vm: &mut Vm, d: Dur, total_of: &Value) -> JsResult<Value> {
-    let opts = match total_of {
-        Value::Undefined => return vm.type_error("total requires an options argument"),
-        Value::Str(_) => Opts::with_key("unit", total_of.clone()),
-        other => options_object(vm, other)?,
+    let opts = match total_of.view() {
+        View::Undefined => return vm.type_error("total requires an options argument"),
+        View::Str(_) => Opts::with_key("unit", total_of.clone()),
+        other => options_object(vm, &other.to_value())?,
     };
     let rel = get_relative_to(vm, &opts)?;
     let unit = get_unit_option(vm, &opts, "unit")?;

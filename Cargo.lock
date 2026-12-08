@@ -989,6 +989,7 @@ dependencies = [
  "cranelift-native",
  "cranelift-object",
  "jsc-engine",
+ "jsc-fast",
  "jsrt",
  "oxc_allocator",
  "oxc_ast",
@@ -1006,6 +1007,7 @@ name = "jsc-dynrt"
 version = "0.1.0"
 dependencies = [
  "jsc-engine",
+ "jsc-fast",
  "mimalloc",
 ]
 
@@ -1030,6 +1032,7 @@ dependencies = [
  "indexmap",
  "jiff",
  "jsrt",
+ "mimalloc",
  "num-bigint 0.4.8",
  "num-integer",
  "num-traits",
@@ -1046,6 +1049,19 @@ dependencies = [
  "serde",
  "unicode-normalization",
  "writeable",
+]
+
+[[package]]
+name = "jsc-fast"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "cranelift-codegen",
+ "cranelift-frontend",
+ "cranelift-jit",
+ "cranelift-module",
+ "cranelift-native",
+ "jsc-engine",
 ]
 
 [[package]]

@@ -1,3 +1,4 @@
+use crate::value::View;
 use super::host::slot;
 use super::locale::LocaleData;
 use super::tag::parse_canonical;
@@ -22,7 +23,7 @@ pub fn canonicalize_locale_list(vm: &mut Vm, locales: &Value) -> JsResult<Vec<Lo
     if locales.is_undefined() {
         return Ok(seen);
     }
-    if matches!(locales, Value::Str(_)) || slot::<LocaleData>(locales).is_some() {
+    if matches!(locales.view(), View::Str(_)) || slot::<LocaleData>(locales).is_some() {
         seen.push(element_locale(vm, locales)?);
         return Ok(seen);
     }
@@ -33,7 +34,7 @@ pub fn canonicalize_locale_list(vm: &mut Vm, locales: &Value) -> JsResult<Vec<Lo
         let key = crate::builtins::array::index_key(k);
         if vm.has_property(&o, &key)? {
             let v = vm.get(&o, &key)?;
-            if !matches!(v, Value::Str(_) | Value::Obj(_)) {
+            if !matches!(v.view(), View::Str(_) | View::Obj(_)) {
                 return vm.type_error("Locale must be a string or object");
             }
             let l = element_locale(vm, &v)?;

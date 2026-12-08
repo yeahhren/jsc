@@ -1,3 +1,4 @@
+use crate::value::View;
 use super::{function_name, is_class_constructor};
 use crate::convert::number_to_jsstr;
 use crate::object::{Class, Obj};
@@ -88,21 +89,21 @@ fn symbol_text(s: &crate::symbol::Symbol) -> String {
 }
 
 fn primitive(v: &Value, top: bool) -> Option<String> {
-    Some(match v {
-        Value::Undefined | Value::Empty => "undefined".into(),
-        Value::Null => "null".into(),
-        Value::Bool(b) => b.to_string(),
-        Value::Num(n) => format_number(*n),
-        Value::BigInt(b) => format!("{b}n"),
-        Value::Str(s) => {
+    Some(match v.view() {
+        View::Undefined | View::Empty => "undefined".into(),
+        View::Null => "null".into(),
+        View::Bool(b) => b.to_string(),
+        View::Num(n) => format_number(*n),
+        View::BigInt(b) => format!("{b}n"),
+        View::Str(s) => {
             if top {
                 s.to_rust()
             } else {
                 quote(&s.to_rust())
             }
         }
-        Value::Sym(s) => symbol_text(s),
-        Value::Obj(_) => return None,
+        View::Sym(s) => symbol_text(s),
+        View::Obj(_) => return None,
     })
 }
 
@@ -110,7 +111,8 @@ fn constructor_name(vm: &mut Vm, o: &Obj) -> Option<String> {
     let mut cur = Some(o.clone());
     while let Some(c) = cur {
         if let Some(p) = c.get_own(&PropKey::name("constructor")) {
-            if let Slot::Data(Value::Obj(f)) = &p.slot {
+            if let Some(f) = (match p.into_slot() { Slot::Data(v) => Some(v), _ => None }).as_ref().and_then(|v| v.as_object().cloned()) {
+                let f = &f;
                 let name = function_name(f);
                 if !name.is_empty() {
                     return Some(name);
@@ -124,11 +126,11 @@ fn constructor_name(vm: &mut Vm, o: &Obj) -> Option<String> {
 
 fn error_text(vm: &mut Vm, o: &Obj) -> String {
     let name = match vm.get_str(o, "name") {
-        Ok(Value::Str(s)) => s.to_rust(),
+        Ok(v) if v.is_str() => v.as_str().unwrap().to_rust(),
         _ => "Error".into(),
     };
     let msg = match vm.get_str(o, "message") {
-        Ok(Value::Str(s)) => s.to_rust(),
+        Ok(v) if v.is_str() => v.as_str().unwrap().to_rust(),
         _ => String::new(),
     };
     if msg.is_empty() {
@@ -251,10 +253,10 @@ fn format_property(vm: &mut Vm, ctx: &mut Ctx, o: &Obj, key: &PropKey, level: us
     let Some(p) = o.get_own(key) else {
         return String::new();
     };
-    let value_text = match &p.slot {
+    let value_text = match &p.into_slot() {
         Slot::Data(v) => {
             ctx.indentation += 2;
-            let s = format_value(vm, ctx, v, level + 1, false);
+            let s = format_value(vm, ctx, &v, level + 1, false);
             ctx.indentation -= 2;
             s
         }
@@ -433,7 +435,7 @@ fn format_object(vm: &mut Vm, ctx: &mut Ctx, o: &Obj, level: usize) -> String {
                 all_numbers = false;
                 i = j;
             } else {
-                if !matches!(o.get_own(&key).map(|p| p.slot), Some(Slot::Data(Value::Num(_)))) {
+                if !matches!(o.get_own(&key).map(|p| p.into_slot()), Some(Slot::Data(v)) if v.is_num()) {
                     all_numbers = false;
                 }
                 output.push(format_property(vm, ctx, o, &key, level, true));
@@ -463,7 +465,7 @@ fn format_object(vm: &mut Vm, ctx: &mut Ctx, o: &Obj, level: usize) -> String {
     }
     ctx.seen.pop();
     let tag = match vm.get(o, &PropKey::Sym(vm.sym.to_string_tag.clone())) {
-        Ok(Value::Str(s)) if !s.is_empty() && !is_collection => Some(s.to_rust()),
+        Ok(v) if v.as_str().is_some_and(|s| !s.is_empty()) && !is_collection => Some(v.as_str().unwrap().to_rust()),
         _ => None,
     };
     let mut head = if matches!(special, Special::Error) || is_callable || !base.is_empty() {
@@ -528,8 +530,8 @@ fn format_value(vm: &mut Vm, ctx: &mut Ctx, v: &Value, level: usize, top: bool) 
     if let Some(s) = primitive(v, top) {
         return s;
     }
-    match v {
-        Value::Obj(o) => format_object(vm, ctx, o, level),
+    match v.view() {
+        View::Obj(o) => format_object(vm, ctx, o, level),
         _ => String::new(),
     }
 }
@@ -571,10 +573,10 @@ fn apply_format(vm: &mut Vm, template: &str, rest: &mut std::slice::Iter<'_, Val
         };
         chars.next();
         match spec {
-            's' => match arg {
-                Value::Str(s) => out.push_str(&s.to_rust()),
-                Value::Obj(_) => out.push_str(&inspect(vm, arg)),
-                other => out.push_str(&display(vm, other)),
+            's' => match arg.view() {
+                View::Str(s) => out.push_str(&s.to_rust()),
+                View::Obj(_) => out.push_str(&inspect(vm, arg)),
+                other => out.push_str(&display(vm, &other.to_value())),
             },
             'd' | 'i' | 'f' => {
                 let n = vm.to_number(arg).unwrap_or(f64::NAN);
@@ -590,7 +592,7 @@ fn apply_format(vm: &mut Vm, template: &str, rest: &mut std::slice::Iter<'_, Val
 pub fn format_args(vm: &mut Vm, args: &[Value]) -> String {
     let mut parts: Vec<String> = Vec::new();
     let mut iter = args.iter();
-    if let Some(Value::Str(first)) = args.first() {
+    if let Some(first) = args.first().and_then(|v| v.as_str()) {
         iter.next();
         let template = first.to_rust();
         parts.push(apply_format(vm, &template, &mut iter));

@@ -1,9 +1,11 @@
+use crate::value::View;
 use super::code::ModuleCode;
 use crate::env::Env;
 use crate::interp::Frame;
 use crate::object::{Class, Obj};
 use crate::string::JsStr;
 use crate::value::{JsResult, Value};
+use crate::gc::trace::{Trace, Tracer};
 use crate::vm::Vm;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -120,8 +122,8 @@ pub fn read_target(vm: &mut Vm, t: &Target) -> JsResult<Value> {
 }
 
 pub fn read_import(vm: &mut Vm, host: &Value, idx: usize) -> JsResult<Value> {
-    let target = match host {
-        Value::Obj(o) => match &o.borrow().class {
+    let target = match host.view() {
+        View::Obj(o) => match &o.borrow().class {
             Class::Host(h) => h.downcast_ref::<ImportHost>().and_then(|h| h.0.get(idx).cloned()),
             _ => None,
         },
@@ -132,3 +134,41 @@ pub fn read_import(vm: &mut Vm, host: &Value, idx: usize) -> JsResult<Value> {
         None => vm.reference_error("Cannot access import binding before initialization"),
     }
 }
+
+impl Trace for Outcome {
+    fn trace(&self, t: &mut dyn Tracer) {
+        match self {
+            Outcome::Done => {}
+            Outcome::Pending(o) => o.trace(t),
+            Outcome::Failed(v) => v.trace(t),
+        }
+    }
+}
+
+impl Trace for Module {
+    fn trace(&self, t: &mut dyn Tracer) {
+        self.env.trace(t);
+        self.frame.trace(t);
+        self.namespace.trace(t);
+        self.deferred_namespace.trace(t);
+        self.meta.trace(t);
+        self.outcome.trace(t);
+    }
+}
+
+impl Trace for Target {
+    fn trace(&self, t: &mut dyn Tracer) {
+        match self {
+            Target::Slot(e, _) => e.trace(t),
+            Target::Namespace(m) | Target::DeferredNamespace(m) => m.trace(t),
+        }
+    }
+}
+
+impl Trace for ImportHost {
+    fn trace(&self, t: &mut dyn Tracer) {
+        self.0.trace(t);
+    }
+}
+
+crate::host_traced!(ImportHost);

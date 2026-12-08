@@ -1,3 +1,4 @@
+use crate::value::View;
 use super::transform::{find, is_regexp};
 use crate::native::arg;
 use crate::object::Obj;
@@ -60,7 +61,7 @@ pub fn get_substitution(
                     _ => (d1, 2),
                 };
                 if index >= 1 && index <= captures.len() {
-                    if let Value::Str(s) = &captures[index - 1] {
+                    if let View::Str(s) = (&captures[index - 1]).view() {
                         out.extend_from_slice(s.units());
                     }
                     i += consumed;
@@ -71,12 +72,12 @@ pub fn get_substitution(
             }
             x if x == b'<' as u16 => {
                 let close = replacement[i + 2..].iter().position(|u| *u == b'>' as u16);
-                match (named, close) {
-                    (Value::Undefined, _) | (_, None) => {
+                match (named.view(), close) {
+                    (View::Undefined, _) | (_, None) => {
                         out.push(dollar);
                         i += 1;
                     }
-                    (Value::Obj(groups), Some(end)) => {
+                    (View::Obj(groups), Some(end)) => {
                         let name = JsStr::new(replacement[i + 2..i + 2 + end].to_vec());
                         let v = vm.get(groups, &PropKey::from_jsstr(name))?;
                         if !v.is_undefined() {
@@ -100,7 +101,7 @@ pub fn get_substitution(
 }
 
 fn dispatch(vm: &mut Vm, target: &Value, key: PropKey, args: &[Value]) -> JsResult<Option<Value>> {
-    if !matches!(target, Value::Obj(_)) {
+    if !matches!(target.view(), View::Obj(_)) {
         return Ok(None);
     }
     match vm.get_method(target, &key)? {

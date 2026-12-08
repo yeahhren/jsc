@@ -1,3 +1,4 @@
+use crate::value::View;
 use crate::object::{Class, Obj};
 use crate::property::{Prop, PropKey, CONFIGURABLE};
 use crate::value::{JsResult, Value};
@@ -19,7 +20,7 @@ pub fn define_iterator_proto(
 }
 
 pub fn host_state<T: 'static, R>(this: &Value, f: impl FnOnce(&mut T) -> R) -> Option<R> {
-    let Value::Obj(o) = this else {
+    let View::Obj(o) = this.view() else {
         return None;
     };
     let mut d = o.borrow_mut();

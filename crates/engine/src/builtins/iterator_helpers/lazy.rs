@@ -5,6 +5,7 @@ use crate::native::arg;
 use crate::object::{Class, Obj};
 use crate::property::{Prop, PropKey, CONFIGURABLE};
 use crate::value::{JsResult, Value};
+use crate::gc::trace::{Trace, Tracer};
 use crate::vm::Vm;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -283,3 +284,15 @@ pub fn init(vm: &mut Vm) {
     vm.def_fn(&parent, "take", 1, |vm, this, args, _| with_limit(vm, this, args, Kind::Take));
     vm.def_fn(&parent, "drop", 1, |vm, this, args, _| with_limit(vm, this, args, Kind::Drop));
 }
+
+impl Trace for Helper {
+    fn trace(&self, t: &mut dyn Tracer) {
+        self.rec.trace(t);
+        self.func.trace(t);
+        self.inner.trace(t);
+        self.closer.trace(t);
+        self.marker.trace(t);
+    }
+}
+
+crate::host_traced!(Helper);

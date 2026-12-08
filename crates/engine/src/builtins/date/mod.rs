@@ -3,6 +3,7 @@ mod getset;
 mod parse;
 mod time;
 
+use crate::value::View;
 use super::intl::hooks::{self, DateStyle};
 use super::link_constructor;
 use crate::convert::Hint;
@@ -23,7 +24,7 @@ pub fn inspect_text(t: f64) -> String {
 }
 
 pub fn this_time(vm: &mut Vm, this: &Value) -> JsResult<(Obj, f64)> {
-    if let Value::Obj(o) = this {
+    if let View::Obj(o) = this.view() {
         if let Class::Date(t) = &o.borrow().class {
             return Ok((o.clone(), *t));
         }
@@ -53,8 +54,8 @@ fn construct(vm: &mut Vm, args: &[Value], nt: Option<&Obj>) -> JsResult<Value> {
     let tv = match args {
         [] => now(),
         [one] => {
-            let existing = match one {
-                Value::Obj(o) => match &o.borrow().class {
+            let existing = match one.view() {
+                View::Obj(o) => match &o.borrow().class {
                     Class::Date(t) => Some(*t),
                     _ => None,
                 },
@@ -62,9 +63,9 @@ fn construct(vm: &mut Vm, args: &[Value], nt: Option<&Obj>) -> JsResult<Value> {
             };
             match existing {
                 Some(t) => t,
-                None => match vm.to_primitive(one, Hint::Default)? {
-                    Value::Str(s) => parse::parse(&s.to_rust()),
-                    other => time_clip(vm.to_number(&other)?),
+                None => match vm.to_primitive(one, Hint::Default)?.view() {
+                    View::Str(s) => parse::parse(&s.to_rust()),
+                    other => time_clip(vm.to_number(&other.to_value())?),
                 },
             }
         }
@@ -127,18 +128,18 @@ fn init_formatting(vm: &mut Vm, proto: &Obj) {
     vm.def_fn(proto, "toJSON", 1, |vm, this, _, _| {
         let o = vm.to_object(this)?;
         let tv = vm.to_primitive(&Value::Obj(o.clone()), Hint::Number)?;
-        if matches!(tv, Value::Num(n) if !n.is_finite()) {
+        if matches!(tv.view(), View::Num(n) if !n.is_finite()) {
             return Ok(Value::Null);
         }
         vm.invoke(&Value::Obj(o), "toISOString", &[])
     });
     let to_prim = vm.native_fn("[Symbol.toPrimitive]", 1, |vm, this, args, _| {
-        let Value::Obj(o) = this else {
+        let View::Obj(o) = this.view() else {
             return vm.type_error("Date.prototype[Symbol.toPrimitive] called on non-object");
         };
-        let order = match arg(args, 0) {
-            Value::Str(s) if matches!(s.to_rust().as_str(), "string" | "default") => ["toString", "valueOf"],
-            Value::Str(s) if s.to_rust() == "number" => ["valueOf", "toString"],
+        let order = match arg(args, 0).view() {
+            View::Str(s) if matches!(s.to_rust().as_str(), "string" | "default") => ["toString", "valueOf"],
+            View::Str(s) if s.to_rust() == "number" => ["valueOf", "toString"],
             _ => return vm.type_error("Invalid hint"),
         };
         for name in order {

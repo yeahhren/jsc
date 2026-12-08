@@ -1,3 +1,4 @@
+use crate::value::View;
 use super::cal::{info, Cal};
 use super::calendar::{parse_month_code, resolve_month};
 use super::convert::{offset_from_string, time_zone_from_value};
@@ -90,8 +91,8 @@ impl Fields {
 
 pub fn require_string(vm: &mut Vm, v: &Value) -> JsResult<String> {
     let p = vm.to_primitive(v, Hint::String)?;
-    match p {
-        Value::Str(s) => Ok(s.to_rust()),
+    match p.view() {
+        View::Str(s) => Ok(s.to_rust()),
         _ => vm.type_error("value must be a string"),
     }
 }

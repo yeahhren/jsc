@@ -1,3 +1,4 @@
+use crate::value::View;
 use super::install_global;
 use super::object::{desc_to_object, to_desc};
 use crate::native::arg;
@@ -7,23 +8,23 @@ use crate::value::{JsResult, Value};
 use crate::vm::Vm;
 
 fn target(vm: &mut Vm, args: &[Value], name: &str) -> JsResult<Obj> {
-    match arg(args, 0) {
-        Value::Obj(o) => Ok(o),
+    match arg(args, 0).view() {
+        View::Obj(o) => Ok(*o),
         _ => vm.type_error(&format!("Reflect.{name} called on non-object")),
     }
 }
 
 fn list_from(vm: &mut Vm, v: &Value) -> JsResult<Vec<Value>> {
-    match v {
-        Value::Obj(o) => vm.array_like_to_vec(o),
+    match v.view() {
+        View::Obj(o) => vm.array_like_to_vec(o),
         _ => vm.type_error("CreateListFromArrayLike called on non-object"),
     }
 }
 
 fn proto_arg(vm: &mut Vm, v: Value) -> JsResult<Option<Obj>> {
-    match v {
-        Value::Obj(o) => Ok(Some(o)),
-        Value::Null => Ok(None),
+    match v.view() {
+        View::Obj(o) => Ok(Some(*o)),
+        View::Null => Ok(None),
         _ => vm.type_error("Object prototype may only be an Object or null"),
     }
 }
@@ -40,12 +41,12 @@ pub fn init(vm: &mut Vm) {
     });
     vm.def_fn(&reflect, "construct", 2, |vm, _, args, _| {
         let f = arg(args, 0);
-        if !matches!(&f, Value::Obj(o) if o.is_constructor()) {
+        if !matches!((&f).view(), View::Obj(o) if o.is_constructor()) {
             return vm.type_error("target is not a constructor");
         }
         let nt = match args.get(2) {
             None => None,
-            Some(Value::Obj(o)) if o.is_constructor() => Some(o.clone()),
+            Some(v) if v.as_object().is_some_and(|o| o.is_constructor()) => v.as_object().cloned(),
             Some(_) => return vm.type_error("newTarget is not a constructor"),
         };
         let list = list_from(vm, &arg(args, 1))?;

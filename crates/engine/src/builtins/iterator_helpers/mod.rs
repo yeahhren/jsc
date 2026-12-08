@@ -2,6 +2,7 @@ mod eager;
 mod lazy;
 mod support;
 
+use crate::value::View;
 use super::install_global;
 use crate::builtins::iterator::host_state;
 use crate::iter::IterRecord;
@@ -9,13 +10,14 @@ use crate::native::arg;
 use crate::object::{Class, Obj};
 use crate::property::{Prop, PropKey, CONFIGURABLE};
 use crate::value::{JsResult, Value};
+use crate::gc::trace::{Trace, Tracer};
 use crate::vm::Vm;
 use support::flattenable;
 
 pub use lazy::create_scripted;
 
 fn setter_ignoring_prototype(vm: &mut Vm, this: &Value, home: &Obj, key: PropKey, v: Value) -> JsResult<Value> {
-    let Value::Obj(o) = this else {
+    let View::Obj(o) = this.view() else {
         return vm.type_error("Iterator.prototype setter called on non-object");
     };
     if o.ptr_eq(home) {
@@ -103,3 +105,11 @@ pub fn init(vm: &mut Vm) {
     lazy::init(vm);
     eager::init(vm, &proto);
 }
+
+impl Trace for Wrapped {
+    fn trace(&self, t: &mut dyn Tracer) {
+        self.0.trace(t);
+    }
+}
+
+crate::host_traced!(Wrapped);

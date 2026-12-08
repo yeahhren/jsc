@@ -1,3 +1,4 @@
+use crate::value::View;
 use super::{new_plain_date, to_plain_date};
 use crate::builtins::intl::hooks::{temporal_to_locale_string, Temporal};
 use crate::builtins::temporal::arith::add_date;
@@ -41,7 +42,7 @@ fn add_duration(vm: &mut Vm, d: PlainDateData, like: &Value, options: &Value, ne
 }
 
 fn with(vm: &mut Vm, d: PlainDateData, like: &Value, options: &Value) -> JsResult<Value> {
-    let Value::Obj(o) = like else {
+    let View::Obj(o) = like.view() else {
         return vm.type_error("argument must be an object");
     };
     reject_calendar_or_zone(vm, o)?;
@@ -86,8 +87,8 @@ fn to_plain_date_time(vm: &mut Vm, date: IsoDate, cal: Cal, time: &Value) -> JsR
 }
 
 fn to_zoned(vm: &mut Vm, date: IsoDate, cal: Cal, item: &Value) -> JsResult<Value> {
-    let (tz, time) = match item {
-        Value::Obj(o) => {
+    let (tz, time) = match item.view() {
+        View::Obj(o) => {
             let tz_like = vm.get(o, &PropKey::name("timeZone"))?;
             let tz = if tz_like.is_undefined() {
                 time_zone_from_value(vm, item)?

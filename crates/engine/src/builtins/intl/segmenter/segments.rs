@@ -91,3 +91,5 @@ pub fn init(vm: &mut Vm) {
     vm.intr.protos.insert(SEGMENTS, proto);
     define_iterator_proto(vm, ITERATOR, "Segmenter String Iterator", next);
 }
+
+crate::slots_leaf!(SegmentsData, std::cell::RefCell<IteratorState>);

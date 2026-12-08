@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/rt", "crates/compiler", "crates/engine", "crates/cli", "crates/test262", "crates/dynrt"]
+members = ["crates/rt", "crates/fast", "crates/compiler", "crates/engine", "crates/cli", "crates/test262", "crates/dynrt"]
 
 [workspace.package]
 version = "0.1.0"
@@ -13,6 +13,13 @@ lto = "fat"
 codegen-units = 1
 panic = "abort"
 strip = true
+
+[profile.iter]
+inherits = "release"
+lto = "thin"
+codegen-units = 16
+incremental = true
+strip = false
 
 [profile.dev]
 opt-level = 1

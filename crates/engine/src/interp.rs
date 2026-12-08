@@ -1,3 +1,4 @@
+use crate::value::View;
 use crate::bytecode::{FuncCode, Op};
 use crate::env::Env;
 use crate::object::{Class, ClassField, Closure, ClosureKind, FieldKind, FuncKind, Obj};
@@ -94,19 +95,29 @@ impl Frame {
     }
 }
 
+struct FrameGuard(*mut Vm);
+
+impl Drop for FrameGuard {
+    fn drop(&mut self) {
+        unsafe { (*self.0).frames.pop() };
+    }
+}
+
 pub fn run(vm: &mut Vm, f: &mut Frame) -> JsResult<Flow> {
+    vm.frames.push(f as *const Frame);
+    let _guard = FrameGuard(vm as *mut Vm);
     if let Some(n) = f.code.native.get() {
         return unsafe { crate::aot::run_native(vm, f, n) };
     }
     let code = f.code.clone();
     loop {
         vm.ticks = vm.ticks.wrapping_add(1);
+        if vm.ticks & 0xFFF == 0 {
+            crate::gc::collect::poll(vm);
+        }
         if (vm.ticks & 0xFFF == 0 || vm.aborted) && vm.deadline_exceeded() {
             f.handlers.clear();
             return vm.range_error("Execution time limit exceeded");
-        }
-        if vm.ticks & 0x3FF == 0 && crate::heap::collection_due() {
-            crate::heap::collect();
         }
         crate::exec_fast::run_fast(f, &code);
         match crate::exec::step_slow(vm, f, &code) {
@@ -202,15 +213,15 @@ impl Vm {
             }
             let i = d.props.find_named(k)?;
             match d.props.val_at(i) {
-                Some(crate::property::Prop { slot: crate::property::Slot::Data(Value::Obj(p)), .. }) => Some(p.clone()),
+                Some(p) if p.val().is_some_and(|v| v.is_object()) => Some(p.val().unwrap().as_object().unwrap().clone()),
                 _ => None,
             }
         });
         if let Some(p) = direct {
             return Ok(p);
         }
-        match self.get_str(nt, "prototype")? {
-            Value::Obj(p) => Ok(p),
+        match self.get_str(nt, "prototype")?.view() {
+            View::Obj(p) => Ok(*p),
             _ => {
                 let Some(realm) = self.checked_function_realm(nt) else {
                     return self.type_error("Cannot get the realm of a revoked proxy");
@@ -236,10 +247,10 @@ impl Vm {
                 let t = if code.strict {
                     this.clone()
                 } else {
-                    match this {
-                        Value::Undefined | Value::Null | Value::Empty => Value::Obj(self.global.clone()),
-                        Value::Obj(_) => this.clone(),
-                        other => Value::Obj(self.to_object(other)?),
+                    match this.view() {
+                        View::Undefined | View::Null | View::Empty => Value::Obj(self.global.clone()),
+                        View::Obj(_) => this.clone(),
+                        _ => Value::Obj(self.to_object(this)?),
                     }
                 };
                 fn_env.set(s as usize, t);
@@ -357,7 +368,7 @@ impl Vm {
                     }
                 }
                 let existing = obj.get_own(&field.key);
-                let (mut g, mut s) = match existing.map(|p| p.slot) {
+                let (mut g, mut s) = match existing.map(|p| p.into_slot()) {
                     Some(crate::property::Slot::Accessor(a)) => {
                         let a = *a;
                         (a.get, a.set)
@@ -454,7 +465,7 @@ pub fn call_closure(vm: &mut Vm, f: &Obj, this: &Value, args: &[Value], nt: Opti
 }
 
 fn plain_closure(f: &Value) -> Option<(Obj, Rc<FuncCode>, Option<Env>, Option<Obj>, u32)> {
-    let Value::Obj(o) = f else { return None };
+    let View::Obj(o) = f.view() else { return None };
     match &o.borrow().class {
         Class::Function(k) => match &**k {
             FuncKind::Closure(c)
@@ -500,11 +511,8 @@ pub fn construct_closure(vm: &mut Vm, f: &Obj, args: &[Value], nt: &Obj, caller:
     if !derived {
         let default = vm.intr.object_proto.clone();
         let proto = vm.proto_from_constructor(nt, &default)?;
-        let obj = Obj::new(Some(proto), Class::Ordinary);
         let cap = code.ctor_cap.get() as usize;
-        if cap > 0 {
-            obj.borrow_mut().props.reserve_named(cap);
-        }
+        let obj = Obj::with_inline(Some(proto), Class::Ordinary, if cap > 0 { cap } else { 4 });
         if code.has_fields {
             vm.initialize_fields(&obj, f)?;
         }
@@ -519,7 +527,7 @@ pub fn construct_closure(vm: &mut Vm, f: &Obj, args: &[Value], nt: &Obj, caller:
             if st != 0 {
                 return Err(v);
             }
-            if let Value::Obj(o) = &this {
+            if let View::Obj(o) = (&this).view() {
                 let n = o.borrow().props.named_count();
                 if n > code.ctor_cap.get() as usize && n < 64 {
                     code.ctor_cap.set(n as u8);

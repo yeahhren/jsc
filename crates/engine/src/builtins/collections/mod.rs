@@ -5,9 +5,11 @@ mod weak;
 
 pub use table::Table;
 
+use crate::value::View;
 use crate::builtins::iterator::{define_iterator_proto, host_state};
 use crate::object::{Class, Obj};
 use crate::value::{JsResult, Value};
+use crate::gc::trace::{Trace, Tracer};
 use crate::vm::Vm;
 
 pub struct MapData(pub Table);
@@ -56,7 +58,7 @@ pub fn snapshot_entries(o: &Obj) -> Option<(bool, Vec<(Value, Value)>)> {
 }
 
 pub fn this_collection(vm: &mut Vm, this: &Value, is_map: bool, method: &str) -> JsResult<Obj> {
-    if let Value::Obj(o) = this {
+    if let View::Obj(o) = this.view() {
         if with_table(o, is_map, |_| ()).is_some() {
             return Ok(o.clone());
         }
@@ -111,3 +113,25 @@ pub fn init(vm: &mut Vm) {
     set::init(vm);
     weak::init(vm);
 }
+
+impl Trace for MapData {
+    fn trace(&self, t: &mut dyn Tracer) {
+        self.0.trace(t);
+    }
+}
+
+impl Trace for SetData {
+    fn trace(&self, t: &mut dyn Tracer) {
+        self.0.trace(t);
+    }
+}
+
+impl Trace for CollectionIter {
+    fn trace(&self, t: &mut dyn Tracer) {
+        self.target.trace(t);
+    }
+}
+
+crate::host_traced!(MapData);
+crate::host_traced!(SetData);
+crate::host_traced!(CollectionIter);

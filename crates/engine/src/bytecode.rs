@@ -118,6 +118,10 @@ pub enum Op {
     JumpIfNotNullishKeep(u32),
     JumpIfNotUndefinedKeep(u32),
     GuardCall(u32, u32, u32),
+    GuardFn(u32, u32),
+    GuardProp(u32, u32),
+    GetVarEnv(u32, u32, u32),
+    SetVarEnv(u32, u32, u32),
     OptJump(u32),
     OptJumpCall(u32),
     Call(u32),
@@ -199,6 +203,11 @@ pub enum Op {
     DynamicImportSource,
     Debugger,
     Nop,
+    HofGuard(u32, u32),
+    HofElem(u32),
+    VecLoop(u32, u32),
+    NewArrayCap,
+    ArrayPushPriv,
 }
 
 #[derive(Clone, Debug)]
@@ -264,6 +273,7 @@ pub struct FuncCode {
     pub fast: Cell<Option<crate::fast::FastFn>>,
     pub num: Cell<usize>,
     pub ctor_cap: Cell<u8>,
+    pub hot: Cell<usize>,
 }
 
 #[derive(Debug, Clone)]

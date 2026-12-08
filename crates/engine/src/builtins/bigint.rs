@@ -1,3 +1,4 @@
+use crate::value::View;
 use super::link_constructor;
 use crate::bigint;
 use crate::convert::Hint;
@@ -11,23 +12,23 @@ use std::rc::Rc;
 
 pub fn to_bigint(vm: &mut Vm, v: &Value) -> JsResult<Rc<BigInt>> {
     let prim = vm.to_primitive(v, Hint::Number)?;
-    match &prim {
-        Value::BigInt(b) => Ok(b.clone()),
-        Value::Bool(b) => Ok(Rc::new(BigInt::from(*b as u8))),
-        Value::Str(s) => match bigint::string_to_bigint(s.units()) {
+    match (&prim).view() {
+        View::BigInt(b) => Ok(b.clone().into()),
+        View::Bool(b) => Ok(Rc::new(BigInt::from(*b as u8))),
+        View::Str(s) => match bigint::string_to_bigint(s.units()) {
             Some(b) => Ok(Rc::new(b)),
             None => vm.syntax_error(&format!("Cannot convert {} to a BigInt", s.to_rust())),
         },
-        Value::Num(_) => vm.type_error("Cannot convert a Number to a BigInt"),
-        Value::Sym(_) => vm.type_error("Cannot convert a Symbol to a BigInt"),
+        View::Num(_) => vm.type_error("Cannot convert a Number to a BigInt"),
+        View::Sym(_) => vm.type_error("Cannot convert a Symbol to a BigInt"),
         _ => vm.type_error("Cannot convert value to a BigInt"),
     }
 }
 
 fn this_bigint(vm: &mut Vm, this: &Value) -> JsResult<Rc<BigInt>> {
-    match this {
-        Value::BigInt(b) => return Ok(b.clone()),
-        Value::Obj(o) => {
+    match this.view() {
+        View::BigInt(b) => return Ok(b.clone().into()),
+        View::Obj(o) => {
             if let Class::BigInt(b) = &o.borrow().class {
                 return Ok(b.clone());
             }
@@ -52,8 +53,8 @@ pub fn init(vm: &mut Vm) {
             return vm.type_error("BigInt is not a constructor");
         }
         let prim = vm.to_primitive(&arg(args, 0), Hint::Number)?;
-        if let Value::Num(n) = prim {
-            return match bigint::from_f64(n) {
+        if let View::Num(n) = prim.view() {
+            return match bigint::from_f64(*n) {
                 Some(b) => Ok(Value::BigInt(Rc::new(b))),
                 None => vm.range_error("The number cannot be converted to a BigInt because it is not an integer"),
             };
@@ -79,9 +80,9 @@ pub fn init(vm: &mut Vm) {
     });
     vm.def_fn(&proto, "toString", 0, |vm, this, args, _| {
         let b = this_bigint(vm, this)?;
-        let radix = match arg(args, 0) {
-            Value::Undefined => 10.0,
-            r => vm.to_integer_or_infinity(&r)?,
+        let radix = match arg(args, 0).view() {
+            View::Undefined => 10.0,
+            r => vm.to_integer_or_infinity(&r.to_value())?,
         };
         if !(2.0..=36.0).contains(&radix) {
             return vm.range_error("toString() radix must be between 2 and 36");

@@ -43,3 +43,5 @@ pub fn init(vm: &mut Vm, ns: &Obj) {
     proto::init(vm, &proto);
     segments::init(vm);
 }
+
+crate::slots_leaf!(SegmenterData);

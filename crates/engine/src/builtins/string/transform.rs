@@ -1,3 +1,4 @@
+use crate::value::View;
 use super::{code_point_at, this_str};
 use crate::convert::trim_units;
 use crate::native::arg;
@@ -8,7 +9,7 @@ use crate::value::{JsResult, Value};
 use crate::vm::Vm;
 
 pub fn is_regexp(vm: &mut Vm, v: &Value) -> JsResult<bool> {
-    let Value::Obj(o) = v else {
+    let View::Obj(o) = v.view() else {
         return Ok(false);
     };
     let matcher = vm.get(o, &PropKey::Sym(vm.sym.match_.clone()))?;
@@ -107,9 +108,9 @@ fn substring(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
 fn substr(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
     let s = this_str(vm, this)?;
     let start = relative(vm, &arg(args, 0), s.len(), 0)?;
-    let len = match arg(args, 1) {
-        Value::Undefined => s.len() - start,
-        v => vm.to_integer_or_infinity(&v)?.clamp(0.0, (s.len() - start) as f64) as usize,
+    let len = match arg(args, 1).view() {
+        View::Undefined => s.len() - start,
+        v => vm.to_integer_or_infinity(&v.to_value())?.clamp(0.0, (s.len() - start) as f64) as usize,
     };
     Ok(Value::Str(s.slice(start, start + len)))
 }
@@ -125,9 +126,9 @@ fn pad(vm: &mut Vm, this: &Value, args: &[Value], at_start: bool) -> JsResult<Va
     if max <= s.len() as f64 {
         return Ok(Value::Str(s));
     }
-    let filler = match arg(args, 1) {
-        Value::Undefined => JsStr::from(" "),
-        v => vm.to_string(&v)?,
+    let filler = match arg(args, 1).view() {
+        View::Undefined => JsStr::from(" "),
+        v => vm.to_string(&v.to_value())?,
     };
     if filler.is_empty() {
         return Ok(Value::Str(s));

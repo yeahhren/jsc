@@ -1,3 +1,4 @@
+use crate::value::View;
 use super::{install_global, link_constructor};
 use crate::convert::{number_to_jsstr, trim_units};
 use crate::native::arg;
@@ -8,9 +9,9 @@ use crate::vm::Vm;
 const DIGITS: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
 
 fn this_number(vm: &mut Vm, this: &Value) -> JsResult<f64> {
-    match this {
-        Value::Num(n) => return Ok(*n),
-        Value::Obj(o) => {
+    match this.view() {
+        View::Num(n) => return Ok(*n),
+        View::Obj(o) => {
             if let Class::Number(n) = &o.borrow().class {
                 return Ok(*n);
             }
@@ -225,9 +226,9 @@ fn to_precision(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
 
 fn number_to_string(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
     let x = this_number(vm, this)?;
-    let radix = match arg(args, 0) {
-        Value::Undefined => 10.0,
-        v => vm.to_integer_or_infinity(&v)?,
+    let radix = match arg(args, 0).view() {
+        View::Undefined => 10.0,
+        v => vm.to_integer_or_infinity(&v.to_value())?,
     };
     if !(2.0..=36.0).contains(&radix) {
         return vm.range_error("toString() radix must be between 2 and 36");
@@ -358,14 +359,14 @@ fn init_statics(vm: &mut Vm, ctor: &Obj) {
         ctor.set_raw(name, Value::Num(v), 0);
     }
     vm.def_fn(ctor, "isFinite", 1, |_, _, args, _| {
-        Ok(Value::Bool(matches!(arg(args, 0), Value::Num(n) if n.is_finite())))
+        Ok(Value::Bool(matches!(arg(args, 0).view(), View::Num(n) if n.is_finite())))
     });
-    vm.def_fn(ctor, "isNaN", 1, |_, _, args, _| Ok(Value::Bool(matches!(arg(args, 0), Value::Num(n) if n.is_nan()))));
+    vm.def_fn(ctor, "isNaN", 1, |_, _, args, _| Ok(Value::Bool(matches!(arg(args, 0).view(), View::Num(n) if n.is_nan()))));
     vm.def_fn(ctor, "isInteger", 1, |_, _, args, _| {
-        Ok(Value::Bool(matches!(arg(args, 0), Value::Num(n) if is_integral(n))))
+        Ok(Value::Bool(matches!(arg(args, 0).view(), View::Num(n) if is_integral(*n))))
     });
     vm.def_fn(ctor, "isSafeInteger", 1, |_, _, args, _| {
-        Ok(Value::Bool(matches!(arg(args, 0), Value::Num(n) if is_integral(n) && n.abs() <= 9007199254740991.0)))
+        Ok(Value::Bool(matches!(arg(args, 0).view(), View::Num(n) if is_integral(*n) && n.abs() <= 9007199254740991.0)))
     });
 }
 
@@ -395,9 +396,9 @@ pub fn init(vm: &mut Vm) {
     let ctor = vm.native_ctor("Number", 1, |vm, _, args, nt| {
         let n = match args.first() {
             None => 0.0,
-            Some(v) => match vm.to_primitive(v, crate::convert::Hint::Number)? {
-                Value::BigInt(b) => crate::bigint::to_f64(&b),
-                other => vm.to_number(&other)?,
+            Some(v) => match vm.to_primitive(v, crate::convert::Hint::Number)?.view() {
+                View::BigInt(b) => crate::bigint::to_f64(&b),
+                other => vm.to_number(&other.to_value())?,
             },
         };
         match nt {

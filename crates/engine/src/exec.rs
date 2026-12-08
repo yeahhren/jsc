@@ -1,3 +1,4 @@
+use crate::value::View;
 use crate::arith::Arith;
 use crate::bytecode::{Op, MF_GETTER, MF_PRIVATE, MF_SETTER, MF_STATIC};
 use crate::convert::strict_equals;
@@ -19,26 +20,26 @@ fn name_of(f: &Frame, i: u32) -> JsStr {
 }
 
 pub(crate) fn describe(v: &Value) -> String {
-    match v {
-        Value::Undefined => "undefined".into(),
-        Value::Null => "null".into(),
-        Value::Str(s) => format!("\"{s}\""),
-        Value::Num(n) => jsrt::js_num_to_string(*n),
-        Value::Bool(b) => b.to_string(),
+    match v.view() {
+        View::Undefined => "undefined".into(),
+        View::Null => "null".into(),
+        View::Str(s) => format!("\"{s}\""),
+        View::Num(n) => jsrt::js_num_to_string(*n),
+        View::Bool(b) => b.to_string(),
         _ => "value".into(),
     }
 }
 
 pub(crate) fn put_value(vm: &mut Vm, base: &Value, key: &PropKey, v: Value, strict: bool) -> JsResult<()> {
-    let ok = match base {
-        Value::Obj(o) => vm.set(o, key, v, base)?,
-        Value::Undefined | Value::Null | Value::Empty => {
+    let ok = match base.view() {
+        View::Obj(o) => vm.set(o, key, v, base)?,
+        View::Undefined | View::Null | View::Empty => {
             let name = key.as_jsstr().map(|s| s.to_rust()).unwrap_or_else(|| "symbol".into());
             let what = if base.is_null() { "null" } else { "undefined" };
             return vm.type_error(&format!("Cannot set properties of {what} (setting '{name}')"));
         }
-        other => {
-            let proto = vm.proto_for_primitive(other);
+        _ => {
+            let proto = vm.proto_for_primitive(base);
             vm.set(&proto, key, v, base)?
         }
     };
@@ -63,8 +64,8 @@ fn pop_args(f: &mut Frame, n: usize) -> Vec<Value> {
 }
 
 fn spread_array(vm: &mut Vm, arr: &Value) -> JsResult<Vec<Value>> {
-    match arr {
-        Value::Obj(o) => vm.array_like_to_vec(o),
+    match arr.view() {
+        View::Obj(o) => vm.array_like_to_vec(o),
         _ => Ok(Vec::new()),
     }
 }
@@ -234,7 +235,7 @@ pub fn step_slow(vm: &mut Vm, f: &mut Frame, code: &crate::bytecode::FuncCode) -
                     let mut hops = 0usize;
                     let mut cur = env;
                     while let Some(c) = cur {
-                        if std::rc::Rc::ptr_eq(&c.0, &e.0) {
+                        if c.ptr_eq(&e) {
                             break;
                         }
                         hops += 1;
@@ -254,10 +255,10 @@ pub fn step_slow(vm: &mut Vm, f: &mut Frame, code: &crate::bytecode::FuncCode) -
         Op::GetNameRef(i) => {
             let holder = f.pop();
             let name = name_of(f, *i);
-            let v = match holder {
-                Value::Obj(o) => vm.get_object_binding(&o, &name, strict)?,
-                Value::Num(code) => {
-                    let code = code as usize;
+            let v = match holder.view() {
+                View::Obj(o) => vm.get_object_binding(&o, &name, strict)?,
+                View::Num(code) => {
+                    let code = *code as usize;
                     let env = f.env.as_ref().expect("scope chain").ancestor(code >> 20);
                     let v = env.get(code & 0xFFFFF);
                     if v.is_empty() {
@@ -274,8 +275,8 @@ pub fn step_slow(vm: &mut Vm, f: &mut Frame, code: &crate::bytecode::FuncCode) -
             let keep = if *under { Some(f.pop()) } else { None };
             let holder = f.pop();
             let name = name_of(f, *i);
-            match holder {
-                Value::Obj(o) => {
+            match holder.view() {
+                View::Obj(o) => {
                     let key = PropKey::from_jsstr(name.clone());
                     if !vm.has_property(&o, &key)? && strict {
                         return vm.reference_error(&format!("{name} is not defined"));
@@ -286,12 +287,12 @@ pub fn step_slow(vm: &mut Vm, f: &mut Frame, code: &crate::bytecode::FuncCode) -
                         return vm.type_error("Cannot assign to read only property");
                     }
                 }
-                Value::Num(code) => {
-                    let code = code as usize;
+                View::Num(code) => {
+                    let code = *code as usize;
                     let env = f.env.as_ref().expect("scope chain").ancestor(code >> 20);
                     vm.assign_slot(&env, code & 0xFFFFF, &name, v.clone(), strict)?;
                 }
-                Value::Null if strict => return vm.reference_error(&format!("{name} is not defined")),
+                View::Null if strict => return vm.reference_error(&format!("{name} is not defined")),
                 _ => vm.set_global(&name, v.clone(), strict)?,
             }
             f.push(keep.unwrap_or(v));
@@ -315,7 +316,33 @@ pub fn step_slow(vm: &mut Vm, f: &mut Frame, code: &crate::bytecode::FuncCode) -
         Op::CopyScope => {
             f.env = f.env.as_ref().map(|e| e.copy());
         }
-        Op::GuardCall(_, _, t) => {
+        Op::GuardCall(_, _, t) | Op::HofGuard(_, t) => {
+            f.pc = *t as usize;
+        }
+        Op::NewArrayCap => {
+            let n = f.pop();
+            let cap = match n.view() {
+                View::Num(x) if *x >= 0.0 && *x <= 1.0e8 => *x as usize,
+                _ => 0,
+            };
+            let a = vm.new_array(Vec::new());
+            a.borrow_mut().props.elems_mut().reserve_nums(cap);
+            f.push(Value::Obj(a));
+        }
+        Op::HofElem(_) => {
+            return vm.type_error("internal: tier-2 only opcode");
+        }
+        Op::VecLoop(k, t) => {
+            for _ in 0..(*k & 0xff) {
+                f.pop();
+            }
+            f.pc = *t as usize;
+        }
+        Op::GetVarEnv(..) | Op::SetVarEnv(..) => {
+            return vm.type_error("internal: tier-2 only opcode");
+        }
+        Op::GuardFn(_, t) | Op::GuardProp(_, t) => {
+            f.pop();
             f.pc = *t as usize;
         }
         Op::PushWith => {
@@ -412,7 +439,7 @@ pub fn step_slow(vm: &mut Vm, f: &mut Frame, code: &crate::bytecode::FuncCode) -
         Op::HasPrivate => {
             let o = f.pop();
             let sym = f.pop();
-            let (Value::Obj(o), Value::Sym(s)) = (&o, &sym) else {
+            let (View::Obj(o), View::Sym(s)) = ((&o).view(), (&sym).view()) else {
                 return vm.type_error("Cannot use 'in' operator to search for a private field in a non-object");
             };
             let has = o.borrow().props.contains_key(&PropKey::Sym(s.clone()));
@@ -422,7 +449,7 @@ pub fn step_slow(vm: &mut Vm, f: &mut Frame, code: &crate::bytecode::FuncCode) -
             let v = f.pop();
             let sym = f.pop();
             let o = f.peek().clone();
-            if let (Value::Obj(o), Value::Sym(s)) = (&o, &sym) {
+            if let (View::Obj(o), View::Sym(s)) = ((&o).view(), (&sym).view()) {
                 vm.private_add(o, &PropKey::Sym(s.clone()), Prop::data(v, WRITABLE))?;
             }
         }
@@ -441,7 +468,7 @@ pub fn step_slow(vm: &mut Vm, f: &mut Frame, code: &crate::bytecode::FuncCode) -
         Op::InitFields => {
             let ctor = f.pop();
             let this = f.peek().clone();
-            if let (Value::Obj(t), Value::Obj(c)) = (&this, &ctor) {
+            if let (View::Obj(t), View::Obj(c)) = ((&this).view(), (&ctor).view()) {
                 vm.initialize_fields(t, c)?;
             }
         }
@@ -561,9 +588,12 @@ pub fn step_slow(vm: &mut Vm, f: &mut Frame, code: &crate::bytecode::FuncCode) -
         }
         Op::ToPropertyKey => {
             let v = f.pop();
-            let r = match vm.to_property_key(&v)? {
-                PropKey::Sym(s) => Value::Sym(s),
-                other => other.to_value(),
+            let r = match v.view() {
+                View::Num(_) => v,
+                _ => match vm.to_property_key(&v)? {
+                    PropKey::Sym(s) => Value::Sym(s),
+                    other => other.to_value(),
+                },
             };
             f.push(r);
         }
@@ -573,9 +603,12 @@ pub fn step_slow(vm: &mut Vm, f: &mut Frame, code: &crate::bytecode::FuncCode) -
             if base_nullish {
                 return vm.type_error("Cannot read properties of null or undefined");
             }
-            let r = match vm.to_property_key(&v)? {
-                PropKey::Sym(s) => Value::Sym(s),
-                other => other.to_value(),
+            let r = match v.view() {
+                View::Num(_) => v,
+                _ => match vm.to_property_key(&v)? {
+                    PropKey::Sym(s) => Value::Sym(s),
+                    other => other.to_value(),
+                },
             };
             f.push(r);
         }
@@ -691,7 +724,7 @@ pub fn step_slow(vm: &mut Vm, f: &mut Frame, code: &crate::bytecode::FuncCode) -
         Op::New(n) => {
             let args = pop_args(f, *n as usize);
             let ctor = f.pop();
-            if !matches!(&ctor, Value::Obj(o) if o.is_constructor()) {
+            if !matches!((&ctor).view(), View::Obj(o) if o.is_constructor()) {
                 return vm.type_error(&format!("{} is not a constructor", describe(&ctor)));
             }
             let r = vm.construct(&ctor, &args, None)?;
@@ -701,7 +734,7 @@ pub fn step_slow(vm: &mut Vm, f: &mut Frame, code: &crate::bytecode::FuncCode) -
             let arr = f.pop();
             let ctor = f.pop();
             let args = spread_array(vm, &arr)?;
-            if !matches!(&ctor, Value::Obj(o) if o.is_constructor()) {
+            if !matches!((&ctor).view(), View::Obj(o) if o.is_constructor()) {
                 return vm.type_error(&format!("{} is not a constructor", describe(&ctor)));
             }
             let r = vm.construct(&ctor, &args, None)?;
@@ -740,21 +773,21 @@ pub fn step_slow(vm: &mut Vm, f: &mut Frame, code: &crate::bytecode::FuncCode) -
             let a = vm.new_array(Vec::new());
             f.push(Value::Obj(a));
         }
-        Op::ArrayPush => {
+        Op::ArrayPush | Op::ArrayPushPriv => {
             let v = f.pop();
-            if let Value::Obj(a) = f.peek().clone() {
+            if let View::Obj(a) = f.peek().clone().view() {
                 vm.array_append(&a, v);
             }
         }
         Op::ArrayHole => {
-            if let Value::Obj(a) = f.peek().clone() {
+            if let View::Obj(a) = f.peek().clone().view() {
                 vm.array_append_hole(&a);
             }
         }
         Op::ArraySpread => {
             let src = f.pop();
             let items = vm.iterate_to_vec(&src)?;
-            if let Value::Obj(a) = f.peek().clone() {
+            if let View::Obj(a) = f.peek().clone().view() {
                 for v in items {
                     vm.array_append(&a, v);
                 }
@@ -762,7 +795,7 @@ pub fn step_slow(vm: &mut Vm, f: &mut Frame, code: &crate::bytecode::FuncCode) -
         }
         Op::InitProp(i) => {
             let v = f.pop();
-            if let Value::Obj(o) = f.peek().clone() {
+            if let View::Obj(o) = f.peek().clone().view() {
                 vm.define_value_prop(&o, &key_of(f, *i), v)?;
             }
         }
@@ -770,15 +803,15 @@ pub fn step_slow(vm: &mut Vm, f: &mut Frame, code: &crate::bytecode::FuncCode) -
             let v = f.pop();
             let k = f.pop();
             let key = vm.to_property_key(&k)?;
-            if let Value::Obj(o) = f.peek().clone() {
+            if let View::Obj(o) = f.peek().clone().view() {
                 vm.define_value_prop(&o, &key, v)?;
             }
         }
         Op::InitGetter(i) | Op::InitSetter(i) => {
             let getter = matches!(op, Op::InitGetter(_));
             let func = f.pop();
-            if let (Value::Obj(o), Value::Obj(fo)) = (f.peek().clone(), func) {
-                vm.define_getter_setter(&o, &key_of(f, *i), fo, getter)?;
+            if let (View::Obj(o), View::Obj(fo)) = (f.peek().clone().view(), func.view()) {
+                vm.define_getter_setter(&o, &key_of(f, *i), *fo, getter)?;
             }
         }
         Op::InitGetterElem | Op::InitSetterElem => {
@@ -786,19 +819,19 @@ pub fn step_slow(vm: &mut Vm, f: &mut Frame, code: &crate::bytecode::FuncCode) -
             let func = f.pop();
             let k = f.pop();
             let key = vm.to_property_key(&k)?;
-            if let (Value::Obj(o), Value::Obj(fo)) = (f.peek().clone(), func) {
+            if let (View::Obj(o), View::Obj(fo)) = (f.peek().clone().view(), func.view()) {
                 vm.set_function_name(&fo, &key, if getter { "get" } else { "set" });
-                vm.define_getter_setter(&o, &key, fo, getter)?;
+                vm.define_getter_setter(&o, &key, *fo, getter)?;
             }
         }
         Op::InitProto => {
             let v = f.pop();
-            if let Value::Obj(o) = f.peek().clone() {
-                match v {
-                    Value::Obj(p) => {
-                        o.borrow_mut().proto = Some(p);
+            if let View::Obj(o) = f.peek().clone().view() {
+                match v.view() {
+                    View::Obj(p) => {
+                        o.borrow_mut().proto = Some(*p);
                     }
-                    Value::Null => {
+                    View::Null => {
                         o.borrow_mut().proto = None;
                     }
                     _ => {}
@@ -807,7 +840,7 @@ pub fn step_slow(vm: &mut Vm, f: &mut Frame, code: &crate::bytecode::FuncCode) -
         }
         Op::ObjectSpread => {
             let src = f.pop();
-            if let Value::Obj(o) = f.peek().clone() {
+            if let View::Obj(o) = f.peek().clone().view() {
                 vm.copy_data_properties(&o, &src, &[])?;
             }
         }
@@ -828,7 +861,7 @@ pub fn step_slow(vm: &mut Vm, f: &mut Frame, code: &crate::bytecode::FuncCode) -
         }
         Op::SetHome(d) => {
             let n = f.stack.len();
-            if let (Value::Obj(func), Value::Obj(home)) = (f.stack[n - 1].clone(), f.stack[n - 1 - *d as usize].clone())
+            if let (View::Obj(func), View::Obj(home)) = (f.stack[n - 1].clone().view(), (f.stack[n - 1 - *d as usize].clone()).view())
             {
                 vm.set_closure_home(&func, &home);
             }
@@ -836,7 +869,7 @@ pub fn step_slow(vm: &mut Vm, f: &mut Frame, code: &crate::bytecode::FuncCode) -
         Op::SetFunctionName(_) => {}
         Op::SetFunctionNameElem => {
             let n = f.stack.len();
-            if let Value::Obj(func) = f.stack[n - 1].clone() {
+            if let View::Obj(func) = f.stack[n - 1].clone().view() {
                 let key = vm.to_property_key(&f.stack[n - 2].clone())?;
                 vm.set_function_name(&func, &key, "");
             }
@@ -878,8 +911,8 @@ pub fn step_slow(vm: &mut Vm, f: &mut Frame, code: &crate::bytecode::FuncCode) -
             f.pc = *t as usize;
         }
         Op::Ret => {
-            if let Value::Num(n) = f.pop() {
-                f.pc = n as usize;
+            if let View::Num(n) = f.pop().view() {
+                f.pc = *n as usize;
             }
         }
         Op::GetIterator => {
@@ -894,10 +927,17 @@ pub fn step_slow(vm: &mut Vm, f: &mut Frame, code: &crate::bytecode::FuncCode) -
         }
         Op::ForOfNext(t) => {
             let n = f.stack.len();
-            let iter = f.stack[n - 2].clone();
-            let next = f.stack[n - 1].clone();
-            let rec = crate::iter::IterRecord { iter, next };
-            match vm.iterator_step(&rec)? {
+            let fast = crate::builtins::array::step_fast(vm, &f.stack[n - 2], &f.stack[n - 1]);
+            let stepped = match fast {
+                Some(r) => r?,
+                None => {
+                    let iter = f.stack[n - 2].clone();
+                    let next = f.stack[n - 1].clone();
+                    let rec = crate::iter::IterRecord { iter, next };
+                    vm.iterator_step(&rec)?
+                }
+            };
+            match stepped {
                 Some(v) => f.push(v),
                 None => {
                     f.pop();
@@ -909,7 +949,7 @@ pub fn step_slow(vm: &mut Vm, f: &mut Frame, code: &crate::bytecode::FuncCode) -
         Op::IterClose => {
             f.pop();
             let iter = f.pop();
-            if !matches!(iter, Value::Undefined) {
+            if !matches!(iter.view(), View::Undefined) {
                 vm.iterator_close(&iter)?;
             }
         }
@@ -917,7 +957,7 @@ pub fn step_slow(vm: &mut Vm, f: &mut Frame, code: &crate::bytecode::FuncCode) -
             let exc = f.pop();
             f.pop();
             let iter = f.pop();
-            if !matches!(iter, Value::Undefined) {
+            if !matches!(iter.view(), View::Undefined) {
                 if exc.is_empty() {
                     vm.iterator_close(&iter)?;
                 } else {
@@ -968,7 +1008,7 @@ pub fn step_slow(vm: &mut Vm, f: &mut Frame, code: &crate::bytecode::FuncCode) -
             let func = f.pop();
             let k = f.pop();
             let key = vm.to_property_key(&k)?;
-            if let Value::Obj(fo) = &func {
+            if let View::Obj(fo) = (&func).view() {
                 let prefix = if flags & MF_GETTER != 0 {
                     "get"
                 } else if flags & MF_SETTER != 0 {
@@ -985,7 +1025,7 @@ pub fn step_slow(vm: &mut Vm, f: &mut Frame, code: &crate::bytecode::FuncCode) -
             let k = f.pop();
             let key = vm.to_property_key(&k)?;
             let n = f.stack.len();
-            if let Value::Obj(ctor) = &f.stack[n - 2] {
+            if let View::Obj(ctor) = (&f.stack[n - 2]).view() {
                 let init = init.as_object().cloned();
                 closure_fields_push(
                     ctor,
@@ -996,7 +1036,7 @@ pub fn step_slow(vm: &mut Vm, f: &mut Frame, code: &crate::bytecode::FuncCode) -
         Op::DefinePrivateMethod(flags) => {
             let func = f.pop();
             let sym = f.pop();
-            let (Value::Sym(s), Value::Obj(fo)) = (sym, func) else {
+            let (View::Sym(s), View::Obj(fo)) = (sym.view(), func.view()) else {
                 return vm.type_error("invalid private method");
             };
             let n = f.stack.len();
@@ -1011,7 +1051,7 @@ pub fn step_slow(vm: &mut Vm, f: &mut Frame, code: &crate::bytecode::FuncCode) -
             } else {
                 FieldKind::Method
             };
-            let field = ClassField { key: PropKey::Sym(s), init: Some(fo), private: true, kind };
+            let field = ClassField { key: PropKey::Sym(s.clone()), init: Some(*fo), private: true, kind };
             if is_static {
                 vm.define_private_static(&ctor, &field)?;
             } else {
@@ -1025,8 +1065,8 @@ pub fn step_slow(vm: &mut Vm, f: &mut Frame, code: &crate::bytecode::FuncCode) -
             let n = f.stack.len();
             let ctor = f.stack[n - 2].as_object().cloned().expect("class constructor");
             let this = Value::Obj(ctor.clone());
-            let v = match &init {
-                Value::Obj(i) => vm.call_obj(i, &this, &[])?,
+            let v = match (&init).view() {
+                View::Obj(i) => vm.call_obj(i, &this, &[])?,
                 _ => Value::Undefined,
             };
             if flags & MF_PRIVATE != 0 {
@@ -1088,7 +1128,7 @@ fn iter_next(vm: &mut Vm, f: &mut Frame, above: usize) -> JsResult<()> {
     let n = f.stack.len() - above;
     let iter = f.stack[n - 2].clone();
     let next = f.stack[n - 1].clone();
-    if matches!(iter, Value::Undefined) {
+    if matches!(iter.view(), View::Undefined) {
         f.push(Value::Undefined);
         return Ok(());
     }
@@ -1109,7 +1149,7 @@ fn iter_rest(vm: &mut Vm, f: &mut Frame, above: usize) -> JsResult<()> {
     let iter = f.stack[n - 2].clone();
     let next = f.stack[n - 1].clone();
     let mut items = Vec::new();
-    if !matches!(iter, Value::Undefined) {
+    if !matches!(iter.view(), View::Undefined) {
         let rec = crate::iter::IterRecord { iter, next };
         f.stack[n - 2] = Value::Undefined;
         while let Some(v) = vm.iterator_step(&rec)? {
@@ -1152,7 +1192,7 @@ fn direct_eval_call(
     }
     let r = if crate::direct_eval::is_direct_eval(vm, &func) {
         match args.first() {
-            Some(Value::Str(s)) => vm.eval_code(&s.clone(), f.env.clone(), flags)?,
+            Some(v) if v.is_str() => vm.eval_code(&v.as_str().unwrap().clone(), f.env.clone(), flags)?,
             Some(other) => other.clone(),
             None => Value::Undefined,
         }
@@ -1166,21 +1206,21 @@ fn direct_eval_call(
 }
 
 fn super_base(vm: &mut Vm, home: &Value) -> JsResult<Option<Obj>> {
-    match home {
-        Value::Obj(h) => vm.get_prototype_of(h),
+    match home.view() {
+        View::Obj(h) => vm.get_prototype_of(h),
         _ => vm.syntax_error("'super' keyword unexpected here"),
     }
 }
 
 fn super_get(vm: &mut Vm, base: &Value, key: &PropKey, this: &Value) -> JsResult<Value> {
-    match base {
-        Value::Obj(b) => vm.get_with_receiver(b, key, this),
+    match base.view() {
+        View::Obj(b) => vm.get_with_receiver(b, key, this),
         _ => vm.type_error("Cannot read properties of null (super)"),
     }
 }
 
 fn super_set(vm: &mut Vm, base: &Value, key: &PropKey, v: Value, this: &Value, strict: bool) -> JsResult<()> {
-    let Value::Obj(b) = base else {
+    let View::Obj(b) = base.view() else {
         return vm.type_error("Cannot set property on null prototype");
     };
     let b = b.clone();
@@ -1192,18 +1232,18 @@ fn super_set(vm: &mut Vm, base: &Value, key: &PropKey, v: Value, this: &Value, s
 }
 
 fn private_key(vm: &mut Vm, sym: &Value) -> JsResult<PropKey> {
-    match sym {
-        Value::Sym(s) => Ok(PropKey::Sym(s.clone())),
+    match sym.view() {
+        View::Sym(s) => Ok(PropKey::Sym(s.clone())),
         _ => vm.type_error("invalid private name"),
     }
 }
 
 fn private_get(vm: &mut Vm, o: &Value, sym: &Value) -> JsResult<Value> {
     let key = private_key(vm, sym)?;
-    let Value::Obj(obj) = o else {
+    let View::Obj(obj) = o.view() else {
         return vm.type_error("Cannot read private member from a non-object");
     };
-    match obj.get_own(&key).map(|p| p.slot) {
+    match obj.get_own(&key).map(|p| p.into_slot()) {
         Some(crate::property::Slot::Data(v)) => Ok(v),
         Some(crate::property::Slot::Accessor(a)) => match &a.get {
             Some(g) => vm.call_obj(g, o, &[]),
@@ -1215,21 +1255,21 @@ fn private_get(vm: &mut Vm, o: &Value, sym: &Value) -> JsResult<Value> {
 
 fn private_set(vm: &mut Vm, o: &Value, sym: &Value, v: Value) -> JsResult<()> {
     let key = private_key(vm, sym)?;
-    let Value::Obj(obj) = o else {
+    let View::Obj(obj) = o.view() else {
         return vm.type_error("Cannot write private member to a non-object");
     };
     let Some(p) = obj.get_own(&key) else {
         return vm.type_error("Cannot write private member to an object whose class did not declare it");
     };
-    match p.slot {
-        crate::property::Slot::Data(_) => {
+    match p.slot() {
+        crate::property::SlotRef::Data(_) => {
             if !p.writable() {
                 return vm.type_error("Private method is not writable");
             }
             obj.borrow_mut().props.insert(key, Prop::data(v, WRITABLE));
             Ok(())
         }
-        crate::property::Slot::Accessor(a) if a.set.is_some() => {
+        crate::property::SlotRef::Accessor(a) if a.set.is_some() => {
             let s = a.set.clone().unwrap();
             vm.call_obj(&s, o, &[v])?;
             Ok(())
@@ -1241,7 +1281,7 @@ fn private_set(vm: &mut Vm, o: &Value, sym: &Value, v: Value) -> JsResult<()> {
 fn super_construct(vm: &mut Vm, f: &mut Frame, args: Vec<Value>) -> JsResult<Value> {
     let nt = f.pop();
     let func = f.pop();
-    let Value::Obj(fo) = &func else {
+    let View::Obj(fo) = (&func).view() else {
         return vm.syntax_error("'super' keyword unexpected here");
     };
     let parent = vm.get_prototype_of(fo)?;
@@ -1258,15 +1298,16 @@ fn class_create(vm: &mut Vm, f: &mut Frame, code: &crate::bytecode::FuncCode, x:
     let heritage = if has_heritage { Some(f.pop()) } else { None };
     let (proto_parent, ctor_parent) = match heritage {
         None => (Some(vm.intr.object_proto.clone()), vm.intr.function_proto.clone()),
-        Some(Value::Null) => (None, vm.intr.function_proto.clone()),
-        Some(Value::Obj(h)) if h.is_constructor() => {
-            let pp = vm.get_str(&h, "prototype")?;
-            let pp = match pp {
-                Value::Obj(o) => Some(o),
-                Value::Null => None,
+        Some(binding) if binding.is_null() => (None, vm.intr.function_proto.clone()),
+        Some(hv) if hv.as_object().is_some_and(|h| h.is_constructor()) => {
+            let h = hv.as_object().unwrap();
+            let pp = vm.get_str(h, "prototype")?;
+            let pp = match pp.view() {
+                View::Obj(o) => Some(o.clone()),
+                View::Null => None,
                 _ => return vm.type_error("Class extends value does not have valid prototype property"),
             };
-            (pp, h)
+            (pp, h.clone())
         }
         Some(other) => {
             return vm.type_error(&format!("Class extends value {} is not a constructor or null", describe(&other)));
@@ -1288,15 +1329,15 @@ fn define_method(vm: &mut Vm, f: &mut Frame, key: PropKey, func: Value, flags: u
     let ctor = f.stack[n - 2].as_object().cloned().expect("class constructor");
     let proto = f.stack[n - 1].as_object().cloned().expect("class prototype");
     let target = if flags & MF_STATIC != 0 { ctor } else { proto };
-    let Value::Obj(fo) = func else {
+    let View::Obj(fo) = func.view() else {
         return vm.type_error("invalid method");
     };
     vm.set_closure_home(&fo, &target);
     if flags & MF_GETTER != 0 {
-        vm.define_accessor_half(&target, &key, fo, true, 0)
+        vm.define_accessor_half(&target, &key, *fo, true, 0)
     } else if flags & MF_SETTER != 0 {
-        vm.define_accessor_half(&target, &key, fo, false, 0)
-    } else if vm.define_own_property(&target, &key, &Desc::data(Value::Obj(fo), WRITABLE | CONFIGURABLE))? {
+        vm.define_accessor_half(&target, &key, *fo, false, 0)
+    } else if vm.define_own_property(&target, &key, &Desc::data(Value::Obj(*fo), WRITABLE | CONFIGURABLE))? {
         Ok(())
     } else {
         vm.type_error("Cannot define class method")

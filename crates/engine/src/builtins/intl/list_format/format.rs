@@ -1,3 +1,4 @@
+use crate::value::View;
 use super::ListFormatData;
 use crate::builtins::intl::wparts::Collector;
 use crate::value::{JsResult, Value};
@@ -12,8 +13,8 @@ pub fn string_list(vm: &mut Vm, iterable: &Value) -> JsResult<Vec<String>> {
     let rec = vm.get_iterator(iterable)?;
     let mut list = Vec::new();
     while let Some(v) = vm.iterator_step(&rec)? {
-        match v {
-            Value::Str(s) => list.push(s.to_rust()),
+        match v.view() {
+            View::Str(s) => list.push(s.to_rust()),
             _ => {
                 vm.iterator_close_silent(&rec.iter);
                 return vm.type_error("iterable elements must be strings");

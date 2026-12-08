@@ -1,3 +1,4 @@
+use crate::value::View;
 use crate::iter::IterRecord;
 use crate::object::Obj;
 use crate::property::PropKey;
@@ -5,8 +6,8 @@ use crate::value::{JsResult, Value};
 use crate::vm::Vm;
 
 pub fn this_object(vm: &mut Vm, this: &Value) -> JsResult<Obj> {
-    match this {
-        Value::Obj(o) => Ok(o.clone()),
+    match this.view() {
+        View::Obj(o) => Ok(o.clone()),
         _ => vm.type_error("Iterator helper called on non-object"),
     }
 }
@@ -45,7 +46,7 @@ pub fn limit_arg(vm: &mut Vm, o: &Obj, v: &Value) -> JsResult<f64> {
 }
 
 pub fn flattenable(vm: &mut Vm, v: &Value, allow_strings: bool) -> JsResult<IterRecord> {
-    if !v.is_object() && !(allow_strings && matches!(v, Value::Str(_))) {
+    if !v.is_object() && !(allow_strings && matches!(v.view(), View::Str(_))) {
         return vm.type_error("value is not an object");
     }
     let key = PropKey::Sym(vm.sym.iterator.clone());
@@ -53,8 +54,8 @@ pub fn flattenable(vm: &mut Vm, v: &Value, allow_strings: bool) -> JsResult<Iter
         None => v.clone(),
         Some(m) => vm.call(&m, v, &[])?,
     };
-    match &iterator {
-        Value::Obj(o) => direct(vm, o),
+    match (&iterator).view() {
+        View::Obj(o) => direct(vm, o),
         _ => vm.type_error("iterator is not an object"),
     }
 }

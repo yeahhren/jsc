@@ -1,3 +1,4 @@
+use crate::value::View;
 use super::{get_element, read, species_create, this_view, to_numeric_for, validate, validate_view, view_of, write};
 use crate::builtins::array::{length_of, relative_index};
 use crate::builtins::arraybuffer::{clone_buffer, with_buffer, ViewData};
@@ -94,8 +95,8 @@ fn set(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
         return vm.range_error("offset is out of bounds");
     }
     let source = arg(args, 0);
-    match &source {
-        Value::Obj(o) if view_of(o).is_some() => {
+    match (&source).view() {
+        View::Obj(o) if view_of(o).is_some() => {
             let src = view_of(o).expect("typed array view");
             set_from_typed(vm, &target, offset, &src)?;
         }

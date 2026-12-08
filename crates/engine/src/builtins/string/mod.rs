@@ -2,6 +2,7 @@ mod case;
 mod pattern;
 mod transform;
 
+use crate::value::View;
 use super::iterator::{define_iterator_proto, host_state};
 use super::link_constructor;
 use crate::native::arg;
@@ -15,17 +16,17 @@ pub use pattern::{get_substitution, MAX_STRING_LENGTH};
 pub use transform::is_regexp;
 
 pub fn this_str(vm: &mut Vm, this: &Value) -> JsResult<JsStr> {
-    match this {
-        Value::Str(s) => Ok(s.clone()),
-        Value::Undefined | Value::Null => vm.type_error("String.prototype method called on null or undefined"),
-        other => vm.to_string(other),
+    match this.view() {
+        View::Str(s) => Ok(s.clone()),
+        View::Undefined | View::Null => vm.type_error("String.prototype method called on null or undefined"),
+        other => vm.to_string(&other.to_value()),
     }
 }
 
 fn this_string_value(vm: &mut Vm, this: &Value) -> JsResult<JsStr> {
-    match this {
-        Value::Str(s) => return Ok(s.clone()),
-        Value::Obj(o) => {
+    match this.view() {
+        View::Str(s) => return Ok(s.clone()),
+        View::Obj(o) => {
             if let Class::String(s) = &o.borrow().class {
                 return Ok(s.clone());
             }
@@ -83,10 +84,13 @@ fn string_iterator_next(vm: &mut Vm, this: &Value) -> JsResult<Value> {
 }
 
 fn from_char_code(vm: &mut Vm, args: &[Value]) -> JsResult<Value> {
-    if let [Value::Num(n)] = args {
+    if let [v] = args {
+      if let Some(n) = v.as_num() {
+        let n = &n;
         if *n >= 0.0 && *n < 256.0 && n.fract() == 0.0 {
             return Ok(Value::Str(JsStr::single(*n as u16)));
         }
+      }
     }
     let mut units = Vec::with_capacity(args.len());
     for a in args {
@@ -129,7 +133,7 @@ fn raw(vm: &mut Vm, args: &[Value]) -> JsResult<Value> {
 fn construct(vm: &mut Vm, args: &[Value], nt: Option<&Obj>) -> JsResult<Value> {
     let s = match (args.first(), nt) {
         (None, _) => JsStr::empty(),
-        (Some(Value::Sym(sym)), None) => super::symbol::descriptive_string(sym),
+        (Some(v), None) if v.is_sym() => super::symbol::descriptive_string(v.as_sym().unwrap()),
         (Some(v), _) => vm.to_string(v)?,
     };
     let Some(nt) = nt else {
@@ -160,3 +164,5 @@ pub fn init(vm: &mut Vm) {
     pattern::init(vm, &proto);
     case::init(vm, &proto);
 }
+
+crate::host_leaf!(StringIter);

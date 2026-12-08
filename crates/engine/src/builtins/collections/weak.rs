@@ -1,15 +1,17 @@
+use crate::value::View;
 use crate::builtins::link_constructor;
 use crate::native::arg;
-use crate::object::{Class, Obj, ObjCell};
+use crate::object::{Class, Obj};
+use crate::objref::ObjWeak;
 use crate::property::{Prop, PropKey, CONFIGURABLE};
 use crate::symbol::Symbol;
 use crate::value::{JsResult, Value};
+use crate::gc::trace::{Trace, Tracer};
 use crate::vm::Vm;
 use rustc_hash::FxHashMap;
-use std::rc::{Rc, Weak};
 
 struct WeakEntry {
-    key: Weak<ObjCell>,
+    key: ObjWeak,
     value: Value,
 }
 
@@ -21,8 +23,8 @@ struct WeakTable {
 
 impl WeakTable {
     fn live(&mut self, o: &Obj) -> Option<&mut WeakEntry> {
-        let id = o.id();
-        let alive = self.entries.get(&id).is_some_and(|e| e.key.upgrade().is_some_and(|k| Rc::ptr_eq(&k, &o.0)));
+        let id = !o.id();
+        let alive = self.entries.get(&id).is_some_and(|e| e.key.upgrade().is_some_and(|k| crate::objref::ObjRef::ptr_eq(&k, &o.0)));
         if !alive {
             self.entries.remove(&id);
             return None;
@@ -36,9 +38,9 @@ impl WeakTable {
             return;
         }
         if self.entries.len() >= 64 && self.entries.len().is_power_of_two() {
-            self.entries.retain(|_, e| e.key.strong_count() > 0);
+            self.entries.retain(|_, e| e.key.is_alive());
         }
-        self.entries.insert(o.id(), WeakEntry { key: Rc::downgrade(&o.0), value });
+        self.entries.insert(!o.id(), WeakEntry { key: o.0.downgrade(), value });
     }
 
     fn get(&mut self, o: &Obj) -> Option<Value> {
@@ -53,13 +55,13 @@ impl WeakTable {
         if self.live(o).is_none() {
             return false;
         }
-        self.entries.remove(&o.id()).is_some()
+        self.entries.remove(&!o.id()).is_some()
     }
 
     fn set_value(&mut self, key: &Value, value: Value) {
-        match key {
-            Value::Obj(o) => self.set(o, value),
-            Value::Sym(s) => {
+        match key.view() {
+            View::Obj(o) => self.set(o, value),
+            View::Sym(s) => {
                 self.symbols.insert(s.clone(), value);
             }
             _ => {}
@@ -67,34 +69,34 @@ impl WeakTable {
     }
 
     fn get_value(&mut self, key: &Value) -> Option<Value> {
-        match key {
-            Value::Obj(o) => self.get(o),
-            Value::Sym(s) => self.symbols.get(s).cloned(),
+        match key.view() {
+            View::Obj(o) => self.get(o),
+            View::Sym(s) => self.symbols.get(s).cloned(),
             _ => None,
         }
     }
 
     fn has_value(&mut self, key: &Value) -> bool {
-        match key {
-            Value::Obj(o) => self.has(o),
-            Value::Sym(s) => self.symbols.contains_key(s),
+        match key.view() {
+            View::Obj(o) => self.has(o),
+            View::Sym(s) => self.symbols.contains_key(s),
             _ => false,
         }
     }
 
     fn delete_value(&mut self, key: &Value) -> bool {
-        match key {
-            Value::Obj(o) => self.delete(o),
-            Value::Sym(s) => self.symbols.remove(s).is_some(),
+        match key.view() {
+            View::Obj(o) => self.delete(o),
+            View::Sym(s) => self.symbols.remove(s).is_some(),
             _ => false,
         }
     }
 }
 
 fn holdable(v: &Value) -> bool {
-    match v {
-        Value::Obj(_) => true,
-        Value::Sym(s) => !s.0.registered,
+    match v.view() {
+        View::Obj(_) => true,
+        View::Sym(s) => !s.registered,
         _ => false,
     }
 }
@@ -102,7 +104,7 @@ fn holdable(v: &Value) -> bool {
 struct WeakMapData(WeakTable);
 struct WeakSetData(WeakTable);
 enum WeakRefData {
-    Obj(Weak<ObjCell>),
+    Obj(ObjWeak),
     Sym(Symbol),
 }
 struct RegistryData {
@@ -116,7 +118,7 @@ fn with_weak<R>(
     method: &str,
     f: impl FnOnce(&mut WeakTable) -> R,
 ) -> JsResult<R> {
-    if let Value::Obj(o) = this {
+    if let View::Obj(o) = this.view() {
         let mut d = o.borrow_mut();
         if let Class::Host(h) = &mut d.class {
             if is_map {
@@ -270,16 +272,16 @@ fn init_weak_ref(vm: &mut Vm) {
     let ctor = vm.native_ctor("WeakRef", 1, |vm, _, args, nt| {
         let proto = proto_for(vm, nt, "WeakRef", "WeakRef.prototype")?;
         let target = weak_key(vm, &arg(args, 0), "as WeakRef target")?;
-        let data = match &target {
-            Value::Obj(o) => WeakRefData::Obj(Rc::downgrade(&o.0)),
-            Value::Sym(s) => WeakRefData::Sym(s.clone()),
+        let data = match (&target).view() {
+            View::Obj(o) => WeakRefData::Obj(o.0.downgrade()),
+            View::Sym(s) => WeakRefData::Sym(s.clone()),
             _ => unreachable!("weak_key admits objects and symbols"),
         };
         Ok(Value::Obj(Obj::new(Some(proto), Class::Host(Box::new(data)))))
     });
     link_constructor(vm, "WeakRef", "WeakRef.prototype", &ctor, &proto);
     vm.def_fn(&proto, "deref", 0, |vm, this, _, _| {
-        if let Value::Obj(o) = this {
+        if let View::Obj(o) = this.view() {
             if let Class::Host(h) = &o.borrow().class {
                 if let Some(r) = h.downcast_ref::<WeakRefData>() {
                     return Ok(match r {
@@ -336,7 +338,7 @@ fn init_registry(vm: &mut Vm) {
 }
 
 fn with_registry<R>(this: &Value, f: impl FnOnce(&RegistryData) -> R) -> R {
-    let Value::Obj(o) = this else {
+    let View::Obj(o) = this.view() else {
         unreachable!("registry receiver checked")
     };
     let d = o.borrow();
@@ -347,7 +349,7 @@ fn with_registry<R>(this: &Value, f: impl FnOnce(&RegistryData) -> R) -> R {
 }
 
 fn check_registry(vm: &mut Vm, this: &Value, method: &str) -> JsResult<()> {
-    if let Value::Obj(o) = this {
+    if let View::Obj(o) = this.view() {
         if let Class::Host(h) = &o.borrow().class {
             if h.downcast_ref::<RegistryData>().is_some() {
                 return Ok(());
@@ -363,3 +365,39 @@ pub fn init(vm: &mut Vm) {
     init_weak_ref(vm);
     init_registry(vm);
 }
+
+impl Trace for WeakTable {
+    fn trace(&self, t: &mut dyn Tracer) {
+        for e in self.entries.values() {
+            if let Some(k) = e.key.upgrade() {
+                t.ephemeron(&Obj(k), &e.value);
+            }
+        }
+        for v in self.symbols.values() {
+            v.trace(t);
+        }
+    }
+}
+
+impl Trace for WeakMapData {
+    fn trace(&self, t: &mut dyn Tracer) {
+        self.0.trace(t);
+    }
+}
+
+impl Trace for WeakSetData {
+    fn trace(&self, t: &mut dyn Tracer) {
+        self.0.trace(t);
+    }
+}
+
+impl Trace for RegistryData {
+    fn trace(&self, t: &mut dyn Tracer) {
+        self.tokens.trace(t);
+    }
+}
+
+crate::host_traced!(WeakMapData);
+crate::host_traced!(WeakSetData);
+crate::host_traced!(RegistryData);
+crate::host_leaf!(WeakRefData);

@@ -7,7 +7,7 @@ use jsc_engine::fast::FastFn;
 use jsc_engine::{aot, fast, image, Vm};
 
 #[global_allocator]
-static ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
+static ALLOC: jsc_engine::gc::GcAlloc = jsc_engine::gc::GcAlloc;
 
 extern "C" {
     static jsc_image: u8;
@@ -16,6 +16,14 @@ extern "C" {
     static jsc_layout_len: u64;
     static jsc_native_table: usize;
     static jsc_native_count: u64;
+    static jsc_site_table: usize;
+    static jsc_target_table: u8;
+    static jsc_target_table_len: u64;
+    static mut jsc_shape_table: u64;
+    static jsc_shape_keys: u8;
+    static jsc_shape_keys_len: u64;
+    static jsc_prime: u8;
+    static jsc_prime_len: u64;
 }
 
 const STACK_BYTES: usize = 256 * 1024 * 1024;
@@ -29,6 +37,10 @@ fn attach_native(code: &std::rc::Rc<jsc_engine::bytecode::FuncCode>) {
     aot::attach(code, &natives);
     fast::attach_fast(code, &fasts);
     fast::attach_num(code, &nums);
+    unsafe {
+        let targets = std::slice::from_raw_parts(&jsc_target_table as *const u8, jsc_target_table_len as usize);
+        jsc_fast::tier::init(code, &jsc_site_table as *const usize, targets);
+    }
 }
 
 fn layout_matches() -> bool {
@@ -41,6 +53,7 @@ fn layout_matches() -> bool {
 }
 
 fn run() -> i32 {
+    jsc_engine::gc::init_engine_thread();
     if !layout_matches() {
         eprintln!("runtime layout does not match the compiled image");
         return 70;
@@ -57,6 +70,14 @@ fn run() -> i32 {
     #[cfg(windows)]
     let sampler = prof::start();
     let mut vm = Vm::new();
+    vm.set_stack_budget(64 << 20);
+    unsafe {
+        let keys = std::slice::from_raw_parts(&jsc_shape_keys as *const u8, jsc_shape_keys_len as usize);
+        let table = std::ptr::addr_of_mut!(jsc_shape_table);
+        jsc_fast::predict::init_shapes(keys, table);
+        let prime = std::slice::from_raw_parts(&jsc_prime as *const u8, jsc_prime_len as usize);
+        jsc_fast::predict::prime(prime, &jsc_site_table as *const usize, table as *const u64);
+    }
     let outcome = vm.run_code(code).and_then(|_| vm.run_event_loop());
     #[cfg(windows)]
     if let Some(s) = sampler {

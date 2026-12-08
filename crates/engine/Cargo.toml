@@ -12,6 +12,7 @@ default = ["intl"]
 intl = ["dep:icu_locale", "dep:icu_collator", "dep:icu_segmenter", "dep:icu_decimal", "dep:icu_casemap", "dep:icu_plurals", "dep:icu_list", "dep:icu_calendar", "dep:icu_datetime", "dep:icu_time", "dep:icu_experimental", "dep:fixed_decimal", "dep:writeable"]
 
 [dependencies]
+mimalloc = "0.1.52"
 indexmap = "2.14.2"
 rustc-hash = "2.1.4"
 jsrt = { path = "../rt" }

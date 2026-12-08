@@ -1,7 +1,9 @@
+use crate::value::View;
 use crate::object::{Class, Obj};
 use crate::property::{Desc, Prop, PropKey, ALL, CONFIGURABLE, HIDDEN, WRITABLE};
 use crate::string::JsStr;
 use crate::value::{JsResult, Value};
+use crate::gc::trace::{Trace, Tracer};
 use crate::vm::Vm;
 
 pub struct ForInState {
@@ -20,7 +22,7 @@ impl Vm {
             return n;
         }
         match arr.borrow().props.get(&PropKey::name("length")) {
-            Some(crate::property::PropRef::Stored(Prop { slot: crate::property::Slot::Data(Value::Num(n)), .. })) => *n as u32,
+            Some(crate::property::PropRef::Stored(p)) if p.num().is_some() => p.num().unwrap() as u32,
             _ => 0,
         }
     }
@@ -36,6 +38,7 @@ impl Vm {
     }
 
     pub fn array_append_hole(&mut self, arr: &Obj) {
+        if arr.borrow_mut().props.array_push_hole() { return; }
         let len = self.array_len(arr);
         arr.borrow_mut().props.insert(PropKey::name("length"), Prop::data(Value::Num(len as f64 + 1.0), WRITABLE));
     }
@@ -61,7 +64,7 @@ impl Vm {
 
     pub fn freeze_object(&mut self, o: &Obj) {
         let mut d = o.borrow_mut();
-        d.extensible = false;
+        d.props.extensible = false;
         for p in d.props.values_mut() {
             p.flags &= !(CONFIGURABLE | if p.is_accessor() { 0 } else { WRITABLE });
         }
@@ -111,7 +114,7 @@ impl Vm {
     }
 
     pub fn for_in_next(&mut self, it: &Value) -> JsResult<Option<Value>> {
-        let Value::Obj(o) = it else {
+        let View::Obj(o) = it.view() else {
             return Ok(None);
         };
         loop {
@@ -149,7 +152,7 @@ impl Vm {
             other => other.as_jsstr().map(|s| s.to_rust()).unwrap_or_default(),
         };
         let name = if prefix.is_empty() { base } else { format!("{prefix} {base}") };
-        let has_name = matches!(f.get_own(&PropKey::name("name")), Some(Prop { slot: crate::property::Slot::Data(Value::Str(s)), .. }) if !s.is_empty());
+        let has_name = matches!(f.get_own(&PropKey::name("name")), Some(p) if p.val().and_then(|v| v.as_str()).is_some_and(|s| !s.is_empty()));
         if !has_name {
             f.borrow_mut().props.insert(PropKey::name("name"), Prop::data(Value::str(&name), CONFIGURABLE));
         }
@@ -158,7 +161,7 @@ impl Vm {
     pub fn define_value_prop(&mut self, o: &Obj, key: &PropKey, v: Value) -> JsResult<()> {
         {
             let mut d = o.borrow_mut();
-            if matches!(d.class, Class::Ordinary) && d.extensible && !matches!(key, PropKey::Index(_)) {
+            if matches!(d.class, Class::Ordinary) && d.props.extensible && !matches!(key, PropKey::Index(_)) {
                 let replace = match d.props.get(key) {
                     None => true,
                     Some(p) => p.configurable() && !p.is_accessor(),
@@ -201,7 +204,7 @@ impl Vm {
         match (strict, callee) {
             (false, Some(f)) => o.set_raw("callee", Value::Obj(f), HIDDEN),
             _ => {
-                if let Some(Value::Obj(thrower)) = self.intr.protos.get("ThrowTypeError").map(|t| Value::Obj(t.clone()))
+                if let Some(thrower) = self.intr.protos.get("ThrowTypeError").cloned()
                 {
                     let d = Prop::accessor(Some(thrower.clone()), Some(thrower), 0);
                     o.borrow_mut().props.insert(PropKey::name("callee"), d);
@@ -211,3 +214,11 @@ impl Vm {
         o
     }
 }
+
+impl Trace for ForInState {
+    fn trace(&self, t: &mut dyn Tracer) {
+        self.obj.trace(t);
+    }
+}
+
+crate::host_traced!(ForInState);

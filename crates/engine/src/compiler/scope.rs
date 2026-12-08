@@ -612,6 +612,7 @@ impl<'s> Compiler<'s> {
             fast: std::cell::Cell::new(None),
             num: std::cell::Cell::new(0),
             ctor_cap: std::cell::Cell::new(0),
+            hot: std::cell::Cell::new(0),
         })
     }
 }

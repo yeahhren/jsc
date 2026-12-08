@@ -1,3 +1,4 @@
+use crate::value::View;
 use crate::property::PropKey;
 use crate::value::{JsResult, Value};
 use crate::vm::Vm;
@@ -17,7 +18,7 @@ fn dispose_method(vm: &mut Vm, value: &Value, is_async: bool) -> JsResult<(Value
 }
 
 pub fn add_disposable(vm: &mut Vm, list: &Value, value: Value, is_async: bool) -> JsResult<()> {
-    let Value::Obj(arr) = list else {
+    let View::Obj(arr) = list.view() else {
         return vm.type_error("Disposal scope is not initialized");
     };
     let entry = if value.is_nullish() {

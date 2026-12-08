@@ -1,3 +1,4 @@
+use crate::value::View;
 use super::{
     allocate_typed, create_from_constructor, make_typed, proto_for, read, to_numeric_for, view_of, write, Kind,
 };
@@ -97,7 +98,7 @@ fn construct(vm: &mut Vm, kind: Kind, args: &[Value], nt: Option<&Obj>) -> JsRes
     };
     let first = arg(args, 0);
     let default = proto_for(vm, kind);
-    let Value::Obj(src) = &first else {
+    let View::Obj(src) = (&first).view() else {
         let len = to_index(vm, &first)?;
         let proto = vm.proto_from_constructor(nt, &default)?;
         return allocate_typed(vm, kind, proto, len).map(|(o, _)| Value::Obj(o));
@@ -124,7 +125,7 @@ fn construct(vm: &mut Vm, kind: Kind, args: &[Value], nt: Option<&Obj>) -> JsRes
 }
 
 fn typed_from(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
-    if !matches!(this, Value::Obj(o) if o.is_constructor()) {
+    if !matches!(this.view(), View::Obj(o) if o.is_constructor()) {
         return vm.type_error("%TypedArray%.from: this is not a constructor");
     }
     let source = arg(args, 0);
@@ -163,7 +164,7 @@ fn typed_from(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
 }
 
 fn typed_of(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
-    if !matches!(this, Value::Obj(o) if o.is_constructor()) {
+    if !matches!(this.view(), View::Obj(o) if o.is_constructor()) {
         return vm.type_error("%TypedArray%.of: this is not a constructor");
     }
     let (target, _) = create_from_constructor(vm, this, &[Value::Num(args.len() as f64)], true)?;

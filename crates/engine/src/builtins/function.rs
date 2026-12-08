@@ -1,3 +1,4 @@
+use crate::value::View;
 use super::{function_name, is_class_constructor, link_constructor};
 use crate::native::arg;
 use crate::object::{BoundFunc, Class, ClosureKind, FuncKind, Obj};
@@ -6,8 +7,8 @@ use crate::value::Value;
 use crate::vm::Vm;
 
 fn this_function(vm: &mut Vm, this: &Value) -> crate::value::JsResult<Obj> {
-    match this {
-        Value::Obj(o) if o.is_callable() => Ok(o.clone()),
+    match this.view() {
+        View::Obj(o) if o.is_callable() => Ok(o.clone()),
         _ => vm.type_error("Function.prototype method called on incompatible receiver"),
     }
 }
@@ -17,10 +18,10 @@ fn bound_length(vm: &mut Vm, target: &Obj, bound_args: usize) -> crate::value::J
     if !vm.has_own_property(target, &key)? {
         return Ok(0.0);
     }
-    match vm.get(target, &key)? {
-        Value::Num(n) if n == f64::INFINITY => Ok(f64::INFINITY),
-        Value::Num(n) if n == f64::NEG_INFINITY => Ok(0.0),
-        Value::Num(n) => Ok((n.trunc() - bound_args as f64).max(0.0)),
+    match vm.get(target, &key)?.view() {
+        View::Num(n) if *n == f64::INFINITY => Ok(f64::INFINITY),
+        View::Num(n) if *n == f64::NEG_INFINITY => Ok(0.0),
+        View::Num(n) => Ok((n.trunc() - bound_args as f64).max(0.0)),
         _ => Ok(0.0),
     }
 }
@@ -30,8 +31,8 @@ fn bind(vm: &mut Vm, this: &Value, args: &[Value]) -> crate::value::JsResult<Val
     let bound_this = arg(args, 0);
     let bound_args: Vec<Value> = args.iter().skip(1).cloned().collect();
     let length = bound_length(vm, &target, bound_args.len())?;
-    let name = match vm.get_str(&target, "name")? {
-        Value::Str(s) => s.to_rust(),
+    let name = match vm.get_str(&target, "name")?.view() {
+        View::Str(s) => s.to_rust(),
         _ => String::new(),
     };
     let proto = vm.get_prototype_of(&target)?;
@@ -118,7 +119,7 @@ pub fn dynamic_function(
         params.join(",")
     );
     let result = vm.run_script(&source)?;
-    if let (Some(nt), Value::Obj(f)) = (nt, &result) {
+    if let (Some(nt), View::Obj(f)) = (nt, (&result).view()) {
         let proto = vm.proto_from_constructor(nt, default)?;
         f.borrow_mut().proto = Some(proto);
     }
@@ -157,9 +158,9 @@ pub fn init(vm: &mut Vm) {
     });
     vm.def_fn(&proto, "apply", 2, |vm, this, args, _| {
         let f = this_function(vm, this)?;
-        let list = match arg(args, 1) {
-            Value::Undefined | Value::Null => Vec::new(),
-            Value::Obj(o) => vm.array_like_to_vec(&o)?,
+        let list = match arg(args, 1).view() {
+            View::Undefined | View::Null => Vec::new(),
+            View::Obj(o) => vm.array_like_to_vec(&o)?,
             _ => return vm.type_error("CreateListFromArrayLike called on non-object"),
         };
         vm.call_obj(&f, &arg(args, 0), &list)
@@ -177,8 +178,8 @@ pub fn init(vm: &mut Vm) {
     let key = PropKey::Sym(vm.sym.has_instance.clone());
     proto.borrow_mut().props.insert(key, crate::property::Prop::data(Value::Obj(has_instance), 0));
 
-    let thrower = vm.native_fn("", 0, |vm, this, args, _| match this {
-        Value::Obj(o) if args.is_empty() && is_sloppy_function(o) => Ok(Value::Undefined),
+    let thrower = vm.native_fn("", 0, |vm, this, args, _| match this.view() {
+        View::Obj(o) if args.is_empty() && is_sloppy_function(o) => Ok(Value::Undefined),
         _ => vm.type_error("'caller', 'callee', and 'arguments' properties may not be accessed"),
     });
     {
@@ -186,7 +187,7 @@ pub fn init(vm: &mut Vm) {
         for p in d.props.values_mut() {
             p.flags = 0;
         }
-        d.extensible = false;
+        d.props.extensible = false;
     }
     for name in ["caller", "arguments"] {
         let acc = crate::property::Prop::accessor(Some(thrower.clone()), Some(thrower.clone()), crate::property::CONFIGURABLE);

@@ -1,3 +1,4 @@
+use crate::value::View;
 use crate::native::arg;
 use crate::object::{Class, Obj};
 use crate::property::PropKey;
@@ -8,8 +9,8 @@ use crate::vm::Vm;
 pub struct RawJson;
 
 pub fn is_raw_json(v: &Value) -> bool {
-    match v {
-        Value::Obj(o) => matches!(&o.borrow().class, Class::Host(h) if h.is::<RawJson>()),
+    match v.view() {
+        View::Obj(o) => matches!(&o.borrow().class, Class::Host(h) if h.is::<RawJson>()),
         _ => false,
     }
 }
@@ -37,3 +38,5 @@ pub fn raw_json(vm: &mut Vm, args: &[Value]) -> JsResult<Value> {
 pub fn is_raw(_vm: &mut Vm, args: &[Value]) -> JsResult<Value> {
     Ok(Value::Bool(is_raw_json(&arg(args, 0))))
 }
+
+crate::host_leaf!(RawJson);

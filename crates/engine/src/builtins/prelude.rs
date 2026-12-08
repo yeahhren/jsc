@@ -1,3 +1,4 @@
+use crate::value::View;
 use crate::iter::IterRecord;
 use crate::native::arg;
 use crate::property::{PropKey, HIDDEN};
@@ -25,18 +26,19 @@ fn install_features(vm: &mut Vm, is_constructor: Value) {
     });
     vm.def_fn(&natives, "register", 2, |vm, _, args, _| {
         let name = vm.to_string(&arg(args, 0))?.to_rust();
-        if let Value::Obj(f) = arg(args, 1) {
+        if let View::Obj(f) = arg(args, 1).view() {
             let key: &'static str = Box::leak(name.into_boxed_str());
-            vm.intr.protos.insert(key, f);
+            vm.intr.protos.insert(key, *f);
         }
         Ok(Value::Undefined)
     });
     vm.def_fn(&natives, "protoFor", 3, |vm, _, args, _| {
-        let Value::Obj(nt) = arg(args, 0) else {
+        let binding = arg(args, 0);
+        let View::Obj(nt) = binding.view() else {
             return Ok(arg(args, 2));
         };
-        if let Value::Obj(p) = vm.get_str(&nt, "prototype")? {
-            return Ok(Value::Obj(p));
+        if let View::Obj(p) = vm.get_str(&nt, "prototype")?.view() {
+            return Ok(Value::Obj(*p));
         }
         let key = vm.to_string(&arg(args, 1))?.to_rust();
         let Some(realm) = vm.checked_function_realm(&nt) else {
@@ -65,7 +67,7 @@ pub fn init(vm: &mut Vm) {
 
 fn install_all(vm: &mut Vm) {
     let is_constructor = vm.native_fn("isConstructor", 1, |_, _, args, _| {
-        Ok(Value::Bool(matches!(arg(args, 0), Value::Obj(o) if o.is_constructor())))
+        Ok(Value::Bool(matches!(arg(args, 0).view(), View::Obj(o) if o.is_constructor())))
     });
     let from_sync = vm.native_fn("asyncFromSync", 1, |vm, _, args, _| {
         let iter = arg(args, 0);
@@ -81,7 +83,7 @@ fn install_all(vm: &mut Vm) {
     else {
         return;
     };
-    if let (Value::Obj(f), Value::Obj(array)) = (&from_async, &vm.intr_ctor("Array")) {
+    if let (View::Obj(f), View::Obj(array)) = ((&from_async).view(), (&vm.intr_ctor("Array")).view()) {
         f.borrow_mut().proto = Some(vm.intr.function_proto.clone());
         array.set_raw("fromAsync", from_async.clone(), HIDDEN);
     }

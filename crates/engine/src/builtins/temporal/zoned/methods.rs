@@ -1,3 +1,4 @@
+use crate::value::View;
 use super::convert::to_zoned;
 use super::interpret::{interpret_offset, start_of_day, Behaviour, Interpret, MatchMode};
 use super::local;
@@ -38,7 +39,7 @@ fn add_duration(vm: &mut Vm, z: ZonedData, like: &Value, options: &Value, negate
 }
 
 fn with(vm: &mut Vm, z: ZonedData, like: &Value, options: &Value) -> JsResult<Value> {
-    let Value::Obj(o) = like else {
+    let View::Obj(o) = like.view() else {
         return vm.type_error("argument must be an object");
     };
     reject_calendar_or_zone(vm, o)?;
@@ -137,10 +138,10 @@ fn round(vm: &mut Vm, z: ZonedData, round_to: &Value) -> JsResult<Value> {
 }
 
 fn transition(vm: &mut Vm, z: ZonedData, direction: &Value) -> JsResult<Value> {
-    let opts = match direction {
-        Value::Undefined => return vm.type_error("direction is required"),
-        Value::Str(_) => crate::builtins::temporal::options::Opts::with_key("direction", direction.clone()),
-        other => options_object(vm, other)?,
+    let opts = match direction.view() {
+        View::Undefined => return vm.type_error("direction is required"),
+        View::Str(_) => crate::builtins::temporal::options::Opts::with_key("direction", direction.clone()),
+        other => options_object(vm, &other.to_value())?,
     };
     let dir = crate::builtins::temporal::options::choice(vm, &opts, "direction", &["next", "previous"], "")?;
     let found = match dir {

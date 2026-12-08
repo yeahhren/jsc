@@ -1,3 +1,4 @@
+use crate::value::View;
 use super::digits::read_digits;
 use super::numbering::allowed_systems;
 use super::settings::{Grouping, Notation, Settings, SignDisplay, Style, NOTATION_NAMES};
@@ -49,7 +50,7 @@ fn read_grouping(vm: &mut Vm, opts: &Opts, default: Grouping) -> JsResult<Groupi
     if v.is_undefined() {
         return Ok(default);
     }
-    if matches!(v, Value::Bool(true)) {
+    if matches!(v.view(), View::Bool(true)) {
         return Ok(Grouping::Always);
     }
     if !v.to_boolean() {

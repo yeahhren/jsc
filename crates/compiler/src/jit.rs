@@ -70,8 +70,8 @@ impl HotSession {
             native_cpu: true,
             fast_regalloc: !opts.optimize,
         })?;
-        let table: &'static mut [u64] = Box::leak(vec![0u64; TABLE_SIZE].into_boxed_slice());
-        let globals: &'static mut [u64] = Box::leak(vec![0u64; GLOBALS_SIZE].into_boxed_slice());
+        let table: &'static mut [u64] = unsafe { &mut *jsc_engine::gc::pin_slice(vec![0u64; TABLE_SIZE].into_boxed_slice()) };
+        let globals: &'static mut [u64] = unsafe { &mut *jsc_engine::gc::pin_slice(vec![0u64; GLOBALS_SIZE].into_boxed_slice()) };
         Ok(HotSession {
             isa,
             table,

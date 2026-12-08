@@ -3,6 +3,7 @@ pub mod interpret;
 mod methods;
 mod strings;
 
+use crate::value::View;
 use super::convert::{calendar_argument, time_zone_from_id};
 use super::format::format_offset_exact;
 use super::getters::{install_date_fields, DATE_NAMES};
@@ -32,7 +33,8 @@ fn hours_in_day(vm: &mut Vm, z: &ZonedData) -> JsResult<Value> {
 pub fn init(vm: &mut Vm, ns: &Obj) {
     let (ctor, proto) = define_class::<ZonedData>(vm, ns, 2, |vm, args, nt| {
         let b = to_bigint(vm, &arg(args, 0))?;
-        let Value::Str(tz) = arg(args, 1) else {
+        let binding = arg(args, 1);
+        let View::Str(tz) = binding.view() else {
             return vm.type_error("time zone must be a string");
         };
         let tz_text = tz.to_rust();

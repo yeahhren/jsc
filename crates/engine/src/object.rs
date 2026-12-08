@@ -18,6 +18,7 @@ pub struct NativeFunc {
     pub html_dda: bool,
     pub intr: std::cell::Cell<u8>,
     pub fast: std::cell::Cell<usize>,
+    pub roots: Option<Rc<dyn crate::gc::trace::Trace>>,
 }
 
 pub struct BoundFunc {
@@ -93,23 +94,29 @@ pub enum Class {
     Arguments,
     MappedArguments(Box<MappedArgs>),
     Function(Box<FuncKind>),
-    Proxy(ProxyData),
+    Proxy(Box<ProxyData>),
     RegExp(Box<crate::regexp::RegExpData>),
     Namespace(Box<crate::module::namespace::NamespaceData>),
     ArrayBuffer(Box<crate::builtins::arraybuffer::BufferData>),
     TypedArray(Box<crate::builtins::arraybuffer::ViewData>),
     DataView(Box<crate::builtins::arraybuffer::ViewData>),
-    Host(Box<dyn std::any::Any>),
+    Host(Box<dyn crate::gc::trace::HostData>),
 }
 
 #[repr(C)]
 pub struct ObjData {
     pub proto: Option<Obj>,
     pub props: PropMap,
-    pub extensible: bool,
-    pub plain: bool,
-    pub array: bool,
     pub class: Class,
+}
+
+fn default_inline(c: &Class) -> usize {
+    match c {
+        Class::Ordinary | Class::Error | Class::Arguments => 2,
+        Class::Function(_) => 3,
+        Class::Array => 1,
+        _ => 0,
+    }
 }
 
 fn is_plain(c: &Class) -> bool {
@@ -118,33 +125,34 @@ fn is_plain(c: &Class) -> bool {
 
 impl ObjData {
     pub fn set_class(&mut self, class: Class) {
-        self.plain = is_plain(&class);
-        self.array = matches!(class, Class::Array);
+        self.props.plain = is_plain(&class);
+        self.props.array = matches!(class, Class::Array);
         self.class = class;
     }
 }
 
 pub struct ObjCell {
     pub data: RefCell<ObjData>,
-    pub reg: std::cell::Cell<u32>,
 }
 
-impl Drop for ObjCell {
-    fn drop(&mut self) {
-        crate::heap::unregister(self);
-    }
-}
-
-#[derive(Clone)]
-pub struct Obj(pub Rc<ObjCell>);
+#[derive(Clone, Copy)]
+#[repr(transparent)]
+pub struct Obj(pub crate::objref::ObjRef);
 
 impl Obj {
+    #[inline]
     pub fn new(proto: Option<Obj>, class: Class) -> Obj {
-        let cell = Rc::new(ObjCell {
-            data: RefCell::new(ObjData { proto, props: PropMap::default(), extensible: true, plain: is_plain(&class), array: matches!(class, Class::Array), class }),
-            reg: std::cell::Cell::new(0),
-        });
-        crate::heap::register(&cell);
+        let n = default_inline(&class);
+        Obj::with_inline(proto, class, n)
+    }
+
+    #[inline(always)]
+    pub fn with_inline(proto: Option<Obj>, class: Class, n: usize) -> Obj {
+        let mut props = PropMap::default();
+        props.extensible = true;
+        props.plain = is_plain(&class);
+        props.array = matches!(class, Class::Array);
+        let cell = crate::objref::ObjRef::with_inline(ObjCell { data: RefCell::new(ObjData { proto, props, class }) }, n);
         Obj(cell)
     }
 
@@ -152,12 +160,14 @@ impl Obj {
         self.0.data.borrow()
     }
 
+    #[inline(always)]
     pub fn borrow_mut(&self) -> RefMut<'_, ObjData> {
+        self.0.barrier();
         self.0.data.borrow_mut()
     }
 
     pub fn ptr_eq(&self, other: &Obj) -> bool {
-        Rc::ptr_eq(&self.0, &other.0)
+        crate::objref::ObjRef::ptr_eq(&self.0, &other.0)
     }
 
     pub fn proto(&self) -> Option<Obj> {
@@ -218,8 +228,9 @@ impl Obj {
         self.borrow_mut().props.insert(key.into(), Prop::data(value, flags));
     }
 
+    #[inline(always)]
     pub fn id(&self) -> usize {
-        Rc::as_ptr(&self.0) as usize
+        self.0.idx() as usize
     }
 }
 

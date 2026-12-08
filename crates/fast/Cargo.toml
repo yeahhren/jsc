@@ -1,0 +1,16 @@
+[package]
+name = "jsc-fast"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "jsc_fast"
+
+[dependencies]
+anyhow = "1.0.105"
+cranelift-codegen = "0.138.1"
+cranelift-frontend = "0.138.1"
+cranelift-jit = "0.138.1"
+cranelift-module = "0.138.1"
+cranelift-native = "0.138.1"
+jsc-engine = { path = "../engine" }

@@ -1,6 +1,7 @@
 mod array_buffer;
 mod shared;
 
+use crate::value::View;
 use crate::builtins::typedarray::Kind;
 use crate::object::{Class, Obj};
 use crate::property::{Prop, PropKey, CONFIGURABLE};
@@ -51,7 +52,7 @@ pub fn with_buffer<R>(buf: &Obj, f: impl FnOnce(&mut BufferData) -> R) -> Option
 }
 
 pub fn is_buffer(v: &Value) -> bool {
-    matches!(v, Value::Obj(o) if matches!(o.borrow().class, Class::ArrayBuffer(_)))
+    matches!(v.view(), View::Obj(o) if matches!(o.borrow().class, Class::ArrayBuffer(_)))
 }
 
 pub fn is_shared(buf: &Obj) -> bool {
@@ -125,7 +126,7 @@ pub fn clone_buffer(vm: &mut Vm, src: &Obj, offset: usize, len: usize) -> JsResu
 }
 
 pub fn detach(vm: &mut Vm, v: &Value) -> JsResult<()> {
-    let Value::Obj(o) = v else {
+    let View::Obj(o) = v.view() else {
         return vm.type_error("not an ArrayBuffer");
     };
     let ok = with_buffer(o, |b| {
