@@ -12,6 +12,13 @@ default = ["intl"]
 intl = ["dep:icu_locale", "dep:icu_collator", "dep:icu_segmenter", "dep:icu_decimal", "dep:icu_casemap", "dep:icu_plurals", "dep:icu_list", "dep:icu_calendar", "dep:icu_datetime", "dep:icu_time", "dep:icu_experimental", "dep:fixed_decimal", "dep:writeable"]
 
 [dependencies]
+flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
+brotli = "9.1.5"
+argon2 = { version = "0.5", features = ["std", "password-hash"] }
+bcrypt = "0.17"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+webpki-roots = "1"
+rustls-pki-types = { version = "1", features = ["std"] }
 overture-base = { path = "../base" }
 mimalloc = "0.1.52"
 indexmap = "2.14.2"

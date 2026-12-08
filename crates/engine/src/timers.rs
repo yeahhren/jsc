@@ -76,6 +76,7 @@ impl Vm {
     pub fn run_event_loop(&mut self) -> JsResult<()> {
         loop {
             self.run_jobs();
+            self.check_rejections()?;
             self.drain_host()?;
             let host_alive = self.host.keeps_alive();
             if !self.timers.keeps_alive() && !host_alive {

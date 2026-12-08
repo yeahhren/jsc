@@ -1,3 +1,5 @@
+mod child;
+mod net;
 mod ops;
 
 use crate::builtins::arraybuffer::{byte_length, read_bytes, write_bytes};
@@ -109,16 +111,22 @@ pub struct HostLoop {
     slots: FxHashMap<u32, Slot>,
     next: u32,
     exit_hook: Value,
+    rejection_hook: Value,
+    rejections: Vec<Obj>,
 }
 
 impl Default for HostLoop {
     fn default() -> Self {
         let (tx, rx) = channel();
-        HostLoop { tx, rx, slots: FxHashMap::default(), next: 0, exit_hook: Value::Undefined }
+        HostLoop { tx, rx, slots: FxHashMap::default(), next: 0, exit_hook: Value::Undefined, rejection_hook: Value::Undefined, rejections: Vec::new() }
     }
 }
 
 impl HostLoop {
+    pub fn track_rejection(&mut self, p: Obj) {
+        self.rejections.push(p);
+    }
+
     pub fn keeps_alive(&self) -> bool {
         self.slots.values().any(|s| match s {
             Slot::Promise(_) => true,
@@ -129,6 +137,10 @@ impl HostLoop {
     pub fn trace(&self, t: &mut dyn crate::gc::trace::Tracer) {
         use crate::gc::trace::Trace;
         self.exit_hook.trace(t);
+        self.rejection_hook.trace(t);
+        for p in &self.rejections {
+            p.trace(t);
+        }
         for s in self.slots.values() {
             match s {
                 Slot::Promise(p) => p.trace(t),
@@ -251,16 +263,21 @@ impl Vm {
         })
     }
 
-    pub fn host_promise(&mut self, work: impl FnOnce() -> OpResult + Send + 'static) -> Value {
+    pub fn host_promise(&mut self, dedicated: bool, work: impl FnOnce() -> OpResult + Send + 'static) -> Value {
         let promise = self.new_promise();
         self.host.next += 1;
         let id = self.host.next;
         self.host.slots.insert(id, Slot::Promise(promise.clone()));
         let tx = self.host.tx.clone();
-        run_blocking(move || {
+        let job = move || {
             let result = work();
             let _ = tx.send(Msg { id, result, last: true });
-        });
+        };
+        if dedicated {
+            let _ = std::thread::Builder::new().name("overture-net".into()).spawn(job);
+        } else {
+            run_blocking(job);
+        }
         Value::Obj(promise)
     }
 
@@ -302,6 +319,31 @@ impl Vm {
             }
         }
         self.run_jobs();
+        Ok(())
+    }
+
+    pub fn check_rejections(&mut self) -> JsResult<()> {
+        while !self.host.rejections.is_empty() {
+            let batch = std::mem::take(&mut self.host.rejections);
+            for p in batch {
+                let (reason, handled) = match crate::promise::promise_state(&p) {
+                    Some(crate::promise::State::Rejected(v)) => (v, crate::promise::promise_handled(&p)),
+                    _ => continue,
+                };
+                if handled {
+                    continue;
+                }
+                let hook = self.host.rejection_hook.clone();
+                if hook.is_callable() {
+                    let r = self.call(&hook, &Value::Undefined, &[reason.clone(), Value::Obj(p.clone())])?;
+                    if matches!(r.view(), View::Bool(true)) {
+                        self.run_jobs();
+                        continue;
+                    }
+                }
+                return Err(reason);
+            }
+        }
         Ok(())
     }
 
@@ -369,14 +411,19 @@ pub fn install(vm: &mut Vm) {
         let Some(f) = ops::lookup(&name) else {
             return vm.type_error(&format!("unknown host operation `{name}`"));
         };
+        let dedicated = net::is_blocking(&name);
         let func = vm.native_fn(&name, 0, move |vm, _, args, _| {
             let mut a = Vec::with_capacity(args.len());
             for x in args {
                 a.push(vm.value_data(x)?);
             }
-            Ok(vm.host_promise(move || f(&a)))
+            Ok(vm.host_promise(dedicated, move || f(&a)))
         });
         Ok(Value::Obj(func))
+    });
+    vm.def_fn(&host, "setRejectionHook", 1, |vm, _, args, _| {
+        vm.host.rejection_hook = arg(args, 0);
+        Ok(Value::Undefined)
     });
     vm.def_fn(&host, "setExitHook", 1, |vm, _, args, _| {
         vm.host.exit_hook = arg(args, 0);

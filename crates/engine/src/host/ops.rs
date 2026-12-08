@@ -770,6 +770,152 @@ pub fn lookup(name: &str) -> Option<OpFn> {
         "text.utf8decode" => text_utf8_decode,
         "child.spawnSync" => child_spawn_sync,
         "sleep" => sleep_ms,
+        "password.hash" => password_hash,
+        "password.verify" => password_verify,
+        "child.spawn" => super::child::spawn,
+        "child.read" => super::child::read,
+        "child.write" => super::child::write,
+        "child.closeStdin" => super::child::close_stdin,
+        "child.wait" => super::child::wait,
+        "child.kill" => super::child::kill,
+        "zlib.run" => zlib_run,
+        "zlib.crc32" => zlib_crc32,
+        "net.lookup" => super::net::lookup,
+        "net.connect" => super::net::connect,
+        "net.listen" => super::net::listen,
+        "net.accept" => super::net::accept,
+        "net.read" => super::net::read,
+        "net.write" => super::net::write,
+        "net.shutdown" => super::net::shutdown,
+        "net.close" => super::net::close,
+        "net.setNoDelay" => super::net::set_nodelay,
+        "net.setKeepAlive" => super::net::set_keepalive,
+        "net.tlsConnect" => super::net::tls_connect,
+        "net.tlsServer" => super::net::tls_server,
+        "net.udpBind" => super::net::udp_bind,
+        "net.udpSend" => super::net::udp_send,
+        "net.udpRecv" => super::net::udp_recv,
+        "net.udpClose" => super::net::udp_close,
         _ => return None,
     })
+}
+
+fn zlib_fault(e: std::io::Error) -> Fault {
+    Fault { kind: 0, code: "Z_DATA_ERROR".into(), message: e.to_string(), syscall: String::new(), path: None, errno: -3 }
+}
+
+pub fn zlib_run(a: &[Data]) -> OpResult {
+    use flate2::read::{DeflateDecoder, GzDecoder, MultiGzDecoder, ZlibDecoder};
+    use flate2::write::{DeflateEncoder, GzEncoder, ZlibEncoder};
+    use flate2::Compression;
+    let mode = arg(a, 0).str()?;
+    let data = arg(a, 1).bytes()?;
+    let level = match arg(a, 2) {
+        Data::Num(n) if *n >= 0.0 => (*n as u32).min(9),
+        _ => 6,
+    };
+    let c = Compression::new(level);
+    let mut out = Vec::new();
+    match mode {
+        "deflate" => {
+            let mut e = ZlibEncoder::new(&mut out, c);
+            e.write_all(&data).map_err(zlib_fault)?;
+            e.finish().map_err(zlib_fault)?;
+        }
+        "deflateRaw" => {
+            let mut e = DeflateEncoder::new(&mut out, c);
+            e.write_all(&data).map_err(zlib_fault)?;
+            e.finish().map_err(zlib_fault)?;
+        }
+        "gzip" => {
+            let mut e = GzEncoder::new(&mut out, c);
+            e.write_all(&data).map_err(zlib_fault)?;
+            e.finish().map_err(zlib_fault)?;
+        }
+        "inflate" => {
+            ZlibDecoder::new(&data[..]).read_to_end(&mut out).map_err(zlib_fault)?;
+        }
+        "inflateRaw" => {
+            DeflateDecoder::new(&data[..]).read_to_end(&mut out).map_err(zlib_fault)?;
+        }
+        "gunzip" => {
+            MultiGzDecoder::new(&data[..]).read_to_end(&mut out).map_err(zlib_fault)?;
+        }
+        "unzip" => {
+            if data.starts_with(&[0x1f, 0x8b]) {
+                GzDecoder::new(&data[..]).read_to_end(&mut out).map_err(zlib_fault)?;
+            } else {
+                ZlibDecoder::new(&data[..]).read_to_end(&mut out).map_err(zlib_fault)?;
+            }
+        }
+        "brotliCompress" => {
+            let params = brotli::enc::BrotliEncoderParams { quality: (level as i32).clamp(0, 11), ..Default::default() };
+            let mut r = &data[..];
+            brotli::BrotliCompress(&mut r, &mut out, &params).map_err(zlib_fault)?;
+        }
+        "brotliDecompress" => {
+            let mut r = &data[..];
+            brotli::BrotliDecompress(&mut r, &mut out).map_err(zlib_fault)?;
+        }
+        other => return Err(Fault::type_error(format!("unknown zlib mode {other}"))),
+    }
+    Ok(Data::Bytes(out))
+}
+
+pub fn zlib_crc32(a: &[Data]) -> OpResult {
+    let data = arg(a, 0).bytes()?;
+    let init = match arg(a, 1) {
+        Data::Num(n) => *n as u32,
+        _ => 0,
+    };
+    let mut h = flate2::Crc::new();
+    h.update(&data);
+    let _ = init;
+    Ok(Data::Num(h.sum() as f64))
+}
+
+pub fn password_hash(a: &[Data]) -> OpResult {
+    use argon2::password_hash::{PasswordHasher, SaltString};
+    let alg = arg(a, 0).str()?;
+    let pw = arg(a, 1).bytes()?;
+    let p1 = match arg(a, 2) {
+        Data::Num(n) => *n as u32,
+        _ => 0,
+    };
+    let p2 = match arg(a, 3) {
+        Data::Num(n) => *n as u32,
+        _ => 0,
+    };
+    if alg == "bcrypt" {
+        let cost = if p1 == 0 { 10 } else { p1 };
+        let h = bcrypt::hash_with_result(&pw, cost).map_err(|e| Fault::new("ERR_PASSWORD", e.to_string()))?;
+        return Ok(Data::Str(h.format_for_version(bcrypt::Version::TwoB)));
+    }
+    let algorithm = match alg {
+        "argon2i" => argon2::Algorithm::Argon2i,
+        "argon2d" => argon2::Algorithm::Argon2d,
+        _ => argon2::Algorithm::Argon2id,
+    };
+    let mem = if p1 == 0 { 65536 } else { p1 };
+    let time = if p2 == 0 { 2 } else { p2 };
+    let params = argon2::Params::new(mem, time, 1, None).map_err(|e| Fault::new("ERR_PASSWORD", e.to_string()))?;
+    let ctx = argon2::Argon2::new(algorithm, argon2::Version::V0x13, params);
+    let mut salt = [0u8; 16];
+    getrandom::fill(&mut salt).map_err(|e| Fault::new("ERR_PASSWORD", e.to_string()))?;
+    let salt = SaltString::encode_b64(&salt).map_err(|e| Fault::new("ERR_PASSWORD", e.to_string()))?;
+    let h = ctx.hash_password(&pw, &salt).map_err(|e| Fault::new("ERR_PASSWORD", e.to_string()))?;
+    Ok(Data::Str(h.to_string()))
+}
+
+pub fn password_verify(a: &[Data]) -> OpResult {
+    use argon2::password_hash::{PasswordHash, PasswordVerifier};
+    let pw = arg(a, 0).bytes()?;
+    let hash = arg(a, 1).str()?;
+    if hash.starts_with("$2") {
+        return Ok(Data::Bool(bcrypt::verify(&pw, hash).unwrap_or(false)));
+    }
+    let Ok(parsed) = PasswordHash::new(hash) else {
+        return Err(Fault::new("ERR_PASSWORD", "invalid password hash"));
+    };
+    Ok(Data::Bool(argon2::Argon2::default().verify_password(&pw, &parsed).is_ok()))
 }

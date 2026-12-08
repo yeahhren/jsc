@@ -57,6 +57,10 @@ pub fn is_promise(v: &Value) -> bool {
     matches!(v.view(), View::Obj(o) if with_data(o, |_| ()).is_some())
 }
 
+pub fn promise_handled(o: &Obj) -> bool {
+    with_data(o, |d| d.handled).unwrap_or(true)
+}
+
 pub fn promise_state(o: &Obj) -> Option<State> {
     with_data(o, |d| d.state.clone())
 }
@@ -90,8 +94,13 @@ impl Vm {
             Some(rs)
         })
         .flatten();
+        let fresh = reactions.is_some();
+        let had_reactions = reactions.as_ref().is_some_and(|r| !r.is_empty());
         for r in reactions.unwrap_or_default() {
             self.enqueue_reaction(r, value.clone(), rejected);
+        }
+        if fresh && rejected && !had_reactions && !with_data(p, |d| d.handled).unwrap_or(true) {
+            self.host.track_rejection(p.clone());
         }
     }
 
