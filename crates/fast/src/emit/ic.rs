@@ -60,12 +60,11 @@ impl<'a, 'b> Emitter<'a, 'b> {
 
     fn value_ok(&mut self, vt: Value, a: Value) -> Value {
         use jsc_engine::value::*;
-        let lt = self.b.ins().icmp_imm(IntCC::UnsignedLessThan, vt, T_SYM as i64);
-        let eo = self.b.ins().icmp_imm(IntCC::Equal, vt, T_OBJ as i64);
-        let good = self.b.ins().bor(lt, eo);
-        let e = self.word_eq(a, EMPTY_BITS);
-        let ne = self.b.ins().bxor_imm_u(e, 1);
-        self.b.ins().band(good, ne)
+        let ns = self.b.ins().icmp_imm(IntCC::NotEqual, vt, T_SYM as i64);
+        let w = self.load_word(a);
+        let k = self.b.ins().iconst(types::I64, EMPTY_BITS as i64);
+        let ne = self.b.ins().icmp(IntCC::NotEqual, w, k);
+        self.b.ins().band(ns, ne)
     }
 
     fn slot_addr(&mut self, l: &Layout, holder: Value, cache: Value) -> Value {
@@ -1393,9 +1392,18 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let off = self.b.ins().imul_imm(ii, VSZ as i64);
         let el = self.b.ins().iadd(ep, off);
         let vt = self.load_tag(el);
-        let ok = if wn { self.tag_cmp(vt, 3) } else { self.value_ok(vt, el) };
         let rd = self.blk();
-        self.br(ok, rd, slow);
+        if wn {
+            let ok = self.tag_cmp(vt, 3);
+            self.br(ok, rd, slow);
+        } else {
+            let isobj = self.tag_cmp(vt, 7);
+            let chk = self.blk();
+            self.b.ins().brif(isobj, rd, &[], chk, &[]);
+            self.b.switch_to_block(chk);
+            let ok = self.value_ok(vt, el);
+            self.br(ok, rd, slow);
+        }
         self.b.switch_to_block(rd);
         if wn {
             let x = self.b.ins().load(types::F64, TRUSTED, el, 0);
