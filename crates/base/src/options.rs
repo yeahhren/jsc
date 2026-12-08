@@ -1,0 +1,242 @@
+use std::sync::OnceLock;
+
+pub trait OptType: Sized {
+    const NAME: &'static str;
+    fn parse(v: &str) -> Result<Self, String>;
+    fn show(&self) -> String;
+}
+
+impl OptType for bool {
+    const NAME: &'static str = "bool";
+    fn parse(v: &str) -> Result<bool, String> {
+        match v {
+            "" | "1" | "true" | "on" | "yes" => Ok(true),
+            "0" | "false" | "off" | "no" => Ok(false),
+            _ => Err(format!("expected on/off, got `{v}`")),
+        }
+    }
+    fn show(&self) -> String {
+        if *self { "on" } else { "off" }.to_string()
+    }
+}
+
+impl OptType for usize {
+    const NAME: &'static str = "number";
+    fn parse(v: &str) -> Result<usize, String> {
+        v.parse().map_err(|_| format!("expected a whole number, got `{v}`"))
+    }
+    fn show(&self) -> String {
+        if *self == usize::MAX { "unlimited".to_string() } else { self.to_string() }
+    }
+}
+
+impl OptType for Option<usize> {
+    const NAME: &'static str = "number";
+    fn parse(v: &str) -> Result<Option<usize>, String> {
+        if v == "auto" || v.is_empty() {
+            return Ok(None);
+        }
+        v.parse().map(Some).map_err(|_| format!("expected a whole number or `auto`, got `{v}`"))
+    }
+    fn show(&self) -> String {
+        self.map_or("auto".to_string(), |n| n.to_string())
+    }
+}
+
+impl OptType for String {
+    const NAME: &'static str = "text";
+    fn parse(v: &str) -> Result<String, String> {
+        Ok(v.to_string())
+    }
+    fn show(&self) -> String {
+        self.clone()
+    }
+}
+
+impl OptType for Option<String> {
+    const NAME: &'static str = "text";
+    fn parse(v: &str) -> Result<Option<String>, String> {
+        Ok(if v.is_empty() || v == "none" { None } else { Some(v.to_string()) })
+    }
+    fn show(&self) -> String {
+        self.clone().unwrap_or_else(|| "none".to_string())
+    }
+}
+
+impl OptType for Vec<String> {
+    const NAME: &'static str = "list";
+    fn parse(v: &str) -> Result<Vec<String>, String> {
+        Ok(v.split([';', '|', '+']).map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect())
+    }
+    fn show(&self) -> String {
+        if self.is_empty() { "none".to_string() } else { self.join("+") }
+    }
+}
+
+pub struct Entry {
+    pub key: &'static str,
+    pub ty: &'static str,
+    pub doc: &'static str,
+    pub set: fn(&mut Options, &str) -> Result<(), String>,
+    pub get: fn(&Options) -> String,
+}
+
+macro_rules! define_options {
+    ($($field:ident : $ty:ty = $def:expr, $key:literal, $doc:literal;)*) => {
+        #[derive(Clone, Debug)]
+        pub struct Options {
+            $(pub $field: $ty,)*
+        }
+
+        impl Default for Options {
+            fn default() -> Options {
+                Options { $($field: $def,)* }
+            }
+        }
+
+        pub static ENTRIES: &[Entry] = &[
+            $(Entry {
+                key: $key,
+                ty: <$ty as OptType>::NAME,
+                doc: $doc,
+                set: |o, v| {
+                    o.$field = <$ty as OptType>::parse(v)?;
+                    Ok(())
+                },
+                get: |o| <$ty as OptType>::show(&o.$field),
+            },)*
+        ];
+    };
+}
+
+define_options! {
+    gc_enabled: bool = true, "gc.enabled", "Run the garbage collector";
+    gc_nursery_mb: usize = 8, "gc.nursery-mb", "Young generation size in MiB";
+    gc_min_mb: usize = 64, "gc.min-mb", "Heap size in MiB before the first full collection";
+    gc_verify: bool = false, "gc.verify", "Check heap invariants after every collection (slow)";
+    gc_verify_tick: bool = false, "gc.verify-tick", "Check heap invariants on every allocation tick (very slow)";
+
+    tier_enabled: bool = true, "tier.enabled", "Recompile hot functions while the program runs";
+    tier_hot: usize = 300, "tier.hot", "Calls or loop iterations before a function is considered hot";
+    tier_threads: Option<usize> = None, "tier.threads", "Background compiler threads";
+    tier_opt: String = "speed".to_string(), "tier.opt", "Optimization level of the hot-code compiler (none, speed, speed_and_size)";
+    tier_regalloc: String = "backtracking".to_string(), "tier.regalloc", "Register allocator of the hot-code compiler (backtracking, single_pass)";
+    tier_fb_inline: bool = true, "tier.fallback-inline", "Inline calls to fallback functions in hot code";
+
+    opt_inline: bool = true, "opt.inline", "Inline small functions";
+    opt_escape: bool = true, "opt.escape-analysis", "Remove allocations that never escape";
+    opt_hof: bool = true, "opt.hof", "Inline map/filter/reduce and friends into loops";
+    opt_hof_kernels: bool = true, "opt.hof-kernels", "Run numeric map/filter callbacks as vector kernels";
+    opt_vectorize: bool = true, "opt.vectorize", "Run simple numeric loops as vector kernels";
+    opt_guard_memo: bool = true, "opt.guard-memo", "Cache array length guards across loop iterations";
+    opt_object_memo: bool = true, "opt.object-memo", "Cache object shape guards across loop iterations";
+    opt_field_cache: bool = true, "opt.field-cache", "Cache field slot lookups across loop iterations";
+    opt_integral_index: bool = true, "opt.integral-index", "Skip exactness checks for provably integer indexes";
+    opt_int_typing: bool = false, "opt.int-typing", "Keep provably integer locals in integer registers";
+    opt_lto: Option<String> = None, "opt.lto", "Whole-program mode override (off, thin, aggressive)";
+    opt_predict: bool = true, "opt.predict", "Use the ahead-of-time type and shape predictor";
+    opt_fast: bool = true, "opt.fast", "Use the native code tier";
+    opt_fast_max: usize = usize::MAX, "opt.fast-max", "Compile at most this many functions natively";
+    opt_fast_skip: Vec<String> = Vec::new(), "opt.fast-skip", "Functions to leave out of the native tier (names separated by +)";
+
+    debug_verify: bool = false, "debug.verify", "Verify bytecode after compilation";
+    debug_dump: Vec<String> = Vec::new(), "debug.dump", "Print compiler stages: ops, ir, asm (separated by +)";
+    debug_leak_check: bool = false, "debug.leak-check", "Report objects still alive at exit";
+    debug_profile: bool = false, "debug.profile", "Sample the program and print a profile at exit";
+    debug_profile_callers: bool = false, "debug.profile-callers", "Attribute profile samples to callers";
+    debug_profile_dump: Option<String> = None, "debug.profile-dump", "Write raw profile data with this path prefix";
+    debug_link: bool = false, "debug.link-symbols", "Keep debug symbols in the linked executable";
+
+    log_filter: String = "warn".to_string(), "log.filter", "Log levels, e.g. `info` or `warn,tier=debug,gc=trace`";
+    log_format: String = "pretty".to_string(), "log.format", "Log format: pretty or json";
+    log_color: String = "auto".to_string(), "log.color", "Colored output: auto, always or never";
+
+    crash_report: Option<String> = None, "crash.report", "Write a full crash report to this path (`auto` picks a name)";
+    crash_backtrace: bool = false, "crash.backtrace", "Print a backtrace in crash output (reports always include one)";
+    crash_trace: bool = false, "crash.trace", "Install the native fault handler that prints a trace on access violations";
+
+    build_rt_lib: Option<String> = None, "build.rt-lib", "Path to the typed runtime library";
+    build_dynrt_lib: Option<String> = None, "build.dynrt-lib", "Path to the dynamic runtime library";
+    build_dynrt_intl_lib: Option<String> = None, "build.dynrt-intl-lib", "Path to the dynamic runtime library with Intl";
+}
+
+impl Options {
+    pub fn set(&mut self, key: &str, val: &str) -> Result<(), String> {
+        let (key, val) = if let Some(k) = key.strip_prefix("no-") { (k, "off") } else { (key, val) };
+        match ENTRIES.iter().find(|e| e.key == key) {
+            Some(e) => (e.set)(self, val).map_err(|m| format!("{key}: {m}")),
+            None => Err(unknown(key)),
+        }
+    }
+
+    pub fn apply(&mut self, list: &str) -> Result<(), String> {
+        for part in list.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+            match part.split_once('=') {
+                Some((k, v)) => self.set(k.trim(), v.trim())?,
+                None => self.set(part, "")?,
+            }
+        }
+        Ok(())
+    }
+
+    pub fn value(&self, key: &str) -> Option<String> {
+        ENTRIES.iter().find(|e| e.key == key).map(|e| (e.get)(self))
+    }
+
+    pub fn dumps(&self, what: &str) -> bool {
+        self.debug_dump.iter().any(|d| d == what)
+    }
+
+    pub fn baked(&self) -> String {
+        let d = Options::default();
+        ENTRIES
+            .iter()
+            .filter(|e| (e.get)(self) != (e.get)(&d) && !e.key.starts_with("build."))
+            .map(|e| {
+                let v = (e.get)(self);
+                format!("{}={}", e.key, if v == "unlimited" { usize::MAX.to_string() } else { v })
+            })
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+}
+
+fn distance(a: &str, b: &str) -> usize {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    for i in 1..=a.len() {
+        let mut cur = vec![i];
+        for j in 1..=b.len() {
+            let c = if a[i - 1] == b[j - 1] { 0 } else { 1 };
+            cur.push((prev[j] + 1).min(cur[j - 1] + 1).min(prev[j - 1] + c));
+        }
+        prev = cur;
+    }
+    prev[b.len()]
+}
+
+pub fn unknown(key: &str) -> String {
+    let best = ENTRIES.iter().map(|e| (distance(key, e.key), e.key)).min();
+    match best {
+        Some((d, k)) if d <= 3 || k.contains(key) => format!("unknown option `{key}`; did you mean `{k}`?"),
+        _ => format!("unknown option `{key}`"),
+    }
+}
+
+static OPTIONS: OnceLock<Options> = OnceLock::new();
+
+pub fn init(o: Options) -> bool {
+    OPTIONS.set(o).is_ok()
+}
+
+pub fn get() -> &'static Options {
+    OPTIONS.get_or_init(|| {
+        let mut o = Options::default();
+        if let Ok(v) = std::env::var("OVERTURE_OPTIONS") {
+            if let Err(e) = o.apply(&v) {
+                eprintln!("overture: ignoring OVERTURE_OPTIONS: {e}");
+            }
+        }
+        o
+    })
+}
