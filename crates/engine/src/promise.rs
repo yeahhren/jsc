@@ -109,7 +109,12 @@ impl Vm {
                 }
             }
             Handler::Js(f) => self.call(f, &Value::Undefined, &[value]),
-            Handler::Native(f) => f.call(self, value),
+            Handler::Native(f) => {
+                self.temp_roots.push(f.clone());
+                let out = f.call(self, value);
+                self.temp_roots.pop();
+                out
+            }
         };
         let Some(cap) = r.cap else {
             return Ok(());

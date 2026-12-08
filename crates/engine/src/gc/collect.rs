@@ -615,6 +615,9 @@ unsafe fn start_evac() {
 unsafe fn end_cycle() {
     let c = coll();
     c.phase = P_IDLE;
+    if c.verify {
+        verify_heap("post-major");
+    }
     c.majors += 1;
     c.old_limit = (c.old_live * 2).max(64 << 20);
     let sp = &mut *SPACE.get();
@@ -705,6 +708,109 @@ pub unsafe fn step(vm: &mut Vm) {
     c.pause_max_us = c.pause_max_us.max(us);
 }
 
+struct Verify {
+    holder: u32,
+    old: bool,
+    remembered: bool,
+    errors: usize,
+    label: &'static str,
+}
+
+impl Verify {
+    unsafe fn check(&mut self, idx: u32) {
+        let bad = |s: &mut Verify, why: &str| {
+            s.errors += 1;
+            if s.errors <= 10 {
+                let hp = payload(s.holder);
+                let desc = if (*header_of(hp)).kind() == K_OBJ {
+                    let cell = &*(hp as *const ObjCell);
+                    let d = &*cell.data.as_ptr();
+                    let cn = match &d.class {
+                        crate::object::Class::Ordinary => "ordinary",
+                        crate::object::Class::Array => "array",
+                        crate::object::Class::Function(_) => "function",
+                        _ => "other",
+                    };
+                    let isproto = d.proto.as_ref().map(|p| p.0.idx() == idx).unwrap_or(false);
+                    format!("{} proto={} props={} elems={}", cn, isproto, d.props.len(), d.props.elems().len())
+                } else {
+                    "env".to_string()
+                };
+                eprintln!("[gc-verify:{}] holder {} ({}) -> child {}: {}", s.label, s.holder, desc, idx, why);
+            }
+        };
+        if !is_live_index(idx) {
+            bad(self, "child handle not live");
+            return;
+        }
+        let p = payload(idx);
+        if kind_of(p as usize) == space::R_FREE {
+            bad(self, "child payload in free region");
+            return;
+        }
+        let h = header_of(p);
+        if (*h).idx() != idx {
+            bad(self, "child header idx mismatch");
+            return;
+        }
+        if (*h).has(F_DEAD) {
+            bad(self, "child flagged dead");
+            return;
+        }
+        if self.old && !self.remembered && !(*h).has(F_OLD) {
+            let why = format!("old holder not remembered points to young child (child flags={:#x} holder_flags={:#x} child_ck={} region_kind={} holder_region_kind={} holder_region={})", (*h).flags(), (*header_of(payload(self.holder))).flags(), (*h).kind(), kind_of(p as usize), kind_of(payload(self.holder) as usize), super::space::region_index(payload(self.holder) as usize));
+            bad(self, &why);
+        }
+    }
+}
+
+impl Tracer for Verify {
+    fn obj(&mut self, o: &Obj) {
+        unsafe { self.check(o.0.idx()) }
+    }
+
+    fn env(&mut self, e: &Env) {
+        unsafe { self.check(e.idx()) }
+    }
+
+    fn ephemeron(&mut self, key: &Obj, value: &Value) {
+        unsafe { self.check(key.0.idx()) };
+        value.trace(self);
+    }
+}
+
+pub unsafe fn verify_heap(label: &'static str) {
+    let sp = &*SPACE.get();
+    let mut v = Verify { holder: 0, old: false, remembered: false, errors: 0, label };
+    let n = sp.regions.len().min(sp.committed_regions + 1);
+    let mut cells = 0usize;
+    let mut stale = 0usize;
+    for ri in 0..n {
+        if sp.regions[ri].kind == space::R_FREE {
+            continue;
+        }
+        for_each_cell(ri as u32, &mut |_p, h| {
+            if h.has(F_DEAD) {
+                return;
+            }
+            let idx = h.idx();
+            if !is_live_index(idx) || payload(idx) as usize != _p as usize {
+                stale += 1;
+                return;
+            }
+            v.holder = idx;
+            v.old = h.has(F_OLD);
+            v.remembered = h.has(F_REMEMBERED);
+            cells += 1;
+            trace_cell(idx, &mut v);
+        });
+    }
+    if v.errors != 0 {
+        eprintln!("[gc-verify:{}] {} errors in {} cells ({} stale)", label, v.errors, cells, stale);
+        std::process::abort();
+    }
+}
+
 pub fn poll(vm: &mut Vm) {
     unsafe {
         let c = coll();
@@ -714,8 +820,17 @@ pub fn poll(vm: &mut Vm) {
         if c.stack_hi == 0 {
             c.stack_hi = sys::stack_high();
         }
+        if c.verify && std::env::var_os("JSC_GC_VERIFY_TICK").is_some() {
+            verify_heap("tick");
+        }
         if space::requested() {
+            if c.verify {
+                verify_heap("pre-minor");
+            }
             minor(vm);
+            if c.verify {
+                verify_heap("post-minor");
+            }
             if c.phase == P_IDLE && (space::account().1 >= c.old_limit) {
                 start_major(vm);
             } else if c.phase != P_IDLE {

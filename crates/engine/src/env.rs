@@ -128,6 +128,7 @@ impl Env {
 
     pub fn set(&self, slot: usize, v: Value) {
         self.borrow_mut().vars[slot] = v;
+
     }
 
     pub fn copy(&self) -> Env {
