@@ -33,14 +33,14 @@ pub fn native_object(root: &Rc<FuncCode>, image: &[u8], inline_targets: &[Vec<us
     let mut fbc = FunctionBuilderContext::new();
     let mut entries = Vec::with_capacity(all.len());
     let mut site_rows: Vec<[Option<cranelift_module::DataId>; crate::fast::SITE_COLS]> = Vec::with_capacity(all.len());
-    let predict_on = std::env::var("OVERTURE_PREDICT").map(|v| v != "off").unwrap_or(true);
+    let predict_on = overture_base::options().opt_predict;
     let prediction = if predict_on { crate::fast::predict::run(&all) } else { crate::fast::predict::Prediction::default() };
-    if std::env::var_os("OVERTURE_PREDICT_LOG").is_some() {
-        eprintln!("predict: {} shapes {:?}", prediction.shapes.len(), prediction.shapes);
+    if overture_base::log::enabled(overture_base::log::Level::Debug, "predict") {
+        overture_base::log::debug("predict", format_args!("predict: {} shapes {:?}", prediction.shapes.len(), prediction.shapes));
         for (i, f) in prediction.funcs.iter().enumerate() {
             let h = f.hints.iter().filter(|x| **x != 0).count();
             if h > 0 || !f.props.is_empty() {
-                eprintln!("predict: fn#{i} {} hints={h} props={:?}", all[i].name.to_string(), f.props);
+                overture_base::log::debug("predict", format_args!("predict: fn#{i} {} hints={h} props={:?}", all[i].name.to_string(), f.props));
             }
         }
     }
@@ -183,6 +183,15 @@ pub fn native_object(root: &Rc<FuncCode>, image: &[u8], inline_targets: &[Vec<us
     let mut d = DataDescription::new();
     d.define((prime.len() as u64).to_le_bytes().to_vec().into_boxed_slice());
     module.define_data(prl, &d)?;
+    let baked = overture_base::options().baked();
+    let ob = module.declare_data("ov_options", Linkage::Export, false, false)?;
+    let mut d = DataDescription::new();
+    d.define(baked.clone().into_bytes().into_boxed_slice());
+    module.define_data(ob, &d)?;
+    let obl = module.declare_data("ov_options_len", Linkage::Export, false, false)?;
+    let mut d = DataDescription::new();
+    d.define((baked.len() as u64).to_le_bytes().to_vec().into_boxed_slice());
+    module.define_data(obl, &d)?;
     let lay = module.declare_data("ov_layout", Linkage::Export, false, false)?;
     let mut d = DataDescription::new();
     let bytes = crate::fast::layout().map(|l| l.to_bytes()).unwrap_or_default();
