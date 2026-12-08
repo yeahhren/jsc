@@ -1,6 +1,7 @@
 use crate::value::View;
 use crate::string::JsStr;
 use crate::symbol::Symbol;
+use crate::gc::trace::{Trace, Tracer};
 use crate::value::Value;
 use rustc_hash::FxHashMap;
 
@@ -102,5 +103,14 @@ impl Table {
 
     pub fn entry_at(&self, i: usize) -> Option<Option<(Value, Value)>> {
         self.entries.get(i).cloned()
+    }
+}
+
+impl Trace for Table {
+    fn trace(&self, t: &mut dyn Tracer) {
+        for e in self.entries.iter().flatten() {
+            e.0.trace(t);
+            e.1.trace(t);
+        }
     }
 }

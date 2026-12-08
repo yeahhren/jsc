@@ -18,7 +18,7 @@ pub struct NativeFunc {
     pub html_dda: bool,
     pub intr: std::cell::Cell<u8>,
     pub fast: std::cell::Cell<usize>,
-    pub roots: Vec<Value>,
+    pub roots: Option<Rc<dyn crate::gc::trace::Trace>>,
 }
 
 pub struct BoundFunc {
@@ -100,7 +100,7 @@ pub enum Class {
     ArrayBuffer(Box<crate::builtins::arraybuffer::BufferData>),
     TypedArray(Box<crate::builtins::arraybuffer::ViewData>),
     DataView(Box<crate::builtins::arraybuffer::ViewData>),
-    Host(Box<dyn std::any::Any>),
+    Host(Box<dyn crate::gc::trace::HostData>),
 }
 
 #[repr(C)]

@@ -2,6 +2,8 @@ use crate::value::View;
 use super::link_constructor;
 use crate::native::arg;
 use crate::object::{Class, Obj};
+use crate::gc::capture::handler;
+use crate::gc::trace::Leaf;
 use crate::promise::{Handler, NativeHandler};
 use crate::property::{Prop, PropKey, CONFIGURABLE};
 use crate::value::{JsResult, Value};
@@ -119,22 +121,21 @@ fn import_value(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
     let View::Obj(inner) = inner.view() else {
         return Ok(Value::Obj(result));
     };
-    let fulfilled_target = result.clone();
-    let on_fulfilled: NativeHandler = Rc::new(move |vm, namespace| {
+    let on_fulfilled: NativeHandler = handler((result.clone(), Leaf((export, caller, realm))), |vm, (fulfilled_target, rest), namespace| {
+        let (export, caller, realm) = (&rest.0 .0, rest.0 .1, rest.0 .2);
         vm.in_realm(caller, |vm| {
-            let outcome = fetch_export(vm, &namespace, &export, caller, realm);
+            let outcome = fetch_export(vm, &namespace, export, caller, realm);
             match outcome {
-                Ok(v) => vm.resolve_promise(&fulfilled_target, v),
-                Err(e) => vm.reject_promise(&fulfilled_target, e),
+                Ok(v) => vm.resolve_promise(fulfilled_target, v),
+                Err(e) => vm.reject_promise(fulfilled_target, e),
             }
         });
         Ok(Value::Undefined)
     });
-    let rejected_target = result.clone();
-    let on_rejected: NativeHandler = Rc::new(move |vm, _| {
-        vm.in_realm(caller, |vm| {
+    let on_rejected: NativeHandler = handler((result.clone(), Leaf(caller)), |vm, (rejected_target, caller), _| {
+        vm.in_realm(caller.0, |vm| {
             let error = vm.make_error(ErrorKind::Type, "failed to import module in ShadowRealm");
-            vm.reject_promise(&rejected_target, error);
+            vm.reject_promise(rejected_target, error);
         });
         Ok(Value::Undefined)
     });
@@ -175,3 +176,5 @@ pub fn init(vm: &mut Vm) {
     let key = PropKey::Sym(vm.sym.to_string_tag.clone());
     proto.borrow_mut().props.insert(key, Prop::data(Value::str("ShadowRealm"), CONFIGURABLE));
 }
+
+crate::host_leaf!(ShadowRealmData);

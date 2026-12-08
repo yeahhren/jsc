@@ -16,7 +16,7 @@ impl Vm {
         constructor: bool,
         f: impl Fn(&mut Vm, &Value, &[Value], Option<&Obj>) -> JsResult<Value> + 'static,
     ) -> Obj {
-        let kind = FuncKind::Native(NativeFunc { call: Rc::new(f), constructor, realm: self.realm, html_dda: false, intr: Default::default(), fast: Default::default(), roots: Vec::new() });
+        let kind = FuncKind::Native(NativeFunc { call: Rc::new(f), constructor, realm: self.realm, html_dda: false, intr: Default::default(), fast: Default::default(), roots: None });
         let o = Obj::new(Some(self.intr.function_proto.clone()), Class::Function(Box::new(kind)));
         o.set_raw("length", Value::Num(length as f64), CONFIGURABLE);
         o.set_raw("name", Value::str(name), CONFIGURABLE);
@@ -27,7 +27,7 @@ impl Vm {
         &mut self,
         f: impl Fn(&mut Vm, &Value, &[Value], Option<&Obj>) -> JsResult<Value> + 'static,
     ) -> Obj {
-        let kind = FuncKind::Native(NativeFunc { call: Rc::new(f), constructor: false, realm: self.realm, html_dda: true, intr: Default::default(), fast: Default::default(), roots: Vec::new() });
+        let kind = FuncKind::Native(NativeFunc { call: Rc::new(f), constructor: false, realm: self.realm, html_dda: true, intr: Default::default(), fast: Default::default(), roots: None });
         Obj::new(Some(self.intr.function_proto.clone()), Class::Function(Box::new(kind)))
     }
 
@@ -44,13 +44,13 @@ impl Vm {
         &mut self,
         name: &str,
         length: u32,
-        roots: Vec<Value>,
+        roots: Rc<dyn crate::gc::trace::Trace>,
         f: impl Fn(&mut Vm, &Value, &[Value], Option<&Obj>) -> JsResult<Value> + 'static,
     ) -> Obj {
         let o = self.make_native(name, length, false, f);
         if let Class::Function(k) = &mut o.borrow_mut().class {
             if let FuncKind::Native(n) = &mut **k {
-                n.roots = roots;
+                n.roots = Some(roots);
             }
         }
         o

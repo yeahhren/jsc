@@ -2,6 +2,7 @@ use crate::value::View;
 use crate::interp::{resume, run, Flow, Frame, Resume};
 use crate::object::{Class, Obj};
 use crate::value::{JsResult, Value};
+use crate::gc::trace::{Trace, Tracer};
 use crate::vm::Vm;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -113,3 +114,11 @@ pub fn generator_resume(vm: &mut Vm, this: &Value, mode: Resume) -> JsResult<Val
         }
     }
 }
+
+impl Trace for GenState {
+    fn trace(&self, t: &mut dyn Tracer) {
+        self.frame.trace(t);
+    }
+}
+
+crate::host_traced!(GenState);

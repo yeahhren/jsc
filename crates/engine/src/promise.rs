@@ -7,7 +7,9 @@ use crate::vm::{ErrorKind, Vm};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-pub type NativeHandler = Rc<dyn Fn(&mut Vm, Value) -> JsResult<Value>>;
+pub use crate::gc::capture::NativeHandler;
+use crate::gc::capture::job;
+use crate::gc::trace::{Leaf, Trace, Tracer};
 
 #[derive(Clone)]
 pub enum Handler {
@@ -94,7 +96,7 @@ impl Vm {
     }
 
     fn enqueue_reaction(&mut self, r: Reaction, arg: Value, rejected: bool) {
-        self.enqueue(Box::new(move |vm| vm.run_reaction(r, arg, rejected)));
+        self.enqueue(job((r, arg, Leaf(rejected)), |vm, (r, arg, rejected)| vm.run_reaction(r, arg, rejected.0)));
     }
 
     fn run_reaction(&mut self, r: Reaction, value: Value, rejected: bool) -> JsResult<()> {
@@ -107,7 +109,7 @@ impl Vm {
                 }
             }
             Handler::Js(f) => self.call(f, &Value::Undefined, &[value]),
-            Handler::Native(f) => f(self, value),
+            Handler::Native(f) => f.call(self, value),
         };
         let Some(cap) = r.cap else {
             return Ok(());
@@ -139,7 +141,7 @@ impl Vm {
             Ok(then) if then.is_callable() => {
                 let target = p.clone();
                 let thenable = resolution.clone();
-                self.enqueue(Box::new(move |vm| {
+                self.enqueue(job((target, then, thenable), |vm, (target, then, thenable)| {
                     let (resolve, reject) = vm.resolving_functions(&target);
                     let args = [Value::Obj(resolve), Value::Obj(reject.clone())];
                     if let Err(e) = vm.call(&then, &thenable, &args) {
@@ -155,14 +157,14 @@ impl Vm {
     pub fn resolving_functions(&mut self, p: &Obj) -> (Obj, Obj) {
         let done = Rc::new(Cell::new(false));
         let (p1, d1) = (p.clone(), done.clone());
-        let resolve = self.native_fn("", 1, move |vm, _, args, _| {
+        let resolve = self.native_fn_rooted("", 1, Rc::new(p.clone()), move |vm, _, args, _| {
             if !d1.replace(true) {
                 vm.resolve_promise(&p1, arg(args, 0));
             }
             Ok(Value::Undefined)
         });
         let (p2, d2) = (p.clone(), done);
-        let reject = self.native_fn("", 1, move |vm, _, args, _| {
+        let reject = self.native_fn_rooted("", 1, Rc::new(p.clone()), move |vm, _, args, _| {
             if !d2.replace(true) {
                 vm.reject_promise(&p2, arg(args, 0));
             }
@@ -210,7 +212,7 @@ impl Vm {
         }
         let slots: Rc<RefCell<(Value, Value)>> = Rc::new(RefCell::new((Value::Undefined, Value::Undefined)));
         let captured = slots.clone();
-        let executor = self.native_fn("", 2, move |vm, _, args, _| {
+        let executor = self.native_fn_rooted("", 2, slots.clone(), move |vm, _, args, _| {
             let mut s = captured.borrow_mut();
             if !s.0.is_undefined() || !s.1.is_undefined() {
                 return vm.type_error("Promise executor has already been invoked");
@@ -245,3 +247,20 @@ impl Vm {
         self.intr.ctors.get("Promise").map(|o| Value::Obj(o.clone()))
     }
 }
+
+impl Trace for Reaction {
+    fn trace(&self, t: &mut dyn Tracer) {
+        self.cap.trace(t);
+        self.handler.trace(t);
+    }
+}
+
+impl Trace for PromiseData {
+    fn trace(&self, t: &mut dyn Tracer) {
+        self.state.trace(t);
+        self.fulfill.iter().for_each(|r| r.trace(t));
+        self.reject.iter().for_each(|r| r.trace(t));
+    }
+}
+
+crate::host_traced!(PromiseData);

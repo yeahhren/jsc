@@ -2,13 +2,14 @@ use crate::value::View;
 use super::iterator::host_state;
 use crate::interp::Resume;
 use crate::iter::IterRecord;
+use crate::gc::capture::handler;
 use crate::native::arg;
 use crate::object::{Class, Obj};
 use crate::promise::Handler;
 use crate::property::PropKey;
 use crate::value::{JsResult, Value};
+use crate::gc::trace::{Trace, Tracer};
 use crate::vm::Vm;
-use std::rc::Rc;
 
 struct SyncRecord {
     iter: Value,
@@ -40,11 +41,11 @@ fn settle(vm: &mut Vm, result: Value, sync_iter: &Value, close_on_reject: bool) 
         }
     };
     let cap = vm.new_capability(&ctor)?;
-    let on_ok = Handler::Native(Rc::new(move |vm, v| Ok(vm.create_iter_result(v, done))));
+    let on_ok = Handler::Native(handler(crate::gc::trace::Leaf(done), |vm, done, v| Ok(vm.create_iter_result(v, done.0))));
     let on_err = if !done && close_on_reject {
         let iter = sync_iter.clone();
-        Handler::Native(Rc::new(move |vm, e| {
-            vm.iterator_close_silent(&iter);
+        Handler::Native(handler(iter, |vm, iter, e| {
+            vm.iterator_close_silent(iter);
             Err(e)
         }))
     } else {
@@ -121,3 +122,12 @@ pub fn init(vm: &mut Vm) {
     vm.def_fn(&proto, "throw", 1, |vm, this, args, _| step(vm, this, Resume::Throw(arg(args, 0)), !args.is_empty()));
     vm.intr.protos.insert("AsyncFromSyncIterator.prototype", proto);
 }
+
+impl Trace for SyncRecord {
+    fn trace(&self, t: &mut dyn Tracer) {
+        self.iter.trace(t);
+        self.next.trace(t);
+    }
+}
+
+crate::host_traced!(SyncRecord);

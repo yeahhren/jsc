@@ -1,5 +1,7 @@
 use super::record::{Module, Outcome, Status};
 use crate::object::Obj;
+use crate::gc::capture::{continuation, handler, Continuation};
+use crate::gc::trace::Leaf;
 use crate::promise::{promise_state, Handler, NativeHandler, State};
 use crate::value::{JsResult, Value};
 use crate::vm::Vm;
@@ -28,12 +30,11 @@ fn settle(vm: &mut Vm, m: &Rc<Module>, o: Outcome) -> Outcome {
     *m.outcome.borrow_mut() = Some(o.clone());
     m.status.set(Status::Evaluated);
     if let Outcome::Pending(p) = &o {
-        let (m1, m2) = (m.clone(), m.clone());
-        let ok: NativeHandler = Rc::new(move |_, _| {
+        let ok: NativeHandler = handler(m.clone(), |_, m1, _| {
             *m1.outcome.borrow_mut() = Some(Outcome::Done);
             Ok(Value::Undefined)
         });
-        let err: NativeHandler = Rc::new(move |_, e| {
+        let err: NativeHandler = handler(m.clone(), |_, m2, e| {
             *m2.outcome.borrow_mut() = Some(Outcome::Failed(e));
             Ok(Value::Undefined)
         });
@@ -42,26 +43,23 @@ fn settle(vm: &mut Vm, m: &Rc<Module>, o: Outcome) -> Outcome {
     o
 }
 
-type Continuation = Rc<dyn Fn(&mut Vm, Result<(), Value>)>;
 
 fn wait_all(vm: &mut Vm, promises: Vec<Obj>, then: Continuation) {
     let remaining = Rc::new(Cell::new(promises.len()));
     let finished = Rc::new(Cell::new(false));
     for p in promises {
-        let (r, f, t) = (remaining.clone(), finished.clone(), then.clone());
-        let ok: NativeHandler = Rc::new(move |vm, _| {
+        let ok: NativeHandler = handler((Leaf(remaining.clone()), Leaf(finished.clone()), then.clone()), |vm, (r, f, t), _| {
             r.set(r.get() - 1);
             if r.get() == 0 && !f.get() {
                 f.set(true);
-                t(vm, Ok(()));
+                t.call(vm, Ok(()));
             }
             Ok(Value::Undefined)
         });
-        let (f2, t2) = (finished.clone(), then.clone());
-        let err: NativeHandler = Rc::new(move |vm, e| {
+        let err: NativeHandler = handler((Leaf(finished.clone()), then.clone()), |vm, (f2, t2), e| {
             if !f2.get() {
                 f2.set(true);
-                t2(vm, Err(e));
+                t2.call(vm, Err(e));
             }
             Ok(Value::Undefined)
         });
@@ -70,13 +68,12 @@ fn wait_all(vm: &mut Vm, promises: Vec<Obj>, then: Continuation) {
 }
 
 fn forward(vm: &mut Vm, from: &Obj, to: &Obj) {
-    let (t1, t2) = (to.clone(), to.clone());
-    let ok: NativeHandler = Rc::new(move |vm, _| {
-        vm.resolve_promise(&t1, Value::Undefined);
+    let ok: NativeHandler = handler(to.clone(), |vm, t1, _| {
+        vm.resolve_promise(t1, Value::Undefined);
         Ok(Value::Undefined)
     });
-    let err: NativeHandler = Rc::new(move |vm, e| {
-        vm.reject_promise(&t2, e);
+    let err: NativeHandler = handler(to.clone(), |vm, t2, e| {
+        vm.reject_promise(t2, e);
         Ok(Value::Undefined)
     });
     vm.perform_then(from, Handler::Native(ok), Handler::Native(err), None);
@@ -156,9 +153,9 @@ pub fn evaluate_deferred(vm: &mut Vm, m: &Rc<Module>) -> Obj {
     wait_all(
         vm,
         pending,
-        Rc::new(move |vm, res| match res {
-            Ok(()) => vm.resolve_promise(&target, Value::Undefined),
-            Err(e) => vm.reject_promise(&target, e),
+        continuation(target, |vm, target, res| match res {
+            Ok(()) => vm.resolve_promise(target, Value::Undefined),
+            Err(e) => vm.reject_promise(target, e),
         }),
     );
     result
@@ -199,12 +196,12 @@ pub fn evaluate(vm: &mut Vm, m: &Rc<Module>) -> Outcome {
     wait_all(
         vm,
         pending,
-        Rc::new(move |vm, res| match res {
-            Err(e) => vm.reject_promise(&r2, e),
-            Ok(()) => match run_body(vm, &m2) {
-                Outcome::Done => vm.resolve_promise(&r2, Value::Undefined),
-                Outcome::Failed(e) => vm.reject_promise(&r2, e),
-                Outcome::Pending(q) => forward(vm, &q, &r2),
+        continuation((m2, r2), |vm, (m2, r2), res| match res {
+            Err(e) => vm.reject_promise(r2, e),
+            Ok(()) => match run_body(vm, m2) {
+                Outcome::Done => vm.resolve_promise(r2, Value::Undefined),
+                Outcome::Failed(e) => vm.reject_promise(r2, e),
+                Outcome::Pending(q) => forward(vm, &q, r2),
             },
         }),
     );

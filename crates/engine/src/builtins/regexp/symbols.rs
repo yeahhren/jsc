@@ -8,6 +8,7 @@ use crate::object::{Class, Obj};
 use crate::property::{Prop, PropKey, HIDDEN};
 use crate::string::JsStr;
 use crate::value::{JsResult, Value};
+use crate::gc::trace::{Trace, Tracer};
 use crate::vm::Vm;
 
 struct MatchIter {
@@ -271,3 +272,11 @@ pub fn init(vm: &mut Vm, proto: &Obj) {
         proto.borrow_mut().props.insert(key, Prop::data(Value::Obj(func), HIDDEN));
     }
 }
+
+impl Trace for MatchIter {
+    fn trace(&self, t: &mut dyn Tracer) {
+        self.matcher.trace(t);
+    }
+}
+
+crate::host_traced!(MatchIter);

@@ -97,3 +97,5 @@ pub fn init(vm: &mut Vm) {
     });
     install_global(vm, "queueMicrotask", Value::Obj(queue));
 }
+
+crate::host_leaf!(TimerHandle);

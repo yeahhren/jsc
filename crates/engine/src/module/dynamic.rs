@@ -63,7 +63,8 @@ pub fn dynamic_import(vm: &mut Vm, spec: Value, options: Value, origin: Rc<str>,
     };
     let target = p.clone();
     let realm = vm.realm;
-    vm.enqueue(Box::new(move |vm| {
+    vm.enqueue(crate::gc::capture::job((target, crate::gc::trace::Leaf((specifier, origin, phase, ty, realm))), |vm, (target, rest)| {
+        let (specifier, origin, phase, ty, realm) = rest.0;
         vm.in_realm(realm, |vm| {
             if let Err(e) = import_job(vm, &target, &specifier, &origin, phase, ty.as_deref()) {
                 vm.reject_promise(&target, e);
@@ -88,17 +89,16 @@ fn import_job(vm: &mut Vm, p: &crate::object::Obj, specifier: &str, origin: &str
         Phase::Defer => super::eval::evaluate_deferred(vm, &m),
         _ => evaluate_promise(vm, &m),
     };
-    let (ok_p, err_p, m2) = (p.clone(), p.clone(), m.clone());
-    let ok: NativeHandler = Rc::new(move |vm, _| {
-        let ns = match phase {
-            Phase::Defer => namespace::get_deferred(vm, &m2),
-            _ => namespace::get(vm, &m2),
+    let ok: NativeHandler = crate::gc::capture::handler((p.clone(), m.clone(), crate::gc::trace::Leaf(phase)), |vm, (ok_p, m2, phase), _| {
+        let ns = match phase.0 {
+            Phase::Defer => namespace::get_deferred(vm, m2),
+            _ => namespace::get(vm, m2),
         };
-        vm.resolve_promise(&ok_p, Value::Obj(ns));
+        vm.resolve_promise(ok_p, Value::Obj(ns));
         Ok(Value::Undefined)
     });
-    let err: NativeHandler = Rc::new(move |vm, e| {
-        vm.reject_promise(&err_p, e);
+    let err: NativeHandler = crate::gc::capture::handler(p.clone(), |vm, err_p, e| {
+        vm.reject_promise(err_p, e);
         Ok(Value::Undefined)
     });
     vm.perform_then(&ev, Handler::Native(ok), Handler::Native(err), None);

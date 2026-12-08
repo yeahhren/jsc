@@ -2,11 +2,12 @@ use crate::value::View;
 use crate::asyncfn::await_value;
 use crate::interp::{resume, run, Flow, Frame, Resume};
 use crate::object::{Class, Obj};
+use crate::gc::capture::handler;
+use crate::gc::trace::{Leaf, Trace, Tracer};
 use crate::promise::NativeHandler;
 use crate::value::{JsResult, Value};
 use crate::vm::{ErrorKind, Vm};
 use std::collections::VecDeque;
-use std::rc::Rc;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Status {
@@ -92,13 +93,12 @@ fn handlers(
     on_ok: fn(&mut Vm, &Obj, Value),
     on_err: fn(&mut Vm, &Obj, Value),
 ) -> (NativeHandler, NativeHandler) {
-    let (g1, g2) = (gen.clone(), gen.clone());
-    let ok: NativeHandler = Rc::new(move |vm, v| {
-        on_ok(vm, &g1, v);
+    let ok: NativeHandler = handler((gen.clone(), Leaf(on_ok)), |vm, (g, f), v| {
+        (f.0)(vm, g, v);
         Ok(Value::Undefined)
     });
-    let err: NativeHandler = Rc::new(move |vm, e| {
-        on_err(vm, &g2, e);
+    let err: NativeHandler = handler((gen.clone(), Leaf(on_err)), |vm, (g, f), e| {
+        (f.0)(vm, g, e);
         Ok(Value::Undefined)
     });
     (ok, err)
@@ -197,3 +197,19 @@ fn run_frame(vm: &mut Vm, gen: &Obj, mode: Resume) {
         Err(e) => finish_return_err(vm, gen, e),
     }
 }
+
+impl Trace for Request {
+    fn trace(&self, t: &mut dyn Tracer) {
+        self.mode.trace(t);
+        self.promise.trace(t);
+    }
+}
+
+impl Trace for AsyncGenState {
+    fn trace(&self, t: &mut dyn Tracer) {
+        self.frame.trace(t);
+        self.queue.trace(t);
+    }
+}
+
+crate::host_traced!(AsyncGenState);

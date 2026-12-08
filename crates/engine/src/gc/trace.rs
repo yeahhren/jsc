@@ -7,6 +7,7 @@ use std::any::Any;
 pub trait Tracer {
     fn obj(&mut self, o: &Obj);
     fn env(&mut self, e: &Env);
+    fn ephemeron(&mut self, key: &Obj, value: &Value);
 }
 
 pub trait Trace {
@@ -215,5 +216,152 @@ pub fn trace_env_data(d: &crate::env::EnvData, t: &mut dyn Tracer) {
     d.parent.trace(t);
     if let EnvKind::Object(o) = &d.kind {
         o.trace(t);
+    }
+}
+
+pub struct Leaf<T>(pub T);
+
+impl<T> Trace for Leaf<T> {
+    #[inline]
+    fn trace(&self, _t: &mut dyn Tracer) {}
+}
+
+impl<T> std::ops::Deref for Leaf<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+impl Trace for () {
+    #[inline]
+    fn trace(&self, _t: &mut dyn Tracer) {}
+}
+
+impl<T: Trace + ?Sized> Trace for std::rc::Rc<T> {
+    fn trace(&self, t: &mut dyn Tracer) {
+        (**self).trace(t);
+    }
+}
+
+impl<T: Trace> Trace for std::cell::RefCell<T> {
+    fn trace(&self, t: &mut dyn Tracer) {
+        if let Ok(b) = self.try_borrow() {
+            b.trace(t);
+        }
+    }
+}
+
+impl<T: Trace + ?Sized> Trace for Box<T> {
+    fn trace(&self, t: &mut dyn Tracer) {
+        (**self).trace(t);
+    }
+}
+
+impl<T: Trace> Trace for std::collections::VecDeque<T> {
+    fn trace(&self, t: &mut dyn Tracer) {
+        for x in self {
+            x.trace(t);
+        }
+    }
+}
+
+impl<A: Trace, B: Trace, C: Trace> Trace for (A, B, C) {
+    fn trace(&self, t: &mut dyn Tracer) {
+        self.0.trace(t);
+        self.1.trace(t);
+        self.2.trace(t);
+    }
+}
+
+impl<A: Trace, B: Trace, C: Trace, D: Trace> Trace for (A, B, C, D) {
+    fn trace(&self, t: &mut dyn Tracer) {
+        self.0.trace(t);
+        self.1.trace(t);
+        self.2.trace(t);
+        self.3.trace(t);
+    }
+}
+
+impl Trace for crate::string::JsStr {
+    #[inline]
+    fn trace(&self, _t: &mut dyn Tracer) {}
+}
+
+impl Trace for crate::interp::TryHandler {
+    fn trace(&self, t: &mut dyn Tracer) {
+        self.env.trace(t);
+    }
+}
+
+impl Trace for crate::interp::Resume {
+    fn trace(&self, t: &mut dyn Tracer) {
+        match self {
+            crate::interp::Resume::Next(v) | crate::interp::Resume::Throw(v) | crate::interp::Resume::Return(v) => v.trace(t),
+        }
+    }
+}
+
+impl Trace for crate::interp::DelegateInput {
+    fn trace(&self, t: &mut dyn Tracer) {
+        match self {
+            crate::interp::DelegateInput::Incoming(r) => r.trace(t),
+            crate::interp::DelegateInput::Settled(_, v) => v.trace(t),
+        }
+    }
+}
+
+impl Trace for crate::interp::Delegate {
+    fn trace(&self, t: &mut dyn Tracer) {
+        if let crate::interp::Delegate::Input(i) = self {
+            i.trace(t);
+        }
+    }
+}
+
+impl Trace for crate::interp::Frame {
+    fn trace(&self, t: &mut dyn Tracer) {
+        self.stack.trace(t);
+        self.env.trace(t);
+        self.fn_env.trace(t);
+        self.handlers.trace(t);
+        self.args.trace(t);
+        self.retval.trace(t);
+        self.func.trace(t);
+        self.delegate.trace(t);
+    }
+}
+
+impl Trace for crate::iter::IterRecord {
+    fn trace(&self, t: &mut dyn Tracer) {
+        self.iter.trace(t);
+        self.next.trace(t);
+    }
+}
+
+impl Trace for crate::promise::Capability {
+    fn trace(&self, t: &mut dyn Tracer) {
+        self.promise.trace(t);
+        self.resolve.trace(t);
+        self.reject.trace(t);
+    }
+}
+
+impl Trace for crate::promise::Handler {
+    fn trace(&self, t: &mut dyn Tracer) {
+        match self {
+            crate::promise::Handler::Js(v) => v.trace(t),
+            crate::promise::Handler::Native(n) => n.trace(t),
+            crate::promise::Handler::Pass => {}
+        }
+    }
+}
+
+impl Trace for crate::promise::State {
+    fn trace(&self, t: &mut dyn Tracer) {
+        match self {
+            crate::promise::State::Pending => {}
+            crate::promise::State::Fulfilled(v) | crate::promise::State::Rejected(v) => v.trace(t),
+        }
     }
 }

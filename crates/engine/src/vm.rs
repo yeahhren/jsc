@@ -79,7 +79,7 @@ pub struct LexBinding {
     pub mutable: bool,
 }
 
-pub type Job = Box<dyn FnOnce(&mut Vm) -> JsResult<()>>;
+pub use crate::gc::capture::Job;
 
 #[repr(C)]
 pub struct Vm {
@@ -118,7 +118,7 @@ pub fn blank_realm() -> RealmState {
             html_dda: false,
             intr: Default::default(),
             fast: Default::default(),
-            roots: Vec::new(),
+            roots: None,
         }))),
     );
     let make = |class: Class| Obj::new(Some(object_proto.clone()), class);
@@ -225,7 +225,7 @@ impl Vm {
 
     pub fn run_jobs(&mut self) {
         while let Some(job) = self.jobs.pop_front() {
-            let _ = job(self);
+            let _ = job.run(self);
         }
     }
 

@@ -38,3 +38,5 @@ pub fn raw_json(vm: &mut Vm, args: &[Value]) -> JsResult<Value> {
 pub fn is_raw(_vm: &mut Vm, args: &[Value]) -> JsResult<Value> {
     Ok(Value::Bool(is_raw_json(&arg(args, 0))))
 }
+
+crate::host_leaf!(RawJson);

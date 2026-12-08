@@ -3,6 +3,7 @@ use crate::builtins::iterator::{define_iterator_proto, host_state};
 use crate::object::{Class, Obj};
 use crate::property::{Prop, PropKey, HIDDEN};
 use crate::value::{JsResult, Value, View};
+use crate::gc::trace::{Trace, Tracer};
 use crate::vm::Vm;
 
 #[derive(Clone, Copy)]
@@ -113,3 +114,11 @@ pub fn init(vm: &mut Vm, proto: &Obj) {
     let key = PropKey::Sym(vm.sym.iterator.clone());
     proto.borrow_mut().props.insert(key, Prop::data(Value::Obj(values), HIDDEN));
 }
+
+impl Trace for ArrayIter {
+    fn trace(&self, t: &mut dyn Tracer) {
+        self.target.trace(t);
+    }
+}
+
+crate::host_traced!(ArrayIter);

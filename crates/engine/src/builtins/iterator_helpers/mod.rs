@@ -10,6 +10,7 @@ use crate::native::arg;
 use crate::object::{Class, Obj};
 use crate::property::{Prop, PropKey, CONFIGURABLE};
 use crate::value::{JsResult, Value};
+use crate::gc::trace::{Trace, Tracer};
 use crate::vm::Vm;
 use support::flattenable;
 
@@ -104,3 +105,11 @@ pub fn init(vm: &mut Vm) {
     lazy::init(vm);
     eager::init(vm, &proto);
 }
+
+impl Trace for Wrapped {
+    fn trace(&self, t: &mut dyn Tracer) {
+        self.0.trace(t);
+    }
+}
+
+crate::host_traced!(Wrapped);

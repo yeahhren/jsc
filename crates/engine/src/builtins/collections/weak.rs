@@ -6,6 +6,7 @@ use crate::objref::ObjWeak;
 use crate::property::{Prop, PropKey, CONFIGURABLE};
 use crate::symbol::Symbol;
 use crate::value::{JsResult, Value};
+use crate::gc::trace::{Trace, Tracer};
 use crate::vm::Vm;
 use rustc_hash::FxHashMap;
 
@@ -364,3 +365,39 @@ pub fn init(vm: &mut Vm) {
     init_weak_ref(vm);
     init_registry(vm);
 }
+
+impl Trace for WeakTable {
+    fn trace(&self, t: &mut dyn Tracer) {
+        for e in self.entries.values() {
+            if let Some(k) = e.key.upgrade() {
+                t.ephemeron(&Obj(k), &e.value);
+            }
+        }
+        for v in self.symbols.values() {
+            v.trace(t);
+        }
+    }
+}
+
+impl Trace for WeakMapData {
+    fn trace(&self, t: &mut dyn Tracer) {
+        self.0.trace(t);
+    }
+}
+
+impl Trace for WeakSetData {
+    fn trace(&self, t: &mut dyn Tracer) {
+        self.0.trace(t);
+    }
+}
+
+impl Trace for RegistryData {
+    fn trace(&self, t: &mut dyn Tracer) {
+        self.tokens.trace(t);
+    }
+}
+
+crate::host_traced!(WeakMapData);
+crate::host_traced!(WeakSetData);
+crate::host_traced!(RegistryData);
+crate::host_leaf!(WeakRefData);

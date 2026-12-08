@@ -3,6 +3,7 @@ use crate::object::{Class, Obj};
 use crate::property::{Desc, Prop, PropKey, ALL, CONFIGURABLE, HIDDEN, WRITABLE};
 use crate::string::JsStr;
 use crate::value::{JsResult, Value};
+use crate::gc::trace::{Trace, Tracer};
 use crate::vm::Vm;
 
 pub struct ForInState {
@@ -213,3 +214,11 @@ impl Vm {
         o
     }
 }
+
+impl Trace for ForInState {
+    fn trace(&self, t: &mut dyn Tracer) {
+        self.obj.trace(t);
+    }
+}
+
+crate::host_traced!(ForInState);

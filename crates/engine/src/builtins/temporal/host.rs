@@ -9,7 +9,7 @@ use crate::property::{PropKey, HIDDEN};
 use crate::value::{JsResult, Value};
 use crate::vm::Vm;
 
-pub trait Brand: Clone + 'static {
+pub trait Brand: Clone + crate::gc::trace::HostData + 'static {
     const NAME: &'static str;
     const CTOR: &'static str;
     const PROTO: &'static str;
@@ -17,6 +17,7 @@ pub trait Brand: Clone + 'static {
 
 macro_rules! brand {
     ($ty:ident, $name:literal) => {
+        crate::host_leaf!($ty);
         impl Brand for $ty {
             const NAME: &'static str = $name;
             const CTOR: &'static str = concat!("Temporal.", $name);

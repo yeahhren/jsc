@@ -736,3 +736,5 @@ pub fn init(vm: &mut Vm) {
     simd.borrow_mut().props.insert(tag, Prop::data(Value::str("SIMD"), CONFIGURABLE));
     install_global(vm, "SIMD", Value::Obj(simd));
 }
+
+crate::host_leaf!(V128);

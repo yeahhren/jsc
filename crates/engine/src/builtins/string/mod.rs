@@ -164,3 +164,5 @@ pub fn init(vm: &mut Vm) {
     pattern::init(vm, &proto);
     case::init(vm, &proto);
 }
+
+crate::host_leaf!(StringIter);

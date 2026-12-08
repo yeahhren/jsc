@@ -1,6 +1,7 @@
 use crate::interp::{resume, run, Flow, Frame, Resume};
 use crate::iter::IterRecord;
 use crate::object::Obj;
+use crate::gc::capture::{handler, job};
 use crate::promise::{Handler, NativeHandler};
 use crate::property::PropKey;
 use crate::value::{JsResult, Value};
@@ -22,7 +23,7 @@ pub fn await_value(vm: &mut Vm, v: Value, on_ok: NativeHandler, on_err: NativeHa
     match promise {
         Ok(p) if p.is_object() => vm.perform_then(p.as_object().unwrap(), Handler::Native(on_ok), Handler::Native(on_err), None),
         Ok(_) => {}
-        Err(e) => vm.enqueue(Box::new(move |vm| on_err(vm, e).map(|_| ()))),
+        Err(e) => vm.enqueue(job((on_err, e), |vm, (on_err, e)| on_err.call(vm, e).map(|_| ()))),
     }
 }
 
@@ -40,13 +41,12 @@ fn drive(vm: &mut Vm, cell: FrameCell, promise: Obj, mode: Option<Resume>) {
     match outcome {
         Ok(Flow::Await(v)) => {
             *cell.borrow_mut() = Some(frame);
-            let (c1, p1) = (cell.clone(), promise.clone());
-            let on_ok: NativeHandler = Rc::new(move |vm, v| {
-                drive(vm, c1.clone(), p1.clone(), Some(Resume::Next(v)));
+            let on_ok: NativeHandler = handler((cell.clone(), promise.clone()), |vm, (c, p), v| {
+                drive(vm, c.clone(), p.clone(), Some(Resume::Next(v)));
                 Ok(Value::Undefined)
             });
-            let on_err: NativeHandler = Rc::new(move |vm, e| {
-                drive(vm, cell.clone(), promise.clone(), Some(Resume::Throw(e)));
+            let on_err: NativeHandler = handler((cell, promise), |vm, (c, p), e| {
+                drive(vm, c.clone(), p.clone(), Some(Resume::Throw(e)));
                 Ok(Value::Undefined)
             });
             await_value(vm, v, on_ok, on_err);
