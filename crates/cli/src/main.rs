@@ -228,6 +228,104 @@ fn run_script(cfg: &config::Config, name: &str, script: &str, extra: &[String]) 
     Ok(())
 }
 
+fn collect_tests(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let mut entries: Vec<_> = rd.flatten().collect();
+    entries.sort_by_key(|e| e.file_name());
+    for e in entries {
+        let p = e.path();
+        let name = e.file_name().to_string_lossy().to_string();
+        if p.is_dir() {
+            if name == "node_modules" || name.starts_with('.') || name == "target" {
+                continue;
+            }
+            collect_tests(&p, out);
+        } else {
+            let is_test = ["test", "spec", "_test", "_spec"].iter().any(|m| {
+                let stem = name.rsplit_once('.').map(|(s, _)| s).unwrap_or(&name);
+                stem.ends_with(&format!(".{}", m.trim_start_matches('_'))) || stem.ends_with(m)
+            });
+            let ext_ok = matches!(p.extension().and_then(|x| x.to_str()), Some("ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs"));
+            if is_test && ext_ok {
+                out.push(p);
+            }
+        }
+    }
+}
+
+fn test_cmd(a: &Args, cwd: &Path) -> Result<()> {
+    let mut filters: Vec<String> = Vec::new();
+    if let Some(f) = &a.file {
+        filters.push(f.to_string_lossy().to_string());
+    }
+    filters.extend(a.rest.iter().filter(|r| !r.starts_with('-')).cloned());
+    let mut files = Vec::new();
+    let explicit: Vec<PathBuf> = filters.iter().map(PathBuf::from).filter(|p| p.is_file()).collect();
+    if !explicit.is_empty() && explicit.len() == filters.len() {
+        files = explicit;
+    } else {
+        collect_tests(cwd, &mut files);
+        if !filters.is_empty() {
+            files.retain(|f| {
+                let s = f.to_string_lossy().replace('\\', "/");
+                filters.iter().any(|q| s.contains(q.trim_start_matches("./")))
+            });
+        }
+    }
+    let p = ui::err();
+    if files.is_empty() {
+        bail!("no test files found (looked for *.test.*, *.spec.*, *_test.*, *_spec.* under {})", cwd.display());
+    }
+    eprintln!("{} {}
+", p.bold(&format!("overture test v{}", ui::VERSION)), p.dim(&format!("({} file{})", files.len(), if files.len() == 1 { "" } else { "s" })));
+    let exe = std::env::current_exe()?;
+    let report = std::env::temp_dir().join(format!("overture-test-{}.jsonl", std::process::id()));
+    let _ = std::fs::remove_file(&report);
+    let started = Instant::now();
+    let mut failed_files = 0usize;
+    for f in &files {
+        let mut cmd = std::process::Command::new(&exe);
+        cmd.arg("run").arg(f).env("OVERTURE_TEST_REPORT", &report);
+        for o in &a.option_flags {
+            cmd.arg("-O").arg(o);
+        }
+        let status = cmd.status().map_err(|e| anyhow!("cannot run {}: {e}", f.display()))?;
+        if !status.success() {
+            failed_files += 1;
+        }
+        println!();
+    }
+    let (mut pass, mut fail, mut skip, mut todo, mut expects) = (0u64, 0u64, 0u64, 0u64, 0u64);
+    if let Ok(text) = std::fs::read_to_string(&report) {
+        for line in text.lines() {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(line) {
+                let g = |k: &str| v.get(k).and_then(|x| x.as_u64()).unwrap_or(0);
+                pass += g("pass");
+                fail += g("fail");
+                skip += g("skip");
+                todo += g("todo");
+                expects += g("expects");
+            }
+        }
+    }
+    let _ = std::fs::remove_file(&report);
+    let line = |n: u64, label: &str, paint: &dyn Fn(&str) -> String| paint(&format!("{n} {label}"));
+    eprintln!(" {}", line(pass, "pass", &|s| p.ok(s)));
+    if skip > 0 {
+        eprintln!(" {}", line(skip, "skip", &|s| p.warn(s)));
+    }
+    if todo > 0 {
+        eprintln!(" {}", line(todo, "todo", &|s| p.dim(s)));
+    }
+    eprintln!(" {}", if fail > 0 { p.err(format!("{fail} fail")) } else { p.dim("0 fail") });
+    eprintln!(" {expects} expect() calls");
+    eprintln!("Ran {} tests across {} file{}. {}", pass + fail + skip + todo, files.len(), if files.len() == 1 { "" } else { "s" }, p.dim(&format!("[{}]", ms(started.elapsed()))));
+    if fail > 0 || failed_files > 0 {
+        std::process::exit(1);
+    }
+    Ok(())
+}
+
 fn real_main() -> Result<()> {
     let mut a = parse_args()?;
     if let Some(m) = a.color {
@@ -251,6 +349,7 @@ fn real_main() -> Result<()> {
             return Ok(());
         }
         "init" => return init::run(a.file.as_ref().and_then(|f| f.to_str())),
+        "test" => return test_cmd(&a, &cwd),
         _ => {}
     }
     let file = match a.file.clone() {
