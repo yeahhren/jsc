@@ -102,7 +102,48 @@ function murmur32v3(data, seed = 0) {
   return h >>> 0;
 }
 
-const hash = Object.assign(() => { throw new Error("Bun.hash (wyhash) is not supported by Overture; use Bun.hash.xxHash64, crc32, adler32 or murmur32v3"); }, { crc32, adler32, xxHash32, xxHash64, murmur32v3 });
+const M = 0xffffffffffffffffn;
+const S = [0xa0761d6478bd642fn, 0xe7037ed1a0b428dbn, 0x8ebc6af09c88c6e3n, 0x589965cc75374cc3n, 0x1d8e4e27c47d124fn];
+function mix(a, b) { const p = a * b; return (p & M) ^ (p >> 64n); }
+function wyhash64(data, seed = 0n) {
+  const b = bytesOf(data);
+  const len = b.length;
+  const r8 = (i) => { let v = 0n; for (let k = 7; k >= 0; k--) v = (v << 8n) | BigInt(b[i + k]); return v; };
+  const r4 = (i) => BigInt((b[i] | (b[i + 1] << 8) | (b[i + 2] << 16) | (b[i + 3] << 24)) >>> 0);
+  seed = BigInt.asUintN(64, seed);
+  seed = seed ^ mix(seed ^ S[0], S[1]);
+  let a, bb;
+  if (len <= 16) {
+    if (len >= 4) {
+      const end = len - 4, quarter = (len >>> 3) << 2;
+      a = (r4(0) << 32n) | r4(quarter);
+      bb = (r4(end) << 32n) | r4(end - quarter);
+    } else if (len > 0) {
+      a = (BigInt(b[0]) << 16n) | (BigInt(b[len >>> 1]) << 8n) | BigInt(b[len - 1]);
+      bb = 0n;
+    } else { a = 0n; bb = 0n; }
+  } else {
+    let i = 0;
+    if (len >= 48) {
+      let s0 = seed, s1 = seed, s2 = seed;
+      while (i + 48 < len) {
+        s0 = mix(r8(i) ^ S[1], r8(i + 8) ^ s0);
+        s1 = mix(r8(i + 16) ^ S[2], r8(i + 24) ^ s1);
+        s2 = mix(r8(i + 32) ^ S[3], r8(i + 40) ^ s2);
+        i += 48;
+      }
+      seed = s0 ^ s1 ^ s2;
+    }
+    while (i + 16 < len) { seed = mix(r8(i) ^ S[1], r8(i + 8) ^ seed); i += 16; }
+    a = r8(len - 16); bb = r8(len - 8);
+  }
+  a ^= S[1]; bb ^= seed;
+  const p = a * bb; a = p & M; bb = p >> 64n;
+  return mix(a ^ S[0] ^ BigInt(len), bb ^ S[1]);
+}
+
+const wyhash = (data, seed = 0n) => wyhash64(data, BigInt(seed));
+const hash = Object.assign(wyhash, { wyhash, crc32, adler32, xxHash32, xxHash64, murmur32v3 });
 
 const password = {
   async hash(pw, opts = "argon2id") {

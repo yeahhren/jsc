@@ -54,9 +54,12 @@ function __normalize(p) {
   }
   return out.join("/");
 }
+var __mocks = {};
 function __load(id) {
   var c = __cache[id];
   if (c) return c.exports;
+  var mk = __mocks[id];
+  if (mk) return mk;
   var d = __defs[id];
   var module = { exports: {}, id: d.file, filename: d.file };
   __cache[id] = module;
@@ -94,6 +97,37 @@ function __load(id) {
   d.fn.call(d.esm ? undefined : module.exports, module.exports, module, require, dyn, meta, d.file, d.dir);
   return module.exports;
 }
+function __mockExports(id, value) {
+  if (value === null || (typeof value !== "object" && typeof value !== "function")) value = { default: value };
+  if (__defs[id].esm && !Object.prototype.hasOwnProperty.call(value, "__esModule")) Object.defineProperty(value, "__esModule", { value: true });
+  var c = __cache[id];
+  if (c && c.exports !== null && typeof c.exports === "object" && typeof value === "object") {
+    var old = c.exports, ks = Object.keys(old), i;
+    for (i = 0; i < ks.length; i++) { try { delete old[ks[i]]; } catch (e) {} }
+    ks = Object.keys(value);
+    for (i = 0; i < ks.length; i++) Object.defineProperty(old, ks[i], { value: value[ks[i]], writable: true, enumerable: true, configurable: true });
+    __mocks[id] = old;
+  } else {
+    __mocks[id] = value;
+    if (c) c.exports = value;
+  }
+}
+Object.defineProperty(globalThis, "__ov_mock", { configurable: true, enumerable: false, writable: true, value: function (spec, factory) {
+  var ids = [], i, t;
+  for (i = 0; i < __defs.length; i++) {
+    t = __defs[i] && __defs[i].deps[spec];
+    if (t !== undefined && ids.indexOf(t) < 0) ids.push(t);
+  }
+  if (!ids.length && typeof spec === "string" && __files[spec] !== undefined) ids.push(__files[spec]);
+  if (!ids.length) return false;
+  var make = function () { return typeof factory === "function" ? factory() : factory; };
+  for (i = 0; i < ids.length; i++) {
+    var v = make();
+    if (v && typeof v.then === "function") throw new Error("mock.module factories must be synchronous in Overture");
+    __mockExports(ids[i], v);
+  }
+  return true;
+} });
 function __global(name, id, exp) {
   Object.defineProperty(globalThis, name, {
     configurable: true,

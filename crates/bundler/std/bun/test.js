@@ -288,15 +288,83 @@ function spyOn(obj, key) {
   return m;
 }
 const mock = Object.assign((impl) => mockFn(impl), {
-  module() { throw new Error("mock.module is not supported by Overture yet"); },
+  module(spec, factory) {
+    if (!globalThis.__ov_mock || !globalThis.__ov_mock(String(spec), factory)) throw new Error("mock.module: cannot find module '" + spec + "' in this program (mock.module only affects modules the program imports)");
+  },
   restore() { for (const m of allMocks) m.mockRestore(); },
   clearAllMocks() { for (const m of allMocks) m.mockClear(); },
   resetAllMocks() { for (const m of allMocks) m.mockReset(); },
   restoreAllMocks() { for (const m of allMocks) m.mockRestore(); },
 });
-const jest = { fn: mockFn, spyOn, mock, clearAllMocks: mock.clearAllMocks, resetAllMocks: mock.resetAllMocks, restoreAllMocks: mock.restoreAllMocks, isMockFunction: (f) => !!(f && f._isMockFunction), setTimeout() {}, useFakeTimers() { return jest; }, useRealTimers() { return jest; }, advanceTimersByTime() {}, runAllTimers() {} };
-
 const RealDate = Date;
+const RealTimers = { setTimeout, setInterval, setImmediate, clearTimeout, clearInterval, clearImmediate };
+const fake = { on: false, now: 0, seq: 1, timers: new Map() };
+class FakeTimeout {
+  constructor(id) { this._id = id; }
+  ref() { return this; } unref() { return this; } hasRef() { return true; }
+  refresh() { const t = fake.timers.get(this._id); if (t) t.at = fake.now + t.delay; return this; }
+  [Symbol.toPrimitive]() { return this._id; }
+}
+function fakeSchedule(fn, delay, args, repeat) {
+  const id = fake.seq++;
+  delay = Math.max(1, Number(delay) || 1);
+  fake.timers.set(id, { fn, args, delay, repeat, at: fake.now + delay, order: id });
+  return new FakeTimeout(id);
+}
+function fakeClear(h) { fake.timers.delete(h && typeof h === "object" ? h._id : h); }
+function nextTimer(limit) {
+  let best;
+  for (const t of fake.timers.entries()) { const [id, v] = t; if (v.at <= limit && (!best || v.at < best[1].at || (v.at === best[1].at && v.order < best[1].order))) best = t; }
+  return best;
+}
+function fireNext(limit) {
+  const t = nextTimer(limit);
+  if (!t) return false;
+  const [id, v] = t;
+  fake.now = Math.max(fake.now, v.at);
+  if (v.repeat) { v.at = fake.now + v.delay; v.order = fake.seq++; } else fake.timers.delete(id);
+  v.fn(...v.args);
+  return true;
+}
+const fakeTimers = {
+  advanceTimersByTime(ms) { const end = fake.now + ms; let n = 0; while (fireNext(end)) { if (++n > 100000) throw new Error("Aborting after running 100000 timers, assuming an infinite loop"); } fake.now = end; return jest; },
+  runOnlyPendingTimers() { const pending = [...fake.timers.keys()]; const end = Math.max(fake.now, ...pending.map((id) => fake.timers.get(id).at)); for (const id of pending) { const v = fake.timers.get(id); if (!v) continue; fake.now = Math.max(fake.now, v.at); if (v.repeat) { v.at = fake.now + v.delay; } else fake.timers.delete(id); v.fn(...v.args); } return jest; },
+  runAllTimers() { let n = 0; while (fake.timers.size && fireNext(Infinity)) { if (++n > 100000) throw new Error("Aborting after running 100000 timers, assuming an infinite loop"); } return jest; },
+  advanceTimersToNextTimer(steps = 1) { for (let i = 0; i < steps; i++) { if (!fireNext(Infinity)) break; } return jest; },
+  getTimerCount() { return fake.timers.size; },
+  clearAllTimers() { fake.timers.clear(); return jest; },
+};
+const RealNow = Date.now;
+function useFakeTimers(opts) {
+  if (!fake.on) {
+    fake.on = true; fake.timers.clear();
+    globalThis.setTimeout = (fn, d, ...a) => fakeSchedule(fn, d, a, false);
+    globalThis.setInterval = (fn, d, ...a) => fakeSchedule(fn, d, a, true);
+    globalThis.setImmediate = (fn, ...a) => fakeSchedule(fn, 0, a, false);
+    globalThis.clearTimeout = globalThis.clearInterval = globalThis.clearImmediate = fakeClear;
+  }
+  const start = opts && opts.now !== undefined ? new RealDate(opts.now).getTime() : RealNow.call(RealDate);
+  fake.now = 0;
+  fakeBase(start);
+  return jest;
+}
+function useRealTimers() {
+  if (fake.on) {
+    fake.on = false; fake.timers.clear();
+    Object.assign(globalThis, RealTimers);
+    globalThis.Date = RealDate;
+  }
+  return jest;
+}
+function fakeBase(start) {
+  class FakeDate extends RealDate {
+    constructor(...a) { if (a.length === 0) super(start + fake.now); else super(...a); }
+    static now() { return start + fake.now; }
+  }
+  globalThis.Date = FakeDate;
+}
+const jest = { fn: mockFn, spyOn, mock, clearAllMocks: mock.clearAllMocks, resetAllMocks: mock.resetAllMocks, restoreAllMocks: mock.restoreAllMocks, isMockFunction: (f) => !!(f && f._isMockFunction), setTimeout() {}, useFakeTimers, useRealTimers, isFakeTimers: () => fake.on, setSystemTime: (t) => { if (!fake.on) setSystemTime(t); else { fake.now = 0; fakeBase(t === undefined ? RealNow.call(RealDate) : new RealDate(t).getTime()); } }, ...fakeTimers, now: () => Date.now() };
+
 function setSystemTime(t) {
   if (t === undefined) { globalThis.Date = RealDate; return; }
   const base = new RealDate(t).getTime(), start = RealDate.now();
