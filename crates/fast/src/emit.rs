@@ -4015,8 +4015,6 @@ impl<'a, 'b> Emitter<'a, 'b> {
             Op::GetGlobal(_) if self.pure_self.is_some() => {
                 let i = self.stack.len();
                 self.stack.push(Opd::Mem);
-                let a = self.pos(i);
-                self.store_tag(a, 0);
             }
             Op::Return if self.pure_self.is_some() => {
                 let i = self.stack.len() - 1;
@@ -4133,8 +4131,10 @@ impl<'a, 'b> Emitter<'a, 'b> {
             Op::Undefined | Op::Null => {
                 let i = self.stack.len();
                 self.stack.push(Opd::Mem);
-                let a = self.pos(i);
-                self.store_tag(a, if matches!(op, Op::Null) { 1 } else { 0 });
+                if self.pure_self.is_none() {
+                    let a = self.pos(i);
+                    self.store_tag(a, if matches!(op, Op::Null) { 1 } else { 0 });
+                }
                 self.undef_at = Some(i);
             }
             Op::True | Op::False => {
