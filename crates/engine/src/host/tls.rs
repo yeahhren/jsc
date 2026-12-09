@@ -165,7 +165,7 @@ pub fn tls_connect(a: &[Data]) -> OpResult {
     let negotiated = conn.alpn_protocol().map(|p| String::from_utf8_lossy(p).to_string());
     let local = sock.local_addr().ok();
     let peer = sock.peer_addr().ok();
-    let id = insert(Handle::Stream(Arc::new(Conn { sock, tls: Some(Mutex::new(Box::new(conn))) })));
+    let id = insert(Handle::Stream(Arc::new(Conn::secure(sock, Box::new(conn)))));
     Ok(Data::List(vec![
         Data::Num(id as f64),
         local.map(addr_data).unwrap_or(Data::Undef),
@@ -202,6 +202,6 @@ pub fn tls_server(a: &[Data]) -> OpResult {
     handshake(&mut conn, &c.sock).map_err(|e| Fault::new("ERR_SSL_PROTOCOL_ERROR", e.to_string()))?;
     let negotiated = conn.alpn_protocol().map(|p| String::from_utf8_lossy(p).to_string());
     let sock = c.sock;
-    table(|t| t.insert(id, Handle::Stream(Arc::new(Conn { sock, tls: Some(Mutex::new(Box::new(conn))) }))));
+    table(|t| t.insert(id, Handle::Stream(Arc::new(Conn::secure(sock, Box::new(conn))))));
     Ok(Data::List(vec![Data::Num(id as f64), negotiated.map(Data::Str).unwrap_or(Data::Undef)]))
 }

@@ -3,12 +3,21 @@ const H = __host;
 const { Duplex } = require("node:stream");
 const EventEmitter = require("node:events");
 
+const READ_SIZE = 65536;
+const WRITE_SIZE = 262144;
+
 const op = {
   connect: H.opAsync("net.connect"),
   listen: H.op("net.listen"),
   accept: H.opAsync("net.accept"),
   read: H.opAsync("net.read"),
   write: H.opAsync("net.write"),
+  tryAccept: H.op("net.tryAccept"),
+  tryRead: H.op("net.tryRead"),
+  tryWrite: H.op("net.tryWrite"),
+  waitReadable: H.opWait("net.waitReadable"),
+  waitWritable: H.opWait("net.waitWritable"),
+  waitAcceptable: H.opWait("net.waitAcceptable"),
   shutdown: H.op("net.shutdown"),
   close: H.op("net.close"),
   noDelay: H.op("net.setNoDelay"),
@@ -38,6 +47,7 @@ class Socket extends Duplex {
   constructor(options = {}) {
     super({ allowHalfOpen: !!options.allowHalfOpen, ...options, autoDestroy: true, emitClose: true });
     this._h = null;
+    this._blocking = options._blocking === true;
     this._reading = false;
     this._pendingConnect = false;
     this.connecting = false;
@@ -83,8 +93,38 @@ class Socket extends Duplex {
     if (this._h === null) { this._pendingRead = true; return; }
     if (this._reading) return;
     this._reading = true;
+    if (this._blocking) this._readBlocking(); else this._pump();
+  }
+  _pump() {
     const h = this._h;
-    const rp = this._rp = op.read(h, 65536);
+    for (;;) {
+      let chunk;
+      try { chunk = op.tryRead(h, READ_SIZE); } catch (e) { this._reading = false; if (!this.destroyed) this.destroy(e); return; }
+      if (chunk === undefined) break;
+      if (this.destroyed) { this._reading = false; return; }
+      this._touch();
+      const n = chunk.length;
+      if (n === 0) { this._reading = false; this.push(null); return; }
+      this.bytesRead += n;
+      const more = this.push(Buffer.from(chunk.buffer, chunk.byteOffset, n));
+      if (this._h !== h) { this._reading = false; return; }
+      if (!more) { this._reading = false; return; }
+      if (n < READ_SIZE) break;
+    }
+    const rp = this._rp = op.waitReadable(h);
+    if (this._refed === false) H.setRef(rp, false);
+    rp.then(() => {
+      this._rp = null;
+      if (this._h !== h) { this._reading = false; return; }
+      this._pump();
+    }, (e) => {
+      this._reading = false;
+      if (!this.destroyed) this.destroy(e);
+    });
+  }
+  _readBlocking() {
+    const h = this._h;
+    const rp = this._rp = op.read(h, READ_SIZE);
     if (this._refed === false) H.setRef(rp, false);
     rp.then((chunk) => {
       this._reading = false;
@@ -96,18 +136,38 @@ class Socket extends Duplex {
     }, (e) => {
       this._reading = false;
       if (this.destroyed) return;
-      if (e.code === "ECONNRESET" || e.code === "EPIPE") { this.destroy(e); return; }
       this.destroy(e);
     });
   }
   _write(chunk, encoding, cb) {
-    const doWrite = () => {
-      const b = typeof chunk === "string" ? Buffer.from(chunk, encoding) : chunk;
+    if (this._h === null) { this.once("connect", () => this._write(chunk, encoding, cb)); return; }
+    const b = typeof chunk === "string" ? Buffer.from(chunk, encoding) : chunk;
+    this._touch();
+    if (this._blocking) {
       this._bytesWritten += b.length;
-      this._touch();
       op.write(this._h, b).then(() => cb(), (e) => cb(e));
+      return;
+    }
+    this._send(this._h, b, cb);
+  }
+  _send(h, b, cb) {
+    const len = b.length;
+    let off = 0;
+    const step = () => {
+      if (this._h !== h) { cb(Object.assign(new Error("Cannot call write after a stream was destroyed"), { code: "ERR_STREAM_DESTROYED" })); return; }
+      while (off < len) {
+        const want = Math.min(len - off, WRITE_SIZE);
+        let n;
+        try { n = op.tryWrite(h, off === 0 && want === len ? b : b.subarray(off, off + want)); } catch (e) { cb(e); return; }
+        this._bytesWritten += n;
+        off += n;
+        if (n < want) break;
+      }
+      if (off >= len) { cb(); return; }
+      const wp = op.waitWritable(h);
+      wp.then(step, cb);
     };
-    if (this._h === null) this.once("connect", doWrite); else doWrite();
+    step();
   }
   _final(cb) {
     if (this._h !== null) { try { op.shutdown(this._h); } catch {} cb(); return; }
@@ -166,19 +226,22 @@ class Server extends EventEmitter {
   }
   _acceptLoop() {
     const h = this._h;
-    const next = () => {
-      const ap = this._ap = op.accept(h);
-      if (this._refed === false) H.setRef(ap, false);
-      ap.then((r) => {
-        if (r === undefined || this._h !== h) return;
+    const pump = () => {
+      for (;;) {
+        let r;
+        try { r = op.tryAccept(h); } catch (e) { if (this._h === h) this.emit("error", e); return; }
+        if (r === undefined) break;
         const s = new Socket({ _handle: r[0], _peer: r[1], _local: r[2], allowHalfOpen: !!this._opts.allowHalfOpen });
         this._conns.add(s);
         s.once("close", () => { this._conns.delete(s); this._maybeClosed(); });
         this.emit("connection", s);
-        next();
-      }, (e) => { if (this._h === h) this.emit("error", e); });
+        if (this._h !== h) return;
+      }
+      const ap = this._ap = op.waitAcceptable(h);
+      if (this._refed === false) H.setRef(ap, false);
+      ap.then(() => { if (this._h === h) pump(); }, (e) => { if (this._h === h) this.emit("error", e); });
     };
-    next();
+    pump();
   }
   address() { return this._addr ? { address: this._addr[0], family: this._addr[2], port: this._addr[1] } : null; }
   get connections() { return this._conns.size; }
