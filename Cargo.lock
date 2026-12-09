@@ -2730,6 +2730,7 @@ dependencies = [
  "libffi",
  "libloading",
  "md-5",
+ "memchr",
  "mimalloc",
  "num-bigint 0.4.8",
  "num-integer",

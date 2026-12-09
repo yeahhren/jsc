@@ -148,6 +148,28 @@ impl JsStr {
         Self::with_capacity(&[units], units.len())
     }
 
+    pub fn build(len: usize, fill: impl FnOnce(&mut [u16])) -> Self {
+        let ptr = Self::alloc(len);
+        unsafe {
+            let d = (ptr.as_ptr() as *mut u8).add(HEADER) as *mut u16;
+            fill(std::slice::from_raw_parts_mut(d, len));
+            ptr.as_ref().used.set(len as u32);
+        }
+        Self::from_buf(ptr, len as u32)
+    }
+
+    pub fn from_latin1(bytes: &[u8]) -> Self {
+        match bytes.len() {
+            0 => Self::empty(),
+            1 => Self::single(bytes[0] as u16),
+            n => Self::build(n, |d| {
+                for (o, &b) in d.iter_mut().zip(bytes) {
+                    *o = b as u16;
+                }
+            }),
+        }
+    }
+
     pub fn single(unit: u16) -> Self {
         if unit < 256 {
             SINGLES.with(|t| t[unit as usize].clone())
