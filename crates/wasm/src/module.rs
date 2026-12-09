@@ -80,6 +80,10 @@ impl Module {
 
 impl Instance {
     pub fn new(module: &Module, imports: Vec<ImportValue>) -> Result<Rc<Instance>, InstantiateError> {
-        Instance::from_data(&module.data, imports)
+        Instance::from_data(&module.data, imports, false)
+    }
+
+    pub fn new_pinned(module: &Module, imports: Vec<ImportValue>) -> Result<Rc<Instance>, InstantiateError> {
+        Instance::from_data(&module.data, imports, true)
     }
 }
