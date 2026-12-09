@@ -15,6 +15,7 @@ pub struct Config {
     pub inline: Option<bool>,
     pub scripts: Vec<(String, String)>,
     pub main: Option<String>,
+    pub pm: Option<toml::Table>,
 }
 
 fn scalar(v: &toml::Value) -> Option<String> {
@@ -63,6 +64,9 @@ pub fn load(cwd: &Path) -> Result<Config> {
         for (section, v) in &table {
             let toml::Value::Table(t) = v else { bail!("{}: `{section}` must be a table, e.g. [{section}]", toml_path.display()) };
             match section.as_str() {
+                "pm" => {
+                    c.pm = Some(t.clone());
+                }
                 "project" => {
                     c.entry = t.get("entry").and_then(scalar);
                 }
