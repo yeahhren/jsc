@@ -120,6 +120,7 @@ pub fn global_module(name: &str) -> Option<(&'static str, &'static str)> {
         "SubtleCrypto" => ("overture:webcrypto", "SubtleCrypto"),
         "Crypto" => ("overture:webcrypto", "Crypto"),
         "WebSocket" => ("overture:ws", "WebSocket"),
+        "WebAssembly" => ("overture:wasm", "WebAssembly"),
         "MessageEvent" => ("overture:ws", "MessageEvent"),
         "CloseEvent" => ("overture:ws", "CloseEvent"),
         "Bun" => ("bun:bun", ""),

@@ -416,7 +416,7 @@ pub fn install(vm: &mut Vm, host: &Obj) {
                 r.modules.push(m);
                 r.modules.len() - 1
             }) as f64)),
-            Err(e) => Err(make_err(vm, COMPILE, &e.to_string())),
+            Err(e) => Err(make_err(vm, COMPILE, &format!("WebAssembly.Module(): {e}"))),
         }
     });
     vm.def_fn(&o, "imports", 1, |vm, _, args, _| {
