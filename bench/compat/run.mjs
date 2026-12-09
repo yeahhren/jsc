@@ -183,8 +183,21 @@ function freePort() {
   });
 }
 
+const built = new Map();
+
 function runtimeCommand(rt, file) {
-  if (rt.name === 'overture') return [rt.exe, ['run', '--jit', file]];
+  if (rt.name === 'overture') {
+    let exe = built.get(file);
+    if (!exe) {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ovb-'));
+      exe = path.join(dir, 'bench' + (process.platform === 'win32' ? '.exe' : ''));
+      const r = spawnSync(rt.exe, ['build', file, '-o', exe], { stdio: 'ignore' });
+      if (r.status !== 0) exe = null;
+      built.set(file, exe || false);
+    }
+    if (exe) return [exe, []];
+    return [rt.exe, ['run', '--jit', file]];
+  }
   return [rt.exe, [file]];
 }
 
