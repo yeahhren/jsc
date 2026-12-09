@@ -424,6 +424,7 @@ pub(crate) struct FuncInner {
     pub ty: FuncType,
     pub array_call: ArrayCall,
     pub core: Cell<*const Core>,
+    pub index: u32,
 }
 
 #[derive(Clone)]
@@ -439,6 +440,14 @@ impl FuncRef {
 
     pub fn ty(&self) -> &FuncType {
         &self.inner.ty
+    }
+
+    pub fn id(&self) -> usize {
+        Rc::as_ptr(&self.inner) as usize
+    }
+
+    pub fn index(&self) -> u32 {
+        self.inner.index
     }
 
     pub fn call(&self, args: &[Val]) -> Result<Vec<Val>, Trap> {
@@ -643,6 +652,7 @@ impl Instance {
                         ty,
                         array_call: unsafe { std::mem::transmute::<*const u8, ArrayCall>(compiled.arrays[i]) },
                         core: Cell::new(std::ptr::null()),
+                        index: i as u32,
                     }));
                 }
                 ImportedFunc::Wasm(fr) => {
@@ -659,6 +669,7 @@ impl Instance {
                 ty: info.sig_of_func(idx as u32).clone(),
                 array_call: unsafe { std::mem::transmute::<*const u8, ArrayCall>(compiled.arrays[idx]) },
                 core: Cell::new(std::ptr::null()),
+                index: idx as u32,
             }));
         }
 
