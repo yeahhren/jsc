@@ -283,9 +283,12 @@ impl Vm {
     }
 
     pub fn run_script(&mut self, source: &str) -> JsResult<Value> {
-        let code = match crate::compiler::compile_script_in(source, self.script_origin.clone()) {
+        let code = match crate::features::compile_script(source, self.script_origin.clone()) {
             Ok(c) => c,
             Err(e) => {
+                if let Some(m) = e.0.strip_prefix("EvalError: ") {
+                    return self.throw(ErrorKind::Eval, m);
+                }
                 let msg = e.0.strip_prefix("SyntaxError: ").unwrap_or(&e.0).to_string();
                 return self.throw(ErrorKind::Syntax, &msg);
             }

@@ -7,32 +7,15 @@ use std::process::Command;
 pub enum Runtime {
     Typed,
     Dynamic,
-    DynamicIntl,
-    Lean,
-    LeanIntl,
 }
 
 impl Runtime {
-    pub fn full(self) -> Runtime {
-        match self {
-            Runtime::Lean => Runtime::Dynamic,
-            Runtime::LeanIntl => Runtime::DynamicIntl,
-            r => r,
-        }
-    }
-
     fn lib_name(self) -> &'static str {
         match (self, cfg!(windows)) {
             (Runtime::Typed, true) => "overture_rt.lib",
             (Runtime::Typed, false) => "liboverture_rt.a",
             (Runtime::Dynamic, true) => "overture_dynrt.lib",
             (Runtime::Dynamic, false) => "liboverture_dynrt.a",
-            (Runtime::DynamicIntl, true) => "overture_dynrt-intl.lib",
-            (Runtime::DynamicIntl, false) => "liboverture_dynrt-intl.a",
-            (Runtime::Lean, true) => "overture_dynrt-lean.lib",
-            (Runtime::Lean, false) => "liboverture_dynrt-lean.a",
-            (Runtime::LeanIntl, true) => "overture_dynrt-lean-intl.lib",
-            (Runtime::LeanIntl, false) => "liboverture_dynrt-lean-intl.a",
         }
     }
 
@@ -41,10 +24,38 @@ impl Runtime {
         match self {
             Runtime::Typed => o.build_rt_lib.as_ref(),
             Runtime::Dynamic => o.build_dynrt_lib.as_ref(),
-            Runtime::DynamicIntl => o.build_dynrt_intl_lib.as_ref(),
-            Runtime::Lean | Runtime::LeanIntl => None,
         }
     }
+}
+
+fn archive_has(path: &Path, symbol: &str) -> bool {
+    match std::fs::read(path) {
+        Ok(bytes) => bytes.windows(symbol.len()).any(|w| w == symbol.as_bytes()),
+        Err(_) => true,
+    }
+}
+
+fn skia_libs(rt: &Path) -> Result<Vec<PathBuf>> {
+    let (a, b) = if cfg!(windows) { ("skia.lib", "skia-bindings.lib") } else { ("libskia.a", "libskia-bindings.a") };
+    let dir = rt.parent().ok_or_else(|| anyhow!("runtime library has no directory"))?;
+    let mut roots = vec![dir.to_path_buf()];
+    if let Ok(rd) = std::fs::read_dir(dir.join("build")) {
+        let mut found: Vec<(std::time::SystemTime, PathBuf)> = rd
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with("skia-bindings-"))
+            .map(|e| e.path().join("out").join("skia"))
+            .filter(|p| p.join(a).is_file() && p.join(b).is_file())
+            .map(|p| (std::fs::metadata(p.join(a)).and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH), p))
+            .collect();
+        found.sort_by(|x, y| y.0.cmp(&x.0));
+        roots.extend(found.into_iter().map(|(_, p)| p));
+    }
+    for r in roots {
+        if r.join(a).is_file() && r.join(b).is_file() {
+            return Ok(vec![r.join(b), r.join(a)]);
+        }
+    }
+    bail!("the UI module needs {a} and {b} next to the runtime library {}", rt.display())
 }
 
 pub fn find_runtime_lib() -> Result<PathBuf> {
@@ -77,16 +88,22 @@ pub fn find_lib(rt: Runtime) -> Result<PathBuf> {
 }
 
 pub fn link_executable(obj: &[u8], out: &Path, target: Option<&str>) -> Result<PathBuf> {
-    link_with(obj, out, target, Runtime::Typed)
+    link_with(obj, out, target, Runtime::Typed, &[])
 }
 
-pub fn link_with(obj: &[u8], out: &Path, target: Option<&str>, runtime: Runtime) -> Result<PathBuf> {
+pub fn link_with(obj: &[u8], out: &Path, target: Option<&str>, runtime: Runtime, modules: &[String]) -> Result<PathBuf> {
     if let Some(t) = target {
         if t != target_lexicon::Triple::host().to_string() {
             bail!("cross-linking for `{t}` is not wired up: use `--emit obj` and link with your platform toolchain (Xcode / NDK)");
         }
     }
-    let rt = find_lib(runtime).or_else(|e| if runtime.full() as u8 != runtime as u8 { find_lib(runtime.full()) } else { Err(e) })?;
+    let rt = find_lib(runtime)?;
+    for m in modules {
+        if !archive_has(&rt, &format!("ov_feature_{m}")) {
+            bail!("the runtime library {} was built without the `{m}` module; rebuild it with scripts/build-runtimes.sh on a platform that supports it", rt.display());
+        }
+    }
+    let ui = modules.iter().any(|m| m == "ui");
     let obj_path = out.with_extension(if cfg!(windows) { "obj" } else { "o" });
     std::fs::write(&obj_path, obj)?;
     let exe = if cfg!(windows) && out.extension().is_none() { out.with_extension("exe") } else { out.to_path_buf() };
@@ -101,7 +118,7 @@ pub fn link_with(obj: &[u8], out: &Path, target: Option<&str>, runtime: Runtime)
             .arg("/SUBSYSTEM:CONSOLE")
             .arg("/OPT:REF")
             .arg("/OPT:ICF")
-            .args(if overture_base::options().debug_link { vec!["/DEBUG"] } else { vec![] })
+            .args(if overture_base::options().debug_link { vec!["/DEBUG", "/MAP"] } else { vec![] })
             .arg(&obj_path)
             .arg(&rt)
             .args([
@@ -116,18 +133,37 @@ pub fn link_with(obj: &[u8], out: &Path, target: Option<&str>, runtime: Runtime)
                 "bcrypt.lib",
                 "dbghelp.lib",
             ]);
+        if ui {
+            cmd.args(skia_libs(&rt)?);
+            cmd.args(["user32.lib", "gdi32.lib", "shell32.lib", "ole32.lib", "oleaut32.lib", "comdlg32.lib", "imm32.lib", "dwmapi.lib", "uxtheme.lib", "winmm.lib", "opengl32.lib", "shlwapi.lib", "version.lib", "setupapi.lib", "propsys.lib"]);
+        }
         let o = cmd.output()?;
         if !o.status.success() {
             bail!("link.exe failed:\n{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
         }
     } else {
         let cc = std::env::var("CC").unwrap_or_else(|_| "cc".into());
-        let o =
-            Command::new(cc).arg(&obj_path).arg(&rt).arg("-o").arg(&exe).args(["-lpthread", "-ldl", "-lm"]).output()?;
+        let mut cmd = Command::new(cc);
+        cmd.arg(&obj_path).arg(&rt).arg("-o").arg(&exe).args(["-lpthread", "-ldl", "-lm"]);
+        cmd.arg(if cfg!(target_os = "macos") { "-Wl,-dead_strip" } else { "-Wl,--gc-sections" });
+        if ui {
+            cmd.args(skia_libs(&rt)?);
+            if cfg!(target_os = "macos") {
+                for f in ["Cocoa", "AppKit", "Foundation", "CoreGraphics", "CoreText", "CoreFoundation", "QuartzCore", "Metal", "IOKit", "Carbon", "ApplicationServices", "CoreServices", "Security"] {
+                    cmd.args(["-framework", f]);
+                }
+                cmd.arg("-lobjc");
+            } else {
+                cmd.args(["-lfontconfig", "-lfreetype", "-lstdc++"]);
+            }
+        }
+        let o = cmd.output()?;
         if !o.status.success() {
             bail!("linker failed:\n{}", String::from_utf8_lossy(&o.stderr));
         }
     }
-    let _ = std::fs::remove_file(&obj_path);
+    if !overture_base::options().debug_link {
+        let _ = std::fs::remove_file(&obj_path);
+    }
     Ok(exe)
 }

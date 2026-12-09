@@ -1,6 +1,6 @@
 use crate::value::View;
 use crate::bytecode::FuncCode;
-use crate::compiler::compile_eval;
+use crate::features::compile_eval;
 use crate::env::{Env, EnvKind};
 use crate::interp::{run, Delegate, Frame};
 use crate::property::{Prop, PropKey, CONFIGURABLE, ENUMERABLE, WRITABLE};
@@ -29,6 +29,9 @@ impl Vm {
         match compile_eval(&source.to_rust(), self.script_origin.clone(), flags, privates) {
             Ok(c) => Ok(c),
             Err(e) => {
+                if let Some(m) = e.0.strip_prefix("EvalError: ") {
+                    return self.throw(ErrorKind::Eval, m);
+                }
                 let msg = e.0.strip_prefix("SyntaxError: ").unwrap_or(&e.0).to_string();
                 self.throw(ErrorKind::Syntax, &msg)
             }

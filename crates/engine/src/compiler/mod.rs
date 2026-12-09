@@ -22,14 +22,7 @@ use std::rc::Rc;
 
 pub use scope::Res;
 
-#[derive(Debug)]
-pub struct CompileError(pub String);
-
-impl std::fmt::Display for CompileError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
+pub use crate::features::CompileError;
 
 pub type CResult<T> = Result<T, CompileError>;
 
@@ -322,4 +315,19 @@ impl<'s> Compiler<'s> {
         self.emit(Op::Return);
         Ok(self.finish_fn())
     }
+}
+
+static HOOKS: crate::features::CompileTable = crate::features::CompileTable {
+    script: compile_script_in,
+    module: compile_module,
+    eval: compile_eval,
+};
+
+pub fn register() {
+    crate::features::register_compile("compile", &HOOKS);
+}
+
+#[no_mangle]
+pub extern "C" fn ov_feature_compile() {
+    register();
 }

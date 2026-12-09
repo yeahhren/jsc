@@ -24,6 +24,7 @@ pub struct CompileOptions {
     pub parallel: bool,
     pub verify: bool,
     pub lto: fast::inline::Lto,
+    pub modules: Vec<String>,
 }
 
 impl Default for CompileOptions {
@@ -37,6 +38,7 @@ impl Default for CompileOptions {
             parallel: true,
             verify: false,
             lto: fast::inline::Lto::Thin,
+            modules: Vec::new(),
         }
     }
 }

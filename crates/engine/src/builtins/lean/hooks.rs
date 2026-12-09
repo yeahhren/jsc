@@ -58,12 +58,7 @@ pub fn to_locale_case(_vm: &mut Vm, s: &JsStr, _locales: &Value, upper: bool) ->
     Ok(JsStr::from(if upper { text.to_uppercase() } else { text.to_lowercase() }.as_str()))
 }
 
-#[derive(Clone, Copy)]
-pub enum DateStyle {
-    DateTime,
-    Date,
-    Time,
-}
+pub use crate::features::DateStyle;
 
 pub fn date_to_locale_string(_vm: &mut Vm, ms: f64, _args: &[Value], style: DateStyle) -> JsResult<Value> {
     let f = fields(local_time(ms));

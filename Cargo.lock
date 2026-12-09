@@ -2686,6 +2686,7 @@ dependencies = [
  "overture-base",
  "overture-engine",
  "overture-fast",
+ "overture-ui-skia",
 ]
 
 [[package]]
@@ -2790,6 +2791,7 @@ name = "overture-ui-skia"
 version = "0.1.0"
 dependencies = [
  "ash",
+ "overture-engine",
  "skia-safe",
  "softbuffer",
  "winit",

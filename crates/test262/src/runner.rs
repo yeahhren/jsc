@@ -133,6 +133,7 @@ fn canonical(path: &Path) -> String {
 fn run_module_once(prelude: &str, source: &str, path: &Path, meta: &Meta) -> Outcome {
     let output = Rc::new(RefCell::new(String::new()));
     let _jit = JitGuard::new();
+    overture_engine::features::register_all();
     let mut vm = Vm::new();
     vm.deadline = Some(Instant::now() + TIMEOUT);
     vm.script_origin = Rc::from(canonical(path).as_str());
@@ -153,6 +154,7 @@ fn run_module_once(prelude: &str, source: &str, path: &Path, meta: &Meta) -> Out
 fn run_once(source: &str, path: &Path, meta: &Meta) -> Outcome {
     let output = Rc::new(RefCell::new(String::new()));
     let _jit = JitGuard::new();
+    overture_engine::features::register_all();
     let mut vm = Vm::new();
     vm.deadline = Some(Instant::now() + TIMEOUT);
     vm.script_origin = Rc::from(canonical(path).as_str());

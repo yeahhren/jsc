@@ -85,9 +85,26 @@ impl T {
     }
 }
 
-fn libraries() -> &'static Mutex<Vec<libloading::Library>> {
-    static L: OnceLock<Mutex<Vec<libloading::Library>>> = OnceLock::new();
+enum Lib {
+    Dynamic(libloading::Library),
+    Builtin(&'static [(&'static str, usize)]),
+}
+
+fn libraries() -> &'static Mutex<Vec<Lib>> {
+    static L: OnceLock<Mutex<Vec<Lib>>> = OnceLock::new();
     L.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn builtins() -> &'static Mutex<Vec<(&'static str, &'static [(&'static str, usize)])>> {
+    static B: OnceLock<Mutex<Vec<(&'static str, &'static [(&'static str, usize)])>>> = OnceLock::new();
+    B.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+pub fn register_builtin_library(name: &'static str, symbols: &'static [(&'static str, usize)]) {
+    let mut g = builtins().lock().unwrap();
+    if !g.iter().any(|(n, _)| *n == name) {
+        g.push((name, symbols));
+    }
 }
 
 fn parse_types(vm: &mut Vm, list: &Value) -> JsResult<Vec<T>> {
@@ -364,15 +381,22 @@ pub fn install(vm: &mut Vm, host: &Obj) {
     let ffi = vm.new_object();
     vm.def_fn(&ffi, "dlopen", 1, |vm, _, args, _| {
         let lib = match arg(args, 0).view() {
-            View::Str(s) => unsafe { libloading::Library::new(s.to_rust()) },
+            View::Str(s) => {
+                let path = s.to_rust();
+                let builtin = builtins().lock().unwrap().iter().find(|(n, _)| *n == path).map(|(_, t)| *t);
+                match builtin {
+                    Some(t) => Ok(Lib::Builtin(t)),
+                    None => unsafe { libloading::Library::new(path) }.map(Lib::Dynamic),
+                }
+            }
             _ => {
                 #[cfg(unix)]
                 {
-                    Ok::<libloading::Library, libloading::Error>(libloading::os::unix::Library::this().into())
+                    Ok::<Lib, libloading::Error>(Lib::Dynamic(libloading::os::unix::Library::this().into()))
                 }
                 #[cfg(windows)]
                 {
-                    libloading::os::windows::Library::this().map(Into::into)
+                    libloading::os::windows::Library::this().map(|l| Lib::Dynamic(l.into()))
                 }
             }
         };
@@ -390,9 +414,13 @@ pub fn install(vm: &mut Vm, host: &Obj) {
         let name = vm.to_string(&arg(args, 1))?.to_rust();
         let g = libraries().lock().unwrap();
         let Some(lib) = g.get(id) else { return vm.type_error("invalid library handle") };
-        match unsafe { lib.get::<*const c_void>(name.as_bytes()) } {
-            Ok(s) => Ok(Value::Num((*s) as usize as f64)),
-            Err(_) => vm.type_error(&format!("Symbol \"{name}\" not found")),
+        let found = match lib {
+            Lib::Dynamic(l) => unsafe { l.get::<*const c_void>(name.as_bytes()) }.ok().map(|s| (*s) as usize),
+            Lib::Builtin(t) => t.iter().find(|(n, _)| *n == name).map(|(_, a)| *a),
+        };
+        match found {
+            Some(a) => Ok(Value::Num(a as f64)),
+            None => vm.type_error(&format!("Symbol \"{name}\" not found")),
         }
     });
     vm.def_fn(&ffi, "bind", 3, bind);

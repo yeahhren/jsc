@@ -529,3 +529,12 @@ pub unsafe fn init(root: &Rc<FuncCode>, site_table: *const usize, targets: &[u8]
         *m.borrow_mut() = Some(main);
     });
 }
+
+fn start(root: &Rc<FuncCode>, site_table: *const usize, targets: &[u8]) {
+    unsafe { init(root, site_table, targets) }
+}
+
+#[no_mangle]
+pub extern "C" fn ov_feature_jit() {
+    overture_engine::features::register_tier("jit", start);
+}

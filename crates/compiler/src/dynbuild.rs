@@ -1,7 +1,7 @@
 use crate::codegen::{make_isa, IsaOptions};
 use crate::link::{self, Runtime};
 use crate::{BuildReport, CompileOptions, Timings};
-use anyhow::{anyhow, Result};
+use anyhow::{anyhow, bail, Result};
 use cranelift_codegen::Context;
 use cranelift_frontend::FunctionBuilderContext;
 use cranelift_module::{DataDescription, Linkage, Module};
@@ -185,6 +185,22 @@ pub fn native_object(root: &Rc<FuncCode>, image: &[u8], inline_targets: &[Vec<us
     d.set_align(8);
     module.define_data(count, &d)?;
     let mut d = DataDescription::new();
+    d.define(vec![0u8; opts.modules.len().max(1) * 8].into_boxed_slice());
+    d.set_align(8);
+    for (i, name) in opts.modules.iter().enumerate() {
+        let sig = module.make_signature();
+        let fid = module.declare_function(&format!("ov_feature_{name}"), Linkage::Import, &sig)?;
+        let r = module.declare_func_in_data(fid, &mut d);
+        d.write_function_addr((i * 8) as u32, r);
+    }
+    let ft = module.declare_data("ov_feature_table", Linkage::Export, false, false)?;
+    module.define_data(ft, &d)?;
+    let fc = module.declare_data("ov_feature_count", Linkage::Export, false, false)?;
+    let mut d = DataDescription::new();
+    d.define((opts.modules.len() as u64).to_le_bytes().to_vec().into_boxed_slice());
+    d.set_align(8);
+    module.define_data(fc, &d)?;
+    let mut d = DataDescription::new();
     d.define(vec![0u8; prediction.shapes.len().max(1) * 8].into_boxed_slice());
     d.set_align(8);
     module.define_data(shape_tab, &d)?;
@@ -314,19 +330,59 @@ fn drop_completion_value(root: &mut Rc<FuncCode>) {
     }
 }
 
-const INTL_NAMES: [&str; 2] = ["Intl", "Temporal"];
+pub const MODULES: [&str; 11] = ["tls", "sqlite", "compress", "password", "pubcrypto", "ffi", "bundler", "intl", "ui", "compile", "jit"];
 
-fn uses_intl(code: &FuncCode) -> bool {
-    code.strs.iter().any(|s| INTL_NAMES.iter().any(|n| s.units().iter().copied().eq(n.encode_utf16()))) || code.funcs.iter().any(|f| uses_intl(f))
+fn module_of(t: &str) -> Option<&'static str> {
+    Some(match t {
+        "ffi" => "ffi",
+        "overture:ui" => "ui",
+        "Intl" | "Temporal" => "intl",
+        _ if t.starts_with("sqlite.") => "sqlite",
+        _ if t.starts_with("zlib.") => "compress",
+        _ if t.starts_with("password.") => "password",
+        _ if t.starts_with("net.tls") => "tls",
+        _ if t.starts_with("crypto.aes") || t.starts_with("crypto.ec") || t.starts_with("crypto.ed25519") || t.starts_with("crypto.rsa") => "pubcrypto",
+        _ if t.starts_with("bundler.") => "bundler",
+        _ => return None,
+    })
 }
 
-const HEAVY_PREFIXES: [&str; 9] = ["sqlite.", "zlib.", "password.", "net.tls", "crypto.aes", "crypto.ec", "crypto.ed25519", "crypto.rsa", "bundler."];
+fn collect_modules(code: &FuncCode, out: &mut std::collections::BTreeSet<&'static str>) {
+    for s in &code.strs {
+        if let Some(m) = module_of(&s.to_rust()) {
+            out.insert(m);
+        }
+    }
+    for f in &code.funcs {
+        collect_modules(f, out);
+    }
+}
 
-fn uses_heavy(code: &FuncCode) -> bool {
-    code.strs.iter().any(|s| {
-        let t = s.to_rust();
-        t == "ffi" || HEAVY_PREFIXES.iter().any(|p| t.starts_with(p))
-    }) || code.funcs.iter().any(|f| uses_heavy(f))
+pub fn required_modules(code: &FuncCode, force_intl: bool) -> Result<Vec<String>> {
+    let o = overture_base::options();
+    let mut set = std::collections::BTreeSet::new();
+    collect_modules(code, &mut set);
+    if force_intl {
+        set.insert("intl");
+    }
+    for m in &o.runtime_features {
+        match MODULES.iter().find(|k| **k == m.as_str()) {
+            Some(k) => {
+                set.insert(*k);
+            }
+            None => bail!("unknown runtime module `{m}` (known: {})", MODULES.join(", ")),
+        }
+    }
+    if set.contains("ui") {
+        set.insert("ffi");
+    }
+    if o.runtime_eval && !o.build_aot {
+        set.insert("compile");
+    }
+    if o.runtime_jit && !o.build_aot {
+        set.insert("jit");
+    }
+    Ok(set.into_iter().map(String::from).collect())
 }
 
 pub struct Prepared {
@@ -340,7 +396,13 @@ pub fn prepare(src: &Path) -> Result<Prepared> {
     if crate::bundler::is_script_only(src, &text) {
         return Ok(Prepared { text, modules: 1, builtins: Vec::new() });
     }
-    let b = crate::bundler::bundle(src, &crate::bundler::BundleOptions::default())?;
+    let b = {
+        let o = overture_base::options();
+        let mut bo = crate::bundler::BundleOptions::default();
+        bo.dce = o.opt_dce;
+        bo.adce = o.opt_adce || o.build_aot;
+        crate::bundler::bundle(src, &bo)?
+    };
     Ok(Prepared { text: b.code, modules: b.modules, builtins: b.builtins })
 }
 
@@ -357,18 +419,13 @@ pub fn build_executable(src: &Path, out: &Path, opts: &CompileOptions, force_int
     let mut t = Timings::default();
     t.parse = t0.elapsed();
     let t1 = Instant::now();
-    let obj = native_object(&code, &image, &tree.targets, opts)?;
+    let modules = required_modules(&code, force_intl)?;
+    let mut opts = opts.clone();
+    opts.modules = modules.clone();
+    let obj = native_object(&code, &image, &tree.targets, &opts)?;
     t.codegen = t1.elapsed();
     let t2 = Instant::now();
-    let intl = force_intl || uses_intl(&code);
-    let lean = !uses_heavy(&code);
-    let runtime = match (lean, intl) {
-        (true, true) => Runtime::LeanIntl,
-        (true, false) => Runtime::Lean,
-        (false, true) => Runtime::DynamicIntl,
-        (false, false) => Runtime::Dynamic,
-    };
-    let exe = link::link_with(&obj, out, opts.target.as_deref(), runtime)?;
+    let exe = link::link_with(&obj, out, opts.target.as_deref(), Runtime::Dynamic, &modules)?;
     t.link = t2.elapsed();
     Ok(BuildReport { timings: t, object_bytes: obj.len(), exe })
 }

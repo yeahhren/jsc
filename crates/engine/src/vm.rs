@@ -161,6 +161,8 @@ pub fn blank_realm() -> RealmState {
 
 impl Vm {
     pub fn new() -> Vm {
+        #[cfg(test)]
+        crate::features::register_all();
         let RealmState { global, intr, global_lex } = blank_realm();
         let mut vm = Vm {
             global,

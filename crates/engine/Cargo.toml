@@ -8,7 +8,8 @@ license.workspace = true
 name = "overture_engine"
 
 [features]
-default = ["intl", "host-full"]
+default = ["intl", "host-full", "compile"]
+compile = ["dep:oxc_parser", "dep:oxc_semantic", "dep:oxc_ast", "dep:oxc_syntax"]
 host-full = ["tls", "sqlite", "compress", "password", "ffi", "pubcrypto", "bundler"]
 bundler = ["dep:overture-bundler"]
 pubcrypto = ["dep:aes", "dep:aes-gcm", "dep:cbc", "dep:ctr", "dep:p256", "dep:p384", "dep:ed25519-dalek", "dep:rsa"]
@@ -45,12 +46,12 @@ indexmap = "2.14.2"
 rustc-hash = "2.1.4"
 overture-rt = { path = "../rt" }
 oxc_allocator = "0.161.0"
-oxc_ast = "0.161.0"
-oxc_parser = { version = "0.161.0", features = ["regular_expression"] }
-oxc_semantic = "0.161.0"
+oxc_ast = { version = "0.161.0", optional = true }
+oxc_parser = { version = "0.161.0", features = ["regular_expression"], optional = true }
+oxc_semantic = { version = "0.161.0", optional = true }
 oxc_span = "0.161.0"
 oxc_str = "0.161.0"
-oxc_syntax = "0.161.0"
+oxc_syntax = { version = "0.161.0", optional = true }
 unicode-normalization = "0.1.26"
 oxc_regular_expression = "0.161.0"
 icu_properties = { version = "2.1", features = ["alloc"] }

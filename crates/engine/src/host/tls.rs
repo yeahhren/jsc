@@ -50,6 +50,37 @@ fn pem_certs(pem: &str) -> Result<Vec<rustls_pki_types::CertificateDer<'static>>
         .map_err(|e| Fault::new("ERR_OSSL_PEM_NO_START_LINE", format!("invalid certificate PEM: {e}")))
 }
 
+impl TlsSession for rustls::Connection {
+    fn tls_read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.reader().read(buf)
+    }
+
+    fn tls_write(&mut self, data: &[u8]) -> std::io::Result<()> {
+        self.writer().write_all(data)
+    }
+
+    fn tls_feed(&mut self, data: &[u8]) -> std::io::Result<()> {
+        let mut cur = data;
+        while !cur.is_empty() {
+            self.read_tls(&mut cur)?;
+            self.process_new_packets().map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))?;
+        }
+        Ok(())
+    }
+
+    fn tls_wants_write(&self) -> bool {
+        self.wants_write()
+    }
+
+    fn tls_flush(&mut self, sock: &mut &TcpStream) -> std::io::Result<usize> {
+        self.write_tls(sock)
+    }
+
+    fn tls_close(&mut self) {
+        self.send_close_notify()
+    }
+}
+
 fn handshake(conn: &mut rustls::Connection, sock: &TcpStream) -> std::io::Result<()> {
     let mut s = sock;
     while conn.is_handshaking() {
@@ -134,7 +165,7 @@ pub fn tls_connect(a: &[Data]) -> OpResult {
     let negotiated = conn.alpn_protocol().map(|p| String::from_utf8_lossy(p).to_string());
     let local = sock.local_addr().ok();
     let peer = sock.peer_addr().ok();
-    let id = insert(Handle::Stream(Arc::new(Conn { sock, tls: Some(Mutex::new(conn)) })));
+    let id = insert(Handle::Stream(Arc::new(Conn { sock, tls: Some(Mutex::new(Box::new(conn))) })));
     Ok(Data::List(vec![
         Data::Num(id as f64),
         local.map(addr_data).unwrap_or(Data::Undef),
@@ -171,6 +202,6 @@ pub fn tls_server(a: &[Data]) -> OpResult {
     handshake(&mut conn, &c.sock).map_err(|e| Fault::new("ERR_SSL_PROTOCOL_ERROR", e.to_string()))?;
     let negotiated = conn.alpn_protocol().map(|p| String::from_utf8_lossy(p).to_string());
     let sock = c.sock;
-    table(|t| t.insert(id, Handle::Stream(Arc::new(Conn { sock, tls: Some(Mutex::new(conn)) }))));
+    table(|t| t.insert(id, Handle::Stream(Arc::new(Conn { sock, tls: Some(Mutex::new(Box::new(conn))) }))));
     Ok(Data::List(vec![Data::Num(id as f64), negotiated.map(Data::Str).unwrap_or(Data::Undef)]))
 }

@@ -4,7 +4,8 @@ mod parse;
 mod time;
 
 use crate::value::View;
-use super::intl::hooks::{self, DateStyle};
+use crate::features::locale_fns as hooks;
+use crate::features::DateStyle;
 use super::link_constructor;
 use crate::convert::Hint;
 use crate::native::arg;

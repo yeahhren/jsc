@@ -59,7 +59,7 @@ fn locale_compare(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> 
     let a = this_str(vm, this)?;
     let b = vm.to_string(&arg(args, 0))?;
     let rest = [arg(args, 1), arg(args, 2)];
-    Ok(Value::Num(crate::builtins::intl::hooks::locale_compare(vm, &a, &b, &rest)?))
+    Ok(Value::Num(crate::features::locale_fns::locale_compare(vm, &a, &b, &rest)?))
 }
 
 fn is_well_formed(vm: &mut Vm, this: &Value) -> JsResult<Value> {
@@ -83,11 +83,11 @@ pub fn init(vm: &mut Vm, proto: &Obj) {
     vm.def_fn(proto, "toLowerCase", 0, |vm, this, _, _| lower(vm, this));
     vm.def_fn(proto, "toLocaleUpperCase", 0, |vm, this, args, _| {
         let s = this_str(vm, this)?;
-        Ok(Value::Str(crate::builtins::intl::hooks::to_locale_case(vm, &s, &arg(args, 0), true)?))
+        Ok(Value::Str(crate::features::locale_fns::to_locale_case(vm, &s, &arg(args, 0), true)?))
     });
     vm.def_fn(proto, "toLocaleLowerCase", 0, |vm, this, args, _| {
         let s = this_str(vm, this)?;
-        Ok(Value::Str(crate::builtins::intl::hooks::to_locale_case(vm, &s, &arg(args, 0), false)?))
+        Ok(Value::Str(crate::features::locale_fns::to_locale_case(vm, &s, &arg(args, 0), false)?))
     });
     vm.def_fn(proto, "normalize", 0, |vm, this, args, _| normalize(vm, this, args));
     vm.def_fn(proto, "localeCompare", 1, |vm, this, args, _| locale_compare(vm, this, args));

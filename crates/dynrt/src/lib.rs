@@ -1,3 +1,6 @@
+#[cfg(all(windows, target_arch = "x86_64"))]
+extern crate overture_ui as _;
+
 use overture_engine::builtins::inspect;
 #[cfg(windows)]
 mod prof;
@@ -29,6 +32,17 @@ extern "C" {
     static ov_stackmap: u8;
     static ov_stackmap_tab: u8;
     static ov_stackmap_count: u64;
+    static ov_feature_table: usize;
+    static ov_feature_count: u64;
+}
+
+fn activate_features() {
+    let n = unsafe { ov_feature_count } as usize;
+    let table = unsafe { std::slice::from_raw_parts(&ov_feature_table as *const usize, n) };
+    for entry in table {
+        let f: extern "C" fn() = unsafe { std::mem::transmute::<usize, extern "C" fn()>(*entry) };
+        f();
+    }
 }
 
 const STACK_BYTES: usize = 256 * 1024 * 1024;
@@ -44,7 +58,7 @@ fn attach_native(code: &std::rc::Rc<overture_engine::bytecode::FuncCode>) {
     fast::attach_num(code, &nums);
     unsafe {
         let targets = std::slice::from_raw_parts(&ov_target_table as *const u8, ov_target_table_len as usize);
-        overture_fast::tier::init(code, &ov_site_table as *const usize, targets);
+        overture_engine::features::start_tier(code, &ov_site_table as *const usize, targets);
     }
 }
 
@@ -98,6 +112,7 @@ fn init_options() {
 
 fn run() -> i32 {
     init_options();
+    activate_features();
     overture_engine::gc::init_engine_thread();
     if !layout_matches() {
         eprintln!("runtime layout does not match the compiled image");

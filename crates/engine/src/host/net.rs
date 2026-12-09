@@ -7,42 +7,20 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-#[cfg(feature = "tls")]
-type Session = rustls::Connection;
-
-#[cfg(not(feature = "tls"))]
-struct Session;
-
-#[cfg(not(feature = "tls"))]
-impl Session {
-    fn reader(&mut self) -> std::io::Empty {
-        std::io::empty()
-    }
-    fn writer(&mut self) -> std::io::Sink {
-        std::io::sink()
-    }
-    fn read_tls(&mut self, _: &mut &[u8]) -> std::io::Result<usize> {
-        Ok(0)
-    }
-    fn process_new_packets(&mut self) -> Result<(), std::io::Error> {
-        Ok(())
-    }
-    fn wants_write(&self) -> bool {
-        false
-    }
-    fn write_tls(&mut self, _: &mut &TcpStream) -> std::io::Result<usize> {
-        Ok(0)
-    }
-    fn send_close_notify(&mut self) {}
+pub trait TlsSession: Send {
+    fn tls_read(&mut self, buf: &mut [u8]) -> std::io::Result<usize>;
+    fn tls_write(&mut self, data: &[u8]) -> std::io::Result<()>;
+    fn tls_feed(&mut self, data: &[u8]) -> std::io::Result<()>;
+    fn tls_wants_write(&self) -> bool;
+    fn tls_flush(&mut self, sock: &mut &TcpStream) -> std::io::Result<usize>;
+    fn tls_close(&mut self);
 }
+
+type Session = Box<dyn TlsSession>;
 
 struct Conn {
     sock: TcpStream,
     tls: Option<Mutex<Session>>,
-}
-
-fn tls_io<E: ToString>(e: E) -> std::io::Error {
-    std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string())
 }
 
 impl Conn {
@@ -57,7 +35,7 @@ impl Conn {
         loop {
             {
                 let mut t = m.lock().unwrap_or_else(|e| e.into_inner());
-                match t.reader().read(buf) {
+                match t.tls_read(buf) {
                     Ok(n) => return Ok(n),
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
                     Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(0),
@@ -70,13 +48,9 @@ impl Conn {
                 return Ok(0);
             }
             let mut t = m.lock().unwrap_or_else(|e| e.into_inner());
-            let mut cur = &tmp[..n];
-            while !cur.is_empty() {
-                t.read_tls(&mut cur)?;
-                t.process_new_packets().map_err(tls_io)?;
-            }
-            while t.wants_write() {
-                t.write_tls(&mut &self.sock)?;
+            t.tls_feed(&tmp[..n])?;
+            while t.tls_wants_write() {
+                t.tls_flush(&mut &self.sock)?;
             }
         }
     }
@@ -86,9 +60,9 @@ impl Conn {
             return (&self.sock).write_all(data);
         };
         let mut t = m.lock().unwrap_or_else(|e| e.into_inner());
-        t.writer().write_all(data)?;
-        while t.wants_write() {
-            t.write_tls(&mut &self.sock)?;
+        t.tls_write(data)?;
+        while t.tls_wants_write() {
+            t.tls_flush(&mut &self.sock)?;
         }
         Ok(())
     }
@@ -96,9 +70,9 @@ impl Conn {
     fn shutdown_write(&self) {
         if let Some(m) = &self.tls {
             let mut t = m.lock().unwrap_or_else(|e| e.into_inner());
-            t.send_close_notify();
-            while t.wants_write() {
-                if t.write_tls(&mut &self.sock).is_err() {
+            t.tls_close();
+            while t.tls_wants_write() {
+                if t.tls_flush(&mut &self.sock).is_err() {
                     break;
                 }
             }
@@ -109,8 +83,8 @@ impl Conn {
     fn close(&self) {
         if let Some(m) = &self.tls {
             let mut t = m.lock().unwrap_or_else(|e| e.into_inner());
-            t.send_close_notify();
-            let _ = t.write_tls(&mut &self.sock);
+            t.tls_close();
+            let _ = t.tls_flush(&mut &self.sock);
         }
         let _ = self.sock.shutdown(Shutdown::Both);
     }
@@ -375,13 +349,3 @@ pub fn is_blocking(name: &str) -> bool {
 mod tls;
 #[cfg(feature = "tls")]
 pub use tls::{tls_connect, tls_server};
-
-#[cfg(not(feature = "tls"))]
-pub fn tls_connect(_: &[Data]) -> OpResult {
-    Err(Fault::new("ERR_FEATURE_DISABLED", "TLS support is not linked into this build"))
-}
-
-#[cfg(not(feature = "tls"))]
-pub fn tls_server(_: &[Data]) -> OpResult {
-    Err(Fault::new("ERR_FEATURE_DISABLED", "TLS support is not linked into this build"))
-}

@@ -21,5 +21,16 @@ for src in tests/smoke/*.ts tests/smoke/*.tsx tests/smoke/*.js; do
     cat "$tmp/build.log"; echo "FAIL build $src (compile)"; fail=1
   fi
 done
+aot="$tmp/aot$ext"
+if "$bin" build tests/smoke/eval_strings.js --aot -o "$aot" > "$tmp/aot.log" 2>&1; then
+  "$aot" 2>&1 | tr -d '\r' | head -n 2 > "$tmp/aot.out"
+  msg='EvalError: code generation from strings is not linked into this build'
+  printf '%s\n%s\n' "$msg" "$msg" > "$tmp/aot.expected"
+  if ! diff -u "$tmp/aot.expected" "$tmp/aot.out"; then echo "FAIL aot eval"; fail=1; else echo "ok   aot eval"; fi
+  if [ "$(wc -c < "$aot")" -gt 9000000 ]; then echo "FAIL aot size $(wc -c < "$aot")"; fail=1; else echo "ok   aot size"; fi
+else
+  cat "$tmp/aot.log"; echo "FAIL aot build"; fail=1
+fi
+if "$bin" build tests/smoke/adce.js -O opt.adce=on -o "$tmp/adce$ext" > "$tmp/adce.log" 2>&1 && [ "$("$tmp/adce$ext" | tr -d '')" = "2" ]; then echo "ok   adce"; else cat "$tmp/adce.log"; echo "FAIL adce"; fail=1; fi
 rm -rf "$tmp"
 exit $fail

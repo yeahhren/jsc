@@ -17,9 +17,8 @@ mod global;
 mod inspect;
 #[cfg(feature = "intl")]
 mod intl;
-#[cfg(not(feature = "intl"))]
 #[path = "lean/mod.rs"]
-mod intl;
+pub(crate) mod lean;
 mod iterator;
 mod iterator_helpers;
 mod json;
@@ -135,11 +134,7 @@ pub fn init(vm: &mut Vm) {
     typedarray::init(vm);
     simd::init(vm);
     dataview::init(vm);
-    #[cfg(feature = "intl")]
-    {
-        temporal::init(vm);
-        intl::init(vm);
-    }
+    crate::features::run_builtin_inits(vm);
     string::init(vm);
     regexp::init(vm);
     promise::init(vm);
@@ -152,4 +147,30 @@ pub fn init(vm: &mut Vm) {
     console::init(vm);
     prelude::init(vm);
     fastnative::install(vm);
+}
+
+#[cfg(feature = "intl")]
+static LOCALE: crate::features::LocaleTable = crate::features::LocaleTable {
+    number_to_locale_string: intl::hooks::number_to_locale_string,
+    bigint_to_locale_string: intl::hooks::bigint_to_locale_string,
+    locale_compare: intl::hooks::locale_compare,
+    to_locale_case: intl::hooks::to_locale_case,
+    date_to_locale_string: intl::hooks::date_to_locale_string,
+};
+
+#[cfg(feature = "intl")]
+fn init_intl(vm: &mut Vm) {
+    temporal::init(vm);
+    intl::init(vm);
+}
+
+#[cfg(feature = "intl")]
+pub fn register_intl() {
+    crate::features::register_locale("intl", &LOCALE, init_intl);
+}
+
+#[cfg(feature = "intl")]
+#[no_mangle]
+pub extern "C" fn ov_feature_intl() {
+    register_intl();
 }

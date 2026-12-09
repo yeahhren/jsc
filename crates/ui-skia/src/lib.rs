@@ -245,15 +245,15 @@ struct Backend {
 }
 
 thread_local! {
-    static BACKEND: RefCell<Option<Backend>> = const { RefCell::new(None) };
+    static BACKEND: RefCell<Option<std::mem::ManuallyDrop<Backend>>> = const { RefCell::new(None) };
 }
 
 fn with<R>(f: impl FnOnce(&mut Backend) -> R) -> Option<R> {
-    BACKEND.with(|b| b.borrow_mut().as_mut().map(f))
+    BACKEND.try_with(|b| b.borrow_mut().as_mut().map(|m| f(&mut **m))).ok().flatten()
 }
 
 fn ensure() -> bool {
-    BACKEND.with(|b| {
+    BACKEND.try_with(|b| {
         let mut b = b.borrow_mut();
         if b.is_some() {
             return true;
@@ -271,14 +271,15 @@ fn ensure() -> bool {
         }
         let Ok(el) = builder.build() else { return false };
         el.set_control_flow(ControlFlow::Poll);
-        *b = Some(Backend {
+        *b = Some(std::mem::ManuallyDrop::new(Backend {
             event_loop: el,
             app: App { wins: HashMap::new(), ids: HashMap::new(), pending: Vec::new(), events: VecDeque::new(), mods: ModifiersState::empty(), current_text: String::new(), fonts: Fonts { family: default_family(), faces: HashMap::new() } },
             next: 1,
             gpu: gpu::Gpu::new(),
-        });
+        }));
         true
     })
+    .unwrap_or(false)
 }
 
 fn pump(timeout_ms: i32) -> i32 {
@@ -710,4 +711,31 @@ mod gpu {
 #[no_mangle]
 pub extern "C" fn ov_ui_gpu() -> i32 {
     with(|b| b.gpu.is_some() as i32).unwrap_or(-1)
+}
+
+pub fn symbols() -> &'static [(&'static str, usize)] {
+    static T: std::sync::OnceLock<Vec<(&'static str, usize)>> = std::sync::OnceLock::new();
+    T.get_or_init(|| {
+        vec![
+            ("ov_ui_open", ov_ui_open as usize),
+            ("ov_ui_pump", ov_ui_pump as usize),
+            ("ov_ui_poll", ov_ui_poll as usize),
+            ("ov_ui_event_text", ov_ui_event_text as usize),
+            ("ov_ui_close", ov_ui_close as usize),
+            ("ov_ui_request_redraw", ov_ui_request_redraw as usize),
+            ("ov_ui_set_title", ov_ui_set_title as usize),
+            ("ov_ui_set_cursor", ov_ui_set_cursor as usize),
+            ("ov_ui_scale", ov_ui_scale as usize),
+            ("ov_ui_set_font_family", ov_ui_set_font_family as usize),
+            ("ov_ui_measure", ov_ui_measure as usize),
+            ("ov_ui_submit", ov_ui_submit as usize),
+            ("ov_ui_gpu", ov_ui_gpu as usize),
+        ]
+    })
+}
+
+#[cfg(feature = "link")]
+#[no_mangle]
+pub extern "C" fn ov_feature_ui() {
+    overture_engine::host::register_builtin_library("overture:ui", symbols());
 }

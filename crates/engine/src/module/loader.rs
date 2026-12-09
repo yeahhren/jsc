@@ -72,9 +72,12 @@ pub fn load_typed(vm: &mut Vm, key: &str, ty: Option<&str>) -> JsResult<Rc<Modul
 
 pub fn load_source(vm: &mut Vm, key: &str, source: &str) -> JsResult<Rc<Module>> {
     let origin: Rc<str> = Rc::from(key);
-    let code = match crate::compiler::compile_module(source, origin.clone()) {
+    let code = match crate::features::compile_module(source, origin.clone()) {
         Ok(c) => c,
         Err(e) => {
+            if let Some(m) = e.0.strip_prefix("EvalError: ") {
+                return Err(vm.make_error(ErrorKind::Eval, m));
+            }
             let msg = e.0.strip_prefix("SyntaxError: ").unwrap_or(&e.0).to_string();
             return Err(vm.make_error(ErrorKind::Syntax, &msg));
         }

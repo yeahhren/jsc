@@ -5,6 +5,8 @@ mod child;
 mod crypto;
 #[cfg(feature = "ffi")]
 mod ffi;
+#[cfg(feature = "ffi")]
+pub use ffi::register_builtin_library;
 mod net;
 #[cfg(feature = "sqlite")]
 mod sqlite;
@@ -463,7 +465,7 @@ pub fn install(vm: &mut Vm) {
     vm.def_fn(&host, "op", 1, |vm, _, args, _| {
         let name = vm.to_string(&arg(args, 0))?.to_rust();
         let Some(f) = ops::lookup(&name) else {
-            return vm.type_error(&format!("unknown host operation `{name}`"));
+            return vm.type_error(&missing_op(&name));
         };
         let func = vm.native_fn(&name, 0, move |vm, _, args, _| {
             let mut a = Vec::with_capacity(args.len());
@@ -480,7 +482,7 @@ pub fn install(vm: &mut Vm) {
     vm.def_fn(&host, "opAsync", 1, |vm, _, args, _| {
         let name = vm.to_string(&arg(args, 0))?.to_rust();
         let Some(f) = ops::lookup(&name) else {
-            return vm.type_error(&format!("unknown host operation `{name}`"));
+            return vm.type_error(&missing_op(&name));
         };
         let dedicated = net::is_blocking(&name);
         let func = vm.native_fn(&name, 0, move |vm, _, args, _| {
@@ -531,7 +533,81 @@ pub fn install(vm: &mut Vm) {
         }
     });
     vm.def_fn(&host, "format", 0, |vm, _, args, _| Ok(Value::str(&crate::builtins::format_log(vm, args))));
-    #[cfg(feature = "ffi")]
-    ffi::install(vm, &host);
+    crate::features::run_host_inits(vm, &host);
     install_global(vm, "__host", Value::Obj(host));
 }
+
+fn missing_op(name: &str) -> String {
+    match crate::features::module_for_op(name) {
+        "" => format!("unknown host operation `{name}`"),
+        m => format!("`{name}` needs the `{m}` runtime module, which is not linked into this executable; list it under [runtime] features in overture.toml"),
+    }
+}
+
+#[cfg(feature = "tls")]
+pub fn register_tls() {
+    crate::features::register_ops("tls", &[("net.tlsConnect", net::tls_connect as OpFn), ("net.tlsServer", net::tls_server as OpFn)]);
+}
+
+#[cfg(feature = "sqlite")]
+pub fn register_sqlite() {
+    crate::features::register_ops(
+        "sqlite",
+        &[
+            ("sqlite.open", sqlite::open as OpFn),
+            ("sqlite.close", sqlite::close as OpFn),
+            ("sqlite.exec", sqlite::exec as OpFn),
+            ("sqlite.run", sqlite::run as OpFn),
+            ("sqlite.query", sqlite::query as OpFn),
+            ("sqlite.info", sqlite::info as OpFn),
+            ("sqlite.serialize", sqlite::serialize as OpFn),
+            ("sqlite.version", sqlite::version as OpFn),
+        ],
+    );
+}
+
+#[cfg(feature = "compress")]
+pub fn register_compress() {
+    crate::features::register_ops("compress", &[("zlib.run", ops::zlib_run as OpFn), ("zlib.crc32", ops::zlib_crc32 as OpFn)]);
+}
+
+#[cfg(feature = "password")]
+pub fn register_password() {
+    crate::features::register_ops("password", &[("password.hash", ops::password_hash as OpFn), ("password.verify", ops::password_verify as OpFn)]);
+}
+
+#[cfg(feature = "pubcrypto")]
+pub fn register_pubcrypto() {
+    crate::features::register_ops(
+        "pubcrypto",
+        &[("crypto.aes", crypto::aes as OpFn), ("crypto.ec", crypto::ec as OpFn), ("crypto.ed25519", crypto::ed25519 as OpFn), ("crypto.rsa", crypto::rsa as OpFn)],
+    );
+}
+
+#[cfg(feature = "bundler")]
+pub fn register_bundler() {
+    crate::features::register_ops("bundler", &[("bundler.transform", bundler::transform as OpFn), ("bundler.scan", bundler::scan as OpFn), ("bundler.build", bundler::build as OpFn)]);
+}
+
+#[cfg(feature = "ffi")]
+pub fn register_ffi() {
+    crate::features::register_host_init("ffi", ffi::install);
+}
+
+macro_rules! entry {
+    ($feat:literal, $sym:ident, $reg:ident) => {
+        #[cfg(feature = $feat)]
+        #[no_mangle]
+        pub extern "C" fn $sym() {
+            $reg();
+        }
+    };
+}
+
+entry!("tls", ov_feature_tls, register_tls);
+entry!("sqlite", ov_feature_sqlite, register_sqlite);
+entry!("compress", ov_feature_compress, register_compress);
+entry!("password", ov_feature_password, register_password);
+entry!("pubcrypto", ov_feature_pubcrypto, register_pubcrypto);
+entry!("bundler", ov_feature_bundler, register_bundler);
+entry!("ffi", ov_feature_ffi, register_ffi);

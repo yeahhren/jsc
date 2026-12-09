@@ -7,7 +7,9 @@ pub mod bigint;
 pub mod builtins;
 pub mod bytecode;
 pub mod call;
+#[cfg(feature = "compile")]
 pub mod compiler;
+pub mod features;
 pub mod convert;
 pub mod delegate;
 pub mod direct_eval;

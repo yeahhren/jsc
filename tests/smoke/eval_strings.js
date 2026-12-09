@@ -1,0 +1,1 @@
+try { eval("1+1"); console.log("eval ok") } catch (e) { console.log(e.name + ": " + e.message) } try { new Function("return 1")(); console.log("fn ok") } catch (e) { console.log(e.name + ": " + e.message) }

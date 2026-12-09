@@ -8,15 +8,11 @@ license.workspace = true
 name = "overture_dynrt"
 crate-type = ["staticlib"]
 
-[features]
-default = ["full"]
-intl = ["overture-engine/intl"]
-# Native host ops with heavy dependencies (TLS, SQLite, zlib/brotli, password hashing, FFI).
-# Build with --no-default-features for the lean runtime.
-full = ["overture-engine/host-full"]
-
 [dependencies]
 overture-base = { path = "../base" }
-overture-engine = { path = "../engine", default-features = false }
+overture-engine = { path = "../engine" }
 overture-fast = { path = "../fast" }
 mimalloc = "0.1.52"
+
+[target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
+overture-ui-skia = { path = "../ui-skia", features = ["link"] }

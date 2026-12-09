@@ -125,6 +125,8 @@ define_options! {
     tier_regalloc: String = "backtracking".to_string(), "tier.regalloc", "Register allocator of the hot-code compiler (backtracking, single_pass)";
     tier_fb_inline: bool = true, "tier.fallback-inline", "Inline calls to fallback functions in hot code";
 
+    opt_dce: bool = true, "opt.dce", "Remove unused top-level declarations from bundled modules";
+    opt_adce: bool = false, "opt.adce", "Also remove exports no importer uses, across the whole module graph (assumes bundled modules are never looked up at run time; implied by build.aot)";
     opt_inline: bool = true, "opt.inline", "Inline small functions";
     opt_escape: bool = true, "opt.escape-analysis", "Remove allocations that never escape";
     opt_hof: bool = true, "opt.hof", "Inline map/filter/reduce and friends into loops";
@@ -162,7 +164,11 @@ define_options! {
 
     build_rt_lib: Option<String> = None, "build.rt-lib", "Path to the typed runtime library";
     build_dynrt_lib: Option<String> = None, "build.dynrt-lib", "Path to the dynamic runtime library";
-    build_dynrt_intl_lib: Option<String> = None, "build.dynrt-intl-lib", "Path to the dynamic runtime library with Intl";
+    build_aot: bool = false, "build.aot", "Ahead-of-time only: no eval or new Function and no in-process native tier (same as runtime.eval=off and runtime.jit=off)";
+
+    runtime_features: Vec<String> = Vec::new(), "runtime.features", "Runtime modules to link even when the program does not use them (tls, sqlite, compress, password, pubcrypto, ffi, bundler, intl, ui; separated by +)";
+    runtime_eval: bool = true, "runtime.eval", "Link the JavaScript front end so eval, new Function and runtime module loading work";
+    runtime_jit: bool = true, "runtime.jit", "Link the in-process native tier that recompiles hot functions";
 }
 
 impl Options {
