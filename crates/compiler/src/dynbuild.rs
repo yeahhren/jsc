@@ -63,6 +63,11 @@ pub fn native_object(root: &Rc<FuncCode>, image: &[u8], inline_targets: &[Vec<us
         fids.push(if *ok { Some(module.declare_function(&format!("overture_fast_{i}"), Linkage::Local, &crate::fast::emit::fast_sig(cc))?) } else { None });
         arities.push(if *ok { crate::fast::numeric_arity(&all[i]) } else { None });
     }
+    if overture_base::options().dumps("names") {
+        for (i, c) in all.iter().enumerate() {
+            eprintln!("fn#{i} {} kind={:?} ops={}", c.name.to_string(), c.kind, c.ops.len());
+        }
+    }
     for (i, code) in all.iter().enumerate() {
         let id = module.declare_function(&format!("ov_native_{i}"), Linkage::Local, &crate::bc::native_sig(cc))?;
         crate::bc::define_function(&mut module, &mut ctx, &mut fbc, id, step, code, cc, frontend)?;

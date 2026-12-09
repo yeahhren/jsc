@@ -170,6 +170,7 @@ pub struct Emitter<'a, 'b> {
     skip: Option<usize>,
     env_mode: bool,
     cur_env: Variable,
+    try_env: HashMap<usize, Variable>,
     env_ss: StackSlot,
     spec: bool,
     var_g: Vec<Option<Variable>>,
@@ -348,6 +349,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             skip: None,
             env_mode: plan.env_mode,
             cur_env,
+            try_env: HashMap::new(),
             env_ss,
             spec: false,
             var_g: Vec::new(),
@@ -1869,6 +1871,10 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 let a = self.mem_local(l);
                 self.drop_at(a);
                 self.store_tag(a, 0);
+            }
+            if let Some(v) = self.try_env.get(&ts).copied() {
+                let e = self.b.use_var(v);
+                self.b.def_var(self.cur_env, e);
             }
             let base = self.pos(sp);
             let cnt = self.iconst32((self.plan.max_depth - sp) as i64);
@@ -4468,6 +4474,12 @@ impl<'a, 'b> Emitter<'a, 'b> {
             Op::HofGuard(id, g) => self.emit_hof_guard(*id, *g),
             Op::TryStart(_) => {
                 self.materialize_all();
+                if self.env_mode {
+                    let v = self.b.declare_var(types::I64);
+                    let e = self.b.use_var(self.cur_env);
+                    self.b.def_var(v, e);
+                    self.try_env.insert(pc, v);
+                }
             }
             Op::TryEnd => {}
             Op::VecLoop(k, t) => {
@@ -4626,6 +4638,14 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 self.store_tag(dst, 0);
                 self.b.ins().jump(j, &[]);
                 self.b.switch_to_block(j);
+            }
+            Op::GetRestArgs(i) => {
+                let p = self.stack.len();
+                self.stack.push(Opd::Mem);
+                let dst = self.pos(p);
+                let k = self.iconst32(*i as i64);
+                let (vm, args, argc) = (self.vm, self.args, self.argc);
+                self.call("ov_f_restargs", &[vm, args, argc, k, dst]);
             }
             Op::LoadThis => {
                 let p = self.stack.len();

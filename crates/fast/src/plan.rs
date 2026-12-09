@@ -62,6 +62,9 @@ pub fn generic_effect(op: &Op) -> Option<(usize, usize)> {
         DeclareGlobalLex(..) | CheckGlobalLex(_) | CheckGlobalVar(_) | CheckGlobalFunc(_) | DeclareGlobalVar(_) => (0, 0),
         InitGlobalLex(_) | DeclareGlobalFunc(_) => (1, 0),
         GetIterator => (1, 2),
+        In | InstanceOf | GetPrivate | HasPrivate => (2, 1),
+        SetPrivate | CallSpread => (3, 1),
+        IterNextValue | IterNextValueAt(_) => (0, 1),
         IterClose => (2, 0),
         IterCloseSilent => (3, 1),
         _ => return None,
@@ -105,6 +108,7 @@ pub fn effect(op: &Op) -> Option<(usize, usize)> {
         New(n) => (*n as usize + 1, 1),
         Return | Throw => (1, 0),
         GetArg(_) => (0, 1),
+        GetRestArgs(_) => (0, 1),
         LoadThis => (0, 1),
         PushScope(_) | PopScope | CopyScope | Nop => (0, 0),
         _ => return None,
@@ -419,11 +423,7 @@ pub fn build_with(code: &FuncCode, hints: &[u8]) -> Option<Plan> {
         }
     }
     let try_at: Vec<Option<usize>> = hs.iter().map(|h| h.last().copied()).collect();
-    let has_try = code.ops.iter().enumerate().any(|(pc, o)| depth[pc] >= 0 && matches!(o, Op::TryStart(_)));
     let env_mode = code.ops.iter().enumerate().any(|(pc, o)| matches!(o, Op::Closure(i) if depth[pc] >= 0 && captures(&code.funcs[*i as usize])));
-    if env_mode && has_try {
-        return None;
-    }
     let mut plan = Plan { depth, scopes, max_depth, locals, base, leaders, num_class, env_mode, spec_class: Vec::new(), int_class: Vec::new(), idx_class: Vec::new(), unread: Vec::new(), entry_da: HashMap::new(), spec: false, try_at, da_ok: Vec::new() };
     classify(code, &mut plan, hints);
     if env_mode {

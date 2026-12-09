@@ -624,6 +624,13 @@ pub unsafe extern "C" fn ov_f_env_enter(vm: *mut Vm, ctx: *const FastCtx, out: *
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn ov_f_restargs(vm: *mut Vm, args: *const Value, argc: u32, from: u32, dst: *mut Value) {
+    let from = from as usize;
+    let rest: Vec<Value> = if argc as usize > from { std::slice::from_raw_parts(args.add(from), argc as usize - from).to_vec() } else { Vec::new() };
+    std::ptr::write(dst, Value::Obj((*vm).new_array(rest)));
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn ov_f_env_push(ctx: *const FastCtx, layout: u32, cur: usize, out: *mut usize) {
     let l = code(ctx).layouts[layout as usize].clone();
     std::ptr::write(out, env_word(Env::new(l, Some(env_owned(cur)))));
@@ -871,6 +878,7 @@ pub fn symbols() -> Vec<(&'static str, usize)> {
 fn symbols_core() -> Vec<(&'static str, usize)> {
     vec![
         ("ov_f_op", ov_f_op as *const () as usize),
+        ("ov_f_restargs", ov_f_restargs as *const () as usize),
         ("ov_f_gen_drop", ov_f_gen_drop as *const () as usize),
         ("ov_f_clone", ov_f_clone as usize),
         ("ov_f_drop", ov_f_drop as usize),

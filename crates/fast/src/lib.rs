@@ -49,6 +49,7 @@ pub const HELPERS: &[(&str, &str, bool)] = &[
     ("ov_f_initprop_ic", "ppippp", true),
     ("ov_f_newobject", "ppi", false),
     ("ov_f_newarray", "pp", false),
+    ("ov_f_restargs", "ppiip", false),
     ("ov_f_arraypush", "pp", false),
     ("ov_f_barrier", "p", false),
     ("ov_f_getelem_ic", "ppp", true),
