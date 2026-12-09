@@ -1538,6 +1538,10 @@ impl<'a, 'b> Emitter<'a, 'b> {
     }
 
     pub(super) fn inline_buf(&mut self, l: &Layout, base: usize, argc: u32, a: Value, id: u8, join: ir::Block, fallback: ir::Block) {
+        self.inline_buf_body(l, base, argc, a, id, join, fallback, fallback, fallback);
+    }
+
+    fn inline_buf_body(&mut self, l: &Layout, base: usize, argc: u32, a: Value, id: u8, join: ir::Block, fallback: ir::Block, g1: ir::Block, g2: ir::Block) {
         let Some(info) = overture_engine::builtins::stdnative::buffer::intr_info(id) else {
             self.b.ins().jump(fallback, &[]);
             return;
@@ -1554,11 +1558,11 @@ impl<'a, 'b> Emitter<'a, 'b> {
         }
         let this = self.pos(base + 1);
         let off_slot = if argc > off_idx { Some(self.pos(base + 2 + off_idx as usize)) } else { None };
-        let (view, ii) = self.ta_enter_sized(l, this, off_slot, size, fallback);
+        let (view, ii) = self.ta_enter_sized(l, this, off_slot, size, g1);
         let kind = self.b.ins().load(types::I8, TRUSTED, view, l.v_kind as i32);
         let is_u8 = self.b.ins().icmp_imm(IntCC::Equal, kind, 1);
         let c1 = self.blk();
-        self.br(is_u8, c1, fallback);
+        self.br(is_u8, c1, g2);
         self.b.switch_to_block(c1);
         let ptr = self.b.ins().load(types::I64, TRUSTED, view, l.v_ptr as i32);
         let addr = self.b.ins().iadd(ptr, ii);

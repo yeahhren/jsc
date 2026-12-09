@@ -386,6 +386,7 @@ unsafe fn fill_cache(cache: *mut CallCache, o: &Obj) {
 }
 
 #[no_mangle]
+#[no_mangle]
 pub unsafe extern "C" fn ov_native_shim(vm: *mut Vm, this: *const Value, args: *const Value, argc: u32, out: *mut Value, ctx: *const crate::object::NativeFunc) -> u32 {
     let vm = &mut *vm;
     let n = &*ctx;

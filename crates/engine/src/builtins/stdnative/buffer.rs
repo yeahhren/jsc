@@ -1059,7 +1059,14 @@ fn get_offset(vm: &mut Vm, v: &Value) -> JsResult<f64> {
     }
 }
 
+fn prime(this: &Value) {
+    if let Some(o) = this.as_object() {
+        crate::builtins::typedarray::direct::prime(o);
+    }
+}
+
 fn read_num(vm: &mut Vm, this: &Value, args: &[Value], sp: Spec) -> JsResult<Value> {
+    prime(this);
     let buf = this_bytes(vm, this)?;
     let offv = arg(args, 0);
     let off = get_offset(vm, &offv)?;
@@ -1112,6 +1119,7 @@ fn int_bounds(size: usize, signed: bool) -> (f64, f64) {
 }
 
 fn write_num(vm: &mut Vm, this: &Value, args: &[Value], sp: Spec) -> JsResult<Value> {
+    prime(this);
     let buf = this_bytes(vm, this)?;
     let valv = arg(args, 0);
     let offv = arg(args, 1);

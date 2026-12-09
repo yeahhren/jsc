@@ -55,6 +55,10 @@ fn span(o: &Obj, index: f64, writing: bool) -> Option<Span> {
     Some(Span { ptr: unsafe { b.bytes.as_mut_ptr().add(v.offset + i * size) }, len: size, kind })
 }
 
+pub fn prime(o: &Obj) {
+    let _ = span(o, 0.0, false);
+}
+
 pub fn get(o: &Obj, index: f64) -> Option<f64> {
     let s = span(o, index, false)?;
     debug_assert!(s.len == s.kind.size());

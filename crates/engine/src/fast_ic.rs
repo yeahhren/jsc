@@ -122,27 +122,40 @@ unsafe fn fill_read(o: &Obj, key: &PropKey, c: &mut PropCache) {
     }
 }
 
+struct Chain {
+    n: u32,
+    v: [(usize, usize); 8],
+}
+
 unsafe fn fill_ta_len(o: &Obj, c: &mut PropCache) {
     let d = &*o.0.data.as_ptr();
     if !matches!(d.class, Class::TypedArray(_)) {
         return;
     }
     let addr = d.props.shape_addr();
-    let Some(p) = &d.proto else { return };
-    let h = &*p.0.data.as_ptr();
-    let ha = h.props.shape_addr();
-    let Some(g) = &h.proto else { return };
-    let gd = &*g.0.data.as_ptr();
-    let ga = gd.props.shape_addr();
-    if addr == 0 || ha == 0 || ga == 0 || h.props.find_named(&PropKey::name("length")).is_some() || d.props.find_named(&PropKey::name("length")).is_some() || gd.props.find_named(&PropKey::name("length")).is_none() {
+    let len = PropKey::name("length");
+    if addr == 0 || d.props.find_named(&len).is_some() {
         return;
     }
-    c.kind = KIND_TA_LEN;
-    c.shape = addr;
-    c.holder = obj_raw(p);
-    c.hshape = ha;
-    c.h2 = obj_raw(g);
-    c.h2shape = ga;
+    let mut chain: Vec<(usize, usize)> = Vec::new();
+    let mut cur = d.proto.clone();
+    while let Some(p) = cur {
+        let h = &*p.0.data.as_ptr();
+        let ha = h.props.shape_addr();
+        if ha == 0 || chain.len() >= 8 {
+            return;
+        }
+        chain.push((obj_raw(&p), ha));
+        if h.props.find_named(&len).is_some() {
+            c.kind = KIND_TA_LEN;
+            c.shape = addr;
+            let mut ch = Chain { n: chain.len() as u32, v: [(0, 0); 8] };
+            ch.v[..chain.len()].copy_from_slice(&chain);
+            c.holder = Box::into_raw(Box::new(ch)) as usize;
+            return;
+        }
+        cur = h.proto.clone();
+    }
 }
 
 #[no_mangle]
@@ -179,20 +192,24 @@ pub unsafe extern "C" fn ov_f_getprop_ic(vm: *mut Vm, ctx: *const FastCtx, idx: 
         if let View::Obj(o) = (&*slot).view() {
             let d = &*o.0.data.as_ptr();
             if d.props.shape_addr() == c.shape {
-                if let Some(p) = &d.proto {
-                    if obj_raw(p) == c.holder {
-                        let h = &*p.0.data.as_ptr();
-                        if h.props.shape_addr() == c.hshape {
-                            if let Some(g) = &h.proto {
-                                if obj_raw(g) == c.h2 && (&*g.0.data.as_ptr()).props.shape_addr() == c.h2shape {
-                                    if let Some(n) = crate::builtins::typedarray::direct::length(o) {
-                                        std::ptr::drop_in_place(slot);
-                                        std::ptr::write(slot, Value::Num(n as f64));
-                                        return 0;
-                                    }
-                                }
-                            }
+                let chain = &*(c.holder as *const Chain);
+                let mut cur = d.proto.as_ref();
+                let mut ok = true;
+                for k in 0..chain.n as usize {
+                    let (raw, sh) = chain.v[k];
+                    match cur {
+                        Some(p) if obj_raw(p) == raw && (&*p.0.data.as_ptr()).props.shape_addr() == sh => cur = (&*p.0.data.as_ptr()).proto.as_ref(),
+                        _ => {
+                            ok = false;
+                            break;
                         }
+                    }
+                }
+                if ok {
+                    if let Some(n) = crate::builtins::typedarray::direct::length(o) {
+                        std::ptr::drop_in_place(slot);
+                        std::ptr::write(slot, Value::Num(n as f64));
+                        return 0;
                     }
                 }
             }
