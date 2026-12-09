@@ -42,7 +42,7 @@ jobs:
           - { id: aarch64-pc-windows-msvc, os: windows-11-arm, first: aarch64-pc-windows-msvc, second: "" }
           - { id: x86_64-unknown-linux-gnu, os: ubuntu-latest, first: x86_64-unknown-linux-gnu, second: "" }
           - { id: aarch64-unknown-linux-gnu, os: ubuntu-24.04-arm, first: aarch64-unknown-linux-gnu, second: "" }
-          - { id: apple-darwin, os: macos-latest, first: aarch64-apple-darwin, second: x86_64-apple-darwin }
+          - { id: apple-darwin, os: macos-14, first: aarch64-apple-darwin, second: x86_64-apple-darwin }
     defaults:
       run:
         shell: bash
