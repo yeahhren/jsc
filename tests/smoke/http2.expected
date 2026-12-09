@@ -1,0 +1,30 @@
+connected: 1 false h2c
+hello: 200 text/plain yes | hello GET http auth | 0
+echo: 200 ping body
+upload 300000: 300000:1bb182f649a789fd 1bb182f649a789fd
+echo big: 300000 true
+download: 655364 done
+trailers: with trailers {"x-trailer":"tv","x-checksum":"abc"}
+404: 404 nope
+204: 204 0
+head: 200 0
+cookies: ["a=1","b=2"] one, two "x=1; y=2"
+headers: {"a":"same","long":30000,"ua":"h2-smoke/1.0","accept":"*/*"}
+concurrent: late 0,late 1,late 2,late 3,late 4,late 5,late 6,late 7,late 8,late 9,late 10,late 11
+reset: code 8
+refuse: ERR_HTTP2_STREAM_ERROR Stream closed with error code NGHTTP2_REFUSED_STREAM
+push: promise /pushed | push 200 1 | body pushed body
+settings: 131072 false 131072
+upload after settings: 300000:1bb182f649a789fd
+ping: 12345678
+forbidden header: ERR_HTTP2_INVALID_CONNECTION_HEADERS
+bad setting: ERR_HTTP2_INVALID_SETTING_VALUE
+packed: 000200000000000400010000 {"maxFrameSize":32768}
+defaults: {"headerTableSize":4096,"enablePush":true,"initialWindowSize":65535,"maxFrameSize":16384,"maxConcurrentStreams":4294967295,"maxHeaderSize":65535,"maxHeaderListSize":65535,"enableConnectProtocol":false}
+constants: 1 418 content-length PATCH
+client closed: true true
+compat: 200 1 {"method":"POST","url":"/a?b=1","version":"2.0","body":"payload","host":"yes","ua":"compat-test","sch":"http"}
+compat teapot: 418
+compat writeHead: 201 b part1,part2,part3 {"x-end":"yes"}
+sessions: 1
+done
