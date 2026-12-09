@@ -174,7 +174,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.br(isobj, c1, bb);
         self.b.switch_to_block(c1);
         let o = self.load_obj(a);
-        let sh = self.b.ins().load(types::I64, TRUSTED, o, l.shape as i32);
+        let sh = self.load_shape(o, &l);
         let eq = self.shape_eq(sh, shape);
         let c2 = self.blk();
         self.br(eq, c2, bb);
@@ -289,7 +289,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.br(isobj, c1, slow);
         self.b.switch_to_block(c1);
         let o = self.load_obj(a);
-        let sh = self.b.ins().load(types::I64, TRUSTED, o, l.shape as i32);
+        let sh = self.load_shape(o, &l);
         let eq = match fb {
             Some((k, _)) => self.shape_eq(sh, k),
             None => {
@@ -1480,11 +1480,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.switch_to_block(okb);
     }
 
-    fn ta_enter(&mut self, l: &Layout, a: Value, key_slot: Value, generic: ir::Block) -> (Value, Value) {
-        self.ta_enter_sized(l, a, Some(key_slot), 1, generic)
-    }
-
-    fn ta_enter_sized(&mut self, l: &Layout, a: Value, key_slot: Option<Value>, size: i64, generic: ir::Block) -> (Value, Value) {
+    fn ta_head(&mut self, l: &Layout, a: Value, generic: ir::Block) -> Value {
         let c1 = self.blk();
         let isobj = self.is_obj_tag(a);
         self.br(isobj, c1, generic);
@@ -1505,23 +1501,20 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let c3 = self.blk();
         self.br(fresh, c3, generic);
         self.b.switch_to_block(c3);
-        let ii = match key_slot {
-            Some(key_slot) => {
-                let isnum = self.tag_eq(key_slot, 3);
-                let c4 = self.blk();
-                self.br(isnum, c4, generic);
-                self.b.switch_to_block(c4);
-                let kf = self.b.ins().load(types::F64, TRUSTED, key_slot, 0);
-                let ii = self.b.ins().fcvt_to_sint_sat(types::I64, kf);
-                let back = self.b.ins().fcvt_from_sint(types::F64, ii);
-                let exact = self.b.ins().fcmp(FloatCC::Equal, back, kf);
-                let c5 = self.blk();
-                self.br(exact, c5, generic);
-                self.b.switch_to_block(c5);
-                ii
-            }
-            None => self.b.ins().iconst(types::I64, 0),
-        };
+        view
+    }
+
+    fn ta_index_f64(&mut self, kf: Value, generic: ir::Block) -> Value {
+        let ii = self.b.ins().fcvt_to_sint_sat(types::I64, kf);
+        let back = self.b.ins().fcvt_from_sint(types::F64, ii);
+        let exact = self.b.ins().fcmp(FloatCC::Equal, back, kf);
+        let c5 = self.blk();
+        self.br(exact, c5, generic);
+        self.b.switch_to_block(c5);
+        ii
+    }
+
+    fn ta_bounds(&mut self, l: &Layout, view: Value, ii: Value, size: i64, generic: ir::Block) {
         let len = self.b.ins().load(types::I64, TRUSTED, view, l.v_len as i32);
         let inr = if size == 1 {
             self.b.ins().icmp(IntCC::UnsignedLessThan, ii, len)
@@ -1534,36 +1527,38 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let c6 = self.blk();
         self.br(inr, c6, generic);
         self.b.switch_to_block(c6);
+    }
+
+    fn ta_enter(&mut self, l: &Layout, a: Value, key_slot: Value, generic: ir::Block) -> (Value, Value) {
+        let view = self.ta_head(l, a, generic);
+        let isnum = self.tag_eq(key_slot, 3);
+        let c4 = self.blk();
+        self.br(isnum, c4, generic);
+        self.b.switch_to_block(c4);
+        let kf = self.b.ins().load(types::F64, TRUSTED, key_slot, 0);
+        let ii = self.ta_index_f64(kf, generic);
+        self.ta_bounds(l, view, ii, 1, generic);
         (view, ii)
     }
 
-    pub(super) fn inline_buf(&mut self, l: &Layout, base: usize, argc: u32, a: Value, id: u8, join: ir::Block, fallback: ir::Block) {
-        self.inline_buf_body(l, base, argc, a, id, join, fallback, fallback, fallback);
-    }
-
-    fn inline_buf_body(&mut self, l: &Layout, base: usize, argc: u32, a: Value, id: u8, join: ir::Block, fallback: ir::Block, g1: ir::Block, g2: ir::Block) {
-        let Some(info) = overture_engine::builtins::stdnative::buffer::intr_info(id) else {
-            self.b.ins().jump(fallback, &[]);
-            return;
-        };
-        if l.ta_tag_off == 0 || !overture_base::options().opt_typed_elems {
-            self.b.ins().jump(fallback, &[]);
-            return;
-        }
-        let size = info.size as i64;
-        let (nargs, off_idx) = if info.write { (2u32, 1u32) } else { (1u32, 0u32) };
-        if argc > nargs || (info.write && argc == 0) {
-            self.b.ins().jump(fallback, &[]);
-            return;
-        }
-        let this = self.pos(base + 1);
-        let off_slot = if argc > off_idx { Some(self.pos(base + 2 + off_idx as usize)) } else { None };
-        let (view, ii) = self.ta_enter_sized(l, this, off_slot, size, g1);
+    pub(super) fn buf_receiver_ok(&mut self, l: &Layout, a: Value, generic: ir::Block) -> Value {
+        let view = self.ta_head(l, a, generic);
         let kind = self.b.ins().load(types::I8, TRUSTED, view, l.v_kind as i32);
         let is_u8 = self.b.ins().icmp_imm(IntCC::Equal, kind, 1);
         let c1 = self.blk();
-        self.br(is_u8, c1, g2);
+        self.br(is_u8, c1, generic);
         self.b.switch_to_block(c1);
+        view
+    }
+
+    pub(super) fn buf_access(&mut self, l: &Layout, id: u8, view: Value, off: Value, off_const: Option<i64>, val: Option<Value>, generic: ir::Block) -> Option<Value> {
+        let info = overture_engine::builtins::stdnative::buffer::intr_info(id)?;
+        let size = info.size as i64;
+        let ii = match off_const {
+            Some(c) => self.b.ins().iconst(types::I64, c),
+            None => self.ta_index_f64(off, generic),
+        };
+        self.ta_bounds(l, view, ii, size, generic);
         let ptr = self.b.ins().load(types::I64, TRUSTED, view, l.v_ptr as i32);
         let addr = self.b.ins().iadd(ptr, ii);
         let mf = ir::MemFlagsData::new().with_notrap();
@@ -1590,56 +1585,80 @@ impl<'a, 'b> Emitter<'a, 'b> {
                     self.b.ins().fcvt_from_sint(types::F64, w)
                 }
                 _ => {
-                    let w = if size == 4 {
-                        self.b.ins().uextend(types::I64, raw)
-                    } else {
-                        self.b.ins().uextend(types::I32, raw)
-                    };
+                    let w = if size == 4 { self.b.ins().uextend(types::I64, raw) } else { self.b.ins().uextend(types::I32, raw) };
                     self.b.ins().fcvt_from_sint(types::F64, w)
                 }
             };
-            self.drop_at(this);
-            self.store_num(a, x);
-            self.b.ins().jump(join, &[]);
-            return;
+            return Some(x);
         }
-        let val_slot = self.pos(base + 2);
-        let isnum = self.tag_eq(val_slot, 3);
-        let c2 = self.blk();
-        self.br(isnum, c2, fallback);
-        self.b.switch_to_block(c2);
-        let x = self.b.ins().load(types::F64, TRUSTED, val_slot, 0);
+        let x = val?;
         let w = self.b.ins().load(types::I8, TRUSTED, view, l.v_w as i32);
         let c3 = self.blk();
-        self.b.ins().brif(w, c3, &[], fallback, &[]);
+        self.b.ins().brif(w, c3, &[], generic, &[]);
         self.b.switch_to_block(c3);
         let raw = if info.kind == 2 {
-            let bits = if size == 4 {
+            if size == 4 {
                 let f = self.b.ins().fdemote(types::F32, x);
                 self.b.ins().bitcast(types::I32, ir::MemFlagsData::new(), f)
             } else {
                 self.b.ins().bitcast(types::I64, ir::MemFlagsData::new(), x)
-            };
-            bits
+            }
         } else {
-            let iv = self.b.ins().fcvt_to_sint_sat(types::I64, x);
-            let back = self.b.ins().fcvt_from_sint(types::F64, iv);
-            let exact = self.b.ins().fcmp(FloatCC::Equal, back, x);
-            let c4 = self.blk();
-            self.br(exact, c4, fallback);
-            self.b.switch_to_block(c4);
+            let iv = self.ta_index_f64(x, generic);
             let bits = size * 8;
-            let (shifted, span) = if info.kind == 1 { (self.b.ins().iadd_imm_s(iv, 1i64 << (bits - 1)), (1i64 << bits) - 1) } else { (iv, (1i64 << bits) - 1) };
-            let inr = self.b.ins().icmp_imm(IntCC::UnsignedLessThanOrEqual, shifted, span);
+            let shifted = if info.kind == 1 { self.b.ins().iadd_imm_s(iv, 1i64 << (bits - 1)) } else { iv };
+            let inr = self.b.ins().icmp_imm(IntCC::UnsignedLessThanOrEqual, shifted, (1i64 << bits) - 1);
             let c5 = self.blk();
-            self.br(inr, c5, fallback);
+            self.br(inr, c5, generic);
             self.b.switch_to_block(c5);
             self.b.ins().ireduce(ity, iv)
         };
         let raw = if info.be && size > 1 { self.b.ins().bswap(raw) } else { raw };
         self.b.ins().store(mf, raw, addr, 0);
         let end = self.b.ins().iadd_imm_s(ii, size);
-        let r = self.b.ins().fcvt_from_sint(types::F64, end);
+        Some(self.b.ins().fcvt_from_sint(types::F64, end))
+    }
+
+    pub(super) fn inline_buf(&mut self, l: &Layout, base: usize, argc: u32, a: Value, id: u8, join: ir::Block, fallback: ir::Block) {
+        let Some(info) = overture_engine::builtins::stdnative::buffer::intr_info(id) else {
+            self.b.ins().jump(fallback, &[]);
+            return;
+        };
+        if l.ta_tag_off == 0 || !overture_base::options().opt_typed_elems {
+            self.b.ins().jump(fallback, &[]);
+            return;
+        }
+        let (nargs, off_idx) = if info.write { (2u32, 1u32) } else { (1u32, 0u32) };
+        if argc > nargs || (info.write && argc == 0) {
+            self.b.ins().jump(fallback, &[]);
+            return;
+        }
+        let this = self.pos(base + 1);
+        let view = self.buf_receiver_ok(l, this, fallback);
+        let off = if argc > off_idx {
+            let slot = self.pos(base + 2 + off_idx as usize);
+            let isnum = self.tag_eq(slot, 3);
+            let c = self.blk();
+            self.br(isnum, c, fallback);
+            self.b.switch_to_block(c);
+            self.b.ins().load(types::F64, TRUSTED, slot, 0)
+        } else {
+            self.b.ins().f64const(0.0)
+        };
+        let val = if info.write {
+            let slot = self.pos(base + 2);
+            let isnum = self.tag_eq(slot, 3);
+            let c = self.blk();
+            self.br(isnum, c, fallback);
+            self.b.switch_to_block(c);
+            Some(self.b.ins().load(types::F64, TRUSTED, slot, 0))
+        } else {
+            None
+        };
+        let Some(r) = self.buf_access(l, id, view, off, None, val, fallback) else {
+            self.b.ins().jump(fallback, &[]);
+            return;
+        };
         self.drop_at(this);
         self.store_num(a, r);
         self.b.ins().jump(join, &[]);

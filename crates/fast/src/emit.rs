@@ -1128,6 +1128,13 @@ impl<'a, 'b> Emitter<'a, 'b> {
     fn load_f64(&mut self, a: Value) -> Value {
         self.b.ins().load(types::F64, TRUSTED, a, 0)
     }
+    pub(super) fn load_shape(&mut self, o: Value, l: &overture_engine::layout::Layout) -> Value {
+        let raw = self.b.ins().load(types::I64, TRUSTED, o, l.shape as i32);
+        let z = self.b.ins().icmp_imm(IntCC::Equal, raw, 0);
+        let one = self.b.ins().iconst(types::I64, 1);
+        self.b.ins().select(z, one, raw)
+    }
+
     fn obj_ptr(&mut self, w: Value) -> Value {
         let idx = self.b.ins().ireduce(types::I32, w);
         let idx = self.b.ins().uextend(types::I64, idx);
@@ -3369,6 +3376,157 @@ impl<'a, 'b> Emitter<'a, 'b> {
         true
     }
 
+    fn buf_macro(&mut self, pc: usize) -> bool {
+        use overture_engine::builtins::stdnative::buffer::{intr_for_name, intr_info};
+        use overture_engine::fast_ic::{PC_HOLDER, PC_HSHAPE, PC_IDX, PC_KIND, PC_SHAPE};
+        if !self.tier2 || !self.spec {
+            return false;
+        }
+        let Some(l) = self.layout else { return false };
+        if l.ta_tag_off == 0 || !overture_base::options().opt_typed_elems {
+            return false;
+        }
+        let (src, owned) = match self.stack.last() {
+            Some(&Opd::Ref(_, src)) => (src, false),
+            Some(Opd::Mem) => (self.pos(self.stack.len() - 1), true),
+            _ => return false,
+        };
+        let code = self.code;
+        let ops = &code.ops;
+        let (Some(Op::GetProp(pidx)), Some(Op::Swap)) = (ops.get(pc + 1), ops.get(pc + 2)) else { return false };
+        let name = code.strs[*pidx as usize].to_rust();
+        let Some(want) = intr_for_name(&name) else { return false };
+        let Some(info) = intr_info(want) else { return false };
+        let d = self.plan.depth[pc];
+        let mut dd = d + 2;
+        let mut q = pc + 3;
+        let (callpc, argc) = loop {
+            if q >= ops.len() || self.plan.leaders[q] || self.blocks.contains_key(&q) || self.gmap.contains_key(&q) {
+                return false;
+            }
+            match &ops[q] {
+                Op::Num(_) => dd += 1,
+                Op::GetVar(h, s) => match self.local_index(q, *h, *s) {
+                    Ok(lc) if self.var_of[lc].is_some() => dd += 1,
+                    _ => return false,
+                },
+                Op::Add | Op::Sub | Op::Mul | Op::Div => {
+                    if dd < d + 4 {
+                        return false;
+                    }
+                    dd -= 1;
+                }
+                Op::Call(a) if dd == d + 2 + *a as i32 => break (q, *a),
+                _ => return false,
+            }
+            q += 1;
+        };
+        let (nargs, off_idx) = if info.write { (2u32, 1u32) } else { (1u32, 0u32) };
+        if argc > nargs || (info.write && argc == 0) {
+            return false;
+        }
+        let stmt = matches!(ops.get(callpc + 1), Some(Op::Pop)) && !self.plan.leaders[callpc + 1] && !self.blocks.contains_key(&(callpc + 1)) && !self.gmap.contains_key(&(callpc + 1));
+        let saved = self.cur_pc;
+        self.cur_pc = callpc;
+        let _ = self.site(true);
+        self.cur_pc = pc + 1;
+        let _ = self.prop_site();
+        self.cur_pc = saved;
+        let (Some(Site::Addr(ca)), Some(Site::Addr(pa))) = (self.memo.get(&(1u8, callpc)).copied(), self.memo.get(&(2u8, pc + 1)).copied()) else { return false };
+        let (intr, nobj, shape, kind, holder, hshape, hidx) = unsafe {
+            let c = ca as usize;
+            let p = pa as usize;
+            (
+                *((c + overture_engine::fast::CC_INTR as usize) as *const u32),
+                *((c + overture_engine::fast::CC_NOBJ as usize) as *const u64),
+                *((p + PC_SHAPE as usize) as *const u64),
+                *((p + PC_KIND as usize) as *const u32),
+                *((p + PC_HOLDER as usize) as *const u64),
+                *((p + PC_HSHAPE as usize) as *const u64),
+                *((p + PC_IDX as usize) as *const u32),
+            )
+        };
+        if intr != want as u32 || nobj == 0 || shape == 0 || kind != 2 || holder == 0 || hshape == 0 {
+            return false;
+        }
+        self.cold_on();
+        let bb = self.blk();
+        self.cold_off();
+        let start = self.blk();
+        self.b.ins().jump(start, &[]);
+        self.b.switch_to_block(bb);
+        self.cold_on();
+        self.cur_pc = pc;
+        self.emit_bail_ex(pc, false);
+        self.cur_pc = saved;
+        self.cold_off();
+        self.b.switch_to_block(start);
+        self.stack.pop();
+        let base = self.stack.len();
+        for q in pc + 3..callpc {
+            self.cur_pc = q;
+            self.op(q);
+        }
+        self.cur_pc = saved;
+        let mut xs = Vec::new();
+        for k in 0..argc as usize {
+            self.norm(base + k);
+            let Some(x) = self.num_of(base + k) else { unreachable!() };
+            xs.push(x);
+        }
+        self.stack.truncate(base);
+        let isobj = self.tag_eq(src, 7);
+        let c1 = self.blk();
+        self.br(isobj, c1, bb);
+        self.b.switch_to_block(c1);
+        let o = self.load_obj(src);
+        let sh = self.load_shape(o, &l);
+        let eq = self.b.ins().icmp_imm(IntCC::Equal, sh, shape as i64);
+        let c2 = self.blk();
+        self.br(eq, c2, bb);
+        self.b.switch_to_block(c2);
+        let pr = self.b.ins().load(types::I64, TRUSTED, o, l.proto as i32);
+        let prw = pr;
+        let pr = self.obj_ptr(pr);
+        let peq = self.b.ins().icmp_imm(IntCC::Equal, prw, holder as i64);
+        let c3 = self.blk();
+        self.br(peq, c3, bb);
+        self.b.switch_to_block(c3);
+        let hs = self.b.ins().load(types::I64, TRUSTED, pr, l.shape as i32);
+        let hseq = self.b.ins().icmp_imm(IntCC::Equal, hs, hshape as i64);
+        let c4 = self.blk();
+        self.br(hseq, c4, bb);
+        self.b.switch_to_block(c4);
+        let hvp = self.b.ins().load(types::I64, TRUSTED, pr, l.vals_ptr as i32);
+        let fw = self.b.ins().load(types::I64, TRUSTED, hvp, (hidx as i64 * l.prop_size as i64) as i32);
+        let want_w = self.b.ins().iconst(types::I64, nobj as i64);
+        let feq = self.b.ins().icmp(IntCC::Equal, fw, want_w);
+        let c5 = self.blk();
+        self.br(feq, c5, bb);
+        self.b.switch_to_block(c5);
+        let view = self.buf_receiver_ok(&l, src, bb);
+        let off = if argc > off_idx { xs[off_idx as usize] } else { self.b.ins().f64const(0.0) };
+        let val = if info.write { Some(xs[0]) } else { None };
+        let consts: Vec<f64> = ops[pc + 3..callpc].iter().filter_map(|o| if let Op::Num(c) = o { Some(*c) } else { None }).collect();
+        let off_const = if consts.len() == argc as usize && argc > off_idx {
+            let c = consts[off_idx as usize];
+            if c >= 0.0 && c < 1.0e9 && c.fract() == 0.0 { Some(c as i64) } else { None }
+        } else {
+            None
+        };
+        let Some(r) = self.buf_access(&l, want, view, off, off_const, val, bb) else { unreachable!() };
+        if owned {
+            self.drop_at(src);
+        }
+        if stmt {
+            self.skip_to = Some(callpc + 1);
+        } else {
+            self.stack.push(Opd::Num(r));
+            self.skip_to = Some(callpc);
+        }
+        true
+    }
+
     fn push_macro(&mut self, pc: usize) -> bool {
         use overture_engine::fast_ic::{PC_HOLDER, PC_HSHAPE, PC_IDX, PC_KIND, PC_SHAPE};
         if !self.tier2 || !self.spec {
@@ -3458,7 +3616,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.br(isobj, c1, bb);
         self.b.switch_to_block(c1);
         let o = self.load_obj(src);
-        let sh = self.b.ins().load(types::I64, TRUSTED, o, l.shape as i32);
+        let sh = self.load_shape(o, &l);
         let eq = self.b.ins().icmp_imm(IntCC::Equal, sh, shape as i64);
         let c2 = self.blk();
         self.br(eq, c2, bb);
@@ -4008,7 +4166,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.br(isobj, c2, bb);
         self.b.switch_to_block(c2);
         let o = self.obj_ptr(w);
-        let sh = self.b.ins().load(types::I64, TRUSTED, o, l.shape as i32);
+        let sh = self.load_shape(o, &l);
         let eq = self.b.ins().icmp_imm(IntCC::Equal, sh, shape as i64);
         let c3 = self.blk();
         self.br(eq, c3, bb);
@@ -4064,7 +4222,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.switch_to_block(c1);
         let w = self.load_word(a);
         let o = self.obj_ptr(w);
-        let sh = self.b.ins().load(types::I64, TRUSTED, o, l.shape as i32);
+        let sh = self.load_shape(o, &l);
         let eq = self.b.ins().icmp_imm(IntCC::Equal, sh, shape as i64);
         let c2 = self.blk();
         self.br(eq, c2, bb);
@@ -4409,7 +4567,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 }
                 self.stack.pop();
             }
-            Op::Dup if self.push_macro(pc) => {}
+            Op::Dup if self.push_macro(pc) || self.buf_macro(pc) => {}
             Op::Dup => {
                 let i = self.stack.len() - 1;
                 match self.stack[i] {
