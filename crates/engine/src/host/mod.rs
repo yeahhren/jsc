@@ -5,6 +5,8 @@ mod child;
 mod crypto;
 #[cfg(feature = "ffi")]
 mod ffi;
+#[cfg(feature = "wasm")]
+mod wasm;
 #[cfg(feature = "ffi")]
 pub use ffi::register_builtin_library;
 mod net;
@@ -594,6 +596,11 @@ pub fn register_ffi() {
     crate::features::register_host_init("ffi", ffi::install);
 }
 
+#[cfg(feature = "wasm")]
+pub fn register_wasm() {
+    crate::features::register_host_init("wasm", wasm::install);
+}
+
 macro_rules! entry {
     ($feat:literal, $sym:ident, $reg:ident) => {
         #[cfg(feature = $feat)]
@@ -611,3 +618,4 @@ entry!("password", ov_feature_password, register_password);
 entry!("pubcrypto", ov_feature_pubcrypto, register_pubcrypto);
 entry!("bundler", ov_feature_bundler, register_bundler);
 entry!("ffi", ov_feature_ffi, register_ffi);
+entry!("wasm", ov_feature_wasm, register_wasm);

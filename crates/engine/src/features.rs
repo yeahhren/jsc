@@ -246,6 +246,8 @@ pub fn register_all() {
     crate::host::register_bundler();
     #[cfg(feature = "ffi")]
     crate::host::register_ffi();
+    #[cfg(feature = "wasm")]
+    crate::host::register_wasm();
     #[cfg(feature = "intl")]
     crate::builtins::register_intl();
     #[cfg(feature = "compile")]
