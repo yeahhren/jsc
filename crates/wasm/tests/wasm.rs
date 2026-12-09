@@ -14,3 +14,5 @@ mod tables;
 mod imports;
 #[path = "wasm/perf.rs"]
 mod perf;
+#[path = "wasm/extra.rs"]
+mod extra;
