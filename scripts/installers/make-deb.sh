@@ -13,7 +13,7 @@ deb_version="$(printf '%s' "$version" | sed 's/-/~/')"
 root="$(mktemp -d)/pkg"
 mkdir -p "$root/DEBIAN" "$root/usr/lib/overture" "$root/usr/bin" "$out"
 shopt -s nullglob
-for f in "$src"/overture "$src"/liboverture_*.a; do cp "$f" "$root/usr/lib/overture/"; done
+for f in "$src"/overture "$src"/liboverture_*.a "$src"/libskia*.a; do [ -f "$f" ] && cp "$f" "$root/usr/lib/overture/"; done
 chmod 755 "$root/usr/lib/overture/overture"
 ln -s ../lib/overture/overture "$root/usr/bin/overture"
 cat > "$root/DEBIAN/control" <<CTRL

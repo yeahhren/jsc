@@ -9,7 +9,7 @@ root="$(mktemp -d)/root"
 scripts="$(mktemp -d)"
 mkdir -p "$root/usr/local/lib/overture" "$root/usr/local/bin" "$out"
 shopt -s nullglob
-for f in "$src"/overture "$src"/liboverture_*.a; do cp "$f" "$root/usr/local/lib/overture/"; done
+for f in "$src"/overture "$src"/liboverture_*.a "$src"/libskia*.a; do [ -f "$f" ] && cp "$f" "$root/usr/local/lib/overture/"; done
 chmod 755 "$root/usr/local/lib/overture/overture"
 ln -s ../lib/overture/overture "$root/usr/local/bin/overture"
 cat > "$scripts/postinstall" <<'POST'

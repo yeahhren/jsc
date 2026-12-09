@@ -88,8 +88,13 @@ jobs:
           for f in overture overture.exe liboverture_rt.a liboverture_dynrt.a overture_rt.lib overture_dynrt.lib; do
             [ -f "$out/$f" ] && cp "$out/$f" dist/
           done
-          skia="$(ls -dt "$out"/build/skia-bindings-*/out/skia 2>/dev/null | head -1 || true)"
-          if [ -n "$skia" ]; then cp "$skia"/skia.lib "$skia"/skia-bindings.lib "$skia"/libskia.a "$skia"/libskia-bindings.a dist/ 2>/dev/null || true; fi
+          skia="$(find "$out/build" -type d -path '*skia-bindings-*/out/skia' 2>/dev/null | head -1)"
+          echo "skia dir: ${skia:-none}"
+          if [ -n "$skia" ]; then
+            for f in skia.lib skia-bindings.lib libskia.a libskia-bindings.a; do
+              [ -f "$skia/$f" ] && cp "$skia/$f" dist/
+            done
+          fi
           ls -la dist
 
       - uses: actions/upload-artifact@v4

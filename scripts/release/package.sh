@@ -8,7 +8,7 @@ name="overture-$version-$target"
 stage="$(mktemp -d)/$name"
 mkdir -p "$stage" "$out"
 shopt -s nullglob
-for f in "$src"/overture "$src"/overture.exe "$src"/*overture_rt.* "$src"/*overture_dynrt*.*; do
+for f in "$src"/overture "$src"/overture.exe "$src"/*overture_rt.* "$src"/*overture_dynrt*.* "$src"/skia.lib "$src"/skia-bindings.lib "$src"/libskia.a "$src"/libskia-bindings.a; do
   [ -f "$f" ] || continue
   case "$f" in *.pdb|*.d|*.exp) continue;; esac
   cp "$f" "$stage/"
