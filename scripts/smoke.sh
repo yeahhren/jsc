@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 set -uo pipefail
 target="${1:-$(rustc -vV | sed -n 's/^host: //p')}"
-bin="target/$target/release/overture"
+profile="${PROFILE:-release}"
+bin="target/$target/$profile/overture"
 case "$target" in *windows*) bin="$bin.exe"; ext=.exe;; *) ext=;; esac
 tmp="$(mktemp -d)"
 fail=0

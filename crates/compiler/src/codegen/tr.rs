@@ -1,5 +1,15 @@
 use super::*;
 
+trait WindowsArm {
+    fn is_windows_arm(&self) -> bool;
+}
+
+impl WindowsArm for target_lexicon::Triple {
+    fn is_windows_arm(&self) -> bool {
+        self.operating_system == target_lexicon::OperatingSystem::Windows && matches!(self.architecture, target_lexicon::Architecture::Aarch64(_))
+    }
+}
+
 fn fcc(op: CmpOp) -> FloatCC {
     match op {
         CmpOp::Eq => FloatCC::Equal,
@@ -111,10 +121,11 @@ impl<'a, 'b> Tr<'a, 'b> {
             None => {
                 let func = &mut *self.b.func;
                 let nref = func.declare_imported_user_function(UserExternalName { namespace: 1, index: id.as_u32() });
+                let paged = !self.env.isa.triple().is_windows_arm();
                 let g = func.create_global_value(ir::GlobalValueData::Symbol {
                     name: ExternalName::user(nref),
                     offset: ir::immediates::Imm64::new(0),
-                    colocated: true,
+                    colocated: paged,
                     tls: false,
                 });
                 if cache_key.0 {
@@ -245,7 +256,12 @@ impl<'a, 'b> Tr<'a, 'b> {
                     let p = self.b.ins().iconst(types::I64, addr);
                     self.b.ins().load(types::I64, TRUSTED, p, 0)
                 } else {
-                    let r = self.fn_ref(*fid);
+                    let r = if self.env.isa.triple().is_windows_arm() {
+                        let sig = func_sig(self.env.call_conv, &self.env.m.funcs[*fid as usize]);
+                        self.import(self.env.funcs[*fid as usize], sig, false)
+                    } else {
+                        self.fn_ref(*fid)
+                    };
                     self.b.ins().func_addr(types::I64, r)
                 };
                 self.set(*d, a);

@@ -15,3 +15,7 @@ serde_json = "1"
 overture-compiler = { path = "../compiler" }
 overture-engine = { path = "../engine" }
 overture-rt = { path = "../rt" }
+ureq = { version = "2.12", default-features = false, features = ["tls", "json"] }
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
+tar = { version = "0.4", default-features = false }
+sha2 = "0.10"

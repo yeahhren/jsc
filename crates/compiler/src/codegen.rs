@@ -35,8 +35,12 @@ pub struct IsaOptions {
 
 pub fn make_isa(o: &IsaOptions) -> Result<Isa> {
     let mut flags = settings::builder();
+    let windows_arm = match &o.triple {
+        Some(t) => t.contains("windows") && t.contains("aarch64"),
+        None => cfg!(all(windows, target_arch = "aarch64")),
+    };
     flags.set("opt_level", if o.opt_speed { "speed" } else { "none" })?;
-    flags.set("is_pic", if o.pic { "true" } else { "false" })?;
+    flags.set("is_pic", if o.pic && !windows_arm { "true" } else { "false" })?;
     flags.set("enable_verifier", if o.verify { "true" } else { "false" })?;
     flags.set("preserve_frame_pointers", if o.frame_pointers { "true" } else { "false" })?;
     flags.set("regalloc_algorithm", if o.fast_regalloc { "single_pass" } else { "backtracking" })?;
@@ -174,7 +178,8 @@ pub fn compile_all<M: Module>(module: &mut M, env: &Env, only: Option<&[Fid]>, t
     };
     let work = |fid: &Fid| -> Result<(Fid, Context)> {
         let mut fbctx = FunctionBuilderContext::new();
-        let func = translate(env, *fid, &mut fbctx);
+        let mut func = translate(env, *fid, &mut fbctx);
+        crate::fast::absolute_symbols(&*env.isa, &mut func);
         let mut ctx = Context::for_function(func);
         if let Some(e) = ctx.compile(&*env.isa, &mut ControlPlane::default()).err().map(|e| format!("{:?}", e.inner)) {
             return Err(anyhow!(
@@ -276,6 +281,7 @@ pub fn emit_c_main<M: Module>(module: &mut M, env: &Env, js_main: FuncId) -> Res
         b.seal_all_blocks();
         b.finalize(env.isa.frontend_config());
     }
+    crate::fast::absolute_symbols(&*env.isa, &mut ctx.func);
     module.define_function(id, &mut ctx)?;
     Ok(())
 }

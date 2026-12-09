@@ -2,6 +2,8 @@ mod config;
 mod dynamic;
 mod init;
 mod ui;
+mod upgrade;
+mod version;
 
 use anyhow::{anyhow, bail, Result};
 use overture_base::term::{self, Mode};
@@ -25,6 +27,10 @@ struct Args {
     lto_set: bool,
     target_set: bool,
     frames: Option<u64>,
+    check: bool,
+    pre: Option<bool>,
+    want_version: Option<String>,
+    force: bool,
     opts: CompileOptions,
     rest: Vec<String>,
 }
@@ -57,6 +63,10 @@ fn parse_args() -> Result<Args> {
         lto_set: false,
         target_set: false,
         frames: None,
+        check: false,
+        pre: None,
+        want_version: None,
+        force: false,
         opts: CompileOptions::default(),
         rest: vec![],
     };
@@ -71,7 +81,13 @@ fn parse_args() -> Result<Args> {
             "-O" | "--option" => a.option_flags.push(it.next().ok_or_else(|| anyhow!("{x} needs key=value"))?),
             "-q" | "--quiet" => a.quiet = true,
             "-h" | "--help" => a.cmd = "help".to_string(),
-            "-V" | "--version" => a.cmd = "version".to_string(),
+            "-V" => a.cmd = "version".to_string(),
+            "--version" if a.cmd == "upgrade" => a.want_version = Some(it.next().ok_or_else(|| anyhow!("--version needs a version"))?),
+            "--version" => a.cmd = "version".to_string(),
+            "--check" => a.check = true,
+            "--pre" => a.pre = Some(true),
+            "--stable" => a.pre = Some(false),
+            "--force" => a.force = true,
             "--color" => {
                 let v = it.next().unwrap_or_default();
                 a.color = Some(Mode::parse(&v).ok_or_else(|| anyhow!("--color takes auto, always or never, not `{v}`"))?);
@@ -133,6 +149,7 @@ fn ms(d: Duration) -> String {
 const STACK_BYTES: usize = 256 * 1024 * 1024;
 
 fn main() {
+    upgrade::cleanup();
     overture_base::crash::install("overture", ui::VERSION);
     let h = std::thread::Builder::new().stack_size(STACK_BYTES).spawn(real_main);
     let r = match h {
@@ -342,12 +359,15 @@ fn real_main() -> Result<()> {
     match a.cmd.as_str() {
         "" | "help" => {
             print!("{}", ui::help());
+            ui::update_hint();
             return Ok(());
         }
         "version" => {
-            println!("overture {}", ui::VERSION);
+            println!("overture {}", version::long());
+            ui::update_hint();
             return Ok(());
         }
+        "upgrade" => return upgrade::run(upgrade::Options { check: a.check, pre: a.pre, version: a.want_version.clone(), force: a.force }),
         "options" => {
             print!("{}", ui::options_table(a.file.as_ref().and_then(|f| f.to_str())));
             return Ok(());

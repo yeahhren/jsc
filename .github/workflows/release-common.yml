@@ -1,0 +1,277 @@
+name: release-common
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        type: string
+        required: true
+      tag:
+        type: string
+        required: true
+      channel:
+        type: string
+        required: true
+      commit:
+        type: string
+        required: true
+      ref:
+        type: string
+        required: true
+      prev:
+        type: string
+        default: ""
+      prerelease:
+        type: boolean
+        required: true
+      draft:
+        type: boolean
+        default: false
+      sign:
+        type: boolean
+        default: false
+      signing_url:
+        type: string
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    uses: ./.github/workflows/build.yml
+    with:
+      profile: release
+      version: ${{ inputs.version }}
+      channel: ${{ inputs.channel }}
+      commit: ${{ inputs.commit }}
+      ref: ${{ inputs.ref }}
+
+  sign-binaries:
+    name: sign windows binaries
+    needs: build
+    if: inputs.sign
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: build-release-*-pc-windows-msvc-tools
+          path: unsigned
+
+      - uses: ./.github/actions/remote-sign
+        with:
+          url: ${{ inputs.signing_url }}
+          root: unsigned
+          pattern: overture.exe
+
+      - name: Stage
+        run: |
+          for t in x86_64-pc-windows-msvc aarch64-pc-windows-msvc; do
+            mkdir -p "signed/$t"
+            cp "unsigned/build-release-$t-tools/overture.exe" "signed/$t/overture.exe"
+          done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: signed-binaries
+          path: signed
+          if-no-files-found: error
+          retention-days: 3
+
+  installers:
+    name: installer ${{ matrix.kind }} ${{ matrix.target }}
+    needs: [build, sign-binaries]
+    if: ${{ !cancelled() && needs.build.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.sign-binaries.result) }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { kind: setup, target: x86_64-pc-windows-msvc, os: windows-latest }
+          - { kind: setup, target: aarch64-pc-windows-msvc, os: windows-11-arm }
+          - { kind: pkg, target: x86_64-apple-darwin, os: macos-15-intel }
+          - { kind: pkg, target: aarch64-apple-darwin, os: macos-latest }
+          - { kind: deb, target: x86_64-unknown-linux-gnu, os: ubuntu-latest }
+          - { kind: deb, target: aarch64-unknown-linux-gnu, os: ubuntu-24.04-arm }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: build-release-${{ matrix.target }}-*
+          path: payload
+          merge-multiple: true
+
+      - name: Use signed binary
+        if: needs.sign-binaries.result == 'success' && matrix.kind == 'setup'
+        uses: actions/download-artifact@v4
+        with:
+          name: signed-binaries
+          path: signed
+
+      - name: Overlay signed binary
+        if: needs.sign-binaries.result == 'success' && matrix.kind == 'setup'
+        run: cp signed/${{ matrix.target }}/overture.exe payload/overture.exe
+
+      - name: Setup executable
+        if: matrix.kind == 'setup'
+        shell: pwsh
+        run: |
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          New-Item -ItemType Directory -Force -Path installers | Out-Null
+          & $iscc "/DVersion=${{ inputs.version }}" "/DTarget=${{ matrix.target }}" "/DSource=$PWD\payload" "/DOutDir=$PWD\installers" "scripts\installers\overture.iss"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: macOS package
+        if: matrix.kind == 'pkg'
+        run: scripts/installers/make-pkg.sh ${{ matrix.target }} ${{ inputs.version }} payload installers
+
+      - name: Debian package
+        if: matrix.kind == 'deb'
+        run: scripts/installers/make-deb.sh ${{ matrix.target }} ${{ inputs.version }} payload installers
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installer-${{ matrix.target }}-${{ matrix.kind }}
+          path: installers/*
+          if-no-files-found: error
+          retention-days: 3
+
+  sign-installers:
+    name: sign windows installers
+    needs: installers
+    if: inputs.sign
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: installer-*-pc-windows-msvc-setup
+          path: setup
+          merge-multiple: true
+
+      - uses: ./.github/actions/remote-sign
+        with:
+          url: ${{ inputs.signing_url }}
+          root: setup
+          pattern: "*.exe"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: signed-installers
+          path: setup
+          if-no-files-found: error
+          retention-days: 3
+
+  publish:
+    needs: [build, installers, sign-binaries, sign-installers]
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.installers.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.sign-binaries.result) && contains(fromJSON('["success","skipped"]'), needs.sign-installers.result) }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: build-release-*
+          path: payload
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: installer-*
+          path: installers
+          merge-multiple: true
+
+      - name: Use signed artifacts
+        if: inputs.sign
+        uses: actions/download-artifact@v4
+        with:
+          pattern: signed-*
+          path: signed
+
+      - name: Package archives
+        run: |
+          mkdir -p assets
+          for dir in payload/build-release-*-*; do
+            name="$(basename "$dir")"
+            target="${name#build-release-}"
+            target="${target%-*}"
+            group="${name##*-}"
+            mkdir -p "merged/$target"
+            cp -r "$dir"/. "merged/$target/"
+          done
+          if [ -d signed/signed-binaries ]; then
+            for t in signed/signed-binaries/*; do cp "$t/overture.exe" "merged/$(basename "$t")/overture.exe"; done
+          fi
+          for dir in merged/*; do
+            target="$(basename "$dir")"
+            scripts/release/package.sh "$target" "${{ inputs.version }}" "$dir" assets
+          done
+          cp installers/* assets/
+          if [ -d signed/signed-installers ]; then cp signed/signed-installers/*.exe assets/; fi
+          cp scripts/installers/install.sh scripts/installers/install.ps1 assets/
+          (cd assets && sha256sum * > SHA256SUMS && cat SHA256SUMS)
+
+      - name: Release notes
+        run: |
+          args=(--to "${{ inputs.commit }}" --repo "${{ github.repository }}" --tag "${{ inputs.tag }}" --title "${{ inputs.tag }}" --date "$(date -u +%F)")
+          if [ -n "${{ inputs.prev }}" ]; then args+=(--from "${{ inputs.prev }}"); fi
+          node scripts/release/release.mjs notes "${args[@]}" > notes.md
+          cat >> notes.md <<'NOTES'
+
+          ### Install
+
+          ```sh
+          curl -fsSL https://github.com/${{ github.repository }}/releases/download/${{ inputs.tag }}/install.sh | sh
+          ```
+
+          ```powershell
+          irm https://github.com/${{ github.repository }}/releases/download/${{ inputs.tag }}/install.ps1 | iex
+          ```
+
+          Or run `overture upgrade` from an existing install. Verify downloads against `SHA256SUMS`.
+          NOTES
+          cat notes.md
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          flags=(--title "${{ inputs.tag }}" --notes-file notes.md --target "${{ inputs.commit }}")
+          if [ "${{ inputs.prerelease }}" = "true" ]; then flags+=(--prerelease); elif [ "${{ inputs.draft }}" = "true" ]; then flags+=(--draft); else flags+=(--latest); fi
+          if gh release view "${{ inputs.tag }}" >/dev/null 2>&1; then gh release delete "${{ inputs.tag }}" --yes --cleanup-tag; fi
+          gh release create "${{ inputs.tag }}" assets/* "${flags[@]}"
+
+      - name: Prune old pre-releases
+        if: inputs.prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release list --limit 200 --json tagName,isPrerelease,createdAt \
+            --jq '[.[] | select(.isPrerelease)] | sort_by(.createdAt) | reverse | .[15:] | .[].tagName' |
+            while read -r tag; do gh release delete "$tag" --yes --cleanup-tag; done

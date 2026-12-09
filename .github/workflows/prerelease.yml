@@ -1,0 +1,47 @@
+name: prerelease
+
+on:
+  push:
+    branches: [canary]
+    paths-ignore: ["**.md", "docs/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  id-token: write
+
+concurrency:
+  group: prerelease-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      tag: ${{ steps.v.outputs.tag }}
+      commit: ${{ steps.sha.outputs.sha }}
+      prev: ${{ steps.v.outputs.prev }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - id: sha
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - id: v
+        run: node scripts/release/release.mjs version --channel pre --github
+
+  release:
+    needs: version
+    uses: ./.github/workflows/release-common.yml
+    with:
+      version: ${{ needs.version.outputs.version }}
+      tag: ${{ needs.version.outputs.tag }}
+      channel: pre
+      commit: ${{ needs.version.outputs.commit }}
+      ref: ${{ needs.version.outputs.commit }}
+      prev: ${{ needs.version.outputs.prev }}
+      prerelease: true
