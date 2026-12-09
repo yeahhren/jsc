@@ -8,6 +8,7 @@ pub fn run(file: &Path, jit: bool) -> Result<i32> {
     let source = overture_compiler::dynbuild::prepare(file)?.text;
     let mut vm = Vm::new();
     vm.set_stack_budget(64 << 20);
+    vm.script_origin = std::rc::Rc::from(std::path::absolute(file).unwrap_or_else(|_| file.to_path_buf()).to_string_lossy().as_ref());
     if jit {
         overture_compiler::bc::enable_native_jit(true)?;
     }

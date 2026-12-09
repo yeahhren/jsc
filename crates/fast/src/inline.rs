@@ -444,7 +444,25 @@ pub(super) fn elide_jumps(ops: &mut [Op]) {
     }
 }
 
-pub(super) fn copy_code(c: &FuncCode, mut ops: Vec<Op>, strs: Vec<JsStr>, layouts: Vec<Rc<ScopeLayout>>, fn_layout: Rc<ScopeLayout>) -> FuncCode {
+pub(super) fn remap_positions(p: &[(u32, u32, u32)], newpc: &[usize]) -> Vec<(u32, u32, u32)> {
+    if newpc.is_empty() {
+        return p.to_vec();
+    }
+    let mut out: Vec<(u32, u32, u32)> = Vec::with_capacity(p.len());
+    for &(pc, line, col) in p {
+        let n = newpc.get(pc as usize).copied().unwrap_or(0) as u32;
+        match out.last_mut() {
+            Some(last) if last.0 == n => {
+                last.1 = line;
+                last.2 = col;
+            }
+            _ => out.push((n, line, col)),
+        }
+    }
+    out
+}
+
+pub(super) fn copy_code(c: &FuncCode, mut ops: Vec<Op>, strs: Vec<JsStr>, layouts: Vec<Rc<ScopeLayout>>, fn_layout: Rc<ScopeLayout>, newpc: &[usize]) -> FuncCode {
     elide_jumps(&mut ops);
     FuncCode {
         name: c.name.clone(),
@@ -469,7 +487,7 @@ pub(super) fn copy_code(c: &FuncCode, mut ops: Vec<Op>, strs: Vec<JsStr>, layout
         param_slots: c.param_slots.clone(),
         simple_params: c.simple_params,
         self_slot: c.self_slot,
-        lines: c.lines.clone(),
+        positions: remap_positions(&c.positions, newpc),
         origin: c.origin.clone(),
         native: Cell::new(c.native.get()),
         fast: Cell::new(c.fast.get()),
@@ -724,7 +742,7 @@ pub fn expand_round(all: &[Rc<FuncCode>], ix: &Index, idx: usize, definable: &[b
     if out.len() > max_total_ops() {
         return None;
     }
-    let code = copy_code(caller, out, strs, layouts, fn_layout);
+    let code = copy_code(caller, out, strs, layouts, fn_layout, &newpc);
     if plan::build(&code).is_none() {
         return None;
     }
@@ -1077,7 +1095,7 @@ pub fn expand_fb(all: &[Rc<FuncCode>], idx: usize, chosen: &[(usize, usize)], ba
     if out.len() > max_total_ops() {
         return None;
     }
-    let code = copy_code(caller, out, strs, layouts, caller.fn_layout.clone());
+    let code = copy_code(caller, out, strs, layouts, caller.fn_layout.clone(), &newpc);
     plan::build(&code)?;
     Some(FbExpanded { code, targets, newpc, origin: org })
 }
@@ -1117,7 +1135,7 @@ pub fn expand_tree(root: &Rc<FuncCode>) -> Tree {
     for round in 1..lto_rounds() {
         let cur: Vec<Rc<FuncCode>> = (0..all.len())
             .map(|i| match &exps[i] {
-                Some(e) => Rc::new(copy_code(&e.code, e.code.ops.clone(), e.code.strs.clone(), e.code.layouts.clone(), e.code.fn_layout.clone())),
+                Some(e) => Rc::new(copy_code(&e.code, e.code.ops.clone(), e.code.strs.clone(), e.code.layouts.clone(), e.code.fn_layout.clone(), &[])),
                 None => all[i].clone(),
             })
             .collect();
@@ -1154,7 +1172,7 @@ fn rebuild(c: &Rc<FuncCode>, counter: &mut usize, exps: &mut [Option<Expanded>])
             Rc::new(code)
         }
         None if changed => {
-            let mut code = copy_code(c, c.ops.clone(), c.strs.clone(), c.layouts.clone(), c.fn_layout.clone());
+            let mut code = copy_code(c, c.ops.clone(), c.strs.clone(), c.layouts.clone(), c.fn_layout.clone(), &[]);
             code.funcs = children;
             Rc::new(code)
         }

@@ -34,6 +34,8 @@ pub mod objref;
 pub mod objops;
 pub mod ops;
 pub mod shape;
+pub mod srcpos;
+pub mod stackmap;
 pub mod promise;
 pub mod property;
 pub mod propvec;

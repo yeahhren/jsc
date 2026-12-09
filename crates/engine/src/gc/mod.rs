@@ -4,7 +4,7 @@ pub mod collect;
 pub mod handle;
 pub mod roots;
 pub mod space;
-mod sys;
+pub(crate) mod sys;
 pub mod trace;
 
 use std::alloc::{GlobalAlloc, Layout};

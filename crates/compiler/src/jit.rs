@@ -69,6 +69,7 @@ impl HotSession {
             verify: opts.verify,
             native_cpu: true,
             fast_regalloc: !opts.optimize,
+            frame_pointers: false,
         })?;
         let table: &'static mut [u64] = unsafe { &mut *overture_engine::gc::pin_slice(vec![0u64; TABLE_SIZE].into_boxed_slice()) };
         let globals: &'static mut [u64] = unsafe { &mut *overture_engine::gc::pin_slice(vec![0u64; GLOBALS_SIZE].into_boxed_slice()) };

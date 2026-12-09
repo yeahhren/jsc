@@ -18,6 +18,7 @@ pub fn native_object(root: &Rc<FuncCode>, image: &[u8], inline_targets: &[Vec<us
         verify: opts.verify,
         native_cpu: opts.native_cpu,
         fast_regalloc: !opts.optimize,
+        frame_pointers: overture_base::options().stack_frames,
     })?;
     let cc = isa.default_call_conv();
     let frontend = isa.frontend_config();
@@ -32,6 +33,7 @@ pub fn native_object(root: &Rc<FuncCode>, image: &[u8], inline_targets: &[Vec<us
     let mut ctx = Context::new();
     let mut fbc = FunctionBuilderContext::new();
     let mut entries = Vec::with_capacity(all.len());
+    let mut variants: Vec<(usize, cranelift_module::FuncId)> = Vec::new();
     let mut site_rows: Vec<[Option<cranelift_module::DataId>; crate::fast::SITE_COLS]> = Vec::with_capacity(all.len());
     let predict_on = overture_base::options().opt_predict;
     let prediction = if predict_on { crate::fast::predict::run(&all) } else { crate::fast::predict::Prediction::default() };
@@ -81,17 +83,20 @@ pub fn native_object(root: &Rc<FuncCode>, image: &[u8], inline_targets: &[Vec<us
             let done = crate::fast::define(&mut module, &mut ctx, &mut fbc, fid, &helpers, code, cc, frontend, Some(&sites), &targets, crate::fast::Mode::Fast)?;
             if done {
                 fast = Some(fid);
+                variants.push((i, fid));
                 if let Some(k) = arities[i] {
                     let mut pure_id = None;
                     if crate::fast::pure_arity(code) == Some(k) {
                         let pid = module.declare_function(&format!("ov_pure_{i}"), Linkage::Local, &crate::fast::emit::pure_sig(cc, k))?;
                         if crate::fast::define(&mut module, &mut ctx, &mut fbc, pid, &helpers, code, cc, frontend, Some(&sites), &targets, crate::fast::Mode::Pure { arity: k, this_id: pid })? {
                             pure_id = Some(pid);
+                            variants.push((i, pid));
                         }
                     }
                     let nid = module.declare_function(&format!("ov_num_{i}"), Linkage::Local, &crate::fast::emit::num_sig(cc, k))?;
                     if crate::fast::define(&mut module, &mut ctx, &mut fbc, nid, &helpers, code, cc, frontend, Some(&sites), &targets, crate::fast::Mode::Num { arity: k, pure_target: pure_id })? {
                         num = Some(nid);
+                        variants.push((i, nid));
                     }
                 }
             }
@@ -106,7 +111,7 @@ pub fn native_object(root: &Rc<FuncCode>, image: &[u8], inline_targets: &[Vec<us
         use rayon::prelude::*;
         let align = module.isa().function_alignment().minimum as u64;
         let isa = module.isa();
-        let compiled: Vec<Result<(cranelift_module::FuncId, Vec<u8>, Vec<cranelift_module::ModuleReloc>)>> = jobs
+        let compiled: Vec<Result<(cranelift_module::FuncId, Vec<u8>, Vec<cranelift_module::ModuleReloc>, Option<crate::fast::pcmap::Unit>)>> = jobs
             .into_par_iter()
             .map(|(id, func)| {
                 let mut c = Context::for_function(func);
@@ -115,14 +120,19 @@ pub fn native_object(root: &Rc<FuncCode>, image: &[u8], inline_targets: &[Vec<us
                 }
                 let code = c.compiled_code().ok_or_else(|| anyhow!("no compiled code"))?;
                 let relocs = code.buffer.relocs().iter().map(|r| cranelift_module::ModuleReloc::from_mach_reloc(r, &c.func, id)).collect();
-                Ok((id, code.code_buffer().to_vec(), relocs))
+                let unit = crate::fast::pcmap::enabled().then(|| crate::fast::pcmap::unit_of(&c.func, code));
+                Ok((id, code.code_buffer().to_vec(), relocs, unit))
             })
             .collect();
         for r in compiled {
-            let (id, bytes, relocs) = r?;
+            let (id, bytes, relocs, unit) = r?;
             module.define_function_bytes(id, align.max(16), &bytes, &relocs)?;
+            if let Some(u) = unit {
+                crate::fast::pcmap::record(id, u);
+            }
         }
     }
+    define_stackmap(&mut module, &variants)?;
     let mut d = DataDescription::new();
     d.define(vec![0u8; site_rows.len() * crate::fast::SITE_COLS * 8].into_boxed_slice());
     for (i, row) in site_rows.iter().enumerate() {
@@ -220,6 +230,51 @@ pub fn native_object(root: &Rc<FuncCode>, image: &[u8], inline_targets: &[Vec<us
     module.finish().emit().map_err(|e| anyhow!("object emission failed: {e}"))
 }
 
+fn define_stackmap<M: Module>(module: &mut M, variants: &[(usize, cranelift_module::FuncId)]) -> Result<()> {
+    const ENTRY: usize = 24;
+    let mut entries: Vec<(usize, cranelift_module::FuncId, crate::fast::pcmap::Unit)> = Vec::new();
+    for (i, id) in variants {
+        if let Some(u) = crate::fast::pcmap::take(*id) {
+            entries.push((*i, *id, u));
+        }
+    }
+    let mut rows: Vec<u8> = Vec::new();
+    let mut buf = vec![0u8; (entries.len() * ENTRY).max(8)];
+    let mut at = 0u32;
+    for (n, (fidx, _, unit)) in entries.iter().enumerate() {
+        let base = n * ENTRY + 8;
+        buf[base..base + 4].copy_from_slice(&(unit.size as u32).to_le_bytes());
+        buf[base + 4..base + 8].copy_from_slice(&(*fidx as u32).to_le_bytes());
+        buf[base + 8..base + 12].copy_from_slice(&at.to_le_bytes());
+        buf[base + 12..base + 16].copy_from_slice(&(unit.rows.len() as u32).to_le_bytes());
+        for r in &unit.rows {
+            rows.extend_from_slice(&r.off.to_le_bytes());
+            rows.extend_from_slice(&r.pc.to_le_bytes());
+        }
+        at += unit.rows.len() as u32;
+    }
+    let mut d = DataDescription::new();
+    d.define(buf.into_boxed_slice());
+    d.set_align(8);
+    for (n, (_, id, _)) in entries.iter().enumerate() {
+        let r = module.declare_func_in_data(*id, &mut d);
+        d.write_function_addr((n * ENTRY) as u32, r);
+    }
+    let table = module.declare_data("ov_stackmap", Linkage::Export, false, false)?;
+    module.define_data(table, &d)?;
+    let tab = module.declare_data("ov_stackmap_tab", Linkage::Export, false, false)?;
+    let mut d = DataDescription::new();
+    rows.resize(rows.len().max(8), 0);
+    d.define(rows.into_boxed_slice());
+    d.set_align(4);
+    module.define_data(tab, &d)?;
+    let count = module.declare_data("ov_stackmap_count", Linkage::Export, false, false)?;
+    let mut d = DataDescription::new();
+    d.define((entries.len() as u64).to_le_bytes().to_vec().into_boxed_slice());
+    module.define_data(count, &d)?;
+    Ok(())
+}
+
 fn site_data<M: Module>(module: &mut M, kind: &str, func: usize, n: usize, size: usize) -> Result<Option<cranelift_module::DataId>> {
     if n == 0 {
         return Ok(None);
@@ -277,7 +332,7 @@ pub fn prepare(src: &Path) -> Result<Prepared> {
 pub fn build_executable(src: &Path, out: &Path, opts: &CompileOptions, force_intl: bool) -> Result<BuildReport> {
     let text = prepare(src)?.text;
     let t0 = Instant::now();
-    let origin: Rc<str> = Rc::from(src.to_string_lossy().as_ref());
+    let origin: Rc<str> = Rc::from(std::path::absolute(src).unwrap_or_else(|_| src.to_path_buf()).to_string_lossy().as_ref());
     let mut code = overture_engine::compiler::compile_script_in(&text, origin).map_err(|e| anyhow!("{}", e.0))?;
     drop_completion_value(&mut code);
     crate::fast::inline::set_lto(opts.lto);

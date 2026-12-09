@@ -4,6 +4,7 @@ use super::{fail, CResult, Cleanup, Compiler, Ctl, Scope, ScopeKind, TargetKind}
 use crate::bytecode::Op;
 use crate::string::JsStr;
 use oxc_ast::ast::*;
+use oxc_span::GetSpan;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum BindKind {
@@ -105,6 +106,7 @@ impl<'s> Compiler<'s> {
 
     pub fn stmt(&mut self, s: &Statement<'_>) -> CResult<()> {
         let labels = std::mem::take(&mut self.f().pending_labels);
+        self.mark(s.span().start);
         if self.f().is_script
             && matches!(
                 s,
@@ -196,6 +198,7 @@ impl<'s> Compiler<'s> {
             }
             Statement::ThrowStatement(t) => {
                 self.expr(&t.argument)?;
+                self.mark(t.span.start);
                 self.emit(Op::Throw);
             }
             Statement::TryStatement(t) => {

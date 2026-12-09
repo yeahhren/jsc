@@ -29,6 +29,8 @@ pub struct IsaOptions {
     pub native_cpu: bool,
 
     pub fast_regalloc: bool,
+
+    pub frame_pointers: bool,
 }
 
 pub fn make_isa(o: &IsaOptions) -> Result<Isa> {
@@ -36,7 +38,7 @@ pub fn make_isa(o: &IsaOptions) -> Result<Isa> {
     flags.set("opt_level", if o.opt_speed { "speed" } else { "none" })?;
     flags.set("is_pic", if o.pic { "true" } else { "false" })?;
     flags.set("enable_verifier", if o.verify { "true" } else { "false" })?;
-    flags.set("preserve_frame_pointers", "false")?;
+    flags.set("preserve_frame_pointers", if o.frame_pointers { "true" } else { "false" })?;
     flags.set("regalloc_algorithm", if o.fast_regalloc { "single_pass" } else { "backtracking" })?;
     let flags = settings::Flags::new(flags);
     match &o.triple {

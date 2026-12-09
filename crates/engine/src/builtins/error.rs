@@ -39,7 +39,7 @@ pub fn construct_error(
         Some(nt) => vm.proto_from_constructor(nt, proto)?,
         None => proto.clone(),
     };
-    let e = Obj::new(Some(p), Class::Error);
+    let e = Obj::new(Some(p), Class::Error(crate::stackmap::capture_for_construct(vm, nt)));
     if !message.is_undefined() {
         let s = vm.to_string(message)?;
         e.set_raw("message", Value::Str(s), HIDDEN);
@@ -69,20 +69,58 @@ fn error_to_string(vm: &mut Vm, this: &Value) -> JsResult<Value> {
     Ok(Value::Str(JsStr::from(format!("{name}: {msg}"))))
 }
 
+fn stack_header(vm: &mut Vm, this: &Value) -> String {
+    match error_to_string(vm, this) {
+        Ok(v) if v.is_str() => v.as_str().unwrap().to_rust(),
+        _ => String::from("Error"),
+    }
+}
+
+fn capture_stack_trace(vm: &mut Vm, args: &[Value]) -> JsResult<Value> {
+    let target = arg(args, 0);
+    let View::Obj(o) = target.view() else {
+        return vm.type_error("Invalid argument");
+    };
+    let Some(limit) = crate::stackmap::trace_limit(vm) else {
+        return Ok(Value::Undefined);
+    };
+    let skip = match arg(args, 1).view() {
+        View::Obj(f) => match &f.borrow().class {
+            Class::Function(k) => match &**k {
+                crate::object::FuncKind::Closure(c) => Some(c.code.clone()),
+                _ => None,
+            },
+            _ => None,
+        },
+        _ => None,
+    };
+    let mut sites = crate::stackmap::capture(vm, if skip.is_some() { limit + 64 } else { limit });
+    if let Some(code) = skip {
+        sites = match sites.iter().position(|s| std::rc::Rc::ptr_eq(&s.code, &code)) {
+            Some(i) => sites.split_off(i + 1),
+            None => Vec::new(),
+        };
+    }
+    sites.truncate(limit);
+    if let Class::Error(slot) = &mut o.borrow_mut().class {
+        *slot = Some(Box::new(crate::stackmap::Trace { sites }));
+        return Ok(Value::Undefined);
+    }
+    let text = format!("{}{}", stack_header(vm, &target), crate::stackmap::format(&sites));
+    vm.create_data_property(o, &PropKey::name("stack"), Value::str(&text))?;
+    Ok(Value::Undefined)
+}
+
 fn init_stack(vm: &mut Vm, base_proto: &Obj) {
     let getter = vm.native_fn("get stack", 0, |vm, this, _, _| {
         let View::Obj(o) = this.view() else {
             return vm.type_error("Error.prototype.stack getter called on non-object");
         };
-        if !matches!(o.borrow().class, Class::Error) {
-            return Ok(Value::Undefined);
-        }
-        let header = match error_to_string(vm, this) {
-            Ok(v) if v.is_str() => v.as_str().unwrap().to_rust(),
-            _ => String::from("Error"),
+        let frames = match &o.borrow().class {
+            Class::Error(Some(t)) => crate::stackmap::format(&t.sites),
+            _ => return Ok(Value::Undefined),
         };
-        Ok(Value::str(&format!("{header}
-    at <anonymous>")))
+        Ok(Value::str(&format!("{}{frames}", stack_header(vm, this))))
     });
     let home = base_proto.clone();
     let setter = vm.native_fn("set stack", 1, move |vm, this, args, _| {
@@ -135,9 +173,10 @@ pub fn init(vm: &mut Vm) {
     init_stack(vm, &base_proto);
     vm.def_fn(&base_proto, "toString", 0, |vm, this, _, _| error_to_string(vm, this));
     if let Some(base) = base_ctor {
-        vm.def_fn(&base, "captureStackTrace", 1, |_, _, _, _| Ok(Value::Undefined));
+        vm.def_fn(&base, "captureStackTrace", 2, |vm, _, args, _| capture_stack_trace(vm, args));
+        base.set_raw("stackTraceLimit", Value::Num(10.0), crate::property::ALL);
         vm.def_fn(&base, "isError", 1, |_, _, args, _| {
-            Ok(Value::Bool(args.first().and_then(|v| v.as_object()).map_or(false, |o| matches!(o.borrow().class, Class::Error))))
+            Ok(Value::Bool(args.first().and_then(|v| v.as_object()).map_or(false, |o| matches!(o.borrow().class, Class::Error(_)))))
         });
         init_aggregate(vm, &base_proto, &base);
         init_suppressed(vm, &base_proto, &base);
@@ -181,7 +220,7 @@ fn init_suppressed(vm: &mut Vm, base_proto: &Obj, base_ctor: &Obj) {
 
 pub fn aggregate_error(vm: &mut Vm, errors: Vec<Value>) -> Value {
     let proto = vm.intr.protos.get("AggregateError.prototype").cloned().unwrap_or_else(|| vm.intr.object_proto.clone());
-    let e = Obj::new(Some(proto), Class::Error);
+    let e = Obj::new(Some(proto), Class::Error(crate::stackmap::capture_for_error(vm)));
     e.set_raw("message", Value::str("All promises were rejected"), HIDDEN);
     let list = vm.new_array(errors);
     e.set_raw("errors", Value::Obj(list), HIDDEN);

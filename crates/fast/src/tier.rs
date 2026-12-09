@@ -31,6 +31,7 @@ struct Attempt {
     fc: usize,
     sites: SiteAddrs,
     osr: Option<(usize, Option<emit::OsrMap>)>,
+    outer: Option<Vec<u32>>,
 }
 
 struct Job {
@@ -79,7 +80,7 @@ fn make_isa() -> Result<OwnedTargetIsa> {
     flags.set("opt_level", &opt)?;
     flags.set("is_pic", "false")?;
     flags.set("enable_verifier", "false")?;
-    flags.set("preserve_frame_pointers", "false")?;
+    flags.set("preserve_frame_pointers", if overture_base::options().stack_frames { "true" } else { "false" })?;
     let ra = overture_base::options().tier_regalloc.clone();
     flags.set("regalloc_algorithm", &ra)?;
     let flags = settings::Flags::new(flags);
@@ -102,8 +103,9 @@ impl Worker {
         Ok(Worker { module, helpers, cc, frontend, ctx, fbc: FunctionBuilderContext::new(), counter: 0, _isa: isa })
     }
 
-    fn build(&mut self, fc: &FuncCode, sites: &SiteAddrs, mode: crate::Mode) -> Result<usize> {
+    fn build(&mut self, fc: &FuncCode, sites: &SiteAddrs, mode: crate::Mode, owner: usize, outer: Option<&[u32]>) -> Result<usize> {
         self.counter += 1;
+        let osr = matches!(mode, crate::Mode::Osr { .. });
         let sig = match &mode {
             crate::Mode::Osr { .. } => emit::osr_sig(self.cc),
             _ => emit::fast_sig(self.cc),
@@ -115,16 +117,25 @@ impl Worker {
             return Err(anyhow!("not definable"));
         }
         self.module.finalize_definitions()?;
-        Ok(self.module.get_finalized_function(id) as usize)
+        let start = self.module.get_finalized_function(id) as usize;
+        if let Some(mut unit) = crate::pcmap::take(id) {
+            if let Some(outer) = outer {
+                for r in unit.rows.iter_mut() {
+                    r.pc = outer.get(r.pc as usize).copied().unwrap_or(r.pc);
+                }
+            }
+            overture_engine::stackmap::register(start, unit.size, owner as *const FuncCode, osr, overture_engine::stackmap::Table::Owned(unit.rows));
+        }
+        Ok(start)
     }
 
-    fn attempt(&mut self, a: Attempt) -> Result<usize> {
+    fn attempt(&mut self, a: Attempt, owner: usize) -> Result<usize> {
         let mode = match a.osr {
             Some((pc, map)) => crate::Mode::Osr { pc, map },
             None => crate::Mode::Fast,
         };
         let fc = unsafe { &*(a.fc as *const FuncCode) };
-        let r = overture_base::crash::guarded(AssertUnwindSafe(|| self.build(fc, &a.sites, mode)));
+        let r = overture_base::crash::guarded(AssertUnwindSafe(|| self.build(fc, &a.sites, mode, owner, a.outer.as_deref())));
         match r {
             Ok(r) => r,
             Err(_) => {
@@ -138,7 +149,7 @@ impl Worker {
     fn run(&mut self, job: Job) -> std::result::Result<usize, String> {
         let mut last = String::from("no attempt");
         for a in job.attempts {
-            match self.attempt(a) {
+            match self.attempt(a, job.code) {
                 Ok(f) => return Ok(f),
                 Err(e) => last = e.to_string(),
             }
@@ -276,7 +287,7 @@ impl Main {
         (cv, gv, pv)
     }
 
-    fn plan_fb(&mut self, i: usize, osr: Option<usize>) -> Option<(Rc<FuncCode>, SiteAddrs, Option<(usize, emit::OsrMap)>)> {
+    fn plan_fb(&mut self, i: usize, osr: Option<usize>) -> Option<(Rc<FuncCode>, SiteAddrs, Option<(usize, emit::OsrMap)>, Vec<u32>)> {
         if !overture_base::options().tier_fb_inline {
             return None;
         }
@@ -370,7 +381,20 @@ impl Main {
             }
         };
         self.keep.push(code.clone());
-        Some((code, sites, map))
+        let mut last = 0u32;
+        let outer: Vec<u32> = ex
+            .origin
+            .iter()
+            .map(|o| {
+                if let Some((f, pc)) = o {
+                    if *f == i {
+                        last = *pc as u32;
+                    }
+                }
+                last
+            })
+            .collect();
+        Some((code, sites, map, outer))
     }
 
     fn spawn(&mut self) -> bool {
@@ -401,14 +425,14 @@ impl Main {
     fn submit(&mut self, code: *const FuncCode, osr_pc: Option<usize>) -> bool {
         let Some(&i) = self.index.get(&(code as usize)) else { return false };
         let mut attempts = Vec::new();
-        if let Some((fc, sites, map)) = self.plan_fb(i, osr_pc) {
+        if let Some((fc, sites, map, outer)) = self.plan_fb(i, osr_pc) {
             let osr = match (osr_pc, map) {
                 (Some(_), Some((pc, m))) => Some((pc, Some(m))),
                 _ => None,
             };
-            attempts.push(Attempt { fc: Rc::as_ptr(&fc) as usize, sites, osr });
+            attempts.push(Attempt { fc: Rc::as_ptr(&fc) as usize, sites, osr, outer: Some(outer) });
         }
-        attempts.push(Attempt { fc: code as usize, sites: self.addrs(i), osr: osr_pc.map(|pc| (pc, None)) });
+        attempts.push(Attempt { fc: code as usize, sites: self.addrs(i), osr: osr_pc.map(|pc| (pc, None)), outer: None });
         match &self.tx {
             Some(tx) => tx.send(Job { code: code as usize, osr_pc, attempts }).is_ok(),
             None => false,

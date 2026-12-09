@@ -104,8 +104,8 @@ impl Drop for FrameGuard {
 }
 
 pub fn run(vm: &mut Vm, f: &mut Frame) -> JsResult<Flow> {
-    vm.frames.push(f as *const Frame);
     let _guard = FrameGuard(vm as *mut Vm);
+    vm.frames.push((f as *const Frame, &_guard as *const FrameGuard as usize));
     if let Some(n) = f.code.native.get() {
         return unsafe { crate::aot::run_native(vm, f, n) };
     }

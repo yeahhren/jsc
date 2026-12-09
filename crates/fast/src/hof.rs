@@ -233,7 +233,7 @@ pub fn rewrite(code: &FuncCode) -> Option<FuncCode> {
     if out.len() > MAX_TOTAL_OPS {
         return None;
     }
-    let rewritten = copy_code(code, out, strs, layouts, code.fn_layout.clone());
+    let rewritten = copy_code(code, out, strs, layouts, code.fn_layout.clone(), &newpc);
     if plan::build(&rewritten).is_none() {
         if dbg {
             overture_base::log::debug("hof", format_args!("hof {}: rewritten plan failed ({} ops)", code.name.to_string(), rewritten.ops.len()));

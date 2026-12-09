@@ -123,6 +123,7 @@ pub fn compile_object(m: &mir::Module, opts: &CompileOptions) -> Result<Vec<u8>>
         verify: opts.verify,
         native_cpu: opts.native_cpu,
         fast_regalloc: !opts.optimize,
+        frame_pointers: false,
     })?;
     let builder =
         cranelift_object::ObjectBuilder::new(isa.clone(), "ov_module", cranelift_module::default_libcall_names())?;

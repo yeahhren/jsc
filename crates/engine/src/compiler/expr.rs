@@ -4,6 +4,7 @@ use crate::bytecode::{Op, Template};
 use crate::object::ClosureKind;
 use crate::string::JsStr;
 use oxc_ast::ast::*;
+use oxc_span::GetSpan;
 
 pub fn static_key(k: &PropertyKey<'_>) -> Option<JsStr> {
     match k {
@@ -22,6 +23,13 @@ pub fn is_anonymous_fn(e: &Expression<'_>) -> bool {
         Expression::ClassExpression(c) => c.id.is_none(),
         Expression::ParenthesizedExpression(p) => is_anonymous_fn(&p.expression),
         _ => false,
+    }
+}
+
+fn call_position(callee: &Expression<'_>) -> u32 {
+    match callee {
+        Expression::StaticMemberExpression(m) => m.property.span.start,
+        other => other.span().start,
     }
 }
 
@@ -219,11 +227,13 @@ impl<'s> Compiler<'s> {
                 self.expr(&n.callee)?;
                 if has_spread(&n.arguments) {
                     self.spread_args(&n.arguments)?;
+                    self.mark(n.span.start);
                     self.emit(Op::NewSpread);
                 } else {
                     for a in n.arguments.iter() {
                         self.expr(a.to_expression())?;
                     }
+                    self.mark(n.span.start);
                     self.emit(Op::New(n.arguments.len() as u32));
                 }
             }
@@ -947,6 +957,7 @@ impl<'s> Compiler<'s> {
         if m.optional {
             sites.push(self.emit(Op::OptJump(0)));
         }
+        self.mark(m.property.span.start);
         self.emit(Op::GetProp(i));
         Ok(())
     }
@@ -1017,6 +1028,7 @@ impl<'s> Compiler<'s> {
         if m.optional {
             sites.push(self.emit(Op::OptJump(0)));
         }
+        self.mark(m.property.span.start);
         self.emit(Op::Dup);
         self.emit(Op::GetProp(i));
         self.emit(Op::Swap);
@@ -1126,8 +1138,10 @@ impl<'s> Compiler<'s> {
         if c.optional {
             sites.push(self.emit(Op::OptJumpCall(0)));
         }
+        let pos = call_position(&c.callee);
         if has_spread(&c.arguments) {
             self.spread_args(&c.arguments)?;
+            self.mark(pos);
             if !c.optional && matches!(&c.callee, Expression::Identifier(id) if id.name.as_str() == "eval") {
                 let flags = self.eval_flags();
                 self.emit(Op::DirectEvalSpread(flags));
@@ -1142,6 +1156,7 @@ impl<'s> Compiler<'s> {
         let direct_eval = !c.optional && matches!(&c.callee, Expression::Identifier(id) if id.name.as_str() == "eval");
         let argc = c.arguments.len() as u32;
         let op = if direct_eval { Op::DirectEval(argc, self.eval_flags()) } else { Op::Call(argc) };
+        self.mark(pos);
         self.emit(op);
         Ok(())
     }

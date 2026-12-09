@@ -405,7 +405,7 @@ pub fn add_range(addr: usize, len: usize) {
 unsafe fn trace_vm_roots(vm: &Vm, t: &mut dyn Tracer) {
     super::roots::trace_vm(vm, t);
     for f in vm.frames.iter() {
-        (**f).trace(t);
+        (*f.0).trace(t);
     }
     for o in vm.temp_roots.iter() {
         o.trace(t);

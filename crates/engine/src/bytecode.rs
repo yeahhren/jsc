@@ -267,7 +267,7 @@ pub struct FuncCode {
     pub param_slots: Vec<u32>,
     pub simple_params: bool,
     pub self_slot: Option<u32>,
-    pub lines: Vec<(u32, u32)>,
+    pub positions: Vec<(u32, u32, u32)>,
     pub origin: Rc<str>,
     pub native: Cell<Option<NativeFn>>,
     pub fast: Cell<Option<crate::fast::FastFn>>,

@@ -84,7 +84,7 @@ pub struct ProxyData {
 pub enum Class {
     Ordinary,
     Array,
-    Error,
+    Error(Option<Box<crate::stackmap::Trace>>),
     Boolean(bool),
     Number(f64),
     BigInt(Rc<num_bigint::BigInt>),
@@ -112,7 +112,7 @@ pub struct ObjData {
 
 fn default_inline(c: &Class) -> usize {
     match c {
-        Class::Ordinary | Class::Error | Class::Arguments => 2,
+        Class::Ordinary | Class::Error(_) | Class::Arguments => 2,
         Class::Function(_) => 3,
         Class::Array => 1,
         _ => 0,
@@ -120,7 +120,7 @@ fn default_inline(c: &Class) -> usize {
 }
 
 fn is_plain(c: &Class) -> bool {
-    matches!(c, Class::Ordinary | Class::Array | Class::Error | Class::Function(_))
+    matches!(c, Class::Ordinary | Class::Array | Class::Error(_) | Class::Function(_))
 }
 
 impl ObjData {

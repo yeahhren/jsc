@@ -167,7 +167,7 @@ impl Trace for Class {
             Class::Host(h) => HostData::trace(&**h, t),
             Class::Ordinary
             | Class::Array
-            | Class::Error
+            | Class::Error(_)
             | Class::Boolean(_)
             | Class::Number(_)
             | Class::BigInt(_)

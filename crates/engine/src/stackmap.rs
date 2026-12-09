@@ -1,0 +1,278 @@
+use crate::bytecode::FuncCode;
+use crate::vm::Vm;
+use std::rc::Rc;
+use std::sync::Mutex;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Row {
+    pub off: u32,
+    pub pc: u32,
+}
+
+pub enum Table {
+    Static(&'static [Row]),
+    Owned(Vec<Row>),
+}
+
+impl Table {
+    fn rows(&self) -> &[Row] {
+        match self {
+            Table::Static(s) => s,
+            Table::Owned(v) => v,
+        }
+    }
+}
+
+struct Unit {
+    start: usize,
+    end: usize,
+    code: usize,
+    osr: bool,
+    table: Table,
+}
+
+struct Registry {
+    units: Vec<Unit>,
+    sorted: bool,
+}
+
+unsafe impl Send for Registry {}
+
+static REGISTRY: Mutex<Registry> = Mutex::new(Registry { units: Vec::new(), sorted: true });
+
+pub fn register(start: usize, len: usize, code: *const FuncCode, osr: bool, table: Table) {
+    if let Ok(mut r) = REGISTRY.lock() {
+        r.units.push(Unit { start, end: start + len, code: code as usize, osr, table });
+        r.sorted = false;
+    }
+}
+
+pub struct Hit {
+    pub code: *const FuncCode,
+    pub pc: usize,
+    pub osr: bool,
+}
+
+fn lookup(r: &Registry, addr: usize) -> Option<Hit> {
+    let i = r.units.partition_point(|u| u.start <= addr).checked_sub(1)?;
+    let u = &r.units[i];
+    if addr >= u.end {
+        return None;
+    }
+    let off = (addr - u.start) as u32;
+    let rows = u.table.rows();
+    let at = off.saturating_sub(1);
+    let k = rows.partition_point(|e| e.off <= at).saturating_sub(1);
+    let pc = rows.get(k).map_or(0, |e| e.pc) as usize;
+    Some(Hit { code: u.code as *const FuncCode, pc, osr: u.osr })
+}
+
+pub struct Site {
+    pub code: Rc<FuncCode>,
+    pub line: u32,
+    pub col: u32,
+}
+
+pub struct Trace {
+    pub sites: Vec<Site>,
+}
+
+struct Raw {
+    key: usize,
+    code: *const FuncCode,
+    pc: usize,
+    osr: bool,
+}
+
+#[cfg(windows)]
+mod native {
+    use super::{lookup, Raw, REGISTRY};
+    use crate::gc::sys::{capture, stack_high, Context};
+    use std::ffi::c_void;
+
+    extern "system" {
+        fn RtlLookupFunctionEntry(pc: u64, base: *mut u64, history: *mut c_void) -> *mut c_void;
+        fn RtlVirtualUnwind(
+            kind: u32,
+            base: u64,
+            pc: u64,
+            entry: *mut c_void,
+            ctx: *mut c_void,
+            data: *mut *mut c_void,
+            frame: *mut u64,
+            pointers: *mut c_void,
+        ) -> *mut c_void;
+    }
+
+    const RSP: usize = 0x98;
+    const RBP: usize = 0xA0;
+    const RIP: usize = 0xF8;
+    const MAX_STEPS: usize = 4096;
+
+    unsafe fn reg(ctx: &mut Context, off: usize) -> &mut u64 {
+        &mut *((ctx as *mut Context as *mut u8).add(off) as *mut u64)
+    }
+
+    #[inline(never)]
+    pub fn walk(want: usize, out: &mut Vec<Raw>) {
+        unsafe {
+            let high = stack_high() as u64;
+            if high == 0 {
+                return;
+            }
+            let Ok(mut units) = REGISTRY.lock() else { return };
+            if units.units.is_empty() {
+                return;
+            }
+            if !units.sorted {
+                units.units.sort_by_key(|u| u.start);
+                units.sorted = true;
+            }
+            let mut ctx = Context::new();
+            capture(&mut ctx);
+            let mut steps = 0;
+            while out.len() < want && steps < MAX_STEPS {
+                steps += 1;
+                let (rip, rsp) = (*reg(&mut ctx, RIP), *reg(&mut ctx, RSP));
+                if rip == 0 || rsp >= high {
+                    return;
+                }
+                let mut base = 0u64;
+                let entry = if lookup(&units, rip as usize).is_some() { std::ptr::null_mut() } else { RtlLookupFunctionEntry(rip, &mut base, std::ptr::null_mut()) };
+                if entry.is_null() {
+                    let rbp = *reg(&mut ctx, RBP);
+                    if rbp & 7 != 0 || rbp < rsp || rbp + 16 > high {
+                        return;
+                    }
+                    *reg(&mut ctx, RIP) = *((rbp + 8) as *const u64);
+                    *reg(&mut ctx, RBP) = *(rbp as *const u64);
+                    *reg(&mut ctx, RSP) = rbp + 16;
+                } else {
+                    let mut data: *mut c_void = std::ptr::null_mut();
+                    let mut frame = 0u64;
+                    RtlVirtualUnwind(0, base, rip, entry, &mut ctx as *mut Context as *mut c_void, &mut data, &mut frame, std::ptr::null_mut());
+                }
+                let (nrip, nrsp) = (*reg(&mut ctx, RIP), *reg(&mut ctx, RSP));
+                if nrsp <= rsp {
+                    return;
+                }
+                if let Some(h) = lookup(&units, nrip as usize) {
+                    out.push(Raw { key: nrsp as usize, code: h.code, pc: h.pc, osr: h.osr });
+                }
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+mod native {
+    use super::Raw;
+
+    pub fn walk(_want: usize, _out: &mut Vec<Raw>) {}
+}
+
+fn site_of(code: *const FuncCode, pc: usize) -> Site {
+    let rc = unsafe {
+        Rc::increment_strong_count(code);
+        Rc::from_raw(code)
+    };
+    let p = &rc.positions;
+    let (line, col) = match p.partition_point(|e| e.0 as usize <= pc).checked_sub(1) {
+        Some(i) => (p[i].1, p[i].2),
+        None => (0, 0),
+    };
+    Site { code: rc, line, col }
+}
+
+pub fn capture(vm: &Vm, limit: usize) -> Vec<Site> {
+    if limit == 0 {
+        return Vec::new();
+    }
+    let mut raw: Vec<Raw> = Vec::new();
+    if overture_base::options().stack_frames {
+        native::walk(limit + 2, &mut raw);
+    }
+    for (f, key) in vm.frames.iter().rev().take(limit + 2) {
+        let frame = unsafe { &**f };
+        raw.push(Raw { key: *key, code: Rc::as_ptr(&frame.code), pc: frame.pc.saturating_sub(1), osr: false });
+    }
+    raw.sort_by_key(|r| r.key);
+    let mut sites: Vec<Site> = Vec::with_capacity(limit.min(raw.len()));
+    let mut prev_osr: Option<*const FuncCode> = None;
+    for r in raw.iter() {
+        if !r.osr && prev_osr == Some(r.code) {
+            prev_osr = None;
+            continue;
+        }
+        prev_osr = if r.osr { Some(r.code) } else { None };
+        sites.push(site_of(r.code, r.pc));
+        if sites.len() >= limit {
+            break;
+        }
+    }
+    sites
+}
+
+pub fn trace_limit(vm: &Vm) -> Option<usize> {
+    let ctor = vm.intr.ctors.get("Error")?;
+    let p = ctor.get_own(&crate::property::PropKey::name("stackTraceLimit"))?;
+    let v = p.val()?;
+    let n = v.as_num()?;
+    if n.is_nan() || n < 0.0 {
+        return Some(0);
+    }
+    Some(n.min(10_000.0) as usize)
+}
+
+pub fn capture_for_error(vm: &Vm) -> Option<Box<Trace>> {
+    let limit = trace_limit(vm)?;
+    Some(Box::new(Trace { sites: capture(vm, limit) }))
+}
+
+fn describe(site: &Site) -> String {
+    let code = &site.code;
+    let origin: String = if code.origin.is_empty() { "<anonymous>".into() } else { code.origin.to_string() };
+    let loc = if site.line == 0 { origin } else { format!("{origin}:{}:{}", site.line, site.col) };
+    let name = code.name.to_rust();
+    let constructor = code.is_class_constructor && !name.is_empty();
+    match (name.is_empty(), constructor) {
+        (true, _) => loc,
+        (false, true) => format!("new {name} ({loc})"),
+        (false, false) => format!("{name} ({loc})"),
+    }
+}
+
+pub fn format(sites: &[Site]) -> String {
+    let mut out = String::new();
+    for s in sites {
+        out.push_str("\n    at ");
+        out.push_str(&describe(s));
+    }
+    out
+}
+
+fn closure_code(f: &crate::object::Obj) -> Option<Rc<FuncCode>> {
+    match &f.borrow().class {
+        crate::object::Class::Function(k) => match &**k {
+            crate::object::FuncKind::Closure(c) => Some(c.code.clone()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+pub fn capture_skipping(vm: &Vm, limit: usize, skip: Option<&crate::object::Obj>) -> Vec<Site> {
+    let Some(code) = skip.and_then(closure_code) else { return capture(vm, limit) };
+    let mut sites = capture(vm, limit + 64);
+    if let Some(i) = sites.iter().position(|s| Rc::ptr_eq(&s.code, &code)) {
+        sites = sites.split_off(i + 1);
+    }
+    sites.truncate(limit);
+    sites
+}
+
+pub fn capture_for_construct(vm: &Vm, new_target: Option<&crate::object::Obj>) -> Option<Box<Trace>> {
+    let limit = trace_limit(vm)?;
+    Some(Box::new(Trace { sites: capture_skipping(vm, limit, new_target) }))
+}

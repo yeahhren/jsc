@@ -142,6 +142,8 @@ define_options! {
     opt_fast_max: usize = usize::MAX, "opt.fast-max", "Compile at most this many functions natively";
     opt_fast_skip: Vec<String> = Vec::new(), "opt.fast-skip", "Functions to leave out of the native tier (names separated by +)";
 
+    stack_frames: bool = true, "stack.frames", "Keep frame pointers and position tables in compiled code so Error.stack lists the call chain";
+
     debug_verify: bool = false, "debug.verify", "Verify bytecode after compilation";
     debug_dump: Vec<String> = Vec::new(), "debug.dump", "Print compiler stages: ops, ir, asm (separated by +)";
     debug_leak_check: bool = false, "debug.leak-check", "Report objects still alive at exit";

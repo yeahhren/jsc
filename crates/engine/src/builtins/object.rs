@@ -328,7 +328,7 @@ fn builtin_tag(vm: &mut Vm, o: &Obj) -> JsResult<&'static str> {
         return Ok("Array");
     }
     Ok(match &o.borrow().class {
-        Class::Error => "Error",
+        Class::Error(_) => "Error",
         Class::Boolean(_) => "Boolean",
         Class::Number(_) => "Number",
         Class::String(_) => "String",

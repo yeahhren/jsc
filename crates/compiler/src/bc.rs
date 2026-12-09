@@ -116,6 +116,7 @@ impl NativeJit {
             verify: overture_base::options().debug_verify,
             native_cpu: true,
             fast_regalloc: !optimize,
+            frame_pointers: overture_base::options().stack_frames,
         })?;
         let mut jb = JITBuilder::with_isa(isa.clone(), default_libcall_names());
         for (name, addr) in aot::helper_symbols() {
@@ -186,6 +187,13 @@ impl NativeJit {
                 })
             })
             .collect();
+        for (code, id) in all.iter().zip(&fast_ids) {
+            let Some(id) = id else { continue };
+            if let Some(unit) = crate::fast::pcmap::take(*id) {
+                let start = self.module.get_finalized_function(*id) as usize;
+                overture_engine::stackmap::register(start, unit.size, Rc::as_ptr(code), false, overture_engine::stackmap::Table::Owned(unit.rows));
+            }
+        }
         aot::attach(root, &natives);
         overture_engine::fast::attach_fast(root, &fasts);
         Ok(())

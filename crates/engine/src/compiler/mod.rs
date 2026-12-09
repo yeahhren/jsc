@@ -142,6 +142,7 @@ pub struct FnState {
     pub field_init: bool,
     pub param_slots: Vec<u32>,
     pub simple_params: bool,
+    pub positions: Vec<(u32, u32, u32)>,
 }
 
 impl FnState {
@@ -177,6 +178,7 @@ impl FnState {
             field_init: false,
             param_slots: Vec::new(),
             simple_params: true,
+            positions: Vec::new(),
         }
     }
 
@@ -199,6 +201,7 @@ pub struct Compiler<'s> {
     pub fns: Vec<FnState>,
     pub origin: Rc<str>,
     pub module: Option<module::Info>,
+    pub lines: crate::srcpos::LineMap,
 }
 
 impl<'s> Compiler<'s> {
@@ -210,6 +213,20 @@ impl<'s> Compiler<'s> {
         let f = self.f();
         f.ops.push(op);
         f.ops.len() - 1
+    }
+
+    pub fn mark(&mut self, offset: u32) {
+        let (line, col) = self.lines.locate(self.src, offset);
+        let f = self.f();
+        let pc = f.ops.len() as u32;
+        match f.positions.last_mut() {
+            Some(last) if last.0 == pc => {
+                last.1 = line;
+                last.2 = col;
+            }
+            Some(last) if last.1 == line && last.2 == col => {}
+            _ => f.positions.push((pc, line, col)),
+        }
     }
 
     pub fn here(&mut self) -> usize {
@@ -284,7 +301,7 @@ pub fn compile_script_in(source: &str, origin: Rc<str>) -> CResult<Rc<FuncCode>>
     if let Some(d) = semantic.diagnostics.first() {
         return fail(format!("SyntaxError: {d}"));
     }
-    let mut c = Compiler { src: source, src_rc: Rc::from(source), fns: Vec::new(), origin, module: None };
+    let mut c = Compiler { src: source, src_rc: Rc::from(source), fns: Vec::new(), origin, module: None, lines: crate::srcpos::LineMap::new(source) };
     let code = c.program(&ret.program)?;
     crate::aot::on_compiled(&code);
     Ok(code)

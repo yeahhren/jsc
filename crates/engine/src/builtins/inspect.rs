@@ -145,6 +145,11 @@ fn constructor_name(vm: &mut Vm, o: &Obj) -> Option<String> {
 }
 
 fn error_text(vm: &mut Vm, o: &Obj) -> String {
+    if let Ok(v) = vm.get_str(o, "stack") {
+        if let Some(s) = v.as_str().map(|s| s.to_rust()).filter(|s| !s.is_empty()) {
+            return s;
+        }
+    }
     let name = match vm.get_str(o, "name") {
         Ok(v) if v.is_str() => v.as_str().unwrap().to_rust(),
         _ => "Error".into(),
@@ -360,7 +365,7 @@ fn format_object(vm: &mut Vm, ctx: &mut Ctx, o: &Obj, level: usize) -> String {
         match &d.class {
             Class::Array => special = Special::Array,
             Class::TypedArray(v) => special = Special::Typed((**v).clone()),
-            Class::Error => special = Special::Error,
+            Class::Error(_) => special = Special::Error,
             Class::Boolean(b) => base = format!("[Boolean: {b}]"),
             Class::Number(n) => base = format!("[Number: {}]", format_number(*n)),
             Class::BigInt(b) => base = format!("[BigInt: {b}n]"),
@@ -429,7 +434,7 @@ fn format_object(vm: &mut Vm, ctx: &mut Ctx, o: &Obj, level: usize) -> String {
         base = error_text(vm, o);
         keys.retain(|k| !matches!(k, PropKey::Str(s) if matches!(s.to_rust().as_str(), "stack" | "message")));
         if keys.is_empty() {
-            return if level == 0 { base } else { format!("[{base}]") };
+            return if level == 0 || base.contains("\n    at ") { base } else { format!("[{base}]") };
         }
     }
     if level > max_depth() {

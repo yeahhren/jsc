@@ -26,6 +26,9 @@ extern "C" {
     static ov_prime_len: u64;
     static ov_options: u8;
     static ov_options_len: u64;
+    static ov_stackmap: u8;
+    static ov_stackmap_tab: u8;
+    static ov_stackmap_count: u64;
 }
 
 const STACK_BYTES: usize = 256 * 1024 * 1024;
@@ -42,6 +45,30 @@ fn attach_native(code: &std::rc::Rc<overture_engine::bytecode::FuncCode>) {
     unsafe {
         let targets = std::slice::from_raw_parts(&ov_target_table as *const u8, ov_target_table_len as usize);
         overture_fast::tier::init(code, &ov_site_table as *const usize, targets);
+    }
+}
+
+fn register_stackmap(code: &std::rc::Rc<overture_engine::bytecode::FuncCode>) {
+    let n = unsafe { ov_stackmap_count } as usize;
+    if n == 0 {
+        return;
+    }
+    let all = aot::flatten(code);
+    let base = unsafe { &ov_stackmap as *const u8 };
+    let rows = unsafe { &ov_stackmap_tab as *const u8 as *const overture_engine::stackmap::Row };
+    for k in 0..n {
+        unsafe {
+            let e = base.add(k * 24);
+            let addr = *(e as *const usize);
+            let size = *(e.add(8) as *const u32) as usize;
+            let fidx = *(e.add(12) as *const u32) as usize;
+            let off = *(e.add(16) as *const u32) as usize;
+            let len = *(e.add(20) as *const u32) as usize;
+            if let Some(c) = all.get(fidx) {
+                let table = overture_engine::stackmap::Table::Static(std::slice::from_raw_parts(rows.add(off), len));
+                overture_engine::stackmap::register(addr, size, std::rc::Rc::as_ptr(c), false, table);
+            }
+        }
     }
 }
 
@@ -85,6 +112,7 @@ fn run() -> i32 {
         }
     };
     attach_native(&code);
+    register_stackmap(&code);
     #[cfg(windows)]
     let sampler = prof::start();
     let mut vm = Vm::new();

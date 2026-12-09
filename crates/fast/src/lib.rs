@@ -1,4 +1,5 @@
 pub mod emit;
+pub mod pcmap;
 pub mod tier;
 pub mod plan;
 pub mod predict;
@@ -316,6 +317,9 @@ pub fn define<M: Module>(
         return Ok(false);
     }
     ctx.clear();
+    if pcmap::enabled() {
+        pcmap::start(ctx);
+    }
     ctx.func.signature = match &mode {
         Mode::Num { arity, .. } => emit::num_sig(cc, *arity),
         Mode::Pure { arity, .. } => emit::pure_sig(cc, *arity),
@@ -417,6 +421,11 @@ pub fn define<M: Module>(
     }
     let t_cg = std::time::Instant::now();
     module.define_function(id, ctx).map_err(|e| anyhow!("fast codegen failed: {e:?}"))?;
+    if pcmap::enabled() {
+        if let Some(c) = ctx.compiled_code() {
+            pcmap::record(id, pcmap::unit_of(&ctx.func, c));
+        }
+    }
     if overture_base::log::enabled(overture_base::log::Level::Debug, "tier") {
         overture_base::log::debug("tier", format_args!("define {}: ir {:?} codegen {:?} insts {}", code.name.to_string(), t_cg.duration_since(t_ir), t_cg.elapsed(), ctx.func.dfg.num_insts()));
     }

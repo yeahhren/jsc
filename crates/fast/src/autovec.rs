@@ -636,7 +636,7 @@ pub fn rewrite(code: &FuncCode) -> Option<FuncCode> {
             set_target(&mut out[idx], scalar_top as u32);
         }
     }
-    let rewritten = copy_code(code, out, strs, code.layouts.clone(), code.fn_layout.clone());
+    let rewritten = copy_code(code, out, strs, code.layouts.clone(), code.fn_layout.clone(), &newpc);
     plan::build(&rewritten)?;
     Some(rewritten)
 }

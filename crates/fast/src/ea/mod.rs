@@ -187,7 +187,8 @@ pub fn run(prog: &Prog, idx: usize) -> Option<Expanded> {
         ops.push(o);
     }
     let fn_layout = extend_layout(&code.fn_layout, sim.next_slot as usize);
-    let new = copy_code(&code, ops, strs, sim.layouts.clone(), fn_layout);
+    let moved: Vec<usize> = (0..=code.ops.len()).map(|p| if p < start { p } else { orig_base + p - start }).collect();
+    let new = copy_code(&code, ops, strs, sim.layouts.clone(), fn_layout, &moved);
     plan::build(&new)?;
     if dbg {
         overture_base::log::debug("ea", format_args!("ea {}: applied start={start} allocs={} guards={}", code.name.to_string(), sim.allocs, sim.gfn.len()));

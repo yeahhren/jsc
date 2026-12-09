@@ -138,6 +138,7 @@ pub struct Emitter<'a, 'b> {
     prof_site: Option<ir::GlobalValue>,
     inline_codes: Option<Vec<usize>>,
     pub tier2: bool,
+    pub trace_pcs: bool,
     pred: Option<std::rc::Rc<crate::predict::FnPred>>,
     shape_tab: Option<ir::GlobalValue>,
     osr_pc: Option<usize>,
@@ -315,6 +316,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             prof_site: None,
             inline_codes: None,
             tier2: false,
+            trace_pcs: super::pcmap::enabled(),
             pred: None,
             shape_tab: None,
             osr_pc: None,
@@ -4191,6 +4193,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
     fn op(&mut self, pc: usize) {
         let code = self.code;
         let op = &code.ops[pc];
+        if self.trace_pcs {
+            self.b.set_srcloc(cranelift_codegen::ir::SourceLoc::new(pc as u32));
+        }
         self.unwind = self.catch_block(pc);
         if !matches!(op, Op::GuardCall(..) | Op::InitVar(..) | Op::PushScope(_) | Op::Pop | Op::Undefined | Op::Null | Op::Nop | Op::CopyScope) {
             self.undef_at = None;

@@ -578,8 +578,12 @@ impl<'s> Compiler<'s> {
         {
             super::tail::mark_tail_calls(&mut st.ops);
         }
+        if st.positions.first().map_or(true, |p| p.0 != 0) {
+            let (line, col) = self.lines.locate(self.src, st.span.0);
+            st.positions.insert(0, (0, line, col));
+        }
         let fn_scope = st.scopes.first();
-        let slot = |n: &str| fn_scope.and_then(|s| s.find(&JsStr::from(n))).map(|i| i as u32);
+        let slot =|n: &str| fn_scope.and_then(|s| s.find(&JsStr::from(n))).map(|i| i as u32);
         let fn_layout = match fn_scope {
             Some(s) if !st.is_script => s.layout(),
             _ => ScopeLayout::empty(),
@@ -607,7 +611,7 @@ impl<'s> Compiler<'s> {
             span: st.span,
             is_class_constructor: matches!(st.kind, ClosureKind::ClassConstructor | ClosureKind::DerivedConstructor),
             has_fields: st.has_fields,
-            lines: Vec::new(),
+            positions: st.positions,
             origin: self.origin.clone(),
             native: std::cell::Cell::new(None),
             fast: std::cell::Cell::new(None),

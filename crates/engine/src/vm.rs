@@ -111,7 +111,7 @@ pub struct Vm {
     pub aborted: bool,
     pub modules: FxHashMap<Rc<str>, Rc<crate::module::Module>>,
     pub script_origin: Rc<str>,
-    pub frames: Vec<*const crate::interp::Frame>,
+    pub frames: Vec<(*const crate::interp::Frame, usize)>,
     pub temp_roots: Vec<Rc<dyn crate::gc::capture::HandlerFn>>,
     pub native_depth: u32,
     pub handles: *mut u64,
@@ -221,7 +221,7 @@ impl Vm {
 
     pub fn make_error(&mut self, kind: ErrorKind, msg: &str) -> Value {
         let proto = self.error_proto(kind);
-        let e = Obj::new(Some(proto), Class::Error);
+        let e = Obj::new(Some(proto), Class::Error(crate::stackmap::capture_for_error(self)));
         e.set_raw("message", Value::str(msg), HIDDEN);
         Value::Obj(e)
     }
