@@ -35,10 +35,6 @@ $secure = Read-Host "Token PIN (stored encrypted for this Windows user only)" -A
 $secure | ConvertFrom-SecureString | Set-Content -Encoding ascii (Join-Path $home_ "pin.bin")
 icacls (Join-Path $home_ "pin.bin") /inheritance:r /grant:r "$($env:USERNAME):(R,W)" | Out-Null
 
-$run = Join-Path $PSScriptRoot "run.ps1"
-$action = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$run`" -Repo $Repo"
-$trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
-$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -RestartCount 99 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero)
-Register-ScheduledTask -TaskName "overture-signd" -Action $action -Trigger $trigger -Settings $settings -Description "Overture release signing service" -Force | Out-Null
+& (Join-Path $PSScriptRoot "task.ps1") -Repo $Repo
 Start-ScheduledTask -TaskName "overture-signd"
 Write-Host "configured for $($cert.Subject.Split(',')[0]); the service starts at every logon"

@@ -34,9 +34,9 @@ let pin = "";
 async function loadPin() {
   const file = join(home, "pin.bin");
   if (!existsSync(file)) return "";
-  const script = "$s = Get-Content -Raw $env:SIGND_PIN_FILE | ConvertTo-SecureString; [Runtime.InteropServices.Marshal]::PtrToStringBSTR([Runtime.InteropServices.Marshal]::SecureStringToBSTR($s))";
+  const script = "$s = (Get-Content -Raw $env:SIGND_PIN_FILE).Trim() | ConvertTo-SecureString; [Runtime.InteropServices.Marshal]::PtrToStringBSTR([Runtime.InteropServices.Marshal]::SecureStringToBSTR($s))";
   return await new Promise((resolve) => {
-    const p = spawn("powershell", ["-NoProfile", "-NonInteractive", "-Command", script], { env: { ...env, SIGND_PIN_FILE: file }, stdio: ["ignore", "pipe", "ignore"] });
+    const p = spawn("powershell", ["-NoProfile", "-NonInteractive", "-Command", script], { env: { ...env, SIGND_PIN_FILE: file }, stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
     let out = "";
     p.stdout.on("data", (d) => (out += d));
     p.on("close", () => resolve(out.replace(/\r?\n$/, "")));
