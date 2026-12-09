@@ -31,7 +31,7 @@ env:
 
 jobs:
   build:
-    name: ${{ matrix.target }} / ${{ matrix.group }}
+    name: ${{ matrix.target }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
@@ -44,17 +44,13 @@ jobs:
           - aarch64-unknown-linux-gnu
           - x86_64-apple-darwin
           - aarch64-apple-darwin
-        group: [lean, full, tools]
         include:
           - { target: x86_64-pc-windows-msvc, os: windows-latest }
           - { target: aarch64-pc-windows-msvc, os: windows-11-arm }
           - { target: x86_64-unknown-linux-gnu, os: ubuntu-latest }
           - { target: aarch64-unknown-linux-gnu, os: ubuntu-24.04-arm }
-          - { target: x86_64-apple-darwin, os: macos-15-intel }
+          - { target: x86_64-apple-darwin, os: macos-latest }
           - { target: aarch64-apple-darwin, os: macos-latest }
-          - { group: lean, variants: "lean-intl,lean" }
-          - { group: full, variants: "intl,full" }
-          - { group: tools, variants: "rt" }
     env:
       CARGO_BUILD_TARGET: ${{ matrix.target }}
     defaults:
@@ -78,29 +74,27 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: ${{ inputs.profile }}-${{ matrix.target }}-${{ matrix.group }}
+          shared-key: ${{ inputs.profile }}-${{ matrix.target }}
           cache-all-crates: true
           cache-on-failure: true
 
-      - name: Runtime libraries
-        run: scripts/build-runtimes.sh ${{ inputs.profile }} ${{ matrix.target }} ${{ matrix.variants }}
-
-      - name: Command line tool
-        if: matrix.group == 'tools'
-        run: cargo build --profile ${{ inputs.profile }} -p overture --target ${{ matrix.target }}
+      - name: Build
+        run: scripts/build-runtimes.sh ${{ inputs.profile }} ${{ matrix.target }}
 
       - name: Collect
         run: |
           out="target/${{ matrix.target }}/${{ inputs.profile }}"
           mkdir -p dist
-          for f in overture overture.exe liboverture_rt.a liboverture_dynrt.a liboverture_dynrt-intl.a liboverture_dynrt-lean.a liboverture_dynrt-lean-intl.a overture_rt.lib overture_dynrt.lib overture_dynrt-intl.lib overture_dynrt-lean.lib overture_dynrt-lean-intl.lib; do
+          for f in overture overture.exe liboverture_rt.a liboverture_dynrt.a overture_rt.lib overture_dynrt.lib; do
             [ -f "$out/$f" ] && cp "$out/$f" dist/
           done
+          skia="$(ls -dt "$out"/build/skia-bindings-*/out/skia 2>/dev/null | head -1 || true)"
+          if [ -n "$skia" ]; then cp "$skia"/skia.lib "$skia"/skia-bindings.lib "$skia"/libskia.a "$skia"/libskia-bindings.a dist/ 2>/dev/null || true; fi
           ls -la dist
 
       - uses: actions/upload-artifact@v4
         with:
-          name: build-${{ inputs.profile }}-${{ matrix.target }}-${{ matrix.group }}
+          name: build-${{ inputs.profile }}-${{ matrix.target }}
           path: dist/*
           if-no-files-found: error
           retention-days: 3

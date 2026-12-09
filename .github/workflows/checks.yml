@@ -1,0 +1,38 @@
+name: checks
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  unit:
+    name: unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang mold
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: unit
+          cache-all-crates: true
+      - run: cargo test --profile ci --target x86_64-unknown-linux-gnu -p overture-base -p overture-rt -p overture-engine -p overture
+        env:
+          CARGO_BUILD_TARGET: x86_64-unknown-linux-gnu
+
+  scripts:
+    name: release and signing scripts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node --test "scripts/release/*.test.mjs" "tools/signd/*.test.mjs"

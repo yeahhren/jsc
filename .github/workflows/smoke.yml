@@ -1,0 +1,71 @@
+name: smoke
+
+on:
+  workflow_call:
+    inputs:
+      profile:
+        type: string
+        default: ci
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  smoke:
+    name: smoke ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: x86_64-pc-windows-msvc, os: windows-latest }
+          - { target: aarch64-pc-windows-msvc, os: windows-11-arm }
+          - { target: x86_64-unknown-linux-gnu, os: ubuntu-latest }
+          - { target: aarch64-unknown-linux-gnu, os: ubuntu-24.04-arm }
+          - { target: x86_64-apple-darwin, os: macos-latest }
+          - { target: aarch64-apple-darwin, os: macos-latest }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: build-${{ inputs.profile }}-${{ matrix.target }}
+          path: target/${{ matrix.target }}/${{ inputs.profile }}
+
+      - name: Rosetta
+        if: matrix.target == 'x86_64-apple-darwin'
+        run: softwareupdate --install-rosetta --agree-to-license || true
+
+      - name: Mark executable
+        run: chmod +x target/${{ matrix.target }}/${{ inputs.profile }}/overture* || true
+
+      - name: Sanity
+        env:
+          RUST_BACKTRACE: 1
+        run: |
+          bin=target/${{ matrix.target }}/${{ inputs.profile }}/overture
+          [ -f "$bin.exe" ] && bin="$bin.exe"
+          "$bin" version
+          echo 'console.log("hello", 1 + 2)' > sanity.js
+          "$bin" run sanity.js
+
+      - name: Smoke tests
+        env:
+          PROFILE: ${{ inputs.profile }}
+        run: scripts/smoke.sh ${{ matrix.target }}

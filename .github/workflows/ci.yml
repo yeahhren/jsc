@@ -2,7 +2,7 @@ name: ci
 
 on:
   push:
-    branches: [canary, master, "feat/**", "fix/**"]
+    branches: ["feat/**", "fix/**"]
     paths-ignore: ["**.md", "docs/**", "LICENSE*"]
   pull_request:
     paths-ignore: ["**.md", "docs/**", "LICENSE*"]
@@ -14,10 +14,6 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
-env:
-  CARGO_TERM_COLOR: always
-  CARGO_INCREMENTAL: 0
-
 jobs:
   build:
     uses: ./.github/workflows/build.yml
@@ -25,83 +21,13 @@ jobs:
       profile: ci
 
   smoke:
-    name: smoke ${{ matrix.target }}
     needs: build
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { target: x86_64-pc-windows-msvc, os: windows-latest }
-          - { target: aarch64-pc-windows-msvc, os: windows-11-arm }
-          - { target: x86_64-unknown-linux-gnu, os: ubuntu-latest }
-          - { target: aarch64-unknown-linux-gnu, os: ubuntu-24.04-arm }
-          - { target: x86_64-apple-darwin, os: macos-15-intel }
-          - { target: aarch64-apple-darwin, os: macos-latest }
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@v4
+    uses: ./.github/workflows/smoke.yml
+    with:
+      profile: ci
 
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: build-ci-${{ matrix.target }}-*
-          path: target/${{ matrix.target }}/ci
-          merge-multiple: true
-
-      - name: Mark executable
-        run: chmod +x target/${{ matrix.target }}/ci/overture* || true
-
-      - name: Sanity
-        env:
-          RUST_BACKTRACE: 1
-        run: |
-          bin=target/${{ matrix.target }}/ci/overture
-          [ -f "$bin.exe" ] && bin="$bin.exe"
-          "$bin" version
-          echo 'console.log("hello", 1 + 2)' > sanity.js
-          "$bin" run sanity.js
-
-      - name: Smoke tests
-        env:
-          PROFILE: ci
-        run: scripts/smoke.sh ${{ matrix.target }}
-
-  unit:
-    name: unit tests
-    runs-on: ubuntu-latest
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang mold
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: unit
-          cache-all-crates: true
-      - run: cargo test --profile ci --target x86_64-unknown-linux-gnu -p overture-base -p overture-rt -p overture-engine -p overture
-        env:
-          CARGO_BUILD_TARGET: x86_64-unknown-linux-gnu
-
-  scripts:
-    name: release and signing scripts
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - run: node --test "scripts/release/*.test.mjs" "tools/signd/*.test.mjs"
+  checks:
+    uses: ./.github/workflows/checks.yml
 
   commits:
     name: conventional commits

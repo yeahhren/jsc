@@ -47,6 +47,15 @@ jobs:
       commit: ${{ inputs.commit }}
       ref: ${{ inputs.ref }}
 
+  smoke:
+    needs: build
+    uses: ./.github/workflows/smoke.yml
+    with:
+      profile: release
+
+  checks:
+    uses: ./.github/workflows/checks.yml
+
   sign-binaries:
     name: sign windows binaries
     needs: build
@@ -62,7 +71,7 @@ jobs:
 
       - uses: actions/download-artifact@v4
         with:
-          pattern: build-release-*-pc-windows-msvc-tools
+          pattern: build-release-*-pc-windows-msvc
           path: unsigned
 
       - uses: ./.github/actions/remote-sign
@@ -75,7 +84,7 @@ jobs:
         run: |
           for t in x86_64-pc-windows-msvc aarch64-pc-windows-msvc; do
             mkdir -p "signed/$t"
-            cp "unsigned/build-release-$t-tools/overture.exe" "signed/$t/overture.exe"
+            cp "unsigned/build-release-$t/overture.exe" "signed/$t/overture.exe"
           done
 
       - uses: actions/upload-artifact@v4
@@ -96,7 +105,7 @@ jobs:
         include:
           - { kind: setup, target: x86_64-pc-windows-msvc, os: windows-latest }
           - { kind: setup, target: aarch64-pc-windows-msvc, os: windows-11-arm }
-          - { kind: pkg, target: x86_64-apple-darwin, os: macos-15-intel }
+          - { kind: pkg, target: x86_64-apple-darwin, os: macos-latest }
           - { kind: pkg, target: aarch64-apple-darwin, os: macos-latest }
           - { kind: deb, target: x86_64-unknown-linux-gnu, os: ubuntu-latest }
           - { kind: deb, target: aarch64-unknown-linux-gnu, os: ubuntu-24.04-arm }
@@ -110,9 +119,8 @@ jobs:
 
       - uses: actions/download-artifact@v4
         with:
-          pattern: build-release-${{ matrix.target }}-*
+          name: build-release-${{ matrix.target }}
           path: payload
-          merge-multiple: true
 
       - name: Use signed binary
         if: needs.sign-binaries.result == 'success' && matrix.kind == 'setup'
@@ -183,8 +191,8 @@ jobs:
           retention-days: 3
 
   publish:
-    needs: [build, installers, sign-binaries, sign-installers]
-    if: ${{ !cancelled() && needs.build.result == 'success' && needs.installers.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.sign-binaries.result) && contains(fromJSON('["success","skipped"]'), needs.sign-installers.result) }}
+    needs: [build, smoke, checks, installers, sign-binaries, sign-installers]
+    if: ${{ !cancelled() && needs.build.result == 'success' && needs.smoke.result == 'success' && needs.checks.result == 'success' && needs.installers.result == 'success' && contains(fromJSON('["success","skipped"]'), needs.sign-binaries.result) && contains(fromJSON('["success","skipped"]'), needs.sign-installers.result) }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -217,11 +225,9 @@ jobs:
       - name: Package archives
         run: |
           mkdir -p assets
-          for dir in payload/build-release-*-*; do
+          for dir in payload/build-release-*; do
             name="$(basename "$dir")"
             target="${name#build-release-}"
-            target="${target%-*}"
-            group="${name##*-}"
             mkdir -p "merged/$target"
             cp -r "$dir"/. "merged/$target/"
           done
