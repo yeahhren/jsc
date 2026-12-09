@@ -1,7 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/bundler","crates/base", "crates/rt", "crates/fast", "crates/compiler", "crates/engine", "crates/cli", "crates/test262", "crates/dynrt", "crates/ui-skia"]
+    "crates/bundler","crates/base", "crates/rt", "crates/fast", "crates/compiler", "crates/engine", "crates/cli", "crates/test262", "crates/dynrt", "crates/ui-skia", "crates/wasm"]
 
 [workspace.package]
 version = "0.1.0"

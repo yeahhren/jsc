@@ -1,0 +1,19 @@
+[package]
+name = "overture-wasm"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "overture_wasm"
+
+[dependencies]
+cranelift-codegen = "0.138.1"
+cranelift-frontend = "0.138.1"
+cranelift-jit = "0.138.1"
+cranelift-module = "0.138.1"
+cranelift-native = "0.138.1"
+target-lexicon = "0.13.6"
+wasmparser = { version = "0.264.0", default-features = false, features = ["std", "validate", "features"] }
+
+[dev-dependencies]
+wat = "1.264.0"
