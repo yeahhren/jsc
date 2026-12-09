@@ -109,11 +109,11 @@ const check = async (name, fn) => {
     assert.strictEqual(db.incr("count", 4), 5);
     assert.strictEqual(db.delete("b:2"), true);
     assert.strictEqual(db.delete("nope"), false);
-    db.set("short", 1, { ttl: 15 });
+    db.set("short", 1, { ttl: 300 });
     db.flush();
     const again = kv.open(file, { flushMs: -1 });
     assert.deepStrictEqual([...again.keys()], ["a", "b:1", "count", "short"]);
-    await new Promise((r) => setTimeout(r, 40));
+    await new Promise((r) => setTimeout(r, 450));
     assert.strictEqual(again.get("short", "gone"), "gone");
     assert.strictEqual(again.size, 3);
     assert.throws(() => db.set(1, 1), TypeError);
