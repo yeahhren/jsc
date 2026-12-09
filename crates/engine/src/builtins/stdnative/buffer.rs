@@ -221,7 +221,8 @@ fn alloc(vm: &mut Vm, _: &Value, args: &[Value], _: Option<&Obj>) -> JsResult<Va
     let f = arg(args, 1);
     if size > 0 && !f.is_undefined() && f.as_num() != Some(0.0) {
         if let Some(buf) = bytes_of(&b) {
-            fill_impl(vm, buf, &f, &Value::Undefined, &Value::Undefined, &arg(args, 2))?;
+            let enc = if f.as_str().is_some() { arg(args, 2) } else { Value::Undefined };
+            fill_impl(vm, buf, &f, &enc, &Value::Undefined, &Value::Undefined)?;
         }
     }
     Ok(b)
@@ -691,6 +692,12 @@ fn fill_impl(vm: &mut Vm, buf: &mut [u8], value: &Value, offset: &Value, end: &V
     } else {
         let o = num_arg(vm, &offset, "offset")?;
         let e = if end.is_undefined() { len as f64 } else { num_arg(vm, &end, "end")? };
+        if end.is_undefined() && o > len as f64 {
+            if is_str {
+                parse_enc(vm, &enc)?;
+            }
+            return Ok(());
+        }
         if o < 0.0 || o > len as f64 {
             let r = format!(">= 0 && <= {len}");
             return out_of_range(vm, "offset", &r, &offset);

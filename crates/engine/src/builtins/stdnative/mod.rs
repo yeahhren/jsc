@@ -127,7 +127,8 @@ pub fn describe(vm: &mut Vm, v: &Value) -> String {
 
 pub fn invalid_arg_type<T>(vm: &mut Vm, name: &str, expected: &str, v: &Value) -> JsResult<T> {
     let got = describe(vm, v);
-    throw_code(vm, ErrorKind::Type, "ERR_INVALID_ARG_TYPE", &format!("The \"{name}\" argument must be {expected}. Received {got}"))
+    let subject = if name.ends_with(" argument") { format!("The {name}") } else { format!("The \"{name}\" argument") };
+    throw_code(vm, ErrorKind::Type, "ERR_INVALID_ARG_TYPE", &format!("{subject} must be {expected}. Received {got}"))
 }
 
 pub fn separators(s: &str) -> String {
