@@ -9,7 +9,8 @@ name = "overture_engine"
 
 [features]
 default = ["intl", "host-full"]
-host-full = ["tls", "sqlite", "compress", "password", "ffi", "pubcrypto"]
+host-full = ["tls", "sqlite", "compress", "password", "ffi", "pubcrypto", "bundler"]
+bundler = ["dep:overture-bundler"]
 pubcrypto = ["dep:aes", "dep:aes-gcm", "dep:cbc", "dep:ctr", "dep:p256", "dep:p384", "dep:ed25519-dalek", "dep:rsa"]
 tls = ["dep:rustls", "dep:webpki-roots", "dep:rustls-pki-types"]
 sqlite = ["dep:rusqlite"]
@@ -38,6 +39,7 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 webpki-roots = { version = "1", optional = true }
 rustls-pki-types = { version = "1", features = ["std"], optional = true }
 overture-base = { path = "../base" }
+overture-bundler = { path = "../bundler", optional = true }
 mimalloc = "0.1.52"
 indexmap = "2.14.2"
 rustc-hash = "2.1.4"

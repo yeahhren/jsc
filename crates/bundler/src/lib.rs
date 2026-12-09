@@ -55,6 +55,7 @@ pub fn bun_feature(prop: &str) -> Option<&'static str> {
         "$" | "Shell" | "ShellPromise" | "ShellError" => "bun:shell",
         "spawn" | "spawnSync" => "bun:spawn",
         "Glob" => "bun:glob",
+        "build" | "Transpiler" => "bun:build",
         "connect" | "listen" | "udpSocket" | "dns" => "bun:sockets",
         "semver" => "bun:semver",
         "TOML" | "YAML" | "JSONC" | "JSON5" => "bun:formats",
@@ -65,7 +66,7 @@ pub fn bun_feature(prop: &str) -> Option<&'static str> {
 
 const WEBCRYPTO_WORDS: &[&str] = &["createCipheriv", "createDecipheriv", "webcrypto", "subtle", "getCiphers"];
 
-const BUN_FEATURES: &[&str] = &["bun:serve", "bun:shell", "bun:spawn", "bun:glob", "bun:sockets", "bun:semver", "bun:formats", "bun:hash"];
+const BUN_FEATURES: &[&str] = &["bun:serve", "bun:shell", "bun:spawn", "bun:glob", "bun:sockets", "bun:semver", "bun:formats", "bun:hash", "bun:build"];
 
 pub fn global_module(name: &str) -> Option<(&'static str, &'static str)> {
     Some(match name {
@@ -123,7 +124,15 @@ pub fn global_module(name: &str) -> Option<(&'static str, &'static str)> {
     })
 }
 
+pub fn is_bundle_output(text: &str) -> bool {
+    let head = &text[..text.len().min(256)];
+    head.starts_with("(function () {") && head.contains("var __defs = [];")
+}
+
 pub fn is_script_only(path: &Path, text: &str) -> bool {
+    if is_bundle_output(text) {
+        return true;
+    }
     if transform::needs_transform(path) {
         return false;
     }

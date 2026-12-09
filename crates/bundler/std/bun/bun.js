@@ -341,8 +341,6 @@ const Bun = {
   deflateSync: (d, o) => zlib().deflateRawSync(d, o),
   inflateSync: (d) => zlib().inflateRawSync(d),
   indexOfLine(buf, offset = 0) { const b = asBytes(buf); const i = b.indexOf(10, offset); return i; },
-  build: unsupported("build"),
-  Transpiler: class Transpiler { constructor() { throw new Error("Bun.Transpiler is not supported by Overture"); } },
   generateHeapSnapshot: unsupported("generateHeapSnapshot"),
   unsafe: { gcAggressionLevel: () => 0, arrayBufferToString: (b) => new util.TextDecoder().decode(b), mimalloc: {} },
 };
@@ -352,6 +350,7 @@ const FEATURES = {
   $: "bun:shell", Shell: "bun:shell", ShellPromise: "bun:shell", ShellError: "bun:shell",
   spawn: "bun:spawn", spawnSync: "bun:spawn",
   Glob: "bun:glob",
+  build: "bun:build", Transpiler: "bun:build",
   connect: "bun:sockets", listen: "bun:sockets", udpSocket: "bun:sockets", dns: "bun:sockets",
   semver: "bun:semver",
   TOML: "bun:formats", YAML: "bun:formats", JSONC: "bun:formats", JSON5: "bun:formats",

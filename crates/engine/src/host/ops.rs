@@ -775,6 +775,14 @@ pub fn lookup(name: &str) -> Option<OpFn> {
         "crypto.rsa" => super::crypto::rsa,
         #[cfg(not(feature = "pubcrypto"))]
         "crypto.aes" | "crypto.ec" | "crypto.ed25519" | "crypto.rsa" => pubcrypto_unavailable,
+        #[cfg(feature = "bundler")]
+        "bundler.transform" => super::bundler::transform,
+        #[cfg(feature = "bundler")]
+        "bundler.scan" => super::bundler::scan,
+        #[cfg(feature = "bundler")]
+        "bundler.build" => super::bundler::build,
+        #[cfg(not(feature = "bundler"))]
+        "bundler.transform" | "bundler.scan" | "bundler.build" => bundler_unavailable,
         "text.hex" => text_hex,
         "text.utf8encode" => text_utf8_encode,
         "text.utf8decode" => text_utf8_decode,
@@ -994,6 +1002,11 @@ pub fn password_verify(_: &[Data]) -> OpResult {
 #[cfg(not(feature = "sqlite"))]
 pub fn sqlite_unavailable(_: &[Data]) -> OpResult {
     Err(disabled("SQLite"))
+}
+
+#[cfg(not(feature = "bundler"))]
+pub fn bundler_unavailable(_: &[Data]) -> OpResult {
+    Err(disabled("bundler and transpiler"))
 }
 
 #[cfg(not(feature = "pubcrypto"))]

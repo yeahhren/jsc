@@ -1,0 +1,16 @@
+ts stripped: true true
+tsx compiled: true true
+imports: [{"kind":"import-statement","path":"x"},{"kind":"import-statement","path":"./y"},{"kind":"dynamic-import","path":"lazy"},{"kind":"require-call","path":"legacy"}]
+exports: ["c","default"]
+scanImports: side-effect,star
+async transform: true
+minified: true true
+bad loader: TypeError
+syntax error: ERR_TRANSPILE string
+build: true 1 entry-point true 16
+artifact text: true true
+bundle runs: built:7
+memory build: true true true
+failed build: false 0 1
+throws: AggregateError 1
+unsupported option: TypeError

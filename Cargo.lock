@@ -2693,6 +2693,7 @@ dependencies = [
  "num-integer",
  "num-traits",
  "overture-base",
+ "overture-bundler",
  "overture-rt",
  "oxc_allocator",
  "oxc_ast",
