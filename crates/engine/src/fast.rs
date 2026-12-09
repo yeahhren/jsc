@@ -634,6 +634,23 @@ pub unsafe extern "C" fn ov_f_env_enter(vm: *mut Vm, ctx: *const FastCtx, out: *
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn ov_f_derived_ret(vm: *mut Vm, out: *mut Value, this: *const Value, exc: *mut Value) -> u32 {
+    let v = std::ptr::read(out);
+    let r: JsResult<Value> = if v.is_object() {
+        Ok(v)
+    } else if v.is_undefined() {
+        if (*this).is_empty() {
+            (*vm).reference_error("Must call super constructor in derived class before accessing 'this' or returning from derived constructor")
+        } else {
+            Ok((*this).clone())
+        }
+    } else {
+        (*vm).type_error("Derived constructors may only return object or undefined")
+    };
+    done(r, out, exc)
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn ov_f_restargs(vm: *mut Vm, args: *const Value, argc: u32, from: u32, dst: *mut Value) {
     let from = from as usize;
     let rest: Vec<Value> = if argc as usize > from { std::slice::from_raw_parts(args.add(from), argc as usize - from).to_vec() } else { Vec::new() };
@@ -896,6 +913,7 @@ fn symbols_core() -> Vec<(&'static str, usize)> {
     vec![
         ("ov_f_op", ov_f_op as *const () as usize),
         ("ov_f_restargs", ov_f_restargs as *const () as usize),
+        ("ov_f_derived_ret", ov_f_derived_ret as *const () as usize),
         ("ov_f_gen_drop", ov_f_gen_drop as *const () as usize),
         ("ov_f_clone", ov_f_clone as usize),
         ("ov_f_drop", ov_f_drop as usize),

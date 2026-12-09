@@ -65,6 +65,9 @@ pub fn generic_effect(op: &Op) -> Option<(usize, usize)> {
         In | InstanceOf | GetPrivate | HasPrivate => (2, 1),
         SetPrivate | CallSpread => (3, 1),
         IterNextValue | IterNextValueAt(_) => (0, 1),
+        SuperCall(n) => (*n as usize + 2, 1),
+        SuperCallSpread => (3, 1),
+        InitFields => (1, 0),
         SuperBase => (1, 1),
         GetSuperProp(_) => (2, 1),
         GetSuperElem | SetSuperProp(_) => (3, 1),
@@ -112,6 +115,7 @@ pub fn effect(op: &Op) -> Option<(usize, usize)> {
         Return | Throw => (1, 0),
         GetArg(_) => (0, 1),
         GetRestArgs(_) => (0, 1),
+        BindThis(..) => (1, 1),
         LoadThis => (0, 1),
         PushScope(_) | PopScope | CopyScope | Nop => (0, 0),
         _ => return None,
@@ -274,7 +278,7 @@ pub fn build(code: &FuncCode) -> Option<Plan> {
 
 pub fn build_with(code: &FuncCode, hints: &[u8]) -> Option<Plan> {
     match code.kind {
-        ClosureKind::Normal | ClosureKind::Arrow | ClosureKind::Method | ClosureKind::ClassConstructor => {}
+        ClosureKind::Normal | ClosureKind::Arrow | ClosureKind::Method | ClosureKind::ClassConstructor | ClosureKind::DerivedConstructor => {}
         _ => return None,
     }
     if code.args_slot.is_some() || (code.has_fields && code.kind != ClosureKind::ClassConstructor) {
@@ -427,6 +431,14 @@ pub fn build_with(code: &FuncCode, hints: &[u8]) -> Option<Plan> {
     }
     let try_at: Vec<Option<usize>> = hs.iter().map(|h| h.last().copied()).collect();
     let env_mode = code.ops.iter().enumerate().any(|(pc, o)| matches!(o, Op::Closure(i) if depth[pc] >= 0 && captures(&code.funcs[*i as usize])));
+    if code.kind == ClosureKind::DerivedConstructor {
+        let binds = code.ops.iter().enumerate().filter(|(pc, o)| depth[*pc] >= 0 && matches!(o, Op::BindThis(..))).count();
+        let outer = code.ops.iter().enumerate().any(|(pc, o)| depth[pc] >= 0 && matches!(o, Op::BindThis(h, _) if *h != 0));
+        let looped = code.ops.iter().enumerate().any(|(pc, o)| depth[pc] >= 0 && matches!(o, Op::Jump(t) | Op::JumpIfFalse(t) | Op::JumpIfTrue(t) | Op::JumpIfFalseKeep(t) | Op::JumpIfTrueKeep(t) | Op::JumpIfNotNullishKeep(t) | Op::JumpIfNotUndefinedKeep(t) if (*t as usize) <= pc));
+        if env_mode || binds != 1 || outer || looped || code.this_slot.is_none() || code.has_fields {
+            return None;
+        }
+    }
     let mut plan = Plan { depth, scopes, max_depth, locals, base, leaders, num_class, env_mode, spec_class: Vec::new(), int_class: Vec::new(), idx_class: Vec::new(), unread: Vec::new(), entry_da: HashMap::new(), spec: false, try_at, da_ok: Vec::new() };
     classify(code, &mut plan, hints);
     if env_mode {

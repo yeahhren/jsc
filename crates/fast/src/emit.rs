@@ -171,6 +171,7 @@ pub struct Emitter<'a, 'b> {
     env_mode: bool,
     cur_env: Variable,
     try_env: HashMap<usize, Variable>,
+    synth: Option<Op>,
     env_ss: StackSlot,
     spec: bool,
     var_g: Vec<Option<Variable>>,
@@ -350,6 +351,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             env_mode: plan.env_mode,
             cur_env,
             try_env: HashMap::new(),
+            synth: None,
             env_ss,
             spec: false,
             var_g: Vec::new(),
@@ -1573,7 +1575,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.b.def_var(self.cur_env, e);
         }
         let specials: [(Option<u32>, i64); 5] = if self.env_mode { [(None, 0); 5] } else { [
-            (self.code.this_slot, 0),
+            (if self.code.kind == overture_engine::object::ClosureKind::DerivedConstructor { None } else { self.code.this_slot }, 0),
             (self.code.new_target_slot, 1),
             (self.code.func_slot, 2),
             (self.code.self_slot, 2),
@@ -4407,7 +4409,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
 
     fn op(&mut self, pc: usize) {
         let code = self.code;
-        let op = &code.ops[pc];
+        let synth = self.synth.take();
+        let op = synth.as_ref().unwrap_or(&code.ops[pc]);
         if self.trace_pcs {
             self.b.set_srcloc(cranelift_codegen::ir::SourceLoc::new(pc as u32));
         }
@@ -4640,6 +4643,13 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 self.store_tag(dst, 0);
                 self.b.ins().jump(j, &[]);
                 self.b.switch_to_block(j);
+            }
+            Op::BindThis(h, sl) => {
+                let (h, sl) = (*h, *sl);
+                self.synth = Some(Op::Dup);
+                self.op(pc);
+                self.synth = Some(Op::InitVar(h, sl));
+                self.op(pc);
             }
             Op::GetRestArgs(i) => {
                 let p = self.stack.len();
@@ -5100,6 +5110,13 @@ impl<'a, 'b> Emitter<'a, 'b> {
                         self.copy_val(out, src);
                         self.store_tag(src, 0);
                     }
+                }
+                if self.code.kind == overture_engine::object::ClosureKind::DerivedConstructor && self.pure_self.is_none() {
+                    let l = self.plan.base[&FN_SID] + self.code.this_slot.unwrap() as usize;
+                    let ta = self.mem_local(l);
+                    let (vm, exc) = (self.vm, self.exc());
+                    let st = self.call("ov_f_derived_ret", &[vm, out, ta, exc]).unwrap();
+                    self.check(st);
                 }
                 for j in 0..i {
                     if let Opd::Mem = self.stack[j] {
