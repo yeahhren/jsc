@@ -82,8 +82,10 @@ jobs:
             for f in overture overture.exe liboverture_rt.a liboverture_dynrt.a overture_rt.lib overture_dynrt.lib; do
               if [ -f "$out/$f" ]; then cp "$out/$f" "dist/$t/"; fi
             done
-            skia="$(find "$out/build" -type d -path '*skia-bindings-*/out/skia' 2>/dev/null | head -1)"
+            skia=""
+            if grep -aq ov_feature_ui "$out"/*overture_dynrt.*; then skia="$(find target "$HOME/.cargo" -type f \( -name skia.lib -o -name libskia.a \) 2>/dev/null | head -1 | xargs -r dirname)"; fi
             echo "skia dir: ${skia:-none}"
+            find target -maxdepth 6 -type d -name 'skia-bindings-*' 2>/dev/null | head -5
             if [ -n "$skia" ]; then
               for f in skia.lib skia-bindings.lib libskia.a libskia-bindings.a; do
                 if [ -f "$skia/$f" ]; then cp "$skia/$f" "dist/$t/"; fi
