@@ -127,12 +127,13 @@ jobs:
 
       - name: Setup executable
         if: matrix.kind == 'setup'
+        shell: pwsh
         run: |
-          if ! command -v iscc >/dev/null 2>&1 && [ ! -x "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" ]; then choco install innosetup -y --no-progress; fi
-          iscc="/c/Program Files (x86)/Inno Setup 6/ISCC.exe"
-          [ -x "$iscc" ] || iscc="$(command -v iscc)"
-          mkdir -p installers
-          "$iscc" "/DVersion=${{ inputs.version }}" "/DTarget=${{ matrix.target }}" "/DSource=$PWD/payload" "/DOutDir=$PWD/installers" scripts/installers/overture.iss
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          New-Item -ItemType Directory -Force -Path installers | Out-Null
+          & $iscc "/DVersion=${{ inputs.version }}" "/DTarget=${{ matrix.target }}" "/DSource=$PWD\payload" "/DOutDir=$PWD\installers" "scripts\installers\overture.iss"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
 
       - name: macOS package
         if: matrix.kind == 'pkg'
