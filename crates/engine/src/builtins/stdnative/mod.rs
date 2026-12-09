@@ -24,6 +24,9 @@ fn plain(name: &str) -> Option<(Native, u32, &'static str)> {
 }
 
 pub fn view_bytes<'a>(v: &ViewData) -> Option<&'a mut [u8]> {
+    if v.fast_epoch == crate::builtins::typedarray::direct::TA_EPOCH.load(std::sync::atomic::Ordering::Relaxed) {
+        return unsafe { Some(std::slice::from_raw_parts_mut(v.fast_ptr as *mut u8, v.fast_len * v.kind.size())) };
+    }
     let bd = unsafe { &*v.buffer.0.data.as_ptr() };
     let Class::ArrayBuffer(b) = &bd.class else { return None };
     if b.detached {
@@ -37,7 +40,14 @@ pub fn view_bytes<'a>(v: &ViewData) -> Option<&'a mut [u8]> {
         Some(n) if v.offset + n * size > buf_len => return Some(&mut []),
         Some(n) => n,
     };
-    unsafe { Some(std::slice::from_raw_parts_mut((b.bytes.as_ptr() as *mut u8).add(v.offset), n * size)) }
+    unsafe {
+        let vp = v as *const ViewData as *mut ViewData;
+        (*vp).fast_ptr = b.bytes.as_ptr() as usize + v.offset;
+        (*vp).fast_len = n;
+        (*vp).fast_w = !b.immutable;
+        (*vp).fast_epoch = crate::builtins::typedarray::direct::TA_EPOCH.load(std::sync::atomic::Ordering::Acquire);
+        Some(std::slice::from_raw_parts_mut((b.bytes.as_ptr() as *mut u8).add(v.offset), n * size))
+    }
 }
 
 pub fn bytes_of<'a>(v: &Value) -> Option<&'a mut [u8]> {
