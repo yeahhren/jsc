@@ -28,6 +28,13 @@ impl Runtime {
     }
 }
 
+pub fn module_available(module: &str) -> bool {
+    match find_lib(Runtime::Dynamic) {
+        Ok(p) => archive_has(&p, &format!("ov_feature_{module}")),
+        Err(_) => true,
+    }
+}
+
 fn archive_has(path: &Path, symbol: &str) -> bool {
     match std::fs::read(path) {
         Ok(bytes) => bytes.windows(symbol.len()).any(|w| w == symbol.as_bytes()),

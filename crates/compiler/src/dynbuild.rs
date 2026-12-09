@@ -358,6 +358,10 @@ fn collect_modules(code: &FuncCode, out: &mut std::collections::BTreeSet<&'stati
     }
 }
 
+pub fn ui_linked() -> bool {
+    crate::link::module_available("ui")
+}
+
 pub fn required_modules(code: &FuncCode, force_intl: bool) -> Result<Vec<String>> {
     let o = overture_base::options();
     let mut set = std::collections::BTreeSet::new();
@@ -372,6 +376,9 @@ pub fn required_modules(code: &FuncCode, force_intl: bool) -> Result<Vec<String>
             }
             None => bail!("unknown runtime module `{m}` (known: {})", MODULES.join(", ")),
         }
+    }
+    if set.contains("ui") && !crate::link::module_available("ui") {
+        set.remove("ui");
     }
     if set.contains("ui") {
         set.insert("ffi");

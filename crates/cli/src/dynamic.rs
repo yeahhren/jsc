@@ -6,7 +6,7 @@ use std::path::Path;
 pub fn run(file: &Path, jit: bool) -> Result<i32> {
     overture_engine::gc::init_engine_thread();
     let source = overture_compiler::dynbuild::prepare(file)?.text;
-    if source.contains("overture:ui") {
+    if source.contains("overture:ui") && overture_compiler::dynbuild::ui_linked() {
         return run_linked(file);
     }
     overture_engine::features::register_all();
