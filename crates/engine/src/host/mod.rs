@@ -1,5 +1,6 @@
 #[cfg(feature = "bundler")]
 mod bundler;
+mod bytes;
 mod child;
 #[cfg(feature = "pubcrypto")]
 mod crypto;
