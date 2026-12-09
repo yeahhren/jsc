@@ -154,6 +154,7 @@ pub fn native_object(root: &Rc<FuncCode>, image: &[u8], inline_targets: &[Vec<us
     module.define_data(ttl, &d)?;
     let mut d = DataDescription::new();
     d.define(vec![0u8; entries.len() * 24].into_boxed_slice());
+    d.set_align(8);
     for (i, (id, fast, num)) in entries.iter().enumerate() {
         let r = module.declare_func_in_data(*id, &mut d);
         d.write_function_addr((i * 24) as u32, r);
@@ -175,6 +176,7 @@ pub fn native_object(root: &Rc<FuncCode>, image: &[u8], inline_targets: &[Vec<us
     module.define_data(count, &d)?;
     let mut d = DataDescription::new();
     d.define(vec![0u8; prediction.shapes.len().max(1) * 8].into_boxed_slice());
+    d.set_align(8);
     module.define_data(shape_tab, &d)?;
     let keys = crate::fast::predict::encode_shapes(&prediction);
     let sk = module.declare_data("ov_shape_keys", Linkage::Export, false, false)?;
