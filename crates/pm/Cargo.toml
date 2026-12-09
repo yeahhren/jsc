@@ -1,0 +1,22 @@
+[package]
+name = "overture-pm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "overture_pm"
+
+[dependencies]
+anyhow = "1.0.105"
+serde_json = "1"
+ureq = { version = "2.12", default-features = false, features = ["tls", "json", "gzip"] }
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
+tar = { version = "0.4", default-features = false }
+sha2 = "0.10"
+sha1 = "0.10"
+base64 = "0.22"
+
+[dev-dependencies]
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
+tar = { version = "0.4", default-features = false }

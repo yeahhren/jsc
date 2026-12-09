@@ -1,6 +1,7 @@
 mod config;
 mod dynamic;
 mod init;
+mod pm;
 mod ui;
 mod upgrade;
 mod version;
@@ -31,6 +32,7 @@ struct Args {
     pre: Option<bool>,
     want_version: Option<String>,
     force: bool,
+    pm: pm::Opts,
     opts: CompileOptions,
     rest: Vec<String>,
 }
@@ -67,6 +69,7 @@ fn parse_args() -> Result<Args> {
         pre: None,
         want_version: None,
         force: false,
+        pm: pm::Opts { dev: false, optional: false, production: false, frozen: false, offline: false, quiet: false },
         opts: CompileOptions::default(),
         rest: vec![],
     };
@@ -88,6 +91,11 @@ fn parse_args() -> Result<Args> {
             "--pre" => a.pre = Some(true),
             "--stable" => a.pre = Some(false),
             "--force" => a.force = true,
+            "-D" | "--dev" | "--save-dev" => a.pm.dev = true,
+            "--optional" | "--save-optional" => a.pm.optional = true,
+            "--production" | "--prod" => a.pm.production = true,
+            "--frozen" | "--frozen-lockfile" | "--ci" => a.pm.frozen = true,
+            "--offline" => a.pm.offline = true,
             "--color" => {
                 let v = it.next().unwrap_or_default();
                 a.color = Some(Mode::parse(&v).ok_or_else(|| anyhow!("--color takes auto, always or never, not `{v}`"))?);
@@ -377,6 +385,23 @@ fn real_main() -> Result<()> {
         }
         "init" => return init::run(a.file.as_ref().and_then(|f| f.to_str())),
         "test" => return test_cmd(&a, &cwd),
+        "install" | "i" | "add" | "remove" | "rm" | "uninstall" | "update" | "up" => {
+            a.pm.quiet = a.quiet;
+            let mut names: Vec<String> = a.file.iter().map(|f| f.to_string_lossy().to_string()).collect();
+            names.extend(a.rest.iter().cloned());
+            return match a.cmd.as_str() {
+                "install" | "i" if names.is_empty() => pm::install(&cwd, &cfg, &a.pm),
+                "install" | "i" | "add" => {
+                    pm::require_args("add", &names)?;
+                    pm::add(&cwd, &cfg, &a.pm, &names)
+                }
+                "remove" | "rm" | "uninstall" => {
+                    pm::require_args("remove", &names)?;
+                    pm::remove(&cwd, &cfg, &a.pm, &names)
+                }
+                _ => pm::update(&cwd, &cfg, &a.pm, &names),
+            };
+        }
         _ => {}
     }
     let file = match a.file.clone() {

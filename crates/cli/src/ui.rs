@@ -98,6 +98,10 @@ pub fn help() -> String {
     s.push_str(&format!(" {}\n", p.bold("Commands")));
     let cmds: &[(&str, &str)] = &[
         ("init", "Create overture.toml, package.json and a starter project"),
+        ("install", "Install package.json dependencies into node_modules (--production, --frozen)"),
+        ("add", "Add packages: add <pkg>[@range] ... [-D | --optional]"),
+        ("remove", "Remove packages from package.json and node_modules"),
+        ("update", "Update packages within their ranges, rewriting ^ and ~ ranges"),
         ("run", "Compile in memory and run a file, or run a package.json script"),
         ("dev", "Run with function-granular hot reload"),
         ("build", "Compile to a native executable"),
@@ -152,11 +156,13 @@ pub fn help() -> String {
     s.push('\n');
     s.push_str(&format!(" {}\n", p.bold("Configuration")));
     s.push_str(&format!(
-        "  {}  {}\n  {}  {}\n  {}  {}\n\n",
+        "  {}  {}\n  {}  {}\n  {}  {}\n  {}  {}\n\n",
         p.info("overture.toml  "),
         "Runtime and build settings, one table per area",
         p.info("package.json    "),
         "Project manifest and scripts",
+        p.info("overture.lock   "),
+        "Exact dependency versions and integrity hashes; package-lock.json is read too",
         p.info("OVERTURE_OPTIONS"),
         p.dim("Comma-separated key=value overrides, e.g. gc.nursery-mb=16,tier.hot=2")
     ));
