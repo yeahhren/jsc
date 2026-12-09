@@ -63,7 +63,7 @@ class Socket extends Duplex {
     if (opts.path) { process.nextTick(() => this.destroy(Object.assign(new Error("connect ENOENT " + opts.path), { code: "ENOENT", syscall: "connect", address: opts.path }))); return this; }
     this.connecting = true;
     const host = opts.host || "localhost";
-    const port = opts.port;
+    const port = typeof opts.port === "string" && opts.port !== "" ? Number(opts.port) : opts.port;
     if (!(port >= 0 && port < 65536)) throw Object.assign(new RangeError('Port should be >= 0 and < 65536. Received ' + port + "."), { code: "ERR_SOCKET_BAD_PORT" });
     op.connect(host, port, opts.timeout || 0).then(([h, local, peer]) => {
       this.connecting = false;
@@ -156,7 +156,7 @@ class Server extends EventEmitter {
     const [opts, cb] = normalizeArgs(args);
     if (cb) this.once("listening", cb);
     let r;
-    try { r = op.listen(opts.host || "", opts.port === undefined ? 0 : opts.port); }
+    try { r = op.listen(opts.host || "", opts.port === undefined ? 0 : Number(opts.port)); }
     catch (e) { process.nextTick(() => this.emit("error", e)); return this; }
     this._h = r[0];
     this._addr = r[1];

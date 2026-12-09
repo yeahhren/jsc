@@ -22,9 +22,10 @@ function __ov_star(o, m) {
   }
 }
 var __nsCache = new WeakMap();
-function __ov_ns(m) {
+var __esms = new WeakSet();
+function __ov_ns(m, node) {
   if (m !== null && (typeof m === "object" || typeof m === "function")) {
-    if (m.__esModule) return m;
+    if (m.__esModule && (!node || __esms.has(m))) return m;
     var c = __nsCache.get(m);
     if (c) return c;
     var ns = { default: m };
@@ -110,6 +111,7 @@ function __load(id) {
   var url = "file:///" + d.file.replace(/^\//, "");
   var meta = { url: url, filename: d.file, dirname: d.dir, main: id === __entry, path: d.file, dir: d.dir,
     resolve: function (s) { var t = deps[s]; return t === undefined ? s : "file:///" + __defs[t].file.replace(/^\//, ""); } };
+  if (d.esm) __esms.add(module.exports);
   d.fn.call(d.esm ? undefined : module.exports, module.exports, module, require, dyn, meta, d.file, d.dir);
   return module.exports;
 }

@@ -185,7 +185,7 @@ impl<'a> Graph<'a> {
         let from = path.as_ref().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_else(|| PathBuf::from("."));
         let mut resolved = Vec::new();
         for spec in deps {
-            let id = self.module_for(&spec, &from, &key)?;
+            let id = self.module_for(&spec, &from, &key, esm)?;
             resolved.push((spec, id));
         }
         for w in &workers {
@@ -212,8 +212,8 @@ impl<'a> Graph<'a> {
         id
     }
 
-    fn module_for(&mut self, spec: &str, from: &Path, importer: &str) -> Result<usize> {
-        let resolved = match resolve::resolve(spec, from) {
+    fn module_for(&mut self, spec: &str, from: &Path, importer: &str, import: bool) -> Result<usize> {
+        let resolved = match resolve::resolve(spec, from, import) {
             Ok(r) => r,
             Err(e) if e.starts_with("Cannot find module") => return Ok(self.missing(spec, &e)),
             Err(e) => return Err(anyhow!("{importer}: {e}")),
@@ -319,12 +319,12 @@ pub fn bundle(entry: &Path, opts: &BundleOptions) -> Result<Bundle> {
             v
         };
         for m in needed {
-            let id = g.module_for(m, Path::new("."), "bun")?;
+            let id = g.module_for(m, Path::new("."), "bun", true)?;
             bun_ext.push((m.to_string(), String::new(), id.to_string()));
         }
     }
     if g.need_webcrypto && g.ids.contains_key("std:node:crypto") {
-        let id = g.module_for("overture:webcrypto", Path::new("."), "crypto")?;
+        let id = g.module_for("overture:webcrypto", Path::new("."), "crypto", true)?;
         bun_ext.push(("overture:webcrypto".to_string(), String::new(), id.to_string()));
     }
     let mut records: Vec<Record> = g.records.into_iter().map(|r| r.expect("module graph entry")).collect();

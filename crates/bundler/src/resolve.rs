@@ -44,14 +44,15 @@ fn try_file(base: &Path) -> Option<PathBuf> {
     None
 }
 
-fn try_dir(dir: &Path) -> Option<PathBuf> {
+fn try_dir(dir: &Path, import: bool) -> Option<PathBuf> {
     if !dir.is_dir() {
         return None;
     }
     let pkg = dir.join("package.json");
     if let Ok(text) = std::fs::read_to_string(&pkg) {
         if let Ok(v) = serde_json::from_str::<Value>(&text) {
-            for field in ["module", "main"] {
+            let fields: &[&str] = if import { &["module", "main"] } else { &["main", "module"] };
+            for field in fields.iter().copied() {
                 if let Some(m) = v.get(field).and_then(|m| m.as_str()) {
                     let p = dir.join(m);
                     if let Some(f) = try_file(&p).or_else(|| try_index(&p)) {
@@ -74,48 +75,53 @@ fn try_index(dir: &Path) -> Option<PathBuf> {
     None
 }
 
-fn pick_condition(v: &Value) -> Option<String> {
+fn pick_condition(v: &Value, import: bool) -> Option<String> {
     match v {
         Value::String(s) => Some(s.clone()),
         Value::Object(m) => {
-            for key in ["overture", "bun", "import", "module", "node", "default", "require"] {
+            let order: &[&str] = if import {
+                &["overture", "bun", "import", "module", "node", "default", "require"]
+            } else {
+                &["overture", "bun", "require", "node", "default", "import", "module"]
+            };
+            for key in order.iter().copied() {
                 if let Some(x) = m.get(key) {
-                    if let Some(s) = pick_condition(x) {
+                    if let Some(s) = pick_condition(x, import) {
                         return Some(s);
                     }
                 }
             }
             None
         }
-        Value::Array(a) => a.iter().find_map(pick_condition),
+        Value::Array(a) => a.iter().find_map(|x| pick_condition(x, import)),
         _ => None,
     }
 }
 
-fn package_exports(pkg_dir: &Path, sub: &str) -> Option<PathBuf> {
+fn package_exports(pkg_dir: &Path, sub: &str, import: bool) -> Option<PathBuf> {
     let text = std::fs::read_to_string(pkg_dir.join("package.json")).ok()?;
     let v: Value = serde_json::from_str(&text).ok()?;
     let exports = v.get("exports")?;
     let key = if sub.is_empty() { ".".to_string() } else { format!("./{sub}") };
     let target = match exports {
-        Value::String(_) | Value::Array(_) if key == "." => pick_condition(exports),
+        Value::String(_) | Value::Array(_) if key == "." => pick_condition(exports, import),
         Value::Object(m) if m.keys().any(|k| k.starts_with('.')) => {
             if let Some(t) = m.get(&key) {
-                pick_condition(t)
+                pick_condition(t, import)
             } else {
                 m.iter().find_map(|(k, t)| {
                     let star = k.find('*')?;
                     let (pre, post) = (&k[..star], &k[star + 1..]);
                     if key.starts_with(pre) && key.ends_with(post) && key.len() >= pre.len() + post.len() {
                         let mid = &key[pre.len()..key.len() - post.len()];
-                        pick_condition(t).map(|s| s.replace('*', mid))
+                        pick_condition(t, import).map(|s| s.replace('*', mid))
                     } else {
                         None
                     }
                 })
             }
         }
-        Value::Object(_) if key == "." => pick_condition(exports),
+        Value::Object(_) if key == "." => pick_condition(exports, import),
         _ => None,
     }?;
     let p = pkg_dir.join(target.trim_start_matches("./"));
@@ -144,25 +150,25 @@ fn builtin_name(spec: &str) -> Option<String> {
     None
 }
 
-pub fn resolve(spec: &str, from: &Path) -> Result<Resolved, String> {
+pub fn resolve(spec: &str, from: &Path, import: bool) -> Result<Resolved, String> {
     if let Some(b) = builtin_name(spec) {
         return Ok(Resolved::Builtin(b));
     }
     let not_found = || format!("Cannot find module '{spec}' from '{}'", from.display());
     if spec.starts_with("./") || spec.starts_with("../") || spec == "." || spec == ".." || Path::new(spec).is_absolute() {
         let base = if Path::new(spec).is_absolute() { PathBuf::from(spec) } else { from.join(spec) };
-        return try_file(&base).or_else(|| try_dir(&base)).map(|p| Resolved::File(clean(&p))).ok_or_else(not_found);
+        return try_file(&base).or_else(|| try_dir(&base, import)).map(|p| Resolved::File(clean(&p))).ok_or_else(not_found);
     }
     let (pkg, sub) = split_package(spec);
     let mut dir = Some(from.to_path_buf());
     while let Some(d) = dir {
         let pkg_dir = d.join("node_modules").join(&pkg);
         if pkg_dir.is_dir() {
-            if let Some(p) = package_exports(&pkg_dir, &sub) {
+            if let Some(p) = package_exports(&pkg_dir, &sub, import) {
                 return Ok(Resolved::File(clean(&p)));
             }
             let target = if sub.is_empty() { pkg_dir.clone() } else { pkg_dir.join(&sub) };
-            if let Some(p) = try_file(&target).or_else(|| try_dir(&target)) {
+            if let Some(p) = try_file(&target).or_else(|| try_dir(&target, import)) {
                 return Ok(Resolved::File(clean(&p)));
             }
         }

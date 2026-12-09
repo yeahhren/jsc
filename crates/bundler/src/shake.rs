@@ -67,7 +67,7 @@ fn head_decl(d: &VariableDeclarator<'_>) -> Option<(String, String, u32)> {
     }
     let Expression::CallExpression(ns) = d.init.as_ref()? else { return None };
     let Expression::Identifier(f) = &ns.callee else { return None };
-    if f.name != "__ov_ns" || ns.arguments.len() != 1 {
+    if f.name != "__ov_ns" || ns.arguments.is_empty() || ns.arguments.len() > 2 {
         return None;
     }
     let Some(Expression::CallExpression(req)) = ns.arguments[0].as_expression() else { return None };

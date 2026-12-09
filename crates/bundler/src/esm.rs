@@ -228,7 +228,27 @@ impl ImportInfo {
     }
 }
 
+fn node_esm_file(path: &Path) -> bool {
+    let ext = path.extension().and_then(|e| e.to_str());
+    if ext == Some("mjs") {
+        return true;
+    }
+    if ext == Some("cjs") {
+        return false;
+    }
+    let mut dir = path.parent();
+    while let Some(d) = dir {
+        let pj = d.join("package.json");
+        if pj.is_file() {
+            return std::fs::read_to_string(&pj).map(|t| t.replace(' ', "").contains("\"type\":\"module\"")).unwrap_or(false);
+        }
+        dir = d.parent();
+    }
+    false
+}
+
 pub fn rewrite(path: &Path, js: &str) -> Result<Rewritten> {
+    let node_esm = node_esm_file(path);
     let allocator = Allocator::default();
     let ret = Parser::new(&allocator, js, SourceType::unambiguous()).parse();
     if !ret.diagnostics.is_empty() {
@@ -280,7 +300,7 @@ pub fn rewrite(path: &Path, js: &str) -> Result<Rewritten> {
             let v = format!("__i{counter}");
             *counter += 1;
             dep(spec, deps);
-            head.push_str(&format!("var {v} = __ov_ns({req}({}));\n", quote(spec)));
+            head.push_str(&format!("var {v} = __ov_ns({req}({}){});\n", quote(spec), if node_esm { ", 1" } else { "" }));
             sources.insert(spec.to_string(), v.clone());
             v
         };
