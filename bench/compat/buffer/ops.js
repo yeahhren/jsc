@@ -1,0 +1,42 @@
+'use strict';
+const { add, run, makeText } = require('../lib');
+
+const text100 = makeText(100);
+const text1k = makeText(1024);
+const mixed = 'héllo wörld 你好 '.repeat(40);
+const buf1k = Buffer.from(text1k);
+const buf4k = Buffer.alloc(4096, 'abcdefgh');
+buf4k.write('NEEDLE', 4090);
+const hex1k = buf1k.toString('hex');
+const b64_1k = buf1k.toString('base64');
+const parts = [Buffer.alloc(256, 1), Buffer.alloc(256, 2), Buffer.alloc(256, 3), Buffer.alloc(256, 4)];
+const rw = Buffer.alloc(1024);
+const other = Buffer.from(text1k);
+const needle = Buffer.from('NEEDLE');
+
+add('buffer.alloc_1k', () => Buffer.alloc(1024));
+add('buffer.alloc_64k', () => Buffer.alloc(65536));
+add('buffer.allocUnsafe_1k', () => Buffer.allocUnsafe(1024));
+add('buffer.from_string_utf8_100', () => Buffer.from(text100, 'utf8'));
+add('buffer.from_string_utf8_1k', () => Buffer.from(text1k, 'utf8'));
+add('buffer.from_string_multibyte', () => Buffer.from(mixed, 'utf8'));
+add('buffer.from_array_16', () => Buffer.from([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]));
+add('buffer.from_hex_1k', () => Buffer.from(hex1k, 'hex'));
+add('buffer.from_base64_1k', () => Buffer.from(b64_1k, 'base64'));
+add('buffer.concat_4x256', () => Buffer.concat(parts));
+add('buffer.toString_utf8_1k', () => buf1k.toString('utf8'));
+add('buffer.toString_hex_1k', () => buf1k.toString('hex'));
+add('buffer.toString_base64_1k', () => buf1k.toString('base64'));
+add('buffer.slice', () => buf1k.slice(10, 500));
+add('buffer.subarray', () => buf1k.subarray(10, 500));
+add('buffer.indexOf_4k', () => buf4k.indexOf(needle));
+add('buffer.indexOf_string_4k', () => buf4k.indexOf('NEEDLE'));
+add('buffer.readUInt32LE', (i) => rw.readUInt32LE(i & 1023 & ~3));
+add('buffer.writeUInt32LE', (i) => rw.writeUInt32LE(i, i & 1023 & ~3));
+add('buffer.write_string', () => rw.write('hello world', 0));
+add('buffer.equals_1k', () => buf1k.equals(other));
+add('buffer.byteLength_utf8', () => Buffer.byteLength(mixed));
+add('buffer.copy_1k', () => buf1k.copy(rw));
+add('buffer.fill_1k', () => rw.fill(7));
+
+run();

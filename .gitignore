@@ -12,3 +12,5 @@
 /.claude/
 /target-ui
 /target-rel
+/bench/compat/node_modules
+/bench/compat/results.json
