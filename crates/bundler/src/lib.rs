@@ -1,5 +1,6 @@
 pub mod esm;
 pub mod resolve;
+pub mod shake;
 pub mod std_modules;
 pub mod transform;
 
@@ -12,11 +13,13 @@ use std::path::{Path, PathBuf};
 pub struct BundleOptions {
     pub jsx_import_source: String,
     pub define: Vec<(String, String)>,
+    pub dce: bool,
+    pub adce: bool,
 }
 
 impl Default for BundleOptions {
     fn default() -> Self {
-        BundleOptions { jsx_import_source: "overture/ui".to_string(), define: Vec::new() }
+        BundleOptions { jsx_import_source: "overture/ui".to_string(), define: Vec::new(), dce: false, adce: false }
     }
 }
 
@@ -258,6 +261,44 @@ fn load_file(p: &Path, opts: &BundleOptions) -> Result<(String, bool)> {
     }
 }
 
+fn run_shake(records: &mut [Record], fixed: &std::collections::HashSet<usize>, local: bool, prune: bool) {
+    use shake::Usage;
+    for _ in 0..6 {
+        let mut usage: HashMap<usize, Usage> = HashMap::new();
+        for r in records.iter() {
+            let specs: std::collections::HashSet<String> = r.deps.iter().map(|(s, _)| s.clone()).collect();
+            let mut imp = shake::imports_of(&r.body, r.tla, &specs);
+            for (spec, id) in &r.deps {
+                let u = if imp.all_deps { Usage::All } else { imp.per_spec.remove(spec).unwrap_or_else(|| Usage::Names(Default::default())) };
+                match usage.get_mut(id) {
+                    Some(cur) => cur.merge(u),
+                    None => {
+                        usage.insert(*id, u);
+                    }
+                }
+            }
+        }
+        let mut changed = false;
+        for (id, r) in records.iter_mut().enumerate() {
+            if !r.esm || fixed.contains(&id) {
+                continue;
+            }
+            let u = match usage.get(&id) {
+                Some(u) => u,
+                None => continue,
+            };
+            let s = shake::shake(&r.body, r.tla, u, prune, local);
+            if s.changed {
+                r.body = s.body;
+                changed = true;
+            }
+        }
+        if !changed || !prune {
+            break;
+        }
+    }
+}
+
 const RUNTIME: &str = include_str!("runtime.js");
 
 pub fn bundle(entry: &Path, opts: &BundleOptions) -> Result<Bundle> {
@@ -286,11 +327,28 @@ pub fn bundle(entry: &Path, opts: &BundleOptions) -> Result<Bundle> {
         let id = g.module_for("overture:webcrypto", Path::new("."), "crypto")?;
         bun_ext.push(("overture:webcrypto".to_string(), String::new(), id.to_string()));
     }
-    let records: Vec<Record> = g.records.into_iter().map(|r| r.expect("module graph entry")).collect();
+    let mut records: Vec<Record> = g.records.into_iter().map(|r| r.expect("module graph entry")).collect();
     for (i, r) in records.iter().enumerate() {
         if r.tla && i != root && !g.worker_ids.contains(&i) {
             bail!("top-level await is only supported in the entry module ({})", r.key);
         }
+    }
+    if opts.dce || opts.adce {
+        let mut fixed: std::collections::HashSet<usize> = g.worker_ids.iter().copied().collect();
+        fixed.insert(root);
+        for name in &g.globals_used {
+            if let Some((module, _)) = global_module(name) {
+                if let Some(mid) = records.iter().position(|r| r.key == format!("std:{module}")) {
+                    fixed.insert(mid);
+                }
+            }
+        }
+        for (_, _, id) in &bun_ext {
+            if let Ok(i) = id.parse::<usize>() {
+                fixed.insert(i);
+            }
+        }
+        run_shake(&mut records, &fixed, opts.dce || opts.adce, opts.adce);
     }
     let mut out = String::with_capacity(records.iter().map(|r| r.body.len() + 256).sum::<usize>() + RUNTIME.len());
     out.push_str(RUNTIME);

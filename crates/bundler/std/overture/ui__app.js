@@ -218,31 +218,38 @@ const renderHeadless = (element, opts) => { const app = new App(element, opts); 
 
 let ffiLib = null;
 const libName = process.platform === "win32" ? "overture_ui.dll" : process.platform === "darwin" ? "liboverture_ui.dylib" : "liboverture_ui.so";
+const BACKEND_SYMBOLS = {
+  ov_ui_open: { args: ["f64", "f64", "cstring"], returns: "u32" },
+  ov_ui_pump: { args: ["i32"], returns: "i32" },
+  ov_ui_poll: { args: ["ptr", "u64"], returns: "u64" },
+  ov_ui_event_text: { args: ["ptr", "u64"], returns: "u64" },
+  ov_ui_close: { args: ["u32"], returns: "void" },
+  ov_ui_submit: { args: ["u32", "ptr", "u64"], returns: "i32" },
+  ov_ui_measure: { args: ["f32", "u32", "ptr", "u64", "ptr"], returns: "void" },
+  ov_ui_set_cursor: { args: ["u32", "u32"], returns: "void" },
+  ov_ui_set_title: { args: ["u32", "cstring"], returns: "void" },
+  ov_ui_scale: { args: ["u32"], returns: "f64" },
+  ov_ui_gpu: { args: [], returns: "i32" },
+  ov_ui_request_redraw: { args: ["u32"], returns: "void" },
+};
+
 const loadBackend = () => {
   if (ffiLib) return ffiLib;
+  const { dlopen } = require("overture:ffi");
+  if (!process.env.OVERTURE_UI_LIB) {
+    try {
+      ffiLib = dlopen("overture:ui", BACKEND_SYMBOLS).symbols;
+      return ffiLib;
+    } catch {}
+  }
   const fs = require("node:fs"), path = require("node:path");
   const cands = [];
   if (process.env.OVERTURE_UI_LIB) cands.push(process.env.OVERTURE_UI_LIB);
   const exeDir = path.dirname(process.execPath);
   cands.push(path.join(exeDir, libName), path.join(process.cwd(), libName), path.join(exeDir, "lib", libName));
   const found = cands.find((c) => fs.existsSync(c));
-  if (!found) throw new Error(`Cannot find ${libName}. Place it next to the executable or set OVERTURE_UI_LIB. Searched: ${cands.join(", ")}`);
-  const { dlopen } = require("overture:ffi");
-  const T = { u32: "u32", i32: "i32", f64: "f64", f32: "f32", ptr: "ptr", u64: "u64", void: "void", cstring: "cstring" };
-  ffiLib = dlopen(found, {
-    ov_ui_open: { args: ["f64", "f64", "cstring"], returns: "u32" },
-    ov_ui_pump: { args: ["i32"], returns: "i32" },
-    ov_ui_poll: { args: ["ptr", "u64"], returns: "u64" },
-    ov_ui_event_text: { args: ["ptr", "u64"], returns: "u64" },
-    ov_ui_close: { args: ["u32"], returns: "void" },
-    ov_ui_submit: { args: ["u32", "ptr", "u64"], returns: "i32" },
-    ov_ui_measure: { args: ["f32", "u32", "ptr", "u64", "ptr"], returns: "void" },
-    ov_ui_set_cursor: { args: ["u32", "u32"], returns: "void" },
-    ov_ui_set_title: { args: ["u32", "cstring"], returns: "void" },
-    ov_ui_scale: { args: ["u32"], returns: "f64" },
-    ov_ui_gpu: { args: [], returns: "i32" },
-    ov_ui_request_redraw: { args: ["u32"], returns: "void" },
-  }).symbols;
+  if (!found) throw new Error(`The UI backend is not linked into this build and ${libName} was not found. Searched: ${cands.join(", ")}`);
+  ffiLib = dlopen(found, BACKEND_SYMBOLS).symbols;
   return ffiLib;
 };
 
