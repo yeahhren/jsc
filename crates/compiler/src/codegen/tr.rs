@@ -111,10 +111,13 @@ impl<'a, 'b> Tr<'a, 'b> {
             None => {
                 let func = &mut *self.b.func;
                 let nref = func.declare_imported_user_function(UserExternalName { namespace: 1, index: id.as_u32() });
+                let triple = self.env.isa.triple();
+                let paged = !(triple.operating_system == target_lexicon::OperatingSystem::Windows
+                    && triple.architecture == target_lexicon::Architecture::Aarch64(target_lexicon::Aarch64Architecture::Aarch64));
                 let g = func.create_global_value(ir::GlobalValueData::Symbol {
                     name: ExternalName::user(nref),
                     offset: ir::immediates::Imm64::new(0),
-                    colocated: true,
+                    colocated: paged,
                     tls: false,
                 });
                 if cache_key.0 {
