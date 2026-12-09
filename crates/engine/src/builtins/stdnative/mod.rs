@@ -71,7 +71,7 @@ pub fn is_uint8(v: &Value) -> bool {
 pub fn wrap_buffer(vm: &mut Vm, bytes: Vec<u8>, proto: Obj) -> Value {
     let len = bytes.len();
     let ab_proto = crate::builtins::arraybuffer::buffer_proto(vm);
-    let data = BufferData { bytes, max: None, detached: false, shared: false, immutable: false };
+    let data = BufferData { bytes, max: None, detached: false, shared: false, immutable: false, foreign: false };
     let ab = Obj::new(Some(ab_proto), Class::ArrayBuffer(Box::new(data)));
     Value::Obj(make_typed(proto, ViewData::new(Kind::Uint8, ab, 0, Some(len))))
 }
