@@ -447,8 +447,8 @@ module.exports = {
   INSPECT_MAX_BYTES: 50,
   atob: globalThis.atob,
   btoa: globalThis.btoa,
-  Blob: undefined,
   isUtf8: (b) => { try { new TextDecoder("utf-8", { fatal: true }).decode(b); return true; } catch { return false; } },
   isAscii: (b) => { for (let i = 0; i < b.length; i++) if (b[i] > 127) return false; return true; },
   transcode: (b, from, to) => Buffer.from(b.toString(from), to),
 };
+for (const k of ["Blob", "File"]) Object.defineProperty(module.exports, k, { get() { return require("overture:blob")[k]; }, enumerable: true, configurable: true });
