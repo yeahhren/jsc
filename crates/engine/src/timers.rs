@@ -1,123 +1,347 @@
+use crate::gc::trace::{Trace, Tracer};
 use crate::value::{JsResult, Value};
 use crate::vm::Vm;
+use rustc_hash::FxHashMap;
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, VecDeque};
 use std::time::{Duration, Instant};
 
 pub struct Timer {
-    pub id: u32,
     pub due: Instant,
     pub seq: u64,
     pub callback: Value,
     pub args: Vec<Value>,
-    pub repeat: Option<Duration>,
+    pub repeat: u32,
     pub refed: bool,
     pub ctx: Value,
 }
 
-#[derive(Default)]
+pub struct Immediate {
+    pub callback: Value,
+    pub args: Vec<Value>,
+    pub refed: bool,
+    pub ctx: Value,
+}
+
+pub struct Tick {
+    pub callback: Value,
+    pub args: Vec<Value>,
+    pub ctx: Value,
+}
+
 pub struct Timers {
-    pub pending: Vec<Timer>,
+    pub pending: FxHashMap<u32, Timer>,
+    heap: BinaryHeap<Reverse<(Instant, u64, u32)>>,
+    stale: usize,
+    pub immediates: FxHashMap<u32, Immediate>,
+    queue: VecDeque<u32>,
+    pub ticks: VecDeque<Tick>,
+    pub errors: VecDeque<Value>,
     next_id: u32,
     next_seq: u64,
+    refed: usize,
+    refed_immediates: usize,
+    now: Instant,
+}
+
+impl Default for Timers {
+    fn default() -> Self {
+        Timers {
+            pending: FxHashMap::default(),
+            heap: BinaryHeap::new(),
+            stale: 0,
+            immediates: FxHashMap::default(),
+            queue: VecDeque::new(),
+            ticks: VecDeque::new(),
+            errors: VecDeque::new(),
+            next_id: 0,
+            next_seq: 0,
+            refed: 0,
+            refed_immediates: 0,
+            now: Instant::now(),
+        }
+    }
+}
+
+impl Trace for Timers {
+    fn trace(&self, t: &mut dyn Tracer) {
+        for tm in self.pending.values() {
+            tm.callback.trace(t);
+            tm.args.trace(t);
+            tm.ctx.trace(t);
+        }
+        for im in self.immediates.values() {
+            im.callback.trace(t);
+            im.args.trace(t);
+            im.ctx.trace(t);
+        }
+        for k in self.ticks.iter() {
+            k.callback.trace(t);
+            k.args.trace(t);
+            k.ctx.trace(t);
+        }
+        for e in self.errors.iter() {
+            e.trace(t);
+        }
+    }
 }
 
 impl Timers {
-    fn next(&mut self) -> Option<usize> {
-        self.pending.iter().enumerate().min_by_key(|(_, t)| (t.due, t.seq)).map(|(i, _)| i)
+    fn bump(&mut self) -> (u32, u64) {
+        self.next_id = self.next_id.wrapping_add(1);
+        if self.next_id == 0 {
+            self.next_id = 1;
+        }
+        self.next_seq += 1;
+        (self.next_id, self.next_seq)
+    }
+
+    fn compact(&mut self) {
+        if self.stale > 4096 && self.stale > self.heap.len() / 2 {
+            let live: Vec<_> = self.pending.iter().map(|(id, t)| Reverse((t.due, t.seq, *id))).collect();
+            self.heap = BinaryHeap::from(live);
+            self.stale = 0;
+        }
+    }
+
+    fn peek_due(&mut self) -> Option<Instant> {
+        while let Some(Reverse((due, seq, id))) = self.heap.peek().copied() {
+            match self.pending.get(&id) {
+                Some(t) if t.seq == seq => return Some(due),
+                _ => {
+                    self.heap.pop();
+                    self.stale = self.stale.saturating_sub(1);
+                }
+            }
+        }
+        None
     }
 
     fn keeps_alive(&self) -> bool {
-        self.pending.iter().any(|t| t.refed)
+        self.refed > 0 || self.refed_immediates > 0
+    }
+}
+
+pub fn clamp_delay(delay_ms: f64) -> u32 {
+    if delay_ms >= 1.0 && delay_ms <= 2147483647.0 {
+        delay_ms as u32
+    } else {
+        1
     }
 }
 
 impl Vm {
     pub fn add_timer(&mut self, callback: Value, args: Vec<Value>, delay_ms: f64, repeat: bool) -> u32 {
-        let delay = if delay_ms.is_finite() && delay_ms >= 1.0 { delay_ms.min(2147483647.0) } else { 1.0 };
-        let duration = Duration::from_micros((delay * 1000.0) as u64);
+        let ms = clamp_delay(delay_ms);
         let ctx = self.async_ctx.clone();
         let t = &mut self.timers;
-        t.next_id += 1;
-        t.next_seq += 1;
-        t.pending.push(Timer {
-            id: t.next_id,
-            due: Instant::now() + duration,
-            seq: t.next_seq,
-            callback,
-            args,
-            repeat: repeat.then_some(duration),
-            refed: true,
-            ctx,
-        });
-        t.next_id
+        let (id, seq) = t.bump();
+        let due = t.now + Duration::from_millis(ms as u64);
+        t.pending.insert(id, Timer { due, seq, callback, args, repeat: if repeat { ms } else { 0 }, refed: true, ctx });
+        t.heap.push(Reverse((due, seq, id)));
+        t.refed += 1;
+        id
+    }
+
+    pub fn add_immediate(&mut self, callback: Value, args: Vec<Value>) -> u32 {
+        let ctx = self.async_ctx.clone();
+        let t = &mut self.timers;
+        let (id, _) = t.bump();
+        t.immediates.insert(id, Immediate { callback, args, refed: true, ctx });
+        t.queue.push_back(id);
+        t.refed_immediates += 1;
+        id
     }
 
     pub fn clear_timer(&mut self, id: u32) {
-        self.timers.pending.retain(|t| t.id != id);
+        let t = &mut self.timers;
+        if let Some(tm) = t.pending.remove(&id) {
+            t.stale += 1;
+            if tm.refed {
+                t.refed -= 1;
+            }
+            t.compact();
+        } else if let Some(im) = t.immediates.remove(&id) {
+            if im.refed {
+                t.refed_immediates -= 1;
+            }
+        }
     }
 
     pub fn set_timer_ref(&mut self, id: u32, refed: bool) {
-        if let Some(t) = self.timers.pending.iter_mut().find(|t| t.id == id) {
-            t.refed = refed;
+        let t = &mut self.timers;
+        if let Some(tm) = t.pending.get_mut(&id) {
+            if tm.refed != refed {
+                tm.refed = refed;
+                if refed {
+                    t.refed += 1;
+                } else {
+                    t.refed -= 1;
+                }
+            }
+        } else if let Some(im) = t.immediates.get_mut(&id) {
+            if im.refed != refed {
+                im.refed = refed;
+                if refed {
+                    t.refed_immediates += 1;
+                } else {
+                    t.refed_immediates -= 1;
+                }
+            }
         }
     }
 
     pub fn timer_is_refed(&self, id: u32) -> bool {
-        self.timers.pending.iter().find(|t| t.id == id).is_some_and(|t| t.refed)
+        match self.timers.pending.get(&id) {
+            Some(t) => t.refed,
+            None => self.timers.immediates.get(&id).is_some_and(|i| i.refed),
+        }
     }
 
     pub fn refresh_timer(&mut self, id: u32) {
-        let seq = {
-            self.timers.next_seq += 1;
-            self.timers.next_seq
-        };
-        if let Some(t) = self.timers.pending.iter_mut().find(|t| t.id == id) {
-            t.due = Instant::now() + t.repeat.unwrap_or(Duration::from_millis(1));
-            t.seq = seq;
+        let t = &mut self.timers;
+        t.next_seq += 1;
+        let seq = t.next_seq;
+        let now = t.now;
+        if let Some(tm) = t.pending.get_mut(&id) {
+            let ms = if tm.repeat > 0 { tm.repeat } else { 1 };
+            tm.due = now + Duration::from_millis(ms as u64);
+            tm.seq = seq;
+            t.heap.push(Reverse((tm.due, seq, id)));
+            t.stale += 1;
+            t.compact();
         }
+    }
+
+    pub fn enqueue_tick(&mut self, callback: Value, args: Vec<Value>) {
+        let ctx = self.async_ctx.clone();
+        self.timers.ticks.push_back(Tick { callback, args, ctx });
+    }
+
+    pub fn stash_error(&mut self, e: Value) {
+        self.timers.errors.push_back(e);
+    }
+
+    pub fn take_stashed_error(&mut self) -> JsResult<()> {
+        match self.timers.errors.pop_front() {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
+    }
+
+    pub fn run_ticks(&mut self) -> bool {
+        while let Some(Tick { callback, args, ctx }) = self.timers.ticks.pop_front() {
+            let prev = std::mem::replace(&mut self.async_ctx, ctx);
+            let r = self.call(&callback, &Value::Undefined, &args);
+            self.async_ctx = prev;
+            if let Err(e) = r {
+                self.timers.errors.push_back(e);
+                return false;
+            }
+        }
+        true
+    }
+
+    fn fire_timer(&mut self, id: u32, seq: u64) -> JsResult<()> {
+        let t = &mut self.timers;
+        let now = t.now;
+        let repeat = match t.pending.get(&id) {
+            Some(tm) if tm.seq == seq => tm.repeat,
+            _ => return Ok(()),
+        };
+        let (callback, args, ctx) = if repeat > 0 {
+            t.next_seq += 1;
+            let new_seq = t.next_seq;
+            let tm = t.pending.get_mut(&id).unwrap();
+            tm.seq = new_seq;
+            tm.due = now + Duration::from_millis(repeat as u64);
+            t.heap.push(Reverse((tm.due, new_seq, id)));
+            (tm.callback.clone(), tm.args.clone(), tm.ctx.clone())
+        } else {
+            let tm = t.pending.remove(&id).unwrap();
+            if tm.refed {
+                t.refed -= 1;
+            }
+            (tm.callback, tm.args, tm.ctx)
+        };
+        let prev = std::mem::replace(&mut self.async_ctx, ctx);
+        let r = self.call(&callback, &Value::Undefined, &args);
+        self.async_ctx = prev;
+        r.map(|_| ())
+    }
+
+    fn run_due_timers(&mut self) -> JsResult<()> {
+        let now = self.timers.now;
+        loop {
+            let Some(Reverse((due, seq, id))) = self.timers.heap.peek().copied() else {
+                return Ok(());
+            };
+            if due > now {
+                return Ok(());
+            }
+            self.timers.heap.pop();
+            let live = self.timers.pending.get(&id).is_some_and(|t| t.seq == seq);
+            if !live {
+                self.timers.stale = self.timers.stale.saturating_sub(1);
+                continue;
+            }
+            self.fire_timer(id, seq)?;
+            self.run_jobs();
+            self.take_stashed_error()?;
+        }
+    }
+
+    fn run_immediates(&mut self) -> JsResult<()> {
+        let n = self.timers.queue.len();
+        for _ in 0..n {
+            let Some(id) = self.timers.queue.pop_front() else {
+                break;
+            };
+            let Some(im) = self.timers.immediates.remove(&id) else {
+                continue;
+            };
+            if im.refed {
+                self.timers.refed_immediates -= 1;
+            }
+            let prev = std::mem::replace(&mut self.async_ctx, im.ctx);
+            let r = self.call(&im.callback, &Value::Undefined, &im.args);
+            self.async_ctx = prev;
+            r?;
+            self.run_jobs();
+            self.take_stashed_error()?;
+        }
+        Ok(())
     }
 
     pub fn run_event_loop(&mut self) -> JsResult<()> {
         loop {
             self.run_jobs();
+            self.take_stashed_error()?;
             self.check_rejections()?;
+            self.timers.now = Instant::now();
+            self.run_due_timers()?;
             self.drain_host()?;
+            self.run_immediates()?;
             let host_alive = self.host.keeps_alive();
             if !self.timers.keeps_alive() && !host_alive {
                 return Ok(());
             }
-            let next = self.timers.next();
-            if host_alive {
-                let wait = next.map(|i| self.timers.pending[i].due.saturating_duration_since(Instant::now()));
-                if self.wait_host(wait)? {
-                    continue;
-                }
-            }
-            let Some(i) = next else {
+            if !self.timers.immediates.is_empty() {
                 continue;
+            }
+            let next = self.timers.peek_due();
+            if host_alive {
+                let wait = next.map(|d| d.saturating_duration_since(Instant::now()));
+                self.wait_host(wait)?;
+                continue;
+            }
+            let Some(due) = next else {
+                return Ok(());
             };
-            let due = self.timers.pending[i].due;
             let now = Instant::now();
             if due > now {
                 std::thread::sleep(due - now);
             }
-            let Timer { id, callback, args, repeat, refed, ctx, .. } = self.timers.pending.remove(i);
-            if let Some(every) = repeat {
-                self.timers.next_seq += 1;
-                self.timers.pending.push(Timer {
-                    id,
-                    due: Instant::now() + every,
-                    seq: self.timers.next_seq,
-                    callback: callback.clone(),
-                    args: args.clone(),
-                    repeat,
-                    refed,
-                    ctx: ctx.clone(),
-                });
-            }
-            let prev = std::mem::replace(&mut self.async_ctx, ctx);
-            let r = self.call(&callback, &Value::Undefined, &args);
-            self.async_ctx = prev;
-            r?;
         }
     }
 }

@@ -1,6 +1,5 @@
 use crate::gc::trace::{Trace, Tracer};
 use crate::realm::RealmState;
-use crate::timers::Timer;
 use crate::vm::{Intrinsics, LexBinding, Vm};
 
 impl Trace for LexBinding {
@@ -40,14 +39,6 @@ impl Trace for RealmState {
     }
 }
 
-impl Trace for Timer {
-    fn trace(&self, t: &mut dyn Tracer) {
-        self.callback.trace(t);
-        self.args.trace(t);
-        self.ctx.trace(t);
-    }
-}
-
 pub fn trace_vm(vm: &Vm, t: &mut dyn Tracer) {
     vm.nret.trace(t);
     vm.global.trace(t);
@@ -66,9 +57,7 @@ pub fn trace_vm(vm: &Vm, t: &mut dyn Tracer) {
     for o in vm.template_cache.values() {
         o.trace(t);
     }
-    for tm in vm.timers.pending.iter() {
-        tm.trace(t);
-    }
+    vm.timers.trace(t);
     vm.host.trace(t);
     for m in vm.modules.values() {
         m.trace(t);

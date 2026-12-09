@@ -533,6 +533,7 @@ pub fn install(vm: &mut Vm) {
         }
     });
     vm.def_fn(&host, "format", 0, |vm, _, args, _| Ok(Value::str(&crate::builtins::format_log(vm, args))));
+    crate::builtins::timers::host_init(vm, &host);
     crate::features::run_host_inits(vm, &host);
     install_global(vm, "__host", Value::Obj(host));
 }

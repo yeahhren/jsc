@@ -269,10 +269,18 @@ impl Vm {
     }
 
     pub fn run_jobs(&mut self) {
-        while let Some((ctx, job)) = self.jobs.pop_front() {
-            let prev = std::mem::replace(&mut self.async_ctx, ctx);
-            let _ = job.run(self);
-            self.async_ctx = prev;
+        loop {
+            if !self.timers.ticks.is_empty() && !self.run_ticks() {
+                return;
+            }
+            while let Some((ctx, job)) = self.jobs.pop_front() {
+                let prev = std::mem::replace(&mut self.async_ctx, ctx);
+                let _ = job.run(self);
+                self.async_ctx = prev;
+            }
+            if self.timers.ticks.is_empty() {
+                return;
+            }
         }
     }
 

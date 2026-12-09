@@ -125,16 +125,6 @@ function makeStdin() {
 const process = new EventEmitter();
 let exitCode;
 let exiting = false;
-const tickQueue = [];
-let tickScheduled = false;
-function runTicks() {
-  tickScheduled = false;
-  while (tickQueue.length) {
-    const [fn, args] = tickQueue.shift();
-    fn(...args);
-  }
-}
-
 Object.assign(process, {
   title: "overture",
   version: "v24.0.0",
@@ -179,14 +169,7 @@ Object.assign(process, {
   }, { rss: () => op("proc.memory")()[0] }),
   cpuUsage: () => ({ user: Math.floor(op("proc.uptime")() * 1e6), system: 0 }),
   resourceUsage: () => ({ userCPUTime: 0, systemCPUTime: 0, maxRSS: op("proc.memory")()[0] / 1024 }),
-  nextTick(fn, ...args) {
-    if (typeof fn !== "function") throw Object.assign(new TypeError('The "callback" argument must be of type function. Received ' + typeof fn), { code: "ERR_INVALID_ARG_TYPE" });
-    tickQueue.push([fn, args]);
-    if (!tickScheduled) {
-      tickScheduled = true;
-      queueMicrotask(runTicks);
-    }
-  },
+  nextTick: H.nextTick,
   emitWarning(warning, type, code) {
     if (typeof type === "object" && type) { code = type.code; type = type.type; }
     const w = warning instanceof Error ? warning : Object.assign(new Error(String(warning)), { name: type || "Warning" });

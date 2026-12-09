@@ -1,0 +1,22 @@
+main
+ERR_INVALID_ARG_TYPE TypeError
+tick 1
+tick args 12
+tick nested
+promise 1
+microtask
+promise from tick
+promise 2
+tick from promise
+immediate 1
+immediate 2
+tick in immediate
+promise in immediate
+immediate nested
+timeout a
+timeout b
+interval 1
+interval 2
+interval 3
+tick after timer
+promise after timer
