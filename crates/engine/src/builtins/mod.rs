@@ -3,7 +3,7 @@ mod base64;
 pub(crate) mod arraybuffer;
 pub(crate) mod async_from_sync;
 mod async_generator;
-mod bigint;
+pub(crate) mod bigint;
 mod boolean;
 mod collections;
 mod console;

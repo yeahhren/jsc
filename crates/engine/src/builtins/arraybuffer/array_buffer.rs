@@ -124,7 +124,7 @@ enum Mode {
 
 fn new_buffer(vm: &mut Vm, bytes: Vec<u8>, max: Option<usize>, immutable: bool) -> Value {
     let proto = buffer_proto(vm);
-    let data = super::BufferData { bytes, max, detached: false, shared: false, immutable };
+    let data = super::BufferData { bytes, max, detached: false, shared: false, immutable, foreign: false };
     Value::Obj(Obj::new(Some(proto), Class::ArrayBuffer(Box::new(data))))
 }
 

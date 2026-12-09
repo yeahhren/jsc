@@ -125,6 +125,7 @@ pub trait MemoryBacking {
 struct OwnedBacking {
     ptr: Cell<*mut u8>,
     len: Cell<usize>,
+    pinned: bool,
 }
 
 impl OwnedBacking {
@@ -168,7 +169,9 @@ impl MemoryBacking for OwnedBacking {
         unsafe {
             if old > 0 {
                 std::ptr::copy_nonoverlapping(self.ptr.get(), p, old);
-                dealloc(self.ptr.get(), Self::layout(old));
+                if !self.pinned {
+                    dealloc(self.ptr.get(), Self::layout(old));
+                }
             }
         }
         self.ptr.set(p);
@@ -180,7 +183,7 @@ impl MemoryBacking for OwnedBacking {
 impl Drop for OwnedBacking {
     fn drop(&mut self) {
         let len = self.len.get();
-        if len > 0 {
+        if len > 0 && !self.pinned {
             unsafe { dealloc(self.ptr.get(), Self::layout(len)) };
         }
     }
@@ -202,12 +205,27 @@ impl Memory {
     }
 
     pub fn try_new_owned(min_pages: u32, max_pages: Option<u32>) -> Option<Rc<Memory>> {
+        Memory::try_new_with(min_pages, max_pages, false)
+    }
+
+    pub fn new_pinned(min_pages: u32, max_pages: Option<u32>) -> Rc<Memory> {
+        match Memory::try_new_with(min_pages, max_pages, true) {
+            Some(m) => m,
+            None => panic!("failed to allocate {min_pages} pages of wasm memory"),
+        }
+    }
+
+    pub fn try_new_pinned(min_pages: u32, max_pages: Option<u32>) -> Option<Rc<Memory>> {
+        Memory::try_new_with(min_pages, max_pages, true)
+    }
+
+    fn try_new_with(min_pages: u32, max_pages: Option<u32>, pinned: bool) -> Option<Rc<Memory>> {
         if min_pages > MAX_PAGES {
             return None;
         }
         let len = min_pages as usize * PAGE;
         let ptr = OwnedBacking::alloc(len)?;
-        let backing = Rc::new(OwnedBacking { ptr: Cell::new(ptr), len: Cell::new(len) });
+        let backing = Rc::new(OwnedBacking { ptr: Cell::new(ptr), len: Cell::new(len), pinned });
         Some(Memory::from_backing(backing, min_pages, max_pages))
     }
 
@@ -406,6 +424,7 @@ pub(crate) struct FuncInner {
     pub ty: FuncType,
     pub array_call: ArrayCall,
     pub core: Cell<*const Core>,
+    pub index: u32,
 }
 
 #[derive(Clone)]
@@ -421,6 +440,14 @@ impl FuncRef {
 
     pub fn ty(&self) -> &FuncType {
         &self.inner.ty
+    }
+
+    pub fn id(&self) -> usize {
+        Rc::as_ptr(&self.inner) as usize
+    }
+
+    pub fn index(&self) -> u32 {
+        self.inner.index
     }
 
     pub fn call(&self, args: &[Val]) -> Result<Vec<Val>, Trap> {
@@ -524,7 +551,7 @@ fn link_err<T>(m: String) -> Result<T, InstantiateError> {
 }
 
 impl Instance {
-    pub(crate) fn from_data(data: &Rc<ModuleData>, imports: Vec<ImportValue>) -> Result<Rc<Instance>, InstantiateError> {
+    pub(crate) fn from_data(data: &Rc<ModuleData>, imports: Vec<ImportValue>, pinned: bool) -> Result<Rc<Instance>, InstantiateError> {
         let info = &data.info;
         if imports.len() != info.imports.len() {
             return link_err(format!("expected {} imports, got {}", info.imports.len(), imports.len()));
@@ -582,7 +609,7 @@ impl Instance {
             }
         }
         for m in &info.memories[info.n_mem_imports..] {
-            match Memory::try_new_owned(m.min, m.max) {
+            match Memory::try_new_with(m.min, m.max, pinned) {
                 Some(m) => memories.push(m),
                 None => return link_err("out of memory".to_string()),
             }
@@ -625,6 +652,7 @@ impl Instance {
                         ty,
                         array_call: unsafe { std::mem::transmute::<*const u8, ArrayCall>(compiled.arrays[i]) },
                         core: Cell::new(std::ptr::null()),
+                        index: i as u32,
                     }));
                 }
                 ImportedFunc::Wasm(fr) => {
@@ -641,6 +669,7 @@ impl Instance {
                 ty: info.sig_of_func(idx as u32).clone(),
                 array_call: unsafe { std::mem::transmute::<*const u8, ArrayCall>(compiled.arrays[idx]) },
                 core: Cell::new(std::ptr::null()),
+                index: idx as u32,
             }));
         }
 

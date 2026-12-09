@@ -166,7 +166,7 @@ define_options! {
     build_dynrt_lib: Option<String> = None, "build.dynrt-lib", "Path to the dynamic runtime library";
     build_aot: bool = false, "build.aot", "Ahead-of-time only: no eval or new Function and no in-process native tier (same as runtime.eval=off and runtime.jit=off)";
 
-    runtime_features: Vec<String> = Vec::new(), "runtime.features", "Runtime modules to link even when the program does not use them (tls, sqlite, compress, password, pubcrypto, ffi, bundler, intl, ui; separated by +)";
+    runtime_features: Vec<String> = Vec::new(), "runtime.features", "Runtime modules to link even when the program does not use them (tls, sqlite, compress, password, pubcrypto, ffi, wasm, bundler, intl, ui; separated by +)";
     runtime_eval: bool = true, "runtime.eval", "Link the JavaScript front end so eval, new Function and runtime module loading work";
     runtime_jit: bool = true, "runtime.jit", "Link the in-process native tier that recompiles hot functions";
 }

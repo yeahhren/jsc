@@ -330,11 +330,12 @@ fn drop_completion_value(root: &mut Rc<FuncCode>) {
     }
 }
 
-pub const MODULES: [&str; 11] = ["tls", "sqlite", "compress", "password", "pubcrypto", "ffi", "bundler", "intl", "ui", "compile", "jit"];
+pub const MODULES: [&str; 12] = ["tls", "sqlite", "compress", "password", "pubcrypto", "ffi", "wasm", "bundler", "intl", "ui", "compile", "jit"];
 
 fn module_of(t: &str) -> Option<&'static str> {
     Some(match t {
         "ffi" => "ffi",
+        "wasm" => "wasm",
         "overture:ui" => "ui",
         "Intl" | "Temporal" => "intl",
         _ if t.starts_with("sqlite.") => "sqlite",

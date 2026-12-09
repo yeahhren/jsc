@@ -2737,6 +2737,7 @@ dependencies = [
  "overture-base",
  "overture-bundler",
  "overture-rt",
+ "overture-wasm",
  "oxc_allocator",
  "oxc_ast",
  "oxc_parser",
