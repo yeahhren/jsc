@@ -62,6 +62,16 @@ jobs:
       - name: Mark executable
         run: chmod +x target/${{ matrix.target }}/ci/overture* || true
 
+      - name: Sanity
+        env:
+          RUST_BACKTRACE: 1
+        run: |
+          bin=target/${{ matrix.target }}/ci/overture
+          [ -f "$bin.exe" ] && bin="$bin.exe"
+          "$bin" version
+          echo 'console.log("hello", 1 + 2)' > sanity.js
+          "$bin" run sanity.js
+
       - name: Smoke tests
         env:
           PROFILE: ci
