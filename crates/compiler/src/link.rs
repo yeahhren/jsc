@@ -139,6 +139,7 @@ pub fn link_with(obj: &[u8], out: &Path, target: Option<&str>, runtime: Runtime,
                 "advapi32.lib",
                 "bcrypt.lib",
                 "dbghelp.lib",
+                "synchronization.lib",
             ]);
         if ui {
             cmd.args(skia_libs(&rt)?);
