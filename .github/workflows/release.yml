@@ -66,3 +66,4 @@ jobs:
       ref: ${{ needs.prepare.outputs.commit }}
       prev: ${{ needs.prepare.outputs.prev }}
       prerelease: false
+      draft: ${{ vars.LOCAL_SIGNING == 'true' }}

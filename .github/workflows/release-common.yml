@@ -24,6 +24,9 @@ on:
       prerelease:
         type: boolean
         required: true
+      draft:
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -159,7 +162,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           flags=(--title "${{ inputs.tag }}" --notes-file notes.md --target "${{ inputs.commit }}")
-          if [ "${{ inputs.prerelease }}" = "true" ]; then flags+=(--prerelease); else flags+=(--latest); fi
+          if [ "${{ inputs.prerelease }}" = "true" ]; then flags+=(--prerelease); elif [ "${{ inputs.draft }}" = "true" ]; then flags+=(--draft); else flags+=(--latest); fi
           if gh release view "${{ inputs.tag }}" >/dev/null 2>&1; then gh release delete "${{ inputs.tag }}" --yes --cleanup-tag; fi
           gh release create "${{ inputs.tag }}" assets/* "${flags[@]}"
 
