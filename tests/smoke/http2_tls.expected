@@ -1,0 +1,5 @@
+encrypted true alpn h2
+origin ["https://a.example","https://b.example:444"]
+h2 v2.0 /two https://a.example,https://b.example:444
+h1 200 v1.1 /one
+untrusted rejected true

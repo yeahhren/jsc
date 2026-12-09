@@ -55,7 +55,7 @@ for (let i = 0; i < STATIC.length; i++) {
   STATIC_FULL.set(n + "\0" + v, i + 1);
 }
 
-const FT = { DATA: 0, HEADERS: 1, PRIORITY: 2, RST_STREAM: 3, SETTINGS: 4, PUSH_PROMISE: 5, PING: 6, GOAWAY: 7, WINDOW_UPDATE: 8, CONTINUATION: 9 };
+const FT = { DATA: 0, HEADERS: 1, PRIORITY: 2, RST_STREAM: 3, SETTINGS: 4, PUSH_PROMISE: 5, PING: 6, GOAWAY: 7, WINDOW_UPDATE: 8, CONTINUATION: 9, ALTSVC: 10, ORIGIN: 12 };
 const F_END_STREAM = 1, F_ACK = 1, F_END_HEADERS = 4, F_PADDED = 8, F_PRIORITY = 0x20;
 const EC = { NO_ERROR: 0, PROTOCOL_ERROR: 1, INTERNAL_ERROR: 2, FLOW_CONTROL_ERROR: 3, SETTINGS_TIMEOUT: 4, STREAM_CLOSED: 5, FRAME_SIZE_ERROR: 6, REFUSED_STREAM: 7, CANCEL: 8, COMPRESSION_ERROR: 9, CONNECT_ERROR: 10, ENHANCE_YOUR_CALM: 11, INADEQUATE_SECURITY: 12, HTTP_1_1_REQUIRED: 13 };
 const EC_NAME = Object.fromEntries(Object.entries(EC).map(([k, v]) => [v, "NGHTTP2_" + k]));
@@ -846,9 +846,33 @@ class Http2Session extends EventEmitter {
       case FT.GOAWAY: return this._onGoaway(p);
       case FT.WINDOW_UPDATE: return this._onWindowUpdate(sid, p);
       case FT.CONTINUATION: return this._onContinuation(flags, sid, p);
+      case FT.ALTSVC: return this._onAltsvc(sid, p);
+      case FT.ORIGIN: return this._onOrigin(sid, p);
       default: return;
     }
   }
+  _onAltsvc(sid, p) {
+    if (this._type !== 1 || p.length < 2) return;
+    const olen = p.readUInt16BE(0);
+    if (p.length < 2 + olen) return;
+    const origin = p.toString("latin1", 2, 2 + olen);
+    if (sid === 0 && olen === 0) return;
+    if (sid !== 0 && olen !== 0) return;
+    this.emit("altsvc", p.toString("latin1", 2 + olen), origin, sid);
+  }
+  _onOrigin(sid, p) {
+    if (this._type !== 1 || sid !== 0 || !this.encrypted) return;
+    const list = [];
+    for (let i = 0; i + 2 <= p.length;) {
+      const n = p.readUInt16BE(i);
+      if (i + 2 + n > p.length) break;
+      list.push(p.toString("latin1", i + 2, i + 2 + n));
+      i += 2 + n;
+    }
+    this._originSet = Array.from(new Set([...this.originSet, ...list]));
+    this.emit("origin", list);
+  }
+  get originSet() { return this.encrypted ? (this._originSet || (this._originSet = this._authority ? [this._authority.origin] : [])).slice() : undefined; }
   _unpad(flags, p) {
     if (!(flags & F_PADDED)) return p;
     if (p.length < 1 || p[0] >= p.length) throw this._pe("bad padding");
@@ -1100,8 +1124,45 @@ class ServerHttp2Session extends Http2Session {
     super(0, socket, options);
     this.server = server;
   }
-  altsvc() {}
-  origin() {}
+  altsvc(alt, originOrStream) {
+    if (this.destroyed) throw h2err("ERR_HTTP2_INVALID_SESSION", "The session has been destroyed");
+    if (typeof alt !== "string") throw h2err("ERR_INVALID_ARG_TYPE", 'The "alt" argument must be of type string.', TypeError);
+    let origin = "";
+    let sid = 0;
+    if (typeof originOrStream === "number") {
+      if (!Number.isInteger(originOrStream) || originOrStream <= 0 || originOrStream > 0xffffffff) throw h2err("ERR_OUT_OF_RANGE", 'The value of "originOrStream" is out of range. It must be > 0 && < 4294967296. Received ' + originOrStream, RangeError);
+      sid = originOrStream;
+    } else if (typeof originOrStream === "string" || (originOrStream && typeof originOrStream === "object")) {
+      let o = typeof originOrStream === "string" ? originOrStream : originOrStream.origin;
+      if (typeof o !== "string") throw h2err("ERR_INVALID_ARG_TYPE", 'The "originOrStream" argument must be of type string, number or object with an origin.', TypeError);
+      origin = new URL(o).origin;
+      if (origin === "null") throw h2err("ERR_HTTP2_ALTSVC_INVALID_ORIGIN", "HTTP/2 ALTSVC frames require a valid origin", TypeError);
+    } else if (originOrStream !== undefined) throw h2err("ERR_INVALID_ARG_TYPE", 'The "originOrStream" argument must be of type string or number.', TypeError);
+    if (Buffer.byteLength(alt) + Buffer.byteLength(origin) > 16382) throw h2err("ERR_HTTP2_ALTSVC_LENGTH", "HTTP/2 ALTSVC frames are limited to 16382 bytes", TypeError);
+    const o = Buffer.from(origin, "latin1");
+    const head = Buffer.alloc(2);
+    head.writeUInt16BE(o.length);
+    this._write(frame(FT.ALTSVC, 0, sid, Buffer.concat([head, o, Buffer.from(alt, "latin1")])));
+  }
+  origin(...origins) {
+    if (this.destroyed) throw h2err("ERR_HTTP2_INVALID_SESSION", "The session has been destroyed");
+    if (origins.length === 0) return;
+    const parts = [];
+    for (const item of origins) {
+      let o = typeof item === "string" ? item : item && typeof item === "object" ? item.origin : undefined;
+      if (typeof o !== "string") throw h2err("ERR_INVALID_ARG_TYPE", 'The "origin" argument must be of type string or an object with an origin.', TypeError);
+      let u;
+      try { u = new URL(o); } catch { throw h2err("ERR_HTTP2_INVALID_ORIGIN", "HTTP/2 ORIGIN frames require a valid origin", TypeError); }
+      if (u.origin === "null") throw h2err("ERR_HTTP2_INVALID_ORIGIN", "HTTP/2 ORIGIN frames require a valid origin", TypeError);
+      const b = Buffer.from(u.origin, "latin1");
+      const head = Buffer.alloc(2);
+      head.writeUInt16BE(b.length);
+      parts.push(head, b);
+    }
+    const payload = Buffer.concat(parts);
+    if (payload.length > 16384) throw h2err("ERR_HTTP2_ORIGIN_LENGTH", "HTTP/2 ORIGIN frames are limited to 16382 bytes", TypeError);
+    if (this.encrypted) this._write(frame(FT.ORIGIN, 0, 0, payload));
+  }
 }
 
 function getDefaultSettings() { return defaultSettings(); }
@@ -1330,12 +1391,19 @@ class Http2SecureServer extends require("node:tls").Server {
     this._sessions = new Set();
     if (onRequest) this.on("request", onRequest);
     this.on("secureConnection", (socket) => {
-      if (socket.alpnProtocol === "http/1.1" && options.allowHTTP1) { require("node:http").Server.prototype._onConnection.call(this, socket); return; }
+      if (options.allowHTTP1 && socket.alpnProtocol !== "h2") { this._h1Server().emit("connection", socket); return; }
       const session = new ServerHttp2Session(options, socket, this);
       this._sessions.add(session);
       session.once("close", () => this._sessions.delete(session));
       wireServer(this, session);
     });
+  }
+  _h1Server() {
+    if (!this._h1) {
+      this._h1 = new (require("node:http").Server)();
+      for (const ev of ["request", "checkContinue", "checkExpectation", "upgrade", "clientError"]) this._h1.on(ev, (...a) => this.emit(ev, ...a));
+    }
+    return this._h1;
   }
   setTimeout(ms, cb) { this.timeout = ms; if (cb) this.on("timeout", cb); return this; }
   close(cb) {
