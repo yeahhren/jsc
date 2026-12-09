@@ -132,8 +132,11 @@ fn builtin_name(spec: &str) -> Option<String> {
     if spec == "overture" || spec.starts_with("overture:") {
         return Some(if spec == "overture" { "overture:overture".to_string() } else { spec.to_string() });
     }
-    if spec == "overture/ui" || spec.starts_with("overture/ui/") {
-        return Some(format!("overture:{}", &spec["overture/".len()..]));
+    if let Some(rest) = spec.strip_prefix("overture/") {
+        let name = format!("overture:{rest}");
+        if crate::std_modules::get(&name).is_some() {
+            return Some(name);
+        }
     }
     if NODE_BUILTINS.contains(&spec) {
         return Some(format!("node:{spec}"));

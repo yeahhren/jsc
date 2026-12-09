@@ -194,8 +194,28 @@ impl<'a> Graph<'a> {
         Ok(id)
     }
 
+    fn missing(&mut self, spec: &str, reason: &str) -> usize {
+        let key = format!("missing:{spec}");
+        if let Some(&id) = self.ids.get(&key) {
+            return id;
+        }
+        let id = self.records.len();
+        let body = format!(
+            "var e = new Error({}); e.code = \"MODULE_NOT_FOUND\"; throw e;",
+            esm::quote(reason)
+        );
+        self.ids.insert(key.clone(), id);
+        self.records.push(Some(Record { key, body, deps: Vec::new(), esm: false, tla: false, path: None, globals: Vec::new() }));
+        id
+    }
+
     fn module_for(&mut self, spec: &str, from: &Path, importer: &str) -> Result<usize> {
-        match resolve::resolve(spec, from).map_err(|e| anyhow!("{importer}: {e}"))? {
+        let resolved = match resolve::resolve(spec, from) {
+            Ok(r) => r,
+            Err(e) if e.starts_with("Cannot find module") => return Ok(self.missing(spec, &e)),
+            Err(e) => return Err(anyhow!("{importer}: {e}")),
+        };
+        match resolved {
             Resolved::File(p) => {
                 let key = p.to_string_lossy().replace('\\', "/");
                 if let Some(&id) = self.ids.get(&key) {
@@ -223,8 +243,14 @@ impl<'a> Graph<'a> {
 }
 
 fn load_file(p: &Path, opts: &BundleOptions) -> Result<(String, bool)> {
+    if matches!(p.extension().and_then(|e| e.to_str()), Some("node" | "wasm")) {
+        let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let msg = format!("Cannot load native module {name}: binary addons are not supported by Overture");
+        return Ok((format!("var e = new Error({}); e.code = \"ERR_DLOPEN_FAILED\"; throw e;", esm::quote(&msg)), false));
+    }
     let text = std::fs::read_to_string(p).map_err(|e| anyhow!("cannot read {}: {e}", p.display()))?;
     let text = text.strip_prefix('\u{feff}').map(str::to_string).unwrap_or(text);
+    let text = if text.starts_with("#!") { format!("//{}", &text[2..]) } else { text };
     match p.extension().and_then(|e| e.to_str()) {
         Some("json") => Ok((text, true)),
         Some("txt") => Ok((esm::quote(&text), true)),
@@ -278,13 +304,14 @@ pub fn bundle(entry: &Path, opts: &BundleOptions) -> Result<Bundle> {
             None => (r.key.clone(), String::new()),
         };
         out.push_str(&format!(
-            "__def({id}, {}, {}, {}, {}, {}, {}function(exports, module, require, __ov_dyn, __ov_meta, __filename, __dirname) {{\n{}\n}});\n",
+            "__def({id}, {}, {}, {}, {}, {}, {}function(exports, module, {}, __ov_dyn, __ov_meta, __filename, __dirname) {{\n{}\n}});\n",
             esm::quote(&file),
             esm::quote(&dir),
             if r.esm { 1 } else { 0 },
             if r.tla { 1 } else { 0 },
             format_args!("{{{}}}", deps.join(", ")),
             if r.tla { "async " } else { "" },
+            if r.esm { "__ov_require" } else { "require" },
             r.body
         ));
     }

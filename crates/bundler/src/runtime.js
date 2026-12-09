@@ -55,6 +55,8 @@ function __normalize(p) {
   return out.join("/");
 }
 var __mocks = {};
+var __extensions = { ".js": function () {}, ".json": function () {}, ".node": function () {} };
+var __modcache = {};
 function __load(id) {
   var c = __cache[id];
   if (c) return c.exports;
@@ -74,6 +76,19 @@ function __load(id) {
     return __load(t);
   };
   require.__id = function (spec) { return deps[spec]; };
+  require.extensions = __extensions;
+  require.cache = __modcache;
+  Object.defineProperty(require, "main", { get: function () { return __entry >= 0 && __cache[__entry] ? __cache[__entry] : undefined; } });
+  require.resolve = function (spec) {
+    var t = deps[spec];
+    if (t === undefined || __defs[t].file.indexOf("missing:") === 0) {
+      var e = new Error("Cannot find module '" + spec + "'");
+      e.code = "MODULE_NOT_FOUND";
+      throw e;
+    }
+    return __defs[t].file;
+  };
+  require.resolve.paths = function () { return []; };
   var dyn = function (spec) {
     return new Promise(function (resolve, reject) {
       var t = deps[spec];

@@ -100,6 +100,13 @@ impl<'a> Visit<'a> for Scan {
                 }
             }
         }
+        if let Expression::StaticMemberExpression(m) = &it.callee {
+            if m.property.name == "resolve" && matches!(&m.object, Expression::Identifier(o) if o.name == "require") && it.arguments.len() >= 1 {
+                if let Some(Expression::StringLiteral(s)) = it.arguments[0].as_expression() {
+                    self.requires.push(jstr(s.value));
+                }
+            }
+        }
         walk::walk_call_expression(self, it);
     }
 
@@ -230,6 +237,7 @@ pub fn rewrite(path: &Path, js: &str) -> Result<Rewritten> {
     }
     let program = ret.program;
     let is_esm = program.source_type.is_module() && ret.module_record.has_module_syntax;
+    let req = if is_esm { "__ov_require" } else { "require" };
     let mut scan = Scan::default();
     scan.visit_program(&program);
 
@@ -272,7 +280,7 @@ pub fn rewrite(path: &Path, js: &str) -> Result<Rewritten> {
             let v = format!("__i{counter}");
             *counter += 1;
             dep(spec, deps);
-            head.push_str(&format!("var {v} = __ov_ns(require({}));\n", quote(spec)));
+            head.push_str(&format!("var {v} = __ov_ns({req}({}));\n", quote(spec)));
             sources.insert(spec.to_string(), v.clone());
             v
         };
@@ -399,7 +407,7 @@ pub fn rewrite(path: &Path, js: &str) -> Result<Rewritten> {
         edits.push(Edit { start: span.start, end: span.end, text });
     }
     for (span, spec) in &scan.workers {
-        edits.push(Edit { start: span.start, end: span.end, text: format!("__ov_wk(require, {})", quote(spec)) });
+        edits.push(Edit { start: span.start, end: span.end, text: format!("__ov_wk({req}, {})", quote(spec)) });
     }
     for m in &scan.metas {
         edits.push(Edit { start: m.start, end: m.end, text: "__ov_meta".to_string() });
