@@ -9,7 +9,7 @@ import { createVerifier } from "./jwt.mjs";
 
 const env = process.env;
 const home = env.SIGND_HOME || join(env.LOCALAPPDATA || tmpdir(), "overture-signd");
-const config = existsSync(join(home, "config.json")) ? JSON.parse(await readFile(join(home, "config.json"), "utf8")) : {};
+const config = existsSync(join(home, "config.json")) ? JSON.parse((await readFile(join(home, "config.json"), "utf8")).replace(/^﻿/, "")) : {};
 const cfg = (k, d) => env[`SIGND_${k.toUpperCase()}`] ?? config[k] ?? d;
 
 const port = Number(cfg("port", 8443));
