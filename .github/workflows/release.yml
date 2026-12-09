@@ -1,0 +1,68 @@
+name: release
+
+on:
+  push:
+    branches: [production]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    if: github.actor != 'github-actions[bot]' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    outputs:
+      skip: ${{ steps.v.outputs.level == 'none' }}
+      version: ${{ steps.v.outputs.version }}
+      tag: ${{ steps.v.outputs.tag }}
+      commit: ${{ steps.commit.outputs.sha }}
+      prev: ${{ steps.v.outputs.last }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: production
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - id: v
+        run: node scripts/release/release.mjs version --channel stable --github
+
+      - name: Bump version and changelog
+        if: steps.v.outputs.level != 'none'
+        run: |
+          node scripts/release/release.mjs bump --version "${{ steps.v.outputs.version }}"
+          node scripts/release/release.mjs notes --to HEAD --from "${{ steps.v.outputs.last }}" --repo "${{ github.repository }}" --tag "${{ steps.v.outputs.tag }}" --title "${{ steps.v.outputs.version }}" --date "$(date -u +%F)" > changelog-entry.md
+          node scripts/release/release.mjs changelog --notes changelog-entry.md
+          rm changelog-entry.md
+
+      - id: commit
+        run: |
+          if [ "${{ steps.v.outputs.level }}" != "none" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add -A
+            git commit -m "chore(release): ${{ steps.v.outputs.tag }}"
+            git push origin HEAD:production
+          fi
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  release:
+    needs: prepare
+    if: needs.prepare.outputs.skip != 'true'
+    uses: ./.github/workflows/release-common.yml
+    with:
+      version: ${{ needs.prepare.outputs.version }}
+      tag: ${{ needs.prepare.outputs.tag }}
+      channel: stable
+      commit: ${{ needs.prepare.outputs.commit }}
+      ref: ${{ needs.prepare.outputs.commit }}
+      prev: ${{ needs.prepare.outputs.prev }}
+      prerelease: false

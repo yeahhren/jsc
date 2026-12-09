@@ -1,0 +1,107 @@
+name: build
+
+on:
+  workflow_call:
+    inputs:
+      profile:
+        type: string
+        default: ci
+      version:
+        type: string
+        default: ""
+      channel:
+        type: string
+        default: dev
+      commit:
+        type: string
+        default: ""
+      ref:
+        type: string
+        default: ""
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_NET_RETRY: 10
+  CARGO_REGISTRIES_CRATES_IO_PROTOCOL: sparse
+  RUSTUP_MAX_RETRIES: 10
+  OVERTURE_VERSION: ${{ inputs.version }}
+  OVERTURE_CHANNEL: ${{ inputs.channel }}
+  OVERTURE_COMMIT: ${{ inputs.commit }}
+
+jobs:
+  build:
+    name: ${{ matrix.target }} / ${{ matrix.group }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - x86_64-pc-windows-msvc
+          - aarch64-pc-windows-msvc
+          - x86_64-unknown-linux-gnu
+          - aarch64-unknown-linux-gnu
+          - x86_64-apple-darwin
+          - aarch64-apple-darwin
+        group: [lean, full, tools]
+        include:
+          - { target: x86_64-pc-windows-msvc, os: windows-latest }
+          - { target: aarch64-pc-windows-msvc, os: windows-11-arm }
+          - { target: x86_64-unknown-linux-gnu, os: ubuntu-latest }
+          - { target: aarch64-unknown-linux-gnu, os: ubuntu-24.04-arm }
+          - { target: x86_64-apple-darwin, os: macos-15-intel }
+          - { target: aarch64-apple-darwin, os: macos-latest }
+          - { group: lean, variants: "lean-intl,lean" }
+          - { group: full, variants: "intl,full" }
+          - { group: tools, variants: "rt" }
+    env:
+      CARGO_BUILD_TARGET: ${{ matrix.target }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Install Linux build tools
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang mold
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ${{ inputs.profile }}-${{ matrix.target }}-${{ matrix.group }}
+          cache-all-crates: true
+          cache-on-failure: true
+
+      - name: Runtime libraries
+        run: scripts/build-runtimes.sh ${{ inputs.profile }} ${{ matrix.target }} ${{ matrix.variants }}
+
+      - name: Command line tool
+        if: matrix.group == 'tools'
+        run: cargo build --profile ${{ inputs.profile }} -p overture --target ${{ matrix.target }}
+
+      - name: Collect
+        run: |
+          out="target/${{ matrix.target }}/${{ inputs.profile }}"
+          mkdir -p dist
+          for f in overture overture.exe liboverture_rt.a liboverture_dynrt.a liboverture_dynrt-intl.a liboverture_dynrt-lean.a liboverture_dynrt-lean-intl.a overture_rt.lib overture_dynrt.lib overture_dynrt-intl.lib overture_dynrt-lean.lib overture_dynrt-lean-intl.lib; do
+            [ -f "$out/$f" ] && cp "$out/$f" dist/
+          done
+          ls -la dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: build-${{ inputs.profile }}-${{ matrix.target }}-${{ matrix.group }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 6

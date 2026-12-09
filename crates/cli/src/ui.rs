@@ -1,7 +1,17 @@
 use overture_base::term::{painter, Painter, Stream, Tone};
 use std::time::Duration;
 
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const VERSION: &str = crate::version::VERSION;
+
+pub fn update_hint() {
+    if !std::io::IsTerminal::is_terminal(&std::io::stderr()) {
+        return;
+    }
+    if let Some(msg) = crate::upgrade::hint() {
+        let p = err();
+        eprintln!("{} {}", p.strong(Tone::Accent, "update"), p.dim(msg));
+    }
+}
 
 pub fn out() -> Painter {
     painter(Stream::Out)
@@ -96,7 +106,8 @@ pub fn help() -> String {
         ("check", "Type-check and lower a file without generating code"),
         ("mir", "Print the optimized intermediate representation"),
         ("options", "List every runtime option with its default"),
-        ("version", "Print the version"),
+        ("upgrade", "Install the latest release (--pre for pre-releases, --check to only look)"),
+        ("version", "Print the version, commit and build target"),
     ];
     let w = cmds.iter().map(|c| c.0.len()).max().unwrap_or(0);
     for (n, d) in cmds {

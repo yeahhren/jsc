@@ -2,9 +2,10 @@ name: ci
 
 on:
   push:
-    branches: [master, main, "feat/**"]
-    tags: ["v*"]
+    branches: [main, production, "feat/**", "fix/**"]
+    paths-ignore: ["**.md", "docs/**", "LICENSE*"]
   pull_request:
+    paths-ignore: ["**.md", "docs/**", "LICENSE*"]
 
 permissions:
   contents: read
@@ -19,21 +20,25 @@ env:
 
 jobs:
   build:
-    name: ${{ matrix.target }}
+    uses: ./.github/workflows/build.yml
+    with:
+      profile: ci
+
+  smoke:
+    name: smoke ${{ matrix.target }}
+    needs: build
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { os: windows-latest, target: x86_64-pc-windows-msvc }
-          - { os: windows-11-arm, target: aarch64-pc-windows-msvc }
-          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
-          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu }
-          - { os: macos-15-intel, target: x86_64-apple-darwin }
-          - { os: macos-latest, target: aarch64-apple-darwin }
-    env:
-      CARGO_BUILD_TARGET: ${{ matrix.target }}
+          - { target: x86_64-pc-windows-msvc, os: windows-latest }
+          - { target: aarch64-pc-windows-msvc, os: windows-11-arm }
+          - { target: x86_64-unknown-linux-gnu, os: ubuntu-latest }
+          - { target: aarch64-unknown-linux-gnu, os: ubuntu-24.04-arm }
+          - { target: x86_64-apple-darwin, os: macos-15-intel }
+          - { target: aarch64-apple-darwin, os: macos-latest }
     defaults:
       run:
         shell: bash
@@ -44,68 +49,71 @@ jobs:
         with:
           targets: ${{ matrix.target }}
 
-      - name: Install Linux build tools
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y clang mold
-
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
         with:
-          key: ${{ matrix.target }}
+          node-version: 22
 
-      - name: Build runtime libraries
-        run: scripts/build-runtimes.sh release ${{ matrix.target }}
-
-      - name: Build CLI
-        run: cargo build --release -p overture --target ${{ matrix.target }}
-
-      - name: Unit tests
-        run: cargo test --release -p overture-rt -p overture-engine --target ${{ matrix.target }}
-
-      - name: Smoke tests
-        run: scripts/smoke.sh ${{ matrix.target }}
-
-      - name: Build UI backend
-        continue-on-error: true
-        run: cargo build --release -p overture-ui-skia --target ${{ matrix.target }}
-
-      - name: Package
-        run: |
-          out="target/${{ matrix.target }}/release"
-          pkg="overture-${{ matrix.target }}"
-          mkdir -p "dist/$pkg"
-          for f in overture overture.exe liboverture_rt.a liboverture_dynrt.a liboverture_dynrt-intl.a liboverture_dynrt-lean.a liboverture_dynrt-lean-intl.a overture_rt.lib overture_dynrt.lib overture_dynrt-intl.lib overture_dynrt-lean.lib overture_dynrt-lean-intl.lib overture_ui.dll liboverture_ui.so liboverture_ui.dylib; do
-            [ -f "$out/$f" ] && cp "$out/$f" "dist/$pkg/"
-          done
-          cp LICENSE* "dist/$pkg/" 2>/dev/null || true
-          if [ "${{ runner.os }}" = "Windows" ]; then
-            (cd dist && 7z a "$pkg.zip" "$pkg" > /dev/null)
-          else
-            tar -C dist -czf "dist/$pkg.tar.gz" "$pkg"
-          fi
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: overture-${{ matrix.target }}
-          path: |
-            dist/*.zip
-            dist/*.tar.gz
-          if-no-files-found: error
-
-  release:
-    name: release
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
       - uses: actions/download-artifact@v4
         with:
-          path: dist
+          pattern: build-ci-${{ matrix.target }}-*
+          path: target/${{ matrix.target }}/ci
           merge-multiple: true
-      - uses: softprops/action-gh-release@v2
+
+      - name: Mark executable
+        run: chmod +x target/${{ matrix.target }}/ci/overture* || true
+
+      - name: Smoke tests
+        env:
+          PROFILE: ci
+        run: scripts/smoke.sh ${{ matrix.target }}
+
+  unit:
+    name: unit tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang mold
+      - uses: Swatinem/rust-cache@v2
         with:
-          files: dist/*
-          generate_release_notes: true
+          shared-key: unit
+          cache-all-crates: true
+      - run: cargo test --profile ci --target x86_64-unknown-linux-gnu -p overture-base -p overture-rt -p overture-engine -p overture
+        env:
+          CARGO_BUILD_TARGET: x86_64-unknown-linux-gnu
+
+  commits:
+    name: conventional commits
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node scripts/release/release.mjs lint --from origin/${{ github.base_ref }} --to HEAD
+
+  release-preview:
+    name: release preview
+    if: github.event_name == 'pull_request' && github.base_ref == 'production'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Next version
+        run: |
+          git fetch origin production --tags
+          {
+            echo "### Release preview"
+            echo
+            node scripts/release/release.mjs version --channel stable --ref origin/${{ github.head_ref }}
+            echo
+            node scripts/release/release.mjs notes --to origin/${{ github.head_ref }} --repo "${{ github.repository }}"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
