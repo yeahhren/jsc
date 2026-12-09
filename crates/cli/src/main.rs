@@ -62,6 +62,10 @@ fn parse_args() -> Result<Args> {
     };
     let mut cmd_seen = false;
     while let Some(x) = it.next() {
+        if a.file.is_some() && a.cmd == "run" {
+            a.rest.push(x);
+            continue;
+        }
         match x.as_str() {
             "-o" => a.out = Some(it.next().ok_or_else(|| anyhow!("-o needs a path"))?.into()),
             "-O" | "--option" => a.option_flags.push(it.next().ok_or_else(|| anyhow!("{x} needs key=value"))?),
