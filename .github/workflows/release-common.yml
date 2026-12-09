@@ -105,8 +105,7 @@ jobs:
         include:
           - { kind: setup, target: x86_64-pc-windows-msvc, os: windows-latest }
           - { kind: setup, target: aarch64-pc-windows-msvc, os: windows-11-arm }
-          - { kind: pkg, target: x86_64-apple-darwin, os: macos-latest }
-          - { kind: pkg, target: aarch64-apple-darwin, os: macos-latest }
+          - { kind: pkg, target: aarch64-apple-darwin, second: x86_64-apple-darwin, os: macos-latest }
           - { kind: deb, target: x86_64-unknown-linux-gnu, os: ubuntu-latest }
           - { kind: deb, target: aarch64-unknown-linux-gnu, os: ubuntu-24.04-arm }
     defaults:
@@ -121,6 +120,12 @@ jobs:
         with:
           name: build-release-${{ matrix.target }}
           path: payload
+
+      - uses: actions/download-artifact@v4
+        if: matrix.second
+        with:
+          name: build-release-${{ matrix.second }}
+          path: payload-second
 
       - name: Use signed binary
         if: needs.sign-binaries.result == 'success' && matrix.kind == 'setup'
@@ -145,7 +150,9 @@ jobs:
 
       - name: macOS package
         if: matrix.kind == 'pkg'
-        run: scripts/installers/make-pkg.sh ${{ matrix.target }} ${{ inputs.version }} payload installers
+        run: |
+          scripts/installers/make-pkg.sh ${{ matrix.target }} ${{ inputs.version }} payload installers
+          scripts/installers/make-pkg.sh ${{ matrix.second }} ${{ inputs.version }} payload-second installers
 
       - name: Debian package
         if: matrix.kind == 'deb'

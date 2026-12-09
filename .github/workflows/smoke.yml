@@ -16,28 +16,23 @@ env:
 
 jobs:
   smoke:
-    name: smoke ${{ matrix.target }}
+    name: smoke ${{ matrix.id }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { target: x86_64-pc-windows-msvc, os: windows-latest }
-          - { target: aarch64-pc-windows-msvc, os: windows-11-arm }
-          - { target: x86_64-unknown-linux-gnu, os: ubuntu-latest }
-          - { target: aarch64-unknown-linux-gnu, os: ubuntu-24.04-arm }
-          - { target: x86_64-apple-darwin, os: macos-latest }
-          - { target: aarch64-apple-darwin, os: macos-latest }
+          - { id: x86_64-pc-windows-msvc, os: windows-latest, first: x86_64-pc-windows-msvc, second: "" }
+          - { id: aarch64-pc-windows-msvc, os: windows-11-arm, first: aarch64-pc-windows-msvc, second: "" }
+          - { id: x86_64-unknown-linux-gnu, os: ubuntu-latest, first: x86_64-unknown-linux-gnu, second: "" }
+          - { id: aarch64-unknown-linux-gnu, os: ubuntu-24.04-arm, first: aarch64-unknown-linux-gnu, second: "" }
+          - { id: apple-darwin, os: macos-latest, first: aarch64-apple-darwin, second: x86_64-apple-darwin }
     defaults:
       run:
         shell: bash
     steps:
       - uses: actions/checkout@v4
-
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
 
       - uses: actions/setup-node@v4
         with:
@@ -45,27 +40,42 @@ jobs:
 
       - uses: actions/download-artifact@v4
         with:
-          name: build-${{ inputs.profile }}-${{ matrix.target }}
-          path: target/${{ matrix.target }}/${{ inputs.profile }}
+          name: build-${{ inputs.profile }}-${{ matrix.first }}
+          path: target/${{ matrix.first }}/${{ inputs.profile }}
+
+      - uses: actions/download-artifact@v4
+        if: matrix.second != ''
+        with:
+          name: build-${{ inputs.profile }}-${{ matrix.second }}
+          path: target/${{ matrix.second }}/${{ inputs.profile }}
 
       - name: Rosetta
-        if: matrix.target == 'x86_64-apple-darwin'
+        if: matrix.second == 'x86_64-apple-darwin'
         run: softwareupdate --install-rosetta --agree-to-license || true
 
       - name: Mark executable
-        run: chmod +x target/${{ matrix.target }}/${{ inputs.profile }}/overture* || true
+        run: chmod +x target/*/${{ inputs.profile }}/overture* || true
 
       - name: Sanity
         env:
           RUST_BACKTRACE: 1
         run: |
-          bin=target/${{ matrix.target }}/${{ inputs.profile }}/overture
-          [ -f "$bin.exe" ] && bin="$bin.exe"
-          "$bin" version
           echo 'console.log("hello", 1 + 2)' > sanity.js
-          "$bin" run sanity.js
+          for t in ${{ matrix.first }} ${{ matrix.second }}; do
+            bin=target/$t/${{ inputs.profile }}/overture
+            [ -f "$bin.exe" ] && bin="$bin.exe"
+            "$bin" version
+            "$bin" run sanity.js
+          done
 
       - name: Smoke tests
         env:
           PROFILE: ${{ inputs.profile }}
-        run: scripts/smoke.sh ${{ matrix.target }}
+        run: |
+          status=0
+          for t in ${{ matrix.first }} ${{ matrix.second }}; do
+            echo "::group::smoke $t"
+            scripts/smoke.sh "$t" || status=1
+            echo "::endgroup::"
+          done
+          exit $status

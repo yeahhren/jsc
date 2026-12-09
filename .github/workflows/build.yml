@@ -31,28 +31,18 @@ env:
 
 jobs:
   build:
-    name: ${{ matrix.target }}
+    name: ${{ matrix.id }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        target:
-          - x86_64-pc-windows-msvc
-          - aarch64-pc-windows-msvc
-          - x86_64-unknown-linux-gnu
-          - aarch64-unknown-linux-gnu
-          - x86_64-apple-darwin
-          - aarch64-apple-darwin
         include:
-          - { target: x86_64-pc-windows-msvc, os: windows-latest }
-          - { target: aarch64-pc-windows-msvc, os: windows-11-arm }
-          - { target: x86_64-unknown-linux-gnu, os: ubuntu-latest }
-          - { target: aarch64-unknown-linux-gnu, os: ubuntu-24.04-arm }
-          - { target: x86_64-apple-darwin, os: macos-latest }
-          - { target: aarch64-apple-darwin, os: macos-latest }
-    env:
-      CARGO_BUILD_TARGET: ${{ matrix.target }}
+          - { id: x86_64-pc-windows-msvc, os: windows-latest, first: x86_64-pc-windows-msvc, second: "" }
+          - { id: aarch64-pc-windows-msvc, os: windows-11-arm, first: aarch64-pc-windows-msvc, second: "" }
+          - { id: x86_64-unknown-linux-gnu, os: ubuntu-latest, first: x86_64-unknown-linux-gnu, second: "" }
+          - { id: aarch64-unknown-linux-gnu, os: ubuntu-24.04-arm, first: aarch64-unknown-linux-gnu, second: "" }
+          - { id: apple-darwin, os: macos-latest, first: aarch64-apple-darwin, second: x86_64-apple-darwin }
     defaults:
       run:
         shell: bash
@@ -64,7 +54,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.first }}${{ matrix.second && format(',{0}', matrix.second) || '' }}
 
       - name: Install Linux build tools
         if: runner.os == 'Linux'
@@ -74,33 +64,47 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: ${{ inputs.profile }}-${{ matrix.target }}
+          shared-key: ${{ inputs.profile }}-${{ matrix.id }}
           cache-all-crates: true
           cache-on-failure: true
 
       - name: Build
-        run: scripts/build-runtimes.sh ${{ inputs.profile }} ${{ matrix.target }}
+        run: |
+          for t in ${{ matrix.first }} ${{ matrix.second }}; do
+            scripts/build-runtimes.sh ${{ inputs.profile }} "$t"
+          done
 
       - name: Collect
         run: |
-          out="target/${{ matrix.target }}/${{ inputs.profile }}"
-          mkdir -p dist
-          for f in overture overture.exe liboverture_rt.a liboverture_dynrt.a overture_rt.lib overture_dynrt.lib; do
-            [ -f "$out/$f" ] && cp "$out/$f" dist/
-          done
-          skia="$(find "$out/build" -type d -path '*skia-bindings-*/out/skia' 2>/dev/null | head -1)"
-          echo "skia dir: ${skia:-none}"
-          if [ -n "$skia" ]; then
-            for f in skia.lib skia-bindings.lib libskia.a libskia-bindings.a; do
-              [ -f "$skia/$f" ] && cp "$skia/$f" dist/
+          for t in ${{ matrix.first }} ${{ matrix.second }}; do
+            out="target/$t/${{ inputs.profile }}"
+            mkdir -p "dist/$t"
+            for f in overture overture.exe liboverture_rt.a liboverture_dynrt.a overture_rt.lib overture_dynrt.lib; do
+              if [ -f "$out/$f" ]; then cp "$out/$f" "dist/$t/"; fi
             done
-          fi
-          ls -la dist
+            skia="$(find "$out/build" -type d -path '*skia-bindings-*/out/skia' 2>/dev/null | head -1)"
+            echo "skia dir: ${skia:-none}"
+            if [ -n "$skia" ]; then
+              for f in skia.lib skia-bindings.lib libskia.a libskia-bindings.a; do
+                if [ -f "$skia/$f" ]; then cp "$skia/$f" "dist/$t/"; fi
+              done
+            fi
+            ls -la "dist/$t"
+          done
 
       - uses: actions/upload-artifact@v4
         with:
-          name: build-${{ inputs.profile }}-${{ matrix.target }}
-          path: dist/*
+          name: build-${{ inputs.profile }}-${{ matrix.first }}
+          path: dist/${{ matrix.first }}/*
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 6
+
+      - uses: actions/upload-artifact@v4
+        if: matrix.second != ''
+        with:
+          name: build-${{ inputs.profile }}-${{ matrix.second }}
+          path: dist/${{ matrix.second }}/*
           if-no-files-found: error
           retention-days: 3
           compression-level: 6
