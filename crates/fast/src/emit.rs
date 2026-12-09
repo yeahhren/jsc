@@ -1572,11 +1572,12 @@ impl<'a, 'b> Emitter<'a, 'b> {
             let e = self.b.ins().load(types::I64, TRUSTED, out, 0);
             self.b.def_var(self.cur_env, e);
         }
-        let specials: [(Option<u32>, i64); 4] = if self.env_mode { [(None, 0); 4] } else { [
+        let specials: [(Option<u32>, i64); 5] = if self.env_mode { [(None, 0); 5] } else { [
             (self.code.this_slot, 0),
             (self.code.new_target_slot, 1),
             (self.code.func_slot, 2),
             (self.code.self_slot, 2),
+            (self.code.home_slot, 3),
         ] };
         for (slot, kind) in specials {
             if let Some(s) = slot {
@@ -2943,6 +2944,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 self.b.switch_to_block(join);
             }
             1 => self.emit_special_obj(32, a),
+            3 => self.emit_special_slow(kind, a),
             _ => {
                 let p = self.b.ins().load(types::I64, TRUSTED, self.ctx, 24);
                 let o = self.b.ins().load(types::I64, TRUSTED, p, 0);

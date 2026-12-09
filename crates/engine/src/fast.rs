@@ -3,7 +3,7 @@ use crate::arith::Arith;
 use crate::bytecode::FuncCode;
 use crate::convert::strict_equals;
 use crate::env::Env;
-use crate::object::Obj;
+use crate::object::{Class, FuncKind, Obj};
 use crate::property::PropKey;
 use crate::value::{JsResult, Value};
 use crate::vm::Vm;
@@ -610,6 +610,16 @@ pub unsafe extern "C" fn ov_f_env_enter(vm: *mut Vm, ctx: *const FastCtx, out: *
     if let Some(s) = c.self_slot {
         env.set(s as usize, Value::Obj((*(*ctx).func).clone()));
     }
+    if let Some(s) = c.home_slot {
+        let h = match &(*(*ctx).func).borrow().class {
+            Class::Function(k) => match &**k {
+                FuncKind::Closure(cl) => cl.home.clone().map_or(Value::Undefined, Value::Obj),
+                _ => Value::Undefined,
+            },
+            _ => Value::Undefined,
+        };
+        env.set(s as usize, h);
+    }
     match r {
         Ok(()) => {
             std::ptr::write(out, env_word(env));
@@ -757,6 +767,13 @@ pub unsafe extern "C" fn ov_f_special(vm: *mut Vm, ctx: *const FastCtx, kind: u3
             }
         }
         1 => Ok(if c.nt.is_null() { Value::Undefined } else { Value::Obj((*c.nt).clone()) }),
+        3 => Ok(match &(*c.func).borrow().class {
+            Class::Function(k) => match &**k {
+                FuncKind::Closure(cl) => cl.home.clone().map_or(Value::Undefined, Value::Obj),
+                _ => Value::Undefined,
+            },
+            _ => Value::Undefined,
+        }),
         _ => Ok(Value::Obj((*c.func).clone())),
     };
     done(r, dst, exc)

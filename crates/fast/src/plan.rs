@@ -65,6 +65,9 @@ pub fn generic_effect(op: &Op) -> Option<(usize, usize)> {
         In | InstanceOf | GetPrivate | HasPrivate => (2, 1),
         SetPrivate | CallSpread => (3, 1),
         IterNextValue | IterNextValueAt(_) => (0, 1),
+        SuperBase => (1, 1),
+        GetSuperProp(_) => (2, 1),
+        GetSuperElem | SetSuperProp(_) => (3, 1),
         IterClose => (2, 0),
         IterCloseSilent => (3, 1),
         _ => return None,
@@ -274,7 +277,7 @@ pub fn build_with(code: &FuncCode, hints: &[u8]) -> Option<Plan> {
         ClosureKind::Normal | ClosureKind::Arrow | ClosureKind::Method | ClosureKind::ClassConstructor => {}
         _ => return None,
     }
-    if code.home_slot.is_some() || code.args_slot.is_some() || (code.has_fields && code.kind != ClosureKind::ClassConstructor) {
+    if code.args_slot.is_some() || (code.has_fields && code.kind != ClosureKind::ClassConstructor) {
         return None;
     }
     let n = code.ops.len();
@@ -292,7 +295,7 @@ pub fn build_with(code: &FuncCode, hints: &[u8]) -> Option<Plan> {
     let fn_slots = code.fn_layout.names.len();
     base.insert(FN_SID, 0);
     for s in 0..fn_slots {
-        let special = [code.this_slot, code.new_target_slot, code.func_slot, code.self_slot].contains(&Some(s as u32));
+        let special = [code.this_slot, code.new_target_slot, code.func_slot, code.self_slot, code.home_slot].contains(&Some(s as u32));
         locals.push(LocalInfo { sid: FN_SID, layout: u32::MAX, slot: s as u32, tdz: code.fn_layout.tdz[s], special });
     }
 
