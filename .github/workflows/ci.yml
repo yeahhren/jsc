@@ -93,6 +93,16 @@ jobs:
         env:
           CARGO_BUILD_TARGET: x86_64-unknown-linux-gnu
 
+  scripts:
+    name: release and signing scripts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node --test scripts/release/ tools/signd/
+
   commits:
     name: conventional commits
     if: github.event_name == 'pull_request'

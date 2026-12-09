@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: write
+  id-token: write
 
 concurrency:
   group: release
@@ -67,3 +68,5 @@ jobs:
       prev: ${{ needs.prepare.outputs.prev }}
       prerelease: false
       draft: ${{ vars.LOCAL_SIGNING == 'true' }}
+      sign: ${{ vars.SIGNING_URL != '' }}
+      signing_url: ${{ vars.SIGNING_URL }}

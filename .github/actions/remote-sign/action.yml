@@ -1,0 +1,30 @@
+name: remote-sign
+description: Sign Windows executables through the release signing service using a GitHub OIDC token
+inputs:
+  url:
+    description: Base URL of the signing service
+    required: true
+  root:
+    description: Directory searched for files to sign
+    required: true
+  pattern:
+    description: Find name pattern
+    default: "*.exe"
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        SIGN_URL: ${{ inputs.url }}
+        SIGN_ROOT: ${{ inputs.root }}
+        SIGN_PATTERN: ${{ inputs.pattern }}
+      run: |
+        set -euo pipefail
+        curl -fsS --retry 5 --retry-delay 5 --retry-all-errors "$SIGN_URL/healthz" > /dev/null
+        find "$SIGN_ROOT" -type f -name "$SIGN_PATTERN" | while read -r file; do
+          token=$(curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=overture-signd" | jq -r .value)
+          echo "::add-mask::$token"
+          curl -fsS --retry 3 --retry-delay 5 --max-time 300 -X POST -H "Authorization: Bearer $token" --data-binary "@$file" "$SIGN_URL/sign?name=$(basename "$file")" -o "$file.signed"
+          mv "$file.signed" "$file"
+          echo "signed $file"
+        done
