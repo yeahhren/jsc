@@ -1,5 +1,6 @@
 pub(crate) mod array;
 mod base64;
+pub mod stdnative;
 pub(crate) mod arraybuffer;
 pub(crate) mod async_from_sync;
 mod async_generator;

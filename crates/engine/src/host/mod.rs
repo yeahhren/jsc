@@ -479,6 +479,13 @@ pub fn install(vm: &mut Vm) {
         });
         Ok(Value::Obj(func))
     });
+    vm.def_fn(&host, "fn", 1, |vm, _, args, _| {
+        let name = vm.to_string(&arg(args, 0))?.to_rust();
+        match crate::builtins::stdnative::make(vm, &name) {
+            Some(f) => Ok(Value::Obj(f)),
+            None => vm.type_error(&format!("unknown host native `{name}`")),
+        }
+    });
     vm.def_fn(&host, "opAsync", 1, |vm, _, args, _| {
         let name = vm.to_string(&arg(args, 0))?.to_rust();
         let Some(f) = ops::lookup(&name) else {
