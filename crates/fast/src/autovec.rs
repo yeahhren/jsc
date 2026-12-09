@@ -17,6 +17,25 @@ enum E {
     Neg(Box<E>),
     Elem(usize, Box<E>),
     Cmp(bool, Box<E>, Box<E>),
+    Rel(u8, Box<E>, Box<E>),
+    Not(Box<E>),
+    Mask(Box<E>, Box<E>),
+}
+
+struct Region {
+    end: usize,
+    cond: E,
+    base: usize,
+    ternary: Option<usize>,
+    then_val: Option<E>,
+}
+
+fn is_bool(e: &E) -> bool {
+    match e {
+        E::Cmp(..) | E::Rel(..) | E::Not(_) => true,
+        E::Bin(2, a, b) => is_bool(a) && is_bool(b),
+        _ => false,
+    }
 }
 
 enum Ev {
@@ -65,19 +84,9 @@ fn mentions(e: &E, l: usize) -> bool {
     match e {
         E::Const(_) => false,
         E::Loc(x) | E::Len(x) => *x == l,
-        E::Bin(_, a, b) | E::Cmp(_, a, b) => mentions(a, l) || mentions(b, l),
-        E::Neg(a) => mentions(a, l),
+        E::Bin(_, a, b) | E::Cmp(_, a, b) | E::Rel(_, a, b) | E::Mask(a, b) => mentions(a, l) || mentions(b, l),
+        E::Neg(a) | E::Not(a) => mentions(a, l),
         E::Elem(a, idx) => *a == l || mentions(idx, l),
-    }
-}
-
-fn uses_scalar(e: &E, l: usize) -> bool {
-    match e {
-        E::Const(_) | E::Len(_) => false,
-        E::Loc(x) => *x == l,
-        E::Bin(_, a, b) | E::Cmp(_, a, b) => uses_scalar(a, l) || uses_scalar(b, l),
-        E::Neg(a) => uses_scalar(a, l),
-        E::Elem(..) => false,
     }
 }
 
@@ -123,6 +132,7 @@ impl Ctx<'_> {
     fn toks(&mut self, e: &E, out: &mut Vec<Tok>) -> Option<()> {
         match e {
             E::Const(c) => out.push(Tok::Const(*c)),
+            E::Loc(l) if *l == self.i => out.push(Tok::Idx),
             E::Loc(l) => {
                 let k = self.scalar(SOp::Loc(*l))?;
                 out.push(Tok::Sc(k));
@@ -154,7 +164,30 @@ impl Ctx<'_> {
                 self.toks(a, out)?;
                 out.push(Tok::Neg);
             }
-            E::Cmp(..) => return None,
+            E::Cmp(le, a, b) => {
+                self.toks(a, out)?;
+                self.toks(b, out)?;
+                out.push(if *le { Tok::Le } else { Tok::Lt });
+            }
+            E::Rel(op, a, b) => {
+                self.toks(a, out)?;
+                self.toks(b, out)?;
+                out.push(match op {
+                    2 => Tok::Gt,
+                    3 => Tok::Ge,
+                    4 => Tok::Eq,
+                    _ => Tok::Ne,
+                });
+            }
+            E::Not(a) => {
+                self.toks(a, out)?;
+                out.push(Tok::Not);
+            }
+            E::Mask(c, v) => {
+                self.toks(c, out)?;
+                self.toks(v, out)?;
+                out.push(Tok::Mask);
+            }
         }
         Some(())
     }
@@ -168,9 +201,42 @@ fn analyze(code: &FuncCode, p: &Plan, top: usize, pj: usize) -> Option<Cand> {
     let mut events: Vec<Ev> = Vec::new();
     let mut test: Option<(bool, E, E)> = None;
     let mut jf = usize::MAX;
+    let mut regions: Vec<Region> = Vec::new();
+    let mut joins: Vec<usize> = Vec::new();
     for pc in top..pj {
         if p.depth[pc] < 0 {
             return None;
+        }
+        while let Some(r) = regions.last_mut() {
+            if pc != r.end {
+                break;
+            }
+            match r.ternary {
+                Some(t2) if r.then_val.is_some() && r.end != t2 => {
+                    if st.len() != r.base {
+                        return None;
+                    }
+                    r.end = t2;
+                    break;
+                }
+                Some(_) => {
+                    if st.len() != r.base + 1 {
+                        return None;
+                    }
+                    let v2 = st.pop()?;
+                    let v1 = r.then_val.take()?;
+                    let c = r.cond.clone();
+                    let joined = E::Bin(0, Box::new(E::Mask(Box::new(c.clone()), Box::new(v1))), Box::new(E::Mask(Box::new(E::Not(Box::new(c))), Box::new(v2))));
+                    regions.pop();
+                    st.push(joined);
+                }
+                None => {
+                    if st.len() != r.base {
+                        return None;
+                    }
+                    regions.pop();
+                }
+            }
         }
         match &code.ops[pc] {
             Op::Nop | Op::PushScope(_) | Op::PopScope | Op::CopyScope => {}
@@ -181,7 +247,25 @@ fn analyze(code: &FuncCode, p: &Plan, top: usize, pj: usize) -> Option<Cand> {
             }
             Op::SetVar(h, s) | Op::InitVar(h, s) => {
                 let l = local_of(p, pc, *h, *s)?;
-                let v = st.pop()?;
+                let mut v = st.pop()?;
+                if !regions.is_empty() {
+                    if regions.iter().any(|r| r.ternary.is_some()) || cur.contains_key(&l) {
+                        return None;
+                    }
+                    let rest = match v {
+                        E::Bin(0, a, b) => match (*a, *b) {
+                            (E::Loc(x), r) if x == l => r,
+                            (r, E::Loc(x)) if x == l => r,
+                            _ => return None,
+                        },
+                        _ => return None,
+                    };
+                    let mut c = regions[0].cond.clone();
+                    for r in &regions[1..] {
+                        c = E::Bin(2, Box::new(c), Box::new(r.cond.clone()));
+                    }
+                    v = E::Bin(0, Box::new(E::Loc(l)), Box::new(E::Mask(Box::new(c), Box::new(rest))));
+                }
                 *assigned.entry(l).or_insert(0) += 1;
                 if !order.contains(&l) {
                     order.push(l);
@@ -220,6 +304,9 @@ fn analyze(code: &FuncCode, p: &Plan, top: usize, pj: usize) -> Option<Cand> {
                 st.push(E::Elem(a, Box::new(idx)));
             }
             Op::SetElem => {
+                if !regions.is_empty() {
+                    return None;
+                }
                 let val = st.pop()?;
                 let idx = st.pop()?;
                 let arr = st.pop()?;
@@ -261,23 +348,72 @@ fn analyze(code: &FuncCode, p: &Plan, top: usize, pj: usize) -> Option<Cand> {
                 let a = st.pop()?;
                 st.push(E::Cmp(matches!(code.ops[pc], Op::Le), Box::new(a), Box::new(b)));
             }
-            Op::JumpIfFalse(t) => {
-                if *t as usize != pj + 1 || test.is_some() {
+            Op::Gt | Op::Ge | Op::Eq | Op::StrictEq | Op::Ne | Op::StrictNe => {
+                let b = st.pop()?;
+                let a = st.pop()?;
+                let k = match &code.ops[pc] {
+                    Op::Gt => 2,
+                    Op::Ge => 3,
+                    Op::Eq | Op::StrictEq => 4,
+                    _ => 5,
+                };
+                if k >= 4 && matches!(a, E::Elem(..)) && matches!(b, E::Elem(..)) {
+                    return None;
+                }
+                st.push(E::Rel(k, Box::new(a), Box::new(b)));
+            }
+            Op::Not => {
+                let a = st.pop()?;
+                if !is_bool(&a) {
+                    return None;
+                }
+                st.push(E::Not(Box::new(a)));
+            }
+            Op::JumpIfFalse(t) if *t as usize == pj + 1 => {
+                if test.is_some() || !regions.is_empty() {
                     return None;
                 }
                 let E::Cmp(le, a, b) = st.pop()? else { return None };
                 test = Some((le, *a, *b));
                 jf = pc;
             }
+            Op::JumpIfFalse(t) | Op::JumpIfTrue(t) => {
+                let t = *t as usize;
+                if t <= pc + 1 || t > pj || test.is_none() {
+                    return None;
+                }
+                let c = st.pop()?;
+                if !is_bool(&c) {
+                    return None;
+                }
+                let cond = if matches!(code.ops[pc], Op::JumpIfTrue(_)) { E::Not(Box::new(c)) } else { c };
+                let ternary = match code.ops[t - 1] {
+                    Op::Jump(t2) if (t2 as usize) > t && (t2 as usize) <= pj => Some(t2 as usize),
+                    _ => None,
+                };
+                joins.push(t);
+                joins.push(pc + 1);
+                if let Some(t2) = ternary {
+                    joins.push(t2);
+                }
+                regions.push(Region { end: t, cond, base: st.len(), ternary, then_val: None });
+            }
+            Op::Jump(_) => {
+                let Some(r) = regions.last_mut() else { return None };
+                if r.ternary.is_none() || r.then_val.is_some() || pc + 1 != r.end || st.len() != r.base + 1 {
+                    return None;
+                }
+                r.then_val = Some(st.pop()?);
+            }
             _ => return None,
         }
     }
-    if !st.is_empty() {
+    if !st.is_empty() || !regions.is_empty() {
         return None;
     }
     let (le, lhs, bound) = test?;
     let E::Loc(i) = lhs else { return None };
-    if (top + 1..=pj).any(|q| p.leaders[q] && q != jf + 1) {
+    if (top + 1..=pj).any(|q| p.leaders[q] && q != jf + 1 && !joins.contains(&q)) {
         return None;
     }
     let inside = |l: usize| {
@@ -312,7 +448,7 @@ fn analyze(code: &FuncCode, p: &Plan, top: usize, pj: usize) -> Option<Cand> {
             },
             _ => return None,
         };
-        if mentions(&rest, *l) || mentions(&rest, i) && uses_scalar(&rest, i) {
+        if mentions(&rest, *l) {
             return None;
         }
         accs.push(*l);
@@ -332,7 +468,7 @@ fn analyze(code: &FuncCode, p: &Plan, top: usize, pj: usize) -> Option<Cand> {
     for ev in &events {
         match ev {
             Ev::Store(a, idx, val) => {
-                if is_pure_idx(idx, i)? != 0 || uses_scalar(val, i) || accs.iter().any(|x| mentions(val, *x)) {
+                if is_pure_idx(idx, i)? != 0 || accs.iter().any(|x| mentions(val, *x)) {
                     return None;
                 }
                 let mut toks = Vec::new();
@@ -342,9 +478,6 @@ fn analyze(code: &FuncCode, p: &Plan, top: usize, pj: usize) -> Option<Cand> {
             }
             Ev::Assign(l, _) => {
                 if let Some(rest) = reduces.get(l) {
-                    if uses_scalar(rest, i) {
-                        return None;
-                    }
                     let mut toks = Vec::new();
                     ctx.toks(rest, &mut toks)?;
                     let k = accs.iter().position(|x| x == l)? as u8;

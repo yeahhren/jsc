@@ -266,6 +266,7 @@ pub enum Tok {
     Ne,
     Not,
     Idx,
+    Mask,
 }
 
 #[derive(Clone, Debug)]
@@ -350,6 +351,7 @@ fn encode_raw(k: &Kernel) -> Vec<u16> {
                 Tok::Ne => o.push(15),
                 Tok::Not => o.push(16),
                 Tok::Idx => o.push(17),
+                Tok::Mask => o.push(18),
             }
         }
     }
@@ -405,6 +407,7 @@ fn decode_raw(u: &[u16]) -> Option<Kernel> {
                 15 => Tok::Ne,
                 16 => Tok::Not,
                 17 => Tok::Idx,
+                18 => Tok::Mask,
                 _ => return None,
             };
             toks.push(t);
@@ -442,6 +445,7 @@ fn eval(k: &Kernel, toks: &[Tok], spans: &[Span], scalars: &[f64], lo: usize, ba
                     Tok::Ge => a.iter_mut().for_each(|x| *x = (*x >= c) as u8 as f64),
                     Tok::Eq => a.iter_mut().for_each(|x| *x = (*x == c) as u8 as f64),
                     Tok::Ne => a.iter_mut().for_each(|x| *x = (*x != c) as u8 as f64),
+                    Tok::Mask => a.iter_mut().for_each(|x| *x = if *x != 0.0 { c } else { -0.0 }),
                     _ => a.iter_mut().for_each(|x| *x %= c),
                 }
                 ti += 1;
@@ -516,6 +520,7 @@ fn eval(k: &Kernel, toks: &[Tok], spans: &[Span], scalars: &[f64], lo: usize, ba
                     Tok::Ge => a.iter_mut().zip(b).for_each(|(x, y)| *x = (*x >= *y) as u8 as f64),
                     Tok::Eq => a.iter_mut().zip(b).for_each(|(x, y)| *x = (*x == *y) as u8 as f64),
                     Tok::Ne => a.iter_mut().zip(b).for_each(|(x, y)| *x = (*x != *y) as u8 as f64),
+                    Tok::Mask => a.iter_mut().zip(b).for_each(|(x, y)| *x = if *x != 0.0 { *y } else { -0.0 }),
                     _ => a.iter_mut().zip(b).for_each(|(x, y)| *x %= *y),
                 }
                 sp -= 1;
