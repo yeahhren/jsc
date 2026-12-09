@@ -38,7 +38,7 @@ mod string;
 mod symbol;
 #[cfg(feature = "intl")]
 mod temporal;
-mod timers;
+pub mod timers;
 pub(crate) mod typedarray;
 mod uri;
 

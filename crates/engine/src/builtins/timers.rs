@@ -5,7 +5,7 @@ use crate::native::arg;
 use crate::object::{Class, Obj};
 use crate::property::{Prop, PropKey, CONFIGURABLE};
 use crate::value::{JsResult, Value};
-use crate::vm::Vm;
+use crate::vm::{ErrorKind, Vm};
 
 struct TimerHandle(u32);
 
@@ -22,18 +22,51 @@ fn new_handle(vm: &mut Vm, id: u32) -> Value {
     Value::Obj(Obj::new(proto, Class::Host(Box::new(TimerHandle(id)))))
 }
 
+fn received(vm: &mut Vm, v: &Value) -> String {
+    match v.view() {
+        View::Undefined => "undefined".to_string(),
+        View::Null => "null".to_string(),
+        View::Obj(_) if !v.is_callable() => "an instance of Object".to_string(),
+        View::Obj(_) => "function".to_string(),
+        _ => {
+            let t = crate::builtins::inspect(vm, v);
+            format!("type {} ({})", vm.typeof_value(v), t)
+        }
+    }
+}
+
+fn callback_error(vm: &mut Vm, v: &Value) -> Value {
+    let msg = format!("The \"callback\" argument must be of type function. Received {}", received(vm, v));
+    let e = vm.make_error(ErrorKind::Type, &msg);
+    if let Some(o) = e.as_object() {
+        let _ = vm.put(o, "code", Value::str("ERR_INVALID_ARG_TYPE"));
+    }
+    e
+}
+
 fn schedule(vm: &mut Vm, args: &[Value], repeat: bool, with_delay: bool) -> JsResult<Value> {
     let callback = arg(args, 0);
     if !callback.is_callable() {
-        return vm.type_error("The \"callback\" argument must be of type function");
+        return Err(callback_error(vm, &callback));
     }
-    let (delay, rest) = if with_delay {
-        (vm.to_number(&arg(args, 1))?, args.iter().skip(2).cloned().collect())
+    let id = if with_delay {
+        let delay = vm.to_number(&arg(args, 1))?;
+        vm.add_timer(callback, args.iter().skip(2).cloned().collect(), delay, repeat)
     } else {
-        (0.0, args.iter().skip(1).cloned().collect())
+        vm.add_immediate(callback, args.iter().skip(1).cloned().collect())
     };
-    let id = vm.add_timer(callback, rest, delay, repeat);
     Ok(new_handle(vm, id))
+}
+
+pub fn host_init(vm: &mut Vm, host: &Obj) {
+    vm.def_fn(host, "nextTick", 1, |vm, _, args, _| {
+        let callback = arg(args, 0);
+        if !callback.is_callable() {
+            return Err(callback_error(vm, &callback));
+        }
+        vm.enqueue_tick(callback, args.iter().skip(1).cloned().collect());
+        Ok(Value::Undefined)
+    });
 }
 
 fn handle_method(vm: &mut Vm, proto: &Obj, name: &str, f: fn(&mut Vm, u32) -> Value) {
@@ -90,9 +123,14 @@ pub fn init(vm: &mut Vm) {
     let queue = vm.native_fn("queueMicrotask", 1, |vm, _, args, _| {
         let cb = arg(args, 0);
         if !cb.is_callable() {
-            return vm.type_error("The \"callback\" argument must be of type function");
+            return Err(callback_error(vm, &cb));
         }
-        vm.enqueue(crate::gc::capture::job(cb, |vm, cb| vm.call(&cb, &Value::Undefined, &[]).map(|_| ())));
+        vm.enqueue(crate::gc::capture::job(cb, |vm, cb| {
+            if let Err(e) = vm.call(&cb, &Value::Undefined, &[]) {
+                vm.stash_error(e);
+            }
+            Ok(())
+        }));
         Ok(Value::Undefined)
     });
     install_global(vm, "queueMicrotask", Value::Obj(queue));
