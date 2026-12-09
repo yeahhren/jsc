@@ -89,6 +89,7 @@ pub fn define_function<M: Module>(
         b.seal_all_blocks();
         b.finalize(frontend);
     }
+    crate::fast::absolute_symbols(module.isa(), &mut ctx.func);
     if crate::fast::defer_push(id, ctx) {
         return Ok(());
     }

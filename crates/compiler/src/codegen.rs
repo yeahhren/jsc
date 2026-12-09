@@ -176,7 +176,8 @@ pub fn compile_all<M: Module>(module: &mut M, env: &Env, only: Option<&[Fid]>, t
     };
     let work = |fid: &Fid| -> Result<(Fid, Context)> {
         let mut fbctx = FunctionBuilderContext::new();
-        let func = translate(env, *fid, &mut fbctx);
+        let mut func = translate(env, *fid, &mut fbctx);
+        crate::fast::absolute_symbols(&*env.isa, &mut func);
         let mut ctx = Context::for_function(func);
         if let Some(e) = ctx.compile(&*env.isa, &mut ControlPlane::default()).err().map(|e| format!("{:?}", e.inner)) {
             return Err(anyhow!(
@@ -278,6 +279,7 @@ pub fn emit_c_main<M: Module>(module: &mut M, env: &Env, js_main: FuncId) -> Res
         b.seal_all_blocks();
         b.finalize(env.isa.frontend_config());
     }
+    crate::fast::absolute_symbols(&*env.isa, &mut ctx.func);
     module.define_function(id, &mut ctx)?;
     Ok(())
 }

@@ -4,6 +4,21 @@ pub mod plan;
 pub mod predict;
 
 use anyhow::{anyhow, Result};
+
+pub fn absolute_symbols(isa: &dyn cranelift_codegen::isa::TargetIsa, func: &mut cranelift_codegen::ir::Function) {
+    let t = isa.triple();
+    if t.operating_system != target_lexicon::OperatingSystem::Windows || !matches!(t.architecture, target_lexicon::Architecture::Aarch64(_)) {
+        return;
+    }
+    for (_, f) in func.dfg.ext_funcs.iter_mut() {
+        f.colocated = false;
+    }
+    for (_, g) in func.global_values.iter_mut() {
+        if let cranelift_codegen::ir::GlobalValueData::Symbol { colocated, .. } = g {
+            *colocated = false;
+        }
+    }
+}
 use cranelift_codegen::ir::{types, AbiParam, Signature};
 use cranelift_codegen::isa::{CallConv, TargetFrontendConfig};
 use cranelift_codegen::Context;
@@ -399,6 +414,7 @@ pub fn define<M: Module>(
             b.seal_all_blocks();
             b.finalize(frontend);
         }
+        absolute_symbols(module.isa(), &mut ctx.func);
         if !defer_push(id, ctx) {
             module.define_function(id, ctx).map_err(|e| anyhow!("fast codegen failed: {e:?}"))?;
             module.clear_context(ctx);
@@ -412,6 +428,7 @@ pub fn define<M: Module>(
     if asm {
         ctx.set_disasm(true);
     }
+    absolute_symbols(module.isa(), &mut ctx.func);
     if defer_push(id, ctx) {
         return Ok(true);
     }
