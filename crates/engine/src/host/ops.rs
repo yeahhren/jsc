@@ -765,6 +765,16 @@ pub fn lookup(name: &str) -> Option<OpFn> {
         "crypto.hash" => crypto_hash,
         "crypto.hmac" => crypto_hmac,
         "crypto.random" => crypto_random,
+        #[cfg(feature = "pubcrypto")]
+        "crypto.aes" => super::crypto::aes,
+        #[cfg(feature = "pubcrypto")]
+        "crypto.ec" => super::crypto::ec,
+        #[cfg(feature = "pubcrypto")]
+        "crypto.ed25519" => super::crypto::ed25519,
+        #[cfg(feature = "pubcrypto")]
+        "crypto.rsa" => super::crypto::rsa,
+        #[cfg(not(feature = "pubcrypto"))]
+        "crypto.aes" | "crypto.ec" | "crypto.ed25519" | "crypto.rsa" => pubcrypto_unavailable,
         "text.hex" => text_hex,
         "text.utf8encode" => text_utf8_encode,
         "text.utf8decode" => text_utf8_decode,
@@ -984,4 +994,9 @@ pub fn password_verify(_: &[Data]) -> OpResult {
 #[cfg(not(feature = "sqlite"))]
 pub fn sqlite_unavailable(_: &[Data]) -> OpResult {
     Err(disabled("SQLite"))
+}
+
+#[cfg(not(feature = "pubcrypto"))]
+pub fn pubcrypto_unavailable(_: &[Data]) -> OpResult {
+    Err(disabled("cipher and public-key crypto"))
 }

@@ -99,13 +99,23 @@ function pbkdf2Sync(password, salt, iterations, keylen, digest) {
   return out2.subarray(0, keylen);
 }
 
-const subtle = {
-  async digest(alg, data) {
-    const name = (typeof alg === "string" ? alg : alg.name).toLowerCase().replace("-", "");
-    const r = hashOp(name, toBuf(data));
-    return r.buffer.slice(r.byteOffset, r.byteOffset + r.length);
+function webcryptoImpl() {
+  const t = globalThis.__ov_bun_ext;
+  const f = t && t["overture:webcrypto"];
+  if (!f) throw Object.assign(new Error("WebCrypto is not available in this build"), { code: "ERR_FEATURE_DISABLED" });
+  return f();
+}
+const subtle = new Proxy({}, {
+  get(_, k) {
+    if (k === "digest") return async (alg, data) => {
+      const name = (typeof alg === "string" ? alg : alg.name).toLowerCase().replace("-", "");
+      const r = hashOp(name, toBuf(data));
+      return r.buffer.slice(r.byteOffset, r.byteOffset + r.length);
+    };
+    if (typeof k === "symbol") return undefined;
+    return (...a) => webcryptoImpl().subtle[k](...a);
   },
-};
+});
 const webcrypto = {
   subtle,
   getRandomValues(arr) { return randomFillSync(arr); },
@@ -122,6 +132,9 @@ module.exports = {
   getHashes: () => hashes.slice(),
   getRandomValues: webcrypto.getRandomValues,
   webcrypto, subtle,
+  createCipheriv: (...a) => webcryptoImpl().createCipheriv(...a),
+  createDecipheriv: (...a) => webcryptoImpl().createDecipheriv(...a),
+  getCiphers: () => webcryptoImpl().getCiphers(),
   constants: {},
   Hash, Hmac,
 };

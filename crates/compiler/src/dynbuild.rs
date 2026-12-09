@@ -250,7 +250,7 @@ fn uses_intl(code: &FuncCode) -> bool {
     code.strs.iter().any(|s| INTL_NAMES.iter().any(|n| s.units().iter().copied().eq(n.encode_utf16()))) || code.funcs.iter().any(|f| uses_intl(f))
 }
 
-const HEAVY_PREFIXES: [&str; 4] = ["sqlite.", "zlib.", "password.", "net.tls"];
+const HEAVY_PREFIXES: [&str; 8] = ["sqlite.", "zlib.", "password.", "net.tls", "crypto.aes", "crypto.ec", "crypto.ed25519", "crypto.rsa"];
 
 fn uses_heavy(code: &FuncCode) -> bool {
     code.strs.iter().any(|s| {

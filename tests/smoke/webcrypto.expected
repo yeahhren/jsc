@@ -1,0 +1,31 @@
+aes-128-cbc 838147edcdd8e7033ace8bdc0742da1862cf202eacf6d5ff1c75e51ea01eea0d1c51734520e9a7a01b13e731d9a2502e The quick brown fox jumps over the lazy dog
+aes-192-cbc dee60f09f37a67885ae3a75d6a57ceffde7d9ae827da682bab587550a340e19536424e4e222e5951892ccf23bfdf34a3 The quick brown fox jumps over the lazy dog
+aes-256-cbc ee597669496fea66d5b2a4011d38c85995845ec6e9ae466e516f623e3326a9627816e4b703587730d9c6290edba1c9fe The quick brown fox jumps over the lazy dog
+aes-256-ctr 28e415bc6dc4f4b0c6a8954c6e1f3867da0f43178e1a3fb122afa7ff55bf2c4fd7f2a083523dc175e9812b The quick brown fox jumps over the lazy dog
+gcm 9194e45ab4e95f5e85042e11e208 2612d40e55dfd180a97001dce1a4f371
+gcm open secret message
+gcm forged rejected
+nopad 50e5c6fd9a2dcdd8b115abc6feef57c0c0c76e73ef3ec954090fd0b4364aa208
+pbkdf2 eaf43e512ff214792bbb9521a9c1276660833b984ce4437cf292217d433bd5a6
+hkdf 384ca59b65f0e18e1dd6bd5b2b9527406415610cb72ff04d2fa5fb49710b4e7b85f51e6ab38d944f
+subtle gcm 9594e54ba3e40f478f573a13e85b9549c16576bb0a64a18f8137ab887f webcrypto gcm
+gcm no-aad OperationError
+subtle cbc eaf2f778fa94f3439a2836e3f0f9f42a
+subtle ctr 0ff802f97ddc
+hmac 847b8055f85f4c8db26b6225fe1cce69783466ffee767a97d6c865c388fcd2fddd4dc1b96acfb1fd5b6461adc8f07cd4 true false
+jwk {"alg":"HS384","ext":true,"k":"aw","key_ops":["sign","verify"],"kty":"oct"}
+aes jwk {"alg":"A256GCM","ext":true,"k":"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc","key_ops":["encrypt","decrypt","wrapKey","unwrapKey"],"kty":"oct"}
+ed25519 4515e5eba76f07d109771586d3aefbbac2327db8ee77cfeb01a2ec04c6737c52b7f9f186ab645cfa4568f1f7e41e8fca2bfc29d1fddd2ae5c3b5c21fd857c600
+ed verify true false
+ed spki 302a300506032b6570032100fd1724385aa0c75b64fb78cd602fa1d991fdebf76b13c58ed702eac835e9f618
+P-256 64 65 true false true
+ecdh P-256 true 32
+ec jwk crv,d,ext,key_ops,kty,x,y true
+P-384 96 97 true false true
+ecdh P-384 true 32
+ec jwk crv,d,ext,key_ops,kty,x,y true
+rs256 256 RS256 AQAB true false
+ps256 256 true false
+oaep 256 oaep message alg,d,dp,dq,e,ext,key_ops,kty,n,p,q,qi
+wrap 48 true
+digest a9993e364706816aba3e25717850c26c9cd0d89d 8 36 function true

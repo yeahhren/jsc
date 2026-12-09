@@ -45,6 +45,7 @@ struct Graph<'a> {
     globals_used: std::collections::BTreeSet<String>,
     bun_props: std::collections::BTreeSet<String>,
     bun_all: bool,
+    need_webcrypto: bool,
 }
 
 pub fn bun_feature(prop: &str) -> Option<&'static str> {
@@ -60,6 +61,8 @@ pub fn bun_feature(prop: &str) -> Option<&'static str> {
         _ => return None,
     })
 }
+
+const WEBCRYPTO_WORDS: &[&str] = &["createCipheriv", "createDecipheriv", "webcrypto", "subtle", "getCiphers"];
 
 const BUN_FEATURES: &[&str] = &["bun:serve", "bun:shell", "bun:spawn", "bun:glob", "bun:sockets", "bun:semver", "bun:formats", "bun:hash"];
 
@@ -107,6 +110,10 @@ pub fn global_module(name: &str) -> Option<(&'static str, &'static str)> {
             "jest" => "jest",
             _ => "vi",
         }),
+        "crypto" => ("overture:webcrypto", "crypto"),
+        "CryptoKey" => ("overture:webcrypto", "CryptoKey"),
+        "SubtleCrypto" => ("overture:webcrypto", "SubtleCrypto"),
+        "Crypto" => ("overture:webcrypto", "Crypto"),
         "WebSocket" => ("overture:ws", "WebSocket"),
         "MessageEvent" => ("overture:ws", "MessageEvent"),
         "CloseEvent" => ("overture:ws", "CloseEvent"),
@@ -141,6 +148,9 @@ impl<'a> Graph<'a> {
             let p = path.clone().unwrap_or_else(|| PathBuf::from(&key));
             let rw = esm::rewrite(&p, &code)?;
             if !key.starts_with("std:") {
+                if WEBCRYPTO_WORDS.iter().any(|w| code.contains(w)) {
+                    self.need_webcrypto = true;
+                }
                 self.bun_props.extend(rw.bun_props.iter().cloned());
                 self.bun_all |= rw.bun_all;
             }
@@ -212,7 +222,7 @@ const RUNTIME: &str = include_str!("runtime.js");
 pub fn bundle(entry: &Path, opts: &BundleOptions) -> Result<Bundle> {
     let entry = entry.canonicalize().map_err(|e| anyhow!("cannot open {}: {e}", entry.display()))?;
     let entry = PathBuf::from(entry.to_string_lossy().trim_start_matches(r"\\?\"));
-    let mut g = Graph { opts, records: Vec::new(), ids: HashMap::new(), builtins: Vec::new(), globals_used: Default::default(), bun_props: Default::default(), bun_all: false };
+    let mut g = Graph { opts, records: Vec::new(), ids: HashMap::new(), builtins: Vec::new(), globals_used: Default::default(), bun_props: Default::default(), bun_all: false, need_webcrypto: false };
     let key = entry.to_string_lossy().replace('\\', "/");
     let js = load_file(&entry, opts);
     let root = g.add(key, Some(entry.clone()), js)?;
@@ -230,6 +240,10 @@ pub fn bundle(entry: &Path, opts: &BundleOptions) -> Result<Bundle> {
             let id = g.module_for(m, Path::new("."), "bun")?;
             bun_ext.push((m.to_string(), String::new(), id.to_string()));
         }
+    }
+    if g.need_webcrypto && g.ids.contains_key("std:node:crypto") {
+        let id = g.module_for("overture:webcrypto", Path::new("."), "crypto")?;
+        bun_ext.push(("overture:webcrypto".to_string(), String::new(), id.to_string()));
     }
     let records: Vec<Record> = g.records.into_iter().map(|r| r.expect("module graph entry")).collect();
     for (i, r) in records.iter().enumerate() {

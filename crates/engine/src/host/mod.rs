@@ -1,4 +1,6 @@
 mod child;
+#[cfg(feature = "pubcrypto")]
+mod crypto;
 #[cfg(feature = "ffi")]
 mod ffi;
 mod net;

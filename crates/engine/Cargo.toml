@@ -9,7 +9,8 @@ name = "overture_engine"
 
 [features]
 default = ["intl", "host-full"]
-host-full = ["tls", "sqlite", "compress", "password", "ffi"]
+host-full = ["tls", "sqlite", "compress", "password", "ffi", "pubcrypto"]
+pubcrypto = ["dep:aes", "dep:aes-gcm", "dep:cbc", "dep:ctr", "dep:p256", "dep:p384", "dep:ed25519-dalek", "dep:rsa"]
 tls = ["dep:rustls", "dep:webpki-roots", "dep:rustls-pki-types"]
 sqlite = ["dep:rusqlite"]
 compress = ["dep:flate2", "dep:brotli"]
@@ -25,6 +26,14 @@ libloading = { version = "0.8", optional = true }
 rusqlite = { version = "0.37", features = ["bundled"], optional = true }
 argon2 = { version = "0.5", features = ["std", "password-hash"], optional = true }
 bcrypt = { version = "0.17", optional = true }
+aes = { version = "0.8", optional = true }
+aes-gcm = { version = "0.10", optional = true }
+cbc = { version = "0.1", features = ["alloc"], optional = true }
+ctr = { version = "0.9", optional = true }
+p256 = { version = "0.13", features = ["ecdsa", "ecdh", "pkcs8"], optional = true }
+p384 = { version = "0.13", features = ["ecdsa", "ecdh", "pkcs8"], optional = true }
+ed25519-dalek = { version = "2", features = ["pkcs8"], optional = true }
+rsa = { version = "0.9", features = ["sha2", "sha1"], optional = true }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"], optional = true }
 webpki-roots = { version = "1", optional = true }
 rustls-pki-types = { version = "1", features = ["std"], optional = true }
