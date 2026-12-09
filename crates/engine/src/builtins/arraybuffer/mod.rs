@@ -16,6 +16,22 @@ pub struct BufferData {
     pub detached: bool,
     pub shared: bool,
     pub immutable: bool,
+    pub foreign: bool,
+}
+
+impl BufferData {
+    pub fn release_bytes(&mut self) {
+        let old = std::mem::take(&mut self.bytes);
+        if self.foreign {
+            std::mem::forget(old);
+        }
+    }
+}
+
+impl Drop for BufferData {
+    fn drop(&mut self) {
+        self.release_bytes();
+    }
 }
 
 #[derive(Clone)]
@@ -114,7 +130,7 @@ pub fn create_bytes(vm: &mut Vm, len: usize) -> JsResult<Vec<u8>> {
 
 pub fn allocate(vm: &mut Vm, proto: Obj, len: usize, max: Option<usize>, shared: bool) -> JsResult<Obj> {
     let bytes = create_bytes(vm, len)?;
-    let data = BufferData { bytes, max, detached: false, shared, immutable: false };
+    let data = BufferData { bytes, max, detached: false, shared, immutable: false, foreign: false };
     Ok(Obj::new(Some(proto), Class::ArrayBuffer(Box::new(data))))
 }
 
@@ -139,10 +155,10 @@ pub fn detach(vm: &mut Vm, v: &Value) -> JsResult<()> {
         return vm.type_error("not an ArrayBuffer");
     };
     let ok = with_buffer(o, |b| {
-        if b.shared || b.immutable {
+        if b.shared || b.immutable || b.foreign {
             return false;
         }
-        b.bytes = Vec::new();
+        b.release_bytes();
         b.detached = true;
         crate::builtins::typedarray::direct::bump_epoch();
         true
@@ -151,6 +167,20 @@ pub fn detach(vm: &mut Vm, v: &Value) -> JsResult<()> {
         Some(true) => Ok(()),
         _ => vm.type_error("not an ArrayBuffer"),
     }
+}
+
+pub fn wrap_foreign(vm: &Vm, ptr: *mut u8, len: usize) -> Obj {
+    let bytes = unsafe { Vec::from_raw_parts(ptr, len, len) };
+    let data = BufferData { bytes, max: None, detached: false, shared: false, immutable: false, foreign: true };
+    Obj::new(Some(buffer_proto(vm)), Class::ArrayBuffer(Box::new(data)))
+}
+
+pub fn detach_foreign(buf: &Obj) {
+    with_buffer(buf, |b| {
+        b.release_bytes();
+        b.detached = true;
+    });
+    crate::builtins::typedarray::direct::bump_epoch();
 }
 
 pub fn def_getter(
