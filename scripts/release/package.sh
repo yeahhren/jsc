@@ -9,6 +9,7 @@ stage="$(mktemp -d)/$name"
 mkdir -p "$stage" "$out"
 shopt -s nullglob
 for f in "$src"/overture "$src"/overture.exe "$src"/*overture_rt.* "$src"/*overture_dynrt*.*; do
+  [ -f "$f" ] || continue
   case "$f" in *.pdb|*.d|*.exp) continue;; esac
   cp "$f" "$stage/"
 done
