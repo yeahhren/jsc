@@ -2,7 +2,7 @@ name: ci
 
 on:
   push:
-    branches: [main, production, "feat/**", "fix/**"]
+    branches: [canary, master, "feat/**", "fix/**"]
     paths-ignore: ["**.md", "docs/**", "LICENSE*"]
   pull_request:
     paths-ignore: ["**.md", "docs/**", "LICENSE*"]
@@ -118,7 +118,7 @@ jobs:
 
   release-preview:
     name: release preview
-    if: github.event_name == 'pull_request' && github.base_ref == 'production'
+    if: github.event_name == 'pull_request' && github.base_ref == 'master'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -129,7 +129,7 @@ jobs:
           node-version: 22
       - name: Next version
         run: |
-          git fetch origin production --tags
+          git fetch origin master --tags
           {
             echo "### Release preview"
             echo

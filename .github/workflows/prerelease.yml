@@ -2,7 +2,7 @@ name: prerelease
 
 on:
   push:
-    branches: [main]
+    branches: [canary]
     paths-ignore: ["**.md", "docs/**"]
   workflow_dispatch:
 

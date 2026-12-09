@@ -22,9 +22,9 @@ const dryRun = cfg("mode", "real") === "dry";
 const policy = {
   audience: cfg("audience", "overture-signd"),
   repository: cfg("repository", "yeahhren/overture"),
-  refs: String(cfg("refs", "refs/heads/production")).split(","),
+  refs: String(cfg("refs", "refs/heads/master")).split(","),
   events: String(cfg("events", "push,workflow_dispatch")).split(","),
-  workflows: String(cfg("workflows", "yeahhren/overture/.github/workflows/release.yml@refs/heads/production")).split(","),
+  workflows: String(cfg("workflows", "yeahhren/overture/.github/workflows/release.yml@refs/heads/master")).split(","),
   issuer: cfg("issuer", undefined),
 };
 const jwksUrl = cfg("jwks_url", "https://token.actions.githubusercontent.com/.well-known/jwks");
