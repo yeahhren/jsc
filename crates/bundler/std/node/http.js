@@ -98,7 +98,7 @@ class Parser {
     this.h.onEnd();
   }
   finish() {
-    if (this.state === "eof") { this.state = "head"; this.h.onEnd(); return true; }
+    if (this.state === "eof") { this.state = "head"; this.closeEnd = true; this.h.onEnd(); return true; }
     return this.state === "head" && this.buf.length === 0;
   }
   _parseHead(head) {
@@ -315,14 +315,117 @@ class ServerResponse extends OutgoingMessage {
 class Agent extends EventEmitter {
   constructor(options = {}) {
     super();
-    this.options = options;
+    this.options = Object.assign({ path: null }, options);
     this.keepAlive = !!options.keepAlive;
+    this.keepAliveMsecs = options.keepAliveMsecs || 1000;
     this.maxSockets = options.maxSockets || Infinity;
-    this.maxFreeSockets = options.maxFreeSockets || 256;
-    this.sockets = {}; this.freeSockets = {}; this.requests = {};
+    this.maxTotalSockets = options.maxTotalSockets || Infinity;
+    this.maxFreeSockets = options.maxFreeSockets === undefined ? 256 : options.maxFreeSockets;
+    this.scheduling = options.scheduling || "lifo";
+    this.sockets = Object.create(null); this.freeSockets = Object.create(null); this.requests = Object.create(null);
+    this.totalSocketCount = 0;
     this.defaultPort = 80; this.protocol = "http:";
   }
-  destroy() {}
+  getName(o) {
+    let n = (o.host || "localhost") + ":" + (o.port || "") + ":" + (o.localAddress || "");
+    if (o.family === 4 || o.family === 6) n += ":" + o.family;
+    if (o.protocol === "https:") n += ":tls:" + (o.servername || "") + ":" + (o.rejectUnauthorized === false ? "0" : "1") + ":" + (typeof o.ca === "string" ? o.ca : "");
+    return n;
+  }
+  createConnection(o) {
+    if (o.protocol === "https:") return require("node:tls").connect({ host: o.host, port: o.port, servername: o.servername || o.host, rejectUnauthorized: o.rejectUnauthorized !== false, ca: o.ca });
+    return net.connect({ host: o.host, port: o.port, localAddress: o.localAddress, family: o.family, timeout: 0 });
+  }
+  addRequest(req, o) {
+    const name = this.getName(o);
+    const free = this.freeSockets[name];
+    while (free && free.length) {
+      const s = this.scheduling === "fifo" ? free.shift() : free.pop();
+      if (!free.length) delete this.freeSockets[name];
+      if (s.destroyed) continue;
+      this._unfree(s);
+      s.ref();
+      this._lease(req, s, name, true);
+      return;
+    }
+    const used = this.sockets[name];
+    if ((used ? used.length : 0) >= this.maxSockets || this.totalSocketCount >= this.maxTotalSockets) {
+      (this.requests[name] || (this.requests[name] = [])).push([req, o]);
+      return;
+    }
+    this._create(req, o, name);
+  }
+  _create(req, o, name) {
+    const s = this.createConnection(o);
+    s._agentName = name;
+    (this.sockets[name] || (this.sockets[name] = [])).push(s);
+    this.totalSocketCount++;
+    s.once("close", () => this._forget(s, name));
+    this._lease(req, s, name, false);
+  }
+  _lease(req, s, name, reused) {
+    req.reusedSocket = reused;
+    req._onSocket(s, reused, this, name);
+  }
+  _drop(map, name, s) {
+    const l = map[name];
+    if (!l) return false;
+    const i = l.indexOf(s);
+    if (i < 0) return false;
+    l.splice(i, 1);
+    if (!l.length) delete map[name];
+    return true;
+  }
+  _forget(s, name) {
+    const a = this._drop(this.sockets, name, s);
+    const b = this._drop(this.freeSockets, name, s);
+    if (a || b) this.totalSocketCount--;
+    this._unfree(s);
+    this._pump();
+  }
+  _pump() {
+    for (const name of Object.keys(this.requests)) {
+      const q = this.requests[name];
+      while (q.length) {
+        const used = this.sockets[name];
+        if ((used ? used.length : 0) >= this.maxSockets || this.totalSocketCount >= this.maxTotalSockets) break;
+        const [req, o] = q.shift();
+        if (!req.destroyed) this._create(req, o, name);
+      }
+      if (!q.length) delete this.requests[name];
+    }
+  }
+  _unfree(s) {
+    if (s._onFreeData) { s.off("data", s._onFreeData); s._onFreeData = null; }
+    if (s._onFreeError) { s.off("error", s._onFreeError); s._onFreeError = null; }
+  }
+  _release(s, name) {
+    const q = this.requests[name];
+    while (q && q.length) {
+      const [req] = q.shift();
+      if (!q.length) delete this.requests[name];
+      if (req.destroyed) continue;
+      this._lease(req, s, name, true);
+      return;
+    }
+    const free = this.freeSockets[name];
+    if (!this.keepAlive || s.destroyed || (free ? free.length : 0) >= this.maxFreeSockets) { s.destroy(); return; }
+    this._drop(this.sockets, name, s);
+    (free || (this.freeSockets[name] = [])).push(s);
+    s.setKeepAlive(true, this.keepAliveMsecs);
+    s.setTimeout(0);
+    s.unref();
+    s._onFreeData = () => s.destroy();
+    s._onFreeError = () => s.destroy();
+    s.on("data", s._onFreeData);
+    s.on("error", s._onFreeError);
+    this.emit("free", s, { name });
+  }
+  keepSocketAlive() { return true; }
+  reuseSocket() {}
+  destroy() {
+    for (const map of [this.sockets, this.freeSockets]) for (const k of Object.keys(map)) for (const s of map[k].slice()) s.destroy();
+  }
 }
 const globalAgent = new Agent({ keepAlive: true });
 
@@ -357,22 +460,67 @@ class ClientRequest extends OutgoingMessage {
     this._connect();
     if (opts.timeout) this.setTimeout(opts.timeout);
   }
+  setTimeout(ms, cb) {
+    this._timeoutMs = ms;
+    return super.setTimeout(ms, cb);
+  }
   _connect() {
     const o = this._opts;
-    let sock;
-    if (o.createConnection) sock = o.createConnection(o, () => {});
-    else if (this.protocol === "https:") sock = require("node:tls").connect({ host: this.host, port: this._port, servername: o.servername || this.host, rejectUnauthorized: o.rejectUnauthorized !== false, ca: o.ca });
-    else sock = net.connect({ host: this.host, port: this._port, timeout: 0 });
+    if (o.createConnection) {
+      this._agent = null;
+      this._onSocket(o.createConnection(o, () => {}), false, null, null);
+      return;
+    }
+    let agent = o.agent;
+    if (agent === undefined) agent = this.protocol === "https:" ? require("node:https").globalAgent : globalAgent;
+    else if (agent === false) agent = new Agent();
+    this._agent = agent;
+    agent.addRequest(this, { protocol: this.protocol, host: this.host, port: this._port, servername: o.servername, rejectUnauthorized: o.rejectUnauthorized, ca: o.ca, localAddress: o.localAddress, family: o.family });
+  }
+  _onSocket(sock, reused, agent, name) {
     this.socket = sock;
+    this._agentName = name;
+    this._sockReleased = false;
     this._buildParser(sock);
-    const ready = () => { this._socketReady = true; this.emit("socket", sock); const w = this._pendingWrites; this._pendingWrites = []; for (const f of w) f(); };
-    sock.once(this.protocol === "https:" ? "secureConnect" : "connect", ready);
-    sock.on("error", (e) => { if (this._responded) { return; } this.destroy(e); });
-    sock.on("close", () => {
+    const ready = () => {
+      if (this.destroyed) return;
+      this._socketReady = true;
+      this.emit("socket", sock);
+      const w = this._pendingWrites;
+      this._pendingWrites = [];
+      for (const f of w) f();
+    };
+    const onError = (e) => { if (this._responded) { return; } this.destroy(e); };
+    const onClose = () => {
       if (this._parser && !this._parserDone && this._res) { const ok = this._parser.finish(); if (!ok) this._res.destroy(Object.assign(new Error("aborted"), { code: "ECONNRESET" })); }
       else if (!this._res && !this.destroyed) this.destroy(Object.assign(new Error("socket hang up"), { code: "ECONNRESET" }));
-    });
-    sock.on("timeout", () => this.emit("timeout"));
+    };
+    const onTimeout = () => this.emit("timeout");
+    sock.on("error", onError);
+    sock.on("close", onClose);
+    sock.on("timeout", onTimeout);
+    sock.on("data", this._onData);
+    this._handlers = [["error", onError], ["close", onClose], ["timeout", onTimeout], ["data", this._onData]];
+    if (this._timeoutMs) sock.setTimeout(this._timeoutMs);
+    if (reused) process.nextTick(ready);
+    else sock.once(this.protocol === "https:" ? "secureConnect" : "connect", ready);
+  }
+  _detach() {
+    const sock = this.socket;
+    if (!sock || !this._handlers) return;
+    for (const [ev, fn] of this._handlers) sock.off(ev, fn);
+    this._handlers = null;
+    this._sockReleased = true;
+  }
+  _reusable(info) {
+    const agent = this._agent;
+    if (!agent || !agent.keepAlive || this.aborted || this.destroyed || !this.finished || this._parser.closeEnd) return false;
+    const rc = this.getHeader("connection");
+    if (rc !== undefined && /close/i.test(String(rc))) return false;
+    let conn = "";
+    for (let i = 0; i < info.headers.length; i += 2) if (info.headers[i].toLowerCase() === "connection") conn += info.headers[i + 1] + ",";
+    if (info.major === 1 && info.minor === 0) return /keep-alive/i.test(conn);
+    return !/close/i.test(conn);
   }
   _buildParser(sock) {
     const self = this;
@@ -384,6 +532,7 @@ class ClientRequest extends OutgoingMessage {
         res.statusCode = info.status; res.statusMessage = info.statusText;
         res._setHeaders(info.headers);
         res.req = self;
+        self._info = info;
         self._responded = true;
         self._parser.headReq = self.method === "HEAD";
         if (info.status === 101) return false;
@@ -400,6 +549,23 @@ class ClientRequest extends OutgoingMessage {
         self._parserDone = true;
         res.complete = true;
         res.push(null);
+        if (self._reusable(self._info)) {
+          let settled = false;
+          res.once("end", () => {
+            if (settled) return;
+            settled = true;
+            self._detach();
+            if (sock.destroyed) return;
+            sock.setTimeout(0);
+            self._agent._release(sock, self._agentName);
+          });
+          res.once("close", () => {
+            if (settled) return;
+            settled = true;
+            if (!sock.destroyed) sock.destroy();
+          });
+          return;
+        }
         sock.end();
         res.once("end", () => { if (!sock.destroyed) sock.destroy(); });
       },
@@ -409,7 +575,7 @@ class ClientRequest extends OutgoingMessage {
       onError(e) { self.destroy(e); },
       onInformational(info) { self.emit("information", { statusCode: info.status, statusMessage: info.statusText, httpVersion: info.major + "." + info.minor, headers: {}, rawHeaders: info.headers }); },
     });
-    sock.on("data", (d) => this._parser.feed(d));
+    this._onData = (d) => this._parser.feed(d);
   }
   _autoLength(len) { if (!this._headerSent && this.method !== "GET" && this.method !== "HEAD" && this.method !== "DELETE" && this.method !== "OPTIONS" && this.method !== "TRACE" && this.method !== "CONNECT" || len > 0) this.setHeader("Content-Length", len); }
   _sendHead() {
@@ -421,7 +587,7 @@ class ClientRequest extends OutgoingMessage {
     if (!hasLen && !hasTE && needsBody) this._chunked = true;
     else if (hasTE) this._chunked = /chunked/i.test(String(this.getHeader("transfer-encoding")));
     let extra = "";
-    if (!this.hasHeader("connection")) extra += "Connection: " + (((this._opts.agent === undefined ? globalAgent : this._opts.agent) || {}).keepAlive ? "keep-alive" : "close") + "\r\n";
+    if (!this.hasHeader("connection")) extra += "Connection: " + (this._agent && this._agent.keepAlive ? "keep-alive" : "close") + "\r\n";
     if (this._chunked && !hasTE) extra += "Transfer-Encoding: chunked\r\n";
     this._writeRaw(this.method + " " + this.path + " HTTP/1.1\r\n" + this._headerLines(extra) + "\r\n");
   }
@@ -435,7 +601,7 @@ class ClientRequest extends OutgoingMessage {
   }
   _destroy(err, cb) {
     this.aborted = true;
-    if (this.socket && !this.socket.destroyed) this.socket.destroy();
+    if (this.socket && !this.socket.destroyed && !this._sockReleased) this.socket.destroy();
     if (err && !this._responded) process.nextTick(() => this.emit("error", err));
     else if (err && this._res && !this._res.destroyed) this._res.destroy(err);
     cb(null);

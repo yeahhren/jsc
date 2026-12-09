@@ -1,0 +1,10 @@
+sequential keepalive: 1 connection(s), 5 requests, last reused: true GET /a4 
+no keepalive: 3 connections, last reused: false
+post reuse: POST /p payload | POST /p2 second | true | 0
+maxSockets=1: GET /m1 ,GET /m2 ,GET /m3 ,GET /m4  connections: 1
+maxSockets=2 connections: 2 of 3
+server close respected: 2 false
+request close respected: 2 false
+chunked reuse: ab ab 1 true
+free sockets tracked: 1 in use: 0
+closed
