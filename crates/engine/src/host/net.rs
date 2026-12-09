@@ -1,9 +1,11 @@
 use super::ops::io_fault;
-use super::{Data, Fault, OpResult};
+use super::reactor::{self, Waiter};
+use super::{Data, Fault, Msg, OpResult};
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -18,14 +20,26 @@ pub trait TlsSession: Send {
 
 type Session = Box<dyn TlsSession>;
 
-struct Conn {
+pub struct Conn {
     sock: TcpStream,
     tls: Option<Mutex<Session>>,
+    nb: AtomicBool,
 }
 
 impl Conn {
     fn plain(sock: TcpStream) -> Conn {
-        Conn { sock, tls: None }
+        Conn { sock, tls: None, nb: AtomicBool::new(false) }
+    }
+
+    fn secure(sock: TcpStream, tls: Session) -> Conn {
+        Conn { sock, tls: Some(Mutex::new(tls)), nb: AtomicBool::new(false) }
+    }
+
+    fn ensure_nb(&self) {
+        if !self.nb.load(Ordering::Relaxed) {
+            let _ = self.sock.set_nonblocking(true);
+            self.nb.store(true, Ordering::Relaxed);
+        }
     }
 
     fn read(&self, buf: &mut [u8]) -> std::io::Result<usize> {
@@ -57,7 +71,19 @@ impl Conn {
 
     fn write_all(&self, data: &[u8]) -> std::io::Result<()> {
         let Some(m) = &self.tls else {
-            return (&self.sock).write_all(data);
+            if !self.nb.load(Ordering::Relaxed) {
+                return (&self.sock).write_all(data);
+            }
+            let mut off = 0;
+            while off < data.len() {
+                match (&self.sock).write(&data[off..]) {
+                    Ok(n) => off += n,
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_micros(200)),
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(e) => return Err(e),
+                }
+            }
+            return Ok(());
         };
         let mut t = m.lock().unwrap_or_else(|e| e.into_inner());
         t.tls_write(data)?;
@@ -96,10 +122,45 @@ enum Handle {
     Udp(Arc<UdpSocket>),
 }
 
-struct Listener {
+pub struct Listener {
     inner: TcpListener,
     addr: SocketAddr,
     closed: AtomicBool,
+    nb: AtomicBool,
+}
+
+pub enum Source {
+    Stream(Arc<Conn>),
+    Listener(Arc<Listener>),
+    Udp(Arc<UdpSocket>),
+}
+
+impl Source {
+    pub fn add(&self, p: &polling::Poller, ev: polling::Event) -> std::io::Result<()> {
+        unsafe {
+            match self {
+                Source::Stream(c) => p.add(&c.sock, ev),
+                Source::Listener(l) => p.add(&l.inner, ev),
+                Source::Udp(u) => p.add(&**u, ev),
+            }
+        }
+    }
+
+    pub fn modify(&self, p: &polling::Poller, ev: polling::Event) -> std::io::Result<()> {
+        match self {
+            Source::Stream(c) => p.modify(&c.sock, ev),
+            Source::Listener(l) => p.modify(&l.inner, ev),
+            Source::Udp(u) => p.modify(&**u, ev),
+        }
+    }
+
+    pub fn delete(&self, p: &polling::Poller) -> std::io::Result<()> {
+        match self {
+            Source::Stream(c) => p.delete(&c.sock),
+            Source::Listener(l) => p.delete(&l.inner),
+            Source::Udp(u) => p.delete(&**u),
+        }
+    }
 }
 
 static HANDLES: Mutex<Option<HashMap<u32, Handle>>> = Mutex::new(None);
@@ -118,6 +179,26 @@ fn insert(h: Handle) -> u32 {
 
 fn arg(a: &[Data], i: usize) -> &Data {
     a.get(i).unwrap_or(&Data::Undef)
+}
+
+fn net_fault(e: &std::io::Error, syscall: &str) -> Fault {
+    let mut f = io_fault(e, syscall, None);
+    if f.code == "EIO" {
+        match e.kind() {
+            std::io::ErrorKind::ConnectionAborted => {
+                f.code = "ECONNRESET".into();
+                f.message = format!("ECONNRESET: connection reset by peer, {syscall}");
+                f.errno = -104;
+            }
+            std::io::ErrorKind::NotConnected => {
+                f.code = "EPIPE".into();
+                f.message = format!("EPIPE: broken pipe, {syscall}");
+                f.errno = -32;
+            }
+            _ => {}
+        }
+    }
+    f
 }
 
 fn bad(syscall: &str) -> Fault {
@@ -207,7 +288,7 @@ pub fn listen(a: &[Data]) -> OpResult {
         match TcpListener::bind(addr) {
             Ok(l) => {
                 let bound = l.local_addr().unwrap_or(addr);
-                let id = insert(Handle::Listener(Arc::new(Listener { inner: l, addr: bound, closed: AtomicBool::new(false) })));
+                let id = insert(Handle::Listener(Arc::new(Listener { inner: l, addr: bound, closed: AtomicBool::new(false), nb: AtomicBool::new(false) })));
                 return Ok(Data::List(vec![Data::Num(id as f64), addr_data(bound)]));
             }
             Err(e) => last = Some(e),
@@ -259,6 +340,125 @@ pub fn write(a: &[Data]) -> OpResult {
     Ok(Data::Num(data.len() as f64))
 }
 
+thread_local! {
+    static SCRATCH: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+pub fn try_read(a: &[Data]) -> OpResult {
+    let id = arg(a, 0).num()? as u32;
+    let max = match arg(a, 1) {
+        Data::Num(n) => (*n as usize).clamp(1, 1 << 20),
+        _ => 65536,
+    };
+    let s = stream(id, "read")?;
+    s.ensure_nb();
+    SCRATCH.with(|b| {
+        let mut b = b.borrow_mut();
+        if b.len() < max {
+            b.resize(max, 0);
+        }
+        loop {
+            match (&s.sock).read(&mut b[..max]) {
+                Ok(n) => return Ok(Data::Bytes(b[..n].to_vec())),
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return Ok(Data::Undef),
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(net_fault(&e, "read")),
+            }
+        }
+    })
+}
+
+pub fn try_write(a: &[Data]) -> OpResult {
+    let id = arg(a, 0).num()? as u32;
+    let (data, text): (&[u8], bool) = match arg(a, 1) {
+        Data::Bytes(b) => (b, false),
+        Data::Str(s) => (s.as_bytes(), true),
+        _ => return Err(Fault::type_error("expected a string or byte array argument")),
+    };
+    let s = stream(id, "write")?;
+    s.ensure_nb();
+    if data.is_empty() {
+        return Ok(Data::Num(if text { -1.0 } else { 0.0 }));
+    }
+    loop {
+        match (&s.sock).write(data) {
+            Ok(n) if text && n == data.len() => return Ok(Data::Num(-(n as f64) - 1.0)),
+            Ok(n) => return Ok(Data::Num(n as f64)),
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return Ok(Data::Num(0.0)),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(net_fault(&e, "write")),
+        }
+    }
+}
+
+pub fn try_accept(a: &[Data]) -> OpResult {
+    let id = arg(a, 0).num()? as u32;
+    let l = listener(id, "accept")?;
+    if !l.nb.load(Ordering::Relaxed) {
+        let _ = l.inner.set_nonblocking(true);
+        l.nb.store(true, Ordering::Relaxed);
+    }
+    loop {
+        match l.inner.accept() {
+            Ok((s, peer)) => {
+                let _ = s.set_nonblocking(true);
+                let _ = s.set_nodelay(true);
+                let local = s.local_addr().ok();
+                let conn = Conn::plain(s);
+                conn.nb.store(true, Ordering::Relaxed);
+                let sid = insert(Handle::Stream(Arc::new(conn)));
+                return Ok(Data::List(vec![Data::Num(sid as f64), addr_data(peer), local.map(addr_data).unwrap_or(Data::Undef)]));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return Ok(Data::Undef),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::ConnectionAborted | std::io::ErrorKind::ConnectionReset) => continue,
+            Err(e) => return Err(io_fault(&e, "accept", None)),
+        }
+    }
+}
+
+fn listener(id: u32, syscall: &str) -> Result<Arc<Listener>, Fault> {
+    table(|t| match t.get(&id) {
+        Some(Handle::Listener(l)) => Some(l.clone()),
+        _ => None,
+    })
+    .ok_or_else(|| bad(syscall))
+}
+
+fn source(id: u32, syscall: &str) -> Result<Source, Fault> {
+    table(|t| match t.get(&id) {
+        Some(Handle::Stream(c)) => Some(Source::Stream(c.clone())),
+        Some(Handle::Listener(l)) => Some(Source::Listener(l.clone())),
+        Some(Handle::Udp(u)) => Some(Source::Udp(u.clone())),
+        None => None,
+    })
+    .ok_or_else(|| bad(syscall))
+}
+
+fn wait_on(a: &[Data], tx: Sender<Msg>, mid: u32, write: bool) -> Result<(), Fault> {
+    let id = arg(a, 0).num()? as u32;
+    let src = source(id, "poll")?;
+    reactor::wait(id, src, write, Waiter::new(tx, mid))
+}
+
+pub fn wait_readable(a: &[Data], tx: Sender<Msg>, mid: u32) -> Result<(), Fault> {
+    wait_on(a, tx, mid, false)
+}
+
+pub fn wait_writable(a: &[Data], tx: Sender<Msg>, mid: u32) -> Result<(), Fault> {
+    wait_on(a, tx, mid, true)
+}
+
+pub type WaitFn = fn(&[Data], Sender<Msg>, u32) -> Result<(), Fault>;
+
+pub fn wait_op(name: &str) -> Option<WaitFn> {
+    Some(match name {
+        "net.waitReadable" | "net.waitAcceptable" => wait_readable,
+        "net.waitWritable" => wait_writable,
+        _ => return None,
+    })
+}
+
 pub fn shutdown(a: &[Data]) -> OpResult {
     let id = arg(a, 0).num()? as u32;
     let s = stream(id, "shutdown")?;
@@ -268,10 +468,14 @@ pub fn shutdown(a: &[Data]) -> OpResult {
 
 pub fn close(a: &[Data]) -> OpResult {
     let id = arg(a, 0).num()? as u32;
+    reactor::forget(id);
     match table(|t| t.remove(&id)) {
         Some(Handle::Stream(s)) => s.close(),
         Some(Handle::Listener(l)) => {
             l.closed.store(true, Ordering::SeqCst);
+            if l.nb.load(Ordering::Relaxed) {
+                return Ok(Data::Undef);
+            }
             let wake = if l.addr.ip().is_unspecified() {
                 SocketAddr::new(if l.addr.is_ipv4() { std::net::Ipv4Addr::LOCALHOST.into() } else { std::net::Ipv6Addr::LOCALHOST.into() }, l.addr.port())
             } else {
@@ -336,6 +540,7 @@ pub fn udp_recv(a: &[Data]) -> OpResult {
 
 pub fn udp_close(a: &[Data]) -> OpResult {
     let id = arg(a, 0).num()? as u32;
+    reactor::forget(id);
     table(|t| t.remove(&id));
     Ok(Data::Undef)
 }

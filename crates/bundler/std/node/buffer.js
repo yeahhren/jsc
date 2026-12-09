@@ -3,6 +3,8 @@ const H = __host;
 const utf8encode = H.op("text.utf8encode");
 const utf8decode = H.op("text.utf8decode");
 const hexOf = H.op("text.hex");
+const latin1Op = H.op("text.latin1");
+const indexOfOp = H.op("buf.indexOf");
 
 function invalidArg(name, expected, v) {
   const got = v === null ? "null" : v === undefined ? "undefined" : typeof v === "object" ? "an instance of " + ((v.constructor && v.constructor.name) || "Object") : "type " + typeof v + " (" + String(v) + ")";
@@ -224,9 +226,7 @@ Buffer.concat = function concat(list, totalLength) {
 const proto = Buffer.prototype;
 
 function latin1(buf, s, e, mask) {
-  let out = "";
-  for (let i = s; i < e; i += 1) out += String.fromCharCode(buf[i] & mask);
-  return out;
+  return latin1Op(s === 0 && e === buf.length ? buf : buf.subarray(s, e), mask);
 }
 
 proto[Symbol.for("nodejs.util.inspect.custom")] = function () {
@@ -312,11 +312,7 @@ proto.indexOf = function indexOf(value, byteOffset, encoding) {
   const needle = toNeedle(value, encoding);
   let start = byteOffset === undefined ? 0 : byteOffset < 0 ? Math.max(this.length + byteOffset, 0) : byteOffset;
   if (needle.length === 0) return Math.min(start, this.length);
-  outer: for (let i = start; i <= this.length - needle.length; i++) {
-    for (let j = 0; j < needle.length; j++) if (this[i + j] !== needle[j]) continue outer;
-    return i;
-  }
-  return -1;
+  return indexOfOp(this, needle instanceof Uint8Array ? needle : Uint8Array.from(needle), start);
 };
 proto.lastIndexOf = function lastIndexOf(value, byteOffset, encoding) {
   if (typeof byteOffset === "string") { encoding = byteOffset; byteOffset = undefined; }

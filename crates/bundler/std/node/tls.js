@@ -12,7 +12,7 @@ function pemText(v) {
 
 class TLSSocket extends net.Socket {
   constructor(socket, options = {}) {
-    super(options);
+    super({ ...options, _blocking: true });
     this.encrypted = true;
     this.authorized = false;
     this.authorizationError = null;

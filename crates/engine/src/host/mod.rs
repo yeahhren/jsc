@@ -1,5 +1,6 @@
 #[cfg(feature = "bundler")]
 mod bundler;
+mod bytes;
 mod child;
 #[cfg(feature = "pubcrypto")]
 mod crypto;
@@ -10,6 +11,7 @@ mod wasm;
 #[cfg(feature = "ffi")]
 pub use ffi::register_builtin_library;
 mod net;
+mod reactor;
 #[cfg(feature = "sqlite")]
 mod sqlite;
 mod ops;
@@ -302,6 +304,14 @@ impl Vm {
         Value::Obj(promise)
     }
 
+    pub fn host_pending(&mut self) -> (Value, u32, Sender<Msg>) {
+        let promise = self.new_promise();
+        self.host.next += 1;
+        let id = self.host.next;
+        self.host.slots.insert(id, Slot::Promise(promise.clone(), self.async_ctx.clone()));
+        (Value::Obj(promise), id, self.host.tx.clone())
+    }
+
     pub fn host_channel(&mut self, callback: Value, refed: bool) -> (u32, Sender<Msg>) {
         self.host.next += 1;
         let id = self.host.next;
@@ -493,6 +503,24 @@ pub fn install(vm: &mut Vm) {
                 a.push(vm.value_data(x)?);
             }
             Ok(vm.host_promise(dedicated, move || f(&a)))
+        });
+        Ok(Value::Obj(func))
+    });
+    vm.def_fn(&host, "opWait", 1, |vm, _, args, _| {
+        let name = vm.to_string(&arg(args, 0))?.to_rust();
+        let Some(f) = net::wait_op(&name) else {
+            return vm.type_error(&missing_op(&name));
+        };
+        let func = vm.native_fn(&name, 0, move |vm, _, args, _| {
+            let mut a = Vec::with_capacity(args.len());
+            for x in args {
+                a.push(vm.value_data(x)?);
+            }
+            let (promise, id, tx) = vm.host_pending();
+            if let Err(e) = f(&a, tx.clone(), id) {
+                let _ = tx.send(Msg { id, result: Err(e), last: true });
+            }
+            Ok(promise)
         });
         Ok(Value::Obj(func))
     });
