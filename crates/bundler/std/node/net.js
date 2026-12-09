@@ -84,7 +84,9 @@ class Socket extends Duplex {
     if (this._reading) return;
     this._reading = true;
     const h = this._h;
-    op.read(h, 65536).then((chunk) => {
+    const rp = this._rp = op.read(h, 65536);
+    if (this._refed === false) H.setRef(rp, false);
+    rp.then((chunk) => {
       this._reading = false;
       if (this.destroyed) return;
       this._touch();
@@ -133,8 +135,8 @@ class Socket extends Duplex {
   setKeepAlive() { return this; }
   setEncoding(e) { return super.setEncoding(e); }
   address() { return this.localAddress ? { address: this.localAddress, family: this.localFamily, port: this.localPort } : {}; }
-  ref() { return this; }
-  unref() { return this; }
+  ref() { this._refed = true; if (this._rp) H.setRef(this._rp, true); return this; }
+  unref() { this._refed = false; if (this._rp) H.setRef(this._rp, false); return this; }
   resetAndDestroy() { return this.destroy(); }
 }
 
@@ -165,7 +167,9 @@ class Server extends EventEmitter {
   _acceptLoop() {
     const h = this._h;
     const next = () => {
-      op.accept(h).then((r) => {
+      const ap = this._ap = op.accept(h);
+      if (this._refed === false) H.setRef(ap, false);
+      ap.then((r) => {
         if (r === undefined || this._h !== h) return;
         const s = new Socket({ _handle: r[0], _peer: r[1], _local: r[2], allowHalfOpen: !!this._opts.allowHalfOpen });
         this._conns.add(s);
@@ -189,8 +193,8 @@ class Server extends EventEmitter {
   _maybeClosed() {
     if (this._closing && this._conns.size === 0 && !this._emittedClose) { this._emittedClose = true; process.nextTick(() => this.emit("close")); }
   }
-  ref() { return this; }
-  unref() { return this; }
+  ref() { this._refed = true; if (this._ap) H.setRef(this._ap, true); return this; }
+  unref() { this._refed = false; if (this._ap) H.setRef(this._ap, false); return this; }
   [Symbol.asyncDispose]() { return new Promise((res) => this.close(() => res())); }
 }
 

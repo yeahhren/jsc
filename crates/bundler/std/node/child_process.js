@@ -92,8 +92,16 @@ class ChildProcess extends EventEmitter {
     try { rawOps.kill(this._id); } catch { return false; }
     return true;
   }
-  ref() {}
-  unref() {}
+  _track(p) {
+    if (this._ps === undefined) { this._ps = new Set(); this._refed = true; }
+    this._ps.add(p);
+    if (!this._refed) __host.setRef(p, false);
+    p.then(() => this._ps.delete(p), () => this._ps.delete(p));
+    return p;
+  }
+  _setRef(v) { this._refed = v; if (this._ps) for (const p of this._ps) __host.setRef(p, v); return this; }
+  ref() { return this._setRef(true); }
+  unref() { return this._setRef(false); }
   disconnect() {}
   send() { return false; }
   [Symbol.dispose]() { this.kill(); }
@@ -119,7 +127,7 @@ function spawn(cmd, args, opts) {
       read() {
         if (reading) return;
         reading = true;
-        rawOps.read(id, which, 65536).then((b) => {
+        cp._track(rawOps.read(id, which, 65536)).then((b) => {
           reading = false;
           if (b.length === 0) this.push(null); else if (this.push(Buffer.from(b.buffer, b.byteOffset, b.length))) this._read();
         }, (e) => { reading = false; this.destroy(e); });
@@ -138,7 +146,7 @@ function spawn(cmd, args, opts) {
   const maybeClose = () => { if (exited && pending === 0) cp.emit("close", cp.exitCode, cp.signalCode); };
   for (const s of [cp.stdout, cp.stderr]) if (s) s.once("close", () => { pending--; maybeClose(); });
   setImmediate(() => cp.emit("spawn"));
-  rawOps.wait(id).then(([code]) => {
+  cp._track(rawOps.wait(id)).then(([code]) => {
     exited = true;
     if (code === undefined) { cp.signalCode = cp._killSig || "SIGTERM"; cp.exitCode = null; }
     else if (cp.killed && cp._killSig && code !== 0 && process.platform === "win32") { cp.signalCode = cp._killSig; cp.exitCode = null; }

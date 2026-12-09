@@ -11,7 +11,7 @@ pub fn run(file: &Path, jit: bool) -> Result<i32> {
     if jit {
         overture_compiler::bc::enable_native_jit(true)?;
     }
-    let result = vm.run_script(&source).and_then(|_| vm.run_event_loop());
+    let result = vm.run_main(|vm| vm.run_script(&source).map(|_| ()));
     match result {
         Ok(_) => Ok(vm.run_exit_hook().unwrap_or(0)),
         Err(e) => {

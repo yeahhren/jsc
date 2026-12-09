@@ -96,7 +96,7 @@ fn run() -> i32 {
         let prime = std::slice::from_raw_parts(&ov_prime as *const u8, ov_prime_len as usize);
         overture_fast::predict::prime(prime, &ov_site_table as *const usize, table as *const u64);
     }
-    let outcome = vm.run_code(code).and_then(|_| vm.run_event_loop());
+    let outcome = vm.run_main(|vm| vm.run_code(code).map(|_| ()));
     #[cfg(windows)]
     if let Some(s) = sampler {
         s.finish();

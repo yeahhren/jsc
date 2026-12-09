@@ -234,8 +234,18 @@ H.setExitHook && H.setExitHook(() => {
 });
 
 H.setRejectionHook && H.setRejectionHook((reason, promise) => {
-  if (process.listenerCount("unhandledRejection") === 0) return false;
+  if (process.listenerCount("unhandledRejection") === 0) {
+    if (process.listenerCount("uncaughtException") === 0) return false;
+    process.emit("uncaughtException", reason, "unhandledRejection");
+    return true;
+  }
   process.emit("unhandledRejection", reason, promise);
+  return true;
+});
+
+H.setUncaughtHook && H.setUncaughtHook((err) => {
+  if (process.listenerCount("uncaughtException") === 0) return false;
+  process.emit("uncaughtException", err, "uncaughtException");
   return true;
 });
 

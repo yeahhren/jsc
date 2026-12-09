@@ -118,13 +118,15 @@ pub struct HostLoop {
     next: u32,
     exit_hook: Value,
     rejection_hook: Value,
+    uncaught_hook: Value,
     rejections: Vec<Obj>,
+    weak: std::collections::HashSet<u32>,
 }
 
 impl Default for HostLoop {
     fn default() -> Self {
         let (tx, rx) = channel();
-        HostLoop { tx, rx, slots: FxHashMap::default(), next: 0, exit_hook: Value::Undefined, rejection_hook: Value::Undefined, rejections: Vec::new() }
+        HostLoop { tx, rx, slots: FxHashMap::default(), next: 0, exit_hook: Value::Undefined, rejection_hook: Value::Undefined, uncaught_hook: Value::Undefined, rejections: Vec::new(), weak: Default::default() }
     }
 }
 
@@ -134,8 +136,8 @@ impl HostLoop {
     }
 
     pub fn keeps_alive(&self) -> bool {
-        self.slots.values().any(|s| match s {
-            Slot::Promise(..) => true,
+        self.slots.iter().any(|(id, s)| match s {
+            Slot::Promise(..) => !self.weak.contains(id),
             Slot::Callback { refed, .. } => *refed,
         })
     }
@@ -144,6 +146,7 @@ impl HostLoop {
         use crate::gc::trace::Trace;
         self.exit_hook.trace(t);
         self.rejection_hook.trace(t);
+        self.uncaught_hook.trace(t);
         for p in &self.rejections {
             p.trace(t);
         }
@@ -300,11 +303,29 @@ impl Vm {
         (id, self.host.tx.clone())
     }
 
+    pub fn host_set_ref(&mut self, p: &Obj, refed: bool) {
+        let id = self.host.slots.iter().find_map(|(id, s)| match s {
+            Slot::Promise(q, _) if crate::convert::same_value(&Value::Obj(q.clone()), &Value::Obj(p.clone())) => Some(*id),
+            _ => None,
+        });
+        if let Some(id) = id {
+            if refed {
+                self.host.weak.remove(&id);
+            } else {
+                self.host.weak.insert(id);
+            }
+        }
+    }
+
     pub fn host_close(&mut self, id: u32) {
+        self.host.weak.remove(&id);
         self.host.slots.remove(&id);
     }
 
     fn deliver(&mut self, m: Msg) -> JsResult<()> {
+        if m.last {
+            self.host.weak.remove(&m.id);
+        }
         let Some(slot) = (if m.last { self.host.slots.remove(&m.id) } else { None }).or_else(|| match self.host.slots.get(&m.id)? {
             Slot::Callback { f, refed, ctx } => Some(Slot::Callback { f: f.clone(), refed: *refed, ctx: ctx.clone() }),
             Slot::Promise(p, c) => Some(Slot::Promise(p.clone(), c.clone())),
@@ -368,6 +389,31 @@ impl Vm {
             }
         }
         Ok(())
+    }
+
+    pub fn handle_uncaught(&mut self, e: &Value) -> bool {
+        let hook = self.host.uncaught_hook.clone();
+        if !hook.is_callable() {
+            return false;
+        }
+        match self.call(&hook, &Value::Undefined, &[e.clone()]) {
+            Ok(v) => {
+                self.run_jobs();
+                matches!(v.view(), View::Bool(true))
+            }
+            Err(_) => false,
+        }
+    }
+
+    pub fn run_main(&mut self, start: impl FnOnce(&mut Vm) -> JsResult<()>) -> JsResult<()> {
+        let mut r = start(self);
+        loop {
+            let attempt = r.and_then(|_| self.run_event_loop());
+            match attempt {
+                Err(e) if self.handle_uncaught(&e) => r = Ok(()),
+                other => return other,
+            }
+        }
     }
 
     pub fn run_exit_hook(&mut self) -> Option<i32> {
@@ -444,6 +490,13 @@ pub fn install(vm: &mut Vm) {
         });
         Ok(Value::Obj(func))
     });
+    vm.def_fn(&host, "setRef", 2, |vm, _, args, _| {
+        if let Some(p) = arg(args, 0).as_object().cloned() {
+            let refed = matches!(arg(args, 1).view(), View::Bool(true));
+            vm.host_set_ref(&p, refed);
+        }
+        Ok(Value::Undefined)
+    });
     vm.def_fn(&host, "getAsyncContext", 0, |vm, _, _, _| Ok(vm.async_ctx.clone()));
     vm.def_fn(&host, "setAsyncContext", 1, |vm, _, args, _| {
         vm.async_ctx = arg(args, 0);
@@ -451,6 +504,10 @@ pub fn install(vm: &mut Vm) {
     });
     vm.def_fn(&host, "setRejectionHook", 1, |vm, _, args, _| {
         vm.host.rejection_hook = arg(args, 0);
+        Ok(Value::Undefined)
+    });
+    vm.def_fn(&host, "setUncaughtHook", 1, |vm, _, args, _| {
+        vm.host.uncaught_hook = arg(args, 0);
         Ok(Value::Undefined)
     });
     vm.def_fn(&host, "setExitHook", 1, |vm, _, args, _| {
