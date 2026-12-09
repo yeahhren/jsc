@@ -370,18 +370,19 @@ pub fn try_read(a: &[Data]) -> OpResult {
 
 pub fn try_write(a: &[Data]) -> OpResult {
     let id = arg(a, 0).num()? as u32;
-    let data: &[u8] = match arg(a, 1) {
-        Data::Bytes(b) => b,
-        Data::Str(s) => s.as_bytes(),
+    let (data, text): (&[u8], bool) = match arg(a, 1) {
+        Data::Bytes(b) => (b, false),
+        Data::Str(s) => (s.as_bytes(), true),
         _ => return Err(Fault::type_error("expected a string or byte array argument")),
     };
     let s = stream(id, "write")?;
     s.ensure_nb();
     if data.is_empty() {
-        return Ok(Data::Num(0.0));
+        return Ok(Data::Num(if text { -1.0 } else { 0.0 }));
     }
     loop {
         match (&s.sock).write(data) {
+            Ok(n) if text && n == data.len() => return Ok(Data::Num(-(n as f64) - 1.0)),
             Ok(n) => return Ok(Data::Num(n as f64)),
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return Ok(Data::Num(0.0)),
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,

@@ -45,8 +45,10 @@ function normalizeArgs(args) {
 
 class Socket extends Duplex {
   constructor(options = {}) {
-    super({ allowHalfOpen: !!options.allowHalfOpen, ...options, autoDestroy: true, emitClose: true });
+    super(options._handle !== undefined ? { allowHalfOpen: !!options.allowHalfOpen, autoDestroy: true, emitClose: true } : { allowHalfOpen: !!options.allowHalfOpen, ...options, autoDestroy: true, emitClose: true });
     this._h = null;
+    this._raw = null;
+    this._rawPaused = false;
     this._blocking = options._blocking === true;
     this._reading = false;
     this._pendingConnect = false;
@@ -55,7 +57,7 @@ class Socket extends Duplex {
     this._bytesWritten = 0;
     this.remoteAddress = undefined; this.remotePort = undefined; this.remoteFamily = undefined;
     this.localAddress = undefined; this.localPort = undefined; this.localFamily = undefined;
-    this._timeout = 0; this._timer = null;
+    this._timeout = 0; this._timer = null; this._last = 0;
     this.allowHalfOpen = !!options.allowHalfOpen;
     if (options._handle !== undefined) this._attach(options._handle, options._local, options._peer);
   }
@@ -106,9 +108,15 @@ class Socket extends Duplex {
       const n = chunk.length;
       if (n === 0) { this._reading = false; this.push(null); return; }
       this.bytesRead += n;
-      const more = this.push(Buffer.from(chunk.buffer, chunk.byteOffset, n));
-      if (this._h !== h) { this._reading = false; return; }
-      if (!more) { this._reading = false; return; }
+      Object.setPrototypeOf(chunk, Buffer.prototype);
+      if (this._raw !== null) {
+        this._raw(chunk);
+        if (this._h !== h || this._rawPaused) { this._reading = false; return; }
+      } else {
+        const more = this.push(chunk);
+        if (this._h !== h) { this._reading = false; return; }
+        if (!more) { this._reading = false; return; }
+      }
       if (n < READ_SIZE) break;
     }
     const rp = this._rp = op.waitReadable(h);
@@ -122,6 +130,30 @@ class Socket extends Duplex {
       if (!this.destroyed) this.destroy(e);
     });
   }
+  _setRaw(fn) { this._raw = fn; this._rawPaused = false; this._read(); }
+  _rawResume() { this._rawPaused = false; this._read(); }
+  _writeNow(x) {
+    const s = this._writableState;
+    if (this._h === null || this._blocking || s.writing || s.corked || s.ending || s.destroyed || s.queue.length !== 0) return false;
+    let n;
+    try { n = op.tryWrite(this._h, x); } catch { return false; }
+    this._touch();
+    if (typeof x === "string") {
+      if (n < 0) { this._bytesWritten += -n - 1; return true; }
+      this._bytesWritten += n;
+      super.write(Buffer.from(x).subarray(n));
+      return true;
+    }
+    this._bytesWritten += n;
+    if (n < x.length) super.write(x.subarray(n));
+    return true;
+  }
+  write(chunk, encoding, cb) {
+    if (encoding === undefined && cb === undefined) {
+      if (typeof chunk === "string" ? this._writeNow(chunk) : chunk instanceof Uint8Array && this._writeNow(chunk)) return true;
+    }
+    return super.write(chunk, encoding, cb);
+  }
   _readBlocking() {
     const h = this._h;
     const rp = this._rp = op.read(h, READ_SIZE);
@@ -132,7 +164,13 @@ class Socket extends Duplex {
       this._touch();
       if (chunk.length === 0) { this.push(null); return; }
       this.bytesRead += chunk.length;
-      if (this.push(Buffer.from(chunk.buffer, chunk.byteOffset, chunk.length))) this._read();
+      const b = Buffer.from(chunk.buffer, chunk.byteOffset, chunk.length);
+      if (this._raw !== null) {
+        this._raw(b);
+        if (!this._rawPaused && !this.destroyed) this._read();
+        return;
+      }
+      if (this.push(b)) this._read();
     }, (e) => {
       this._reading = false;
       if (this.destroyed) return;
@@ -180,15 +218,24 @@ class Socket extends Duplex {
   }
   _touch() {
     if (this._timeout > 0) {
-      if (this._timer) clearTimeout(this._timer);
-      this._timer = setTimeout(() => this.emit("timeout"), this._timeout);
+      this._last = Date.now();
+      if (this._timer === null) this._arm(this._timeout);
     }
+  }
+  _arm(ms) {
+    this._timer = setTimeout(() => {
+      this._timer = null;
+      if (this._timeout <= 0) return;
+      const left = this._last + this._timeout - Date.now();
+      if (left > 0) { this._arm(left); return; }
+      this.emit("timeout");
+    }, ms);
   }
   setTimeout(ms, cb) {
     this._timeout = ms;
     if (cb) this.once("timeout", cb);
-    if (ms === 0 && this._timer) { clearTimeout(this._timer); this._timer = null; }
-    else this._touch();
+    if (this._timer) { clearTimeout(this._timer); this._timer = null; }
+    if (ms > 0) { this._last = Date.now(); this._arm(ms); }
     return this;
   }
   setNoDelay(v = true) { if (this._h !== null) op.noDelay(this._h, !!v); return this; }
