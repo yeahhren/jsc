@@ -9,6 +9,7 @@ use num_traits::ToPrimitive;
 use std::rc::Rc;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
 pub enum Kind {
     Int8,
     Uint8,

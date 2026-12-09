@@ -69,7 +69,7 @@ fn construct(vm: &mut Vm, args: &[Value], nt: Option<&Obj>) -> JsResult<Value> {
     if !length_arg.is_undefined() && length.is_some_and(|n| offset + n > buf_len) {
         return vm.range_error("Invalid DataView length");
     }
-    let view = ViewData { kind: Kind::Uint8, buffer: buffer.clone(), offset, length };
+    let view = ViewData::new(Kind::Uint8, buffer.clone(), offset, length);
     Ok(Value::Obj(Obj::new(Some(proto), Class::DataView(Box::new(view)))))
 }
 

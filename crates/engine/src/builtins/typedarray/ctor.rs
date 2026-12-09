@@ -66,7 +66,7 @@ fn from_buffer(vm: &mut Vm, kind: Kind, proto: Obj, buffer: &Obj, offset: &Value
             Some(n)
         }
     };
-    let view = ViewData { kind, buffer: buffer.clone(), offset, length };
+    let view = ViewData::new(kind, buffer.clone(), offset, length);
     Ok(Value::Obj(make_typed(proto, view)))
 }
 

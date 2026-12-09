@@ -116,6 +116,8 @@ define_options! {
     gc_verify: bool = false, "gc.verify", "Check heap invariants after every collection (slow)";
     gc_verify_tick: bool = false, "gc.verify-tick", "Check heap invariants on every allocation tick (very slow)";
 
+    lang_tail_calls: bool = false, "lang.tail-calls", "Proper tail calls in strict code (the interpreter runs them; the native tier cannot)";
+
     tier_enabled: bool = true, "tier.enabled", "Recompile hot functions while the program runs";
     tier_hot: usize = 300, "tier.hot", "Calls or loop iterations before a function is considered hot";
     tier_threads: Option<usize> = None, "tier.threads", "Background compiler threads";
@@ -134,6 +136,7 @@ define_options! {
     opt_integral_index: bool = true, "opt.integral-index", "Skip exactness checks for provably integer indexes";
     opt_int_typing: bool = false, "opt.int-typing", "Keep provably integer locals in integer registers";
     opt_lto: Option<String> = None, "opt.lto", "Whole-program mode override (off, thin, aggressive)";
+    opt_typed_elems: bool = true, "opt.typed-elems", "Inline typed-array element reads and writes";
     opt_predict: bool = true, "opt.predict", "Use the ahead-of-time type and shape predictor";
     opt_fast: bool = true, "opt.fast", "Use the native code tier";
     opt_fast_max: usize = usize::MAX, "opt.fast-max", "Compile at most this many functions natively";

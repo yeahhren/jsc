@@ -21,6 +21,7 @@ fn grow(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
         return vm.range_error("SharedArrayBuffer.prototype.grow: cannot shrink");
     }
     with_buffer(&o, |b| b.bytes.resize(new_len, 0));
+    crate::builtins::typedarray::direct::bump_epoch();
     Ok(Value::Undefined)
 }
 

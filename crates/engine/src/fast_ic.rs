@@ -11,6 +11,7 @@ pub const KIND_OWN_WRITE: u32 = 3;
 pub const KIND_ADD_CHECKED: u32 = 4;
 pub const KIND_ADD_PLAIN: u32 = 6;
 pub const KIND_STR_PROTO: u32 = 7;
+pub const KIND_TA_LEN: u32 = 8;
 
 #[repr(C)]
 pub struct PropCache {
@@ -113,6 +114,29 @@ unsafe fn fill_read(o: &Obj, key: &PropKey, c: &mut PropCache) {
     }
 }
 
+unsafe fn fill_ta_len(o: &Obj, c: &mut PropCache) {
+    let d = &*o.0.data.as_ptr();
+    if !matches!(d.class, Class::TypedArray(_)) {
+        return;
+    }
+    let addr = d.props.shape_addr();
+    let Some(p) = &d.proto else { return };
+    let h = &*p.0.data.as_ptr();
+    let ha = h.props.shape_addr();
+    let Some(g) = &h.proto else { return };
+    let gd = &*g.0.data.as_ptr();
+    let ga = gd.props.shape_addr();
+    if addr == 0 || ha == 0 || ga == 0 || h.props.find_named(&PropKey::name("length")).is_some() || d.props.find_named(&PropKey::name("length")).is_some() || gd.props.find_named(&PropKey::name("length")).is_none() {
+        return;
+    }
+    c.kind = KIND_TA_LEN;
+    c.shape = addr;
+    c.holder = obj_raw(p);
+    c.hshape = ha;
+    c.h2 = obj_raw(g);
+    c.h2shape = ga;
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn ov_f_getprop_ic(vm: *mut Vm, ctx: *const FastCtx, idx: u32, slot: *mut Value, exc: *mut Value, cache: *mut PropCache) -> u32 {
     let c = &mut *cache;
@@ -143,6 +167,29 @@ pub unsafe extern "C" fn ov_f_getprop_ic(vm: *mut Vm, ctx: *const FastCtx, idx: 
             }
         }
     }
+    if c.kind == KIND_TA_LEN {
+        if let View::Obj(o) = (&*slot).view() {
+            let d = &*o.0.data.as_ptr();
+            if d.props.shape_addr() == c.shape {
+                if let Some(p) = &d.proto {
+                    if obj_raw(p) == c.holder {
+                        let h = &*p.0.data.as_ptr();
+                        if h.props.shape_addr() == c.hshape {
+                            if let Some(g) = &h.proto {
+                                if obj_raw(g) == c.h2 && (&*g.0.data.as_ptr()).props.shape_addr() == c.h2shape {
+                                    if let Some(n) = crate::builtins::typedarray::direct::length(o) {
+                                        std::ptr::drop_in_place(slot);
+                                        std::ptr::write(slot, Value::Num(n as f64));
+                                        return 0;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
     if let View::Str(_) = (&*slot).view() {
         if c.kind == KIND_STR_PROTO {
             let h = &*(&(*vm).intr.string_proto.0).data.as_ptr();
@@ -160,6 +207,9 @@ pub unsafe extern "C" fn ov_f_getprop_ic(vm: *mut Vm, ctx: *const FastCtx, idx: 
     let o = take(slot);
     if let View::Obj(ob) = (&o).view() {
         fill_read(ob, &key, c);
+        if c.kind != KIND_TA_LEN && key == PropKey::name("length") {
+            fill_ta_len(ob, c);
+        }
     } else if let View::Str(_) = (&o).view() {
         if !matches!(key, PropKey::Index(_)) && key != PropKey::name("length") {
             let h = &*(&(*vm).intr.string_proto.0).data.as_ptr();
@@ -376,7 +426,7 @@ pub unsafe extern "C" fn ov_f_getelem_ic(vm: *mut Vm, base: *mut Value, exc: *mu
     if let (View::Obj(o), View::Num(n)) = ((&*base).view(), (&*base.add(1)).view()) {
         let i = *n as usize;
         if i as f64 == *n {
-            if let Some(x) = crate::vecloop::typed_get(o, i) {
+            if let Some(x) = crate::builtins::typedarray::direct::get(o, *n) {
                 std::ptr::drop_in_place(base);
                 std::ptr::write(base, Value::Num(x));
                 return 0;
@@ -437,7 +487,7 @@ pub unsafe extern "C" fn ov_f_setelem_ic(vm: *mut Vm, ctx: *const FastCtx, base:
     }
     if let (View::Obj(o), View::Num(n), View::Num(x)) = ((&*base).view(), (&*base.add(1)).view(), (&*base.add(2)).view()) {
         let i = *n as usize;
-        if i as f64 == *n && crate::vecloop::typed_set(o, i, *x) {
+        if i as f64 == *n && crate::builtins::typedarray::direct::set(o, *n, *x) {
             let v = Value::Num(*x);
             std::ptr::drop_in_place(base);
             std::ptr::write(base, v);

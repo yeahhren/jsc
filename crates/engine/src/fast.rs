@@ -328,6 +328,7 @@ pub const CC_NARITY: i32 = 60;
 pub const CC_NF: i32 = 64;
 pub const CC_NFAST: i32 = std::mem::offset_of!(CallCache, nfast) as i32;
 pub const VM_NRET: i32 = std::mem::offset_of!(Vm, nret) as i32;
+pub const VM_TA_EPOCH: i32 = std::mem::offset_of!(Vm, ta_epoch) as i32;
 pub const VM_NFLAG: i32 = std::mem::offset_of!(Vm, nflag) as i32;
 pub const VM_SINGLES: i32 = std::mem::offset_of!(Vm, singles) as i32;
 const _: () = assert!(std::mem::offset_of!(CallCache, nobj) == CC_NOBJ as usize);

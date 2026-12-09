@@ -19,14 +19,23 @@ pub struct BufferData {
 }
 
 #[derive(Clone)]
+#[repr(C)]
 pub struct ViewData {
     pub kind: Kind,
+    pub fast_w: bool,
+    pub fast_epoch: u64,
+    pub fast_ptr: usize,
+    pub fast_len: usize,
     pub buffer: Obj,
     pub offset: usize,
     pub length: Option<usize>,
 }
 
 impl ViewData {
+    pub fn new(kind: Kind, buffer: Obj, offset: usize, length: Option<usize>) -> ViewData {
+        ViewData { kind, fast_w: false, fast_epoch: u64::MAX, fast_ptr: 0, fast_len: 0, buffer, offset, length }
+    }
+
     pub fn length(&self) -> Option<usize> {
         let buf_len = byte_length(&self.buffer)?;
         let size = self.kind.size();
@@ -135,6 +144,7 @@ pub fn detach(vm: &mut Vm, v: &Value) -> JsResult<()> {
         }
         b.bytes = Vec::new();
         b.detached = true;
+        crate::builtins::typedarray::direct::bump_epoch();
         true
     });
     match ok {

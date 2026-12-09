@@ -146,6 +146,9 @@ pub fn number_to_jsstr(n: f64) -> JsStr {
 }
 
 pub fn to_int32_f64(n: f64) -> i32 {
+    if n.abs() < 2147483648.0 {
+        return n as i32;
+    }
     if !n.is_finite() {
         return 0;
     }

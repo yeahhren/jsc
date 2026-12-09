@@ -572,6 +572,7 @@ impl<'s> Compiler<'s> {
     pub fn finish_fn(&mut self) -> Rc<FuncCode> {
         let mut st = self.fns.pop().expect("function state");
         if st.strict
+            && overture_base::options().lang_tail_calls
             && !(st.is_script || st.is_eval || st.is_module)
             && matches!(st.kind, ClosureKind::Normal | ClosureKind::Arrow | ClosureKind::Method)
         {

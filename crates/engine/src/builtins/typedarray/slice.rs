@@ -46,7 +46,7 @@ fn set_from_typed(vm: &mut Vm, target: &ViewData, offset: f64, src: &ViewData) -
     }
     let source = if src.buffer.ptr_eq(&target.buffer) {
         let copy = clone_buffer(vm, &src.buffer, src.offset, src_len * src.kind.size())?;
-        ViewData { kind: src.kind, buffer: copy, offset: 0, length: Some(src_len) }
+        ViewData::new(src.kind, copy, 0, Some(src_len))
     } else {
         src.clone()
     };

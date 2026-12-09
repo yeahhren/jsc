@@ -2,6 +2,16 @@ use super::Kind;
 use crate::convert::{to_int32_f64, to_uint32_f64};
 use crate::object::{Class, Obj};
 
+pub static TA_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub fn bump_epoch() {
+    TA_EPOCH.fetch_add(1, std::sync::atomic::Ordering::Release);
+}
+
+pub fn epoch_ptr() -> *const u64 {
+    TA_EPOCH.as_ptr()
+}
+
 struct Span {
     ptr: *mut u8,
     len: usize,
@@ -34,6 +44,13 @@ fn span(o: &Obj, index: f64, writing: bool) -> Option<Span> {
     let i = index as usize;
     if i >= n {
         return None;
+    }
+    let vp = &**v as *const crate::builtins::arraybuffer::ViewData as *mut crate::builtins::arraybuffer::ViewData;
+    unsafe {
+        (*vp).fast_ptr = b.bytes.as_mut_ptr().add(v.offset) as usize;
+        (*vp).fast_len = n;
+        (*vp).fast_w = !b.immutable;
+        (*vp).fast_epoch = TA_EPOCH.load(std::sync::atomic::Ordering::Acquire);
     }
     Some(Span { ptr: unsafe { b.bytes.as_mut_ptr().add(v.offset + i * size) }, len: size, kind })
 }
@@ -75,4 +92,22 @@ pub fn set(o: &Obj, index: f64, x: f64) -> bool {
         }
     }
     true
+}
+
+pub fn length(o: &Obj) -> Option<usize> {
+    let d = unsafe { &*o.0.data.as_ptr() };
+    let Class::TypedArray(v) = &d.class else { return None };
+    let bd = unsafe { &*v.buffer.0.data.as_ptr() };
+    let Class::ArrayBuffer(b) = &bd.class else { return None };
+    if b.detached {
+        return None;
+    }
+    let size = v.kind.size();
+    let buf_len = b.bytes.len();
+    match v.length {
+        None if v.offset > buf_len => None,
+        None => Some((buf_len - v.offset) / size),
+        Some(n) if v.offset + n * size > buf_len => None,
+        Some(n) => Some(n),
+    }
 }

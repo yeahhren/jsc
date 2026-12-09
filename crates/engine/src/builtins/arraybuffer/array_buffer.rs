@@ -61,6 +61,7 @@ fn resize(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
         return vm.range_error("ArrayBuffer.prototype.resize: Invalid length parameter");
     }
     with_buffer(&o, |b| b.bytes.resize(new_len, 0));
+    crate::builtins::typedarray::direct::bump_epoch();
     Ok(Value::Undefined)
 }
 

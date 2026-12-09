@@ -127,7 +127,7 @@ pub fn allocate_typed(vm: &mut Vm, kind: Kind, proto: Obj, len: usize) -> JsResu
         return vm.range_error("Invalid typed array length");
     };
     let buffer = allocate_default(vm, bytes)?;
-    let view = ViewData { kind, buffer, offset: 0, length: Some(len) };
+    let view = ViewData::new(kind, buffer, 0, Some(len));
     Ok((make_typed(proto, view.clone()), view))
 }
 

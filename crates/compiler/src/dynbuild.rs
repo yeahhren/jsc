@@ -47,6 +47,14 @@ pub fn native_object(root: &Rc<FuncCode>, image: &[u8], inline_targets: &[Vec<us
     let shape_tab = module.declare_data("ov_shape_table", Linkage::Export, true, false)?;
     let have_shapes = !prediction.shapes.is_empty();
     let definable: Vec<bool> = all.iter().map(|c| crate::fast::definable(c)).collect();
+    for (i, ok) in definable.iter().enumerate() {
+        if !*ok {
+            overture_base::log::debug("aot", format_args!("fn#{i} {} is not natively definable (interpreted)", all[i].name.to_string()));
+            for (pc, o) in all[i].ops.iter().enumerate() {
+                overture_base::log::debug("aot", format_args!("  {pc}: {o:?}"));
+            }
+        }
+    }
     let mut fids = Vec::with_capacity(all.len());
     let mut arities: Vec<Option<usize>> = Vec::with_capacity(all.len());
     for (i, ok) in definable.iter().enumerate() {

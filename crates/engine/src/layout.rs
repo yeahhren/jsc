@@ -27,6 +27,14 @@ pub struct Layout {
     pub rc_hdr: u32,
     pub sparse: u32,
     pub has_ro: u32,
+    pub ta_tag_off: u32,
+    pub ta_tag: u32,
+    pub ta_view: u32,
+    pub v_kind: u32,
+    pub v_w: u32,
+    pub v_epoch: u32,
+    pub v_ptr: u32,
+    pub v_len: u32,
 }
 
 pub const SIZE: usize = std::mem::size_of::<Layout>();
@@ -71,6 +79,50 @@ fn measure_env() -> Option<(u32, u32)> {
     Some((vars_off as u32, par_off as u32))
 }
 
+fn measure_ta(hdr_of: impl Fn(&crate::object::ObjData, usize) -> usize) -> Option<[u32; 8]> {
+    use crate::builtins::arraybuffer::{BufferData, ViewData};
+    use crate::builtins::typedarray::Kind;
+    let buf = Obj::new(None, Class::ArrayBuffer(Box::new(BufferData { bytes: vec![0; 16], max: None, detached: false, shared: false, immutable: false })));
+    let view = Box::new(ViewData::new(Kind::Uint8, buf.clone(), 0, Some(16)));
+    let vp = &*view as *const ViewData as usize;
+    let ta = Obj::new(None, Class::TypedArray(view));
+    let d = ta.borrow();
+    let base = &*d as *const _ as usize;
+    let cls = &d.class as *const Class as usize;
+    if std::mem::size_of::<Class>() > 24 {
+        return None;
+    }
+    let tag = unsafe { *(cls as *const u8) };
+    let mut slot = None;
+    for w in 0..std::mem::size_of::<Class>() / 8 {
+        if unsafe { *((cls + w * 8) as *const usize) } == vp {
+            slot = Some(w * 8);
+        }
+    }
+    let slot = slot?;
+    let other = |c: Class| -> u8 {
+        let o = Obj::new(None, c);
+        let od = o.borrow();
+        unsafe { *(&od.class as *const Class as *const u8) }
+    };
+    let dv = Box::new(ViewData::new(Kind::Uint8, buf.clone(), 0, Some(16)));
+    if other(Class::Ordinary) == tag || other(Class::Array) == tag || other(Class::DataView(dv)) == tag || other(Class::ArrayBuffer(Box::new(BufferData { bytes: Vec::new(), max: None, detached: false, shared: false, immutable: false }))) == tag {
+        return None;
+    }
+    let h = hdr_of(&d, base);
+    let class_off = h + (cls - base);
+    Some([
+        class_off as u32,
+        tag as u32,
+        (class_off + slot) as u32,
+        std::mem::offset_of!(ViewData, kind) as u32,
+        std::mem::offset_of!(ViewData, fast_w) as u32,
+        std::mem::offset_of!(ViewData, fast_epoch) as u32,
+        std::mem::offset_of!(ViewData, fast_ptr) as u32,
+        std::mem::offset_of!(ViewData, fast_len) as u32,
+    ])
+}
+
 pub fn measure() -> Option<Layout> {
     let o = Obj::new(None, Class::Ordinary);
     {
@@ -110,6 +162,7 @@ pub fn measure() -> Option<Layout> {
     }
     let base = (hdr + props_off) as u32;
     let rel = |x: usize| (hdr + props_off + x) as u32;
+    let ta = measure_ta(|_, _| hdr).unwrap_or([0; 8]);
     let l = Layout {
         shape: base + shape_off as u32,
         vals_ptr: rel(vals_off) + vp,
@@ -133,6 +186,14 @@ pub fn measure() -> Option<Layout> {
         rc_hdr: crate::property::RC_HDR as u32,
         sparse: (hdr + d.props.sparse_ptr() as usize - dbase) as u32,
         has_ro: (hdr + d.props.has_ro_ptr() as usize - dbase) as u32,
+        ta_tag_off: ta[0],
+        ta_tag: ta[1],
+        ta_view: ta[2],
+        v_kind: ta[3],
+        v_w: ta[4],
+        v_epoch: ta[5],
+        v_ptr: ta[6],
+        v_len: ta[7],
     };
     if l.rc_hdr != 16 {
         return None;
