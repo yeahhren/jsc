@@ -29,4 +29,5 @@ variant lean-intl "$leanintl" --no-default-features --features intl
 variant lean "$lean" --no-default-features
 variant intl "$intl" --features intl
 variant full "$lib"
+if ! wanted full; then rm -f "$out/$lib"; fi
 if wanted rt; then cargo build "${flag[@]}" -p overture-rt --target "$target"; fi
