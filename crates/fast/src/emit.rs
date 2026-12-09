@@ -2114,11 +2114,11 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let n = self.stack.len();
         let (ia, ib) = (n - 2, n - 1);
         let (oa, ob) = (self.stack[ia], self.stack[ib]);
-        let okind = |o: Opd| matches!(o, Opd::Num(_) | Opd::Mem | Opd::Ref(..));
+        let okind = |o: Opd| matches!(o, Opd::Num(_) | Opd::Bool(_) | Opd::Mem | Opd::Ref(..));
         if !okind(oa) || !okind(ob) {
             return false;
         }
-        let any_num = matches!(oa, Opd::Num(_)) || matches!(ob, Opd::Num(_));
+        let any_num = matches!(oa, Opd::Num(_) | Opd::Bool(_)) || matches!(ob, Opd::Num(_) | Opd::Bool(_));
         let eligible = match (kind, cmp_cc) {
             (Some(Kind::Exp), _) => false,
             (Some(Kind::Add), _) => any_num || self.want_num(self.cur_pc),
@@ -2130,8 +2130,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
             return false;
         }
         let pc = self.cur_pc;
-        let x = self.guard_num_operand(ia, pc);
-        let y = self.guard_num_operand(ib, pc);
+        let x = self.arith_operand(ia, pc);
+        let y = self.arith_operand(ib, pc);
         if kind == Some(Kind::Add) {
             self.prof_exec();
         }
@@ -2796,6 +2796,16 @@ impl<'a, 'b> Emitter<'a, 'b> {
         match self.stack[i] {
             Opd::Ref(_, a) => a,
             _ => self.pos(i),
+        }
+    }
+
+    fn arith_operand(&mut self, i: usize, resume: usize) -> Value {
+        match self.stack[i] {
+            Opd::Bool(b) => {
+                let w = self.b.ins().uextend(types::I32, b);
+                self.b.ins().fcvt_from_uint(types::F64, w)
+            }
+            _ => self.guard_num_operand(i, resume),
         }
     }
 
