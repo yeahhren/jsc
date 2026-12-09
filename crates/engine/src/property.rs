@@ -307,6 +307,7 @@ pub struct PropMap {
     has_ro: bool,
     pub extensible: bool,
     pub plain: bool,
+    pub named: bool,
     pub array: bool,
     gen: u32,
 }
@@ -786,6 +787,12 @@ impl PropMap {
         }
         self.gen = next_gen();
         self.dict.as_mut()?.shift_remove(key)
+    }
+
+    pub fn force_dict(&mut self) {
+        if self.dict.is_none() {
+            self.to_dict();
+        }
     }
 
     fn to_dict(&mut self) {

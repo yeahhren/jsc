@@ -140,7 +140,10 @@ pub fn allocate_default(vm: &mut Vm, len: usize) -> JsResult<Obj> {
 }
 
 pub fn buffer_proto(vm: &Vm) -> Obj {
-    vm.intr.protos.get("ArrayBuffer.prototype").cloned().unwrap_or_else(|| vm.intr.object_proto.clone())
+    match &vm.intr.abuf_proto {
+        Some(p) => p.clone(),
+        None => vm.intr.protos.get("ArrayBuffer.prototype").cloned().unwrap_or_else(|| vm.intr.object_proto.clone()),
+    }
 }
 
 pub fn clone_buffer(vm: &mut Vm, src: &Obj, offset: usize, len: usize) -> JsResult<Obj> {

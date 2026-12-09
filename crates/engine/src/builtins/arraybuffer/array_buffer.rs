@@ -209,6 +209,7 @@ pub fn init(vm: &mut Vm) {
         construct_buffer(vm, args, nt, false)
     });
     link_constructor(vm, "ArrayBuffer", "ArrayBuffer.prototype", &ctor, &proto);
+    vm.intr.abuf_proto = Some(proto.clone());
     vm.def_fn(&ctor, "isView", 1, |_, _, args, _| {
         let is_view = match arg(args, 0).view() {
             View::Obj(o) => matches!(o.borrow().class, Class::TypedArray(_) | Class::DataView(_)),

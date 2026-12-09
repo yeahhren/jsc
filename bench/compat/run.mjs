@@ -184,7 +184,7 @@ function freePort() {
 }
 
 function runtimeCommand(rt, file) {
-  if (rt.name === 'overture') return [rt.exe, ['run', file]];
+  if (rt.name === 'overture') return [rt.exe, ['run', '--jit', file]];
   return [rt.exe, [file]];
 }
 

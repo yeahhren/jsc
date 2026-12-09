@@ -26,6 +26,12 @@ pub fn fast_sig(cc: CallConv) -> Signature {
     s
 }
 
+pub fn nfast_sig(cc: CallConv) -> Signature {
+    let mut s = fast_sig(cc);
+    s.params.push(AbiParam::new(types::I64));
+    s
+}
+
 pub fn osr_sig(cc: CallConv) -> Signature {
     let mut s = fast_sig(cc);
     s.params.push(AbiParam::new(types::I64));
@@ -3093,6 +3099,15 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.switch_to_block(nat);
         let intr = self.b.ins().load(types::I32, TRUSTED, cache, overture_engine::fast::CC_INTR);
         let direct = self.blk();
+        if let (Some(bid), Some(l)) = (self.buf_site(argc), self.layout) {
+            let is = self.b.ins().icmp_imm(IntCC::Equal, intr, bid as i64);
+            let bb = self.blk();
+            let after = self.blk();
+            self.b.ins().brif(is, bb, &[], after, &[]);
+            self.b.switch_to_block(bb);
+            self.inline_buf(&l, base, argc, a, bid, join, after);
+            self.b.switch_to_block(after);
+        }
         let numeric = self.blk();
         self.b.ins().brif(intr, numeric, &[], direct, &[]);
         self.b.switch_to_block(direct);
@@ -3116,11 +3131,23 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let argc_v = self.iconst32(argc as i64);
         let vm = self.vm;
         self.pre_call();
-        let sig = self.b.import_signature(fast_sig(self.cc));
-        let call = self.b.ins().call_indirect(sig, nf, &[vm, this, args_ptr, argc_v, a]);
+        let nctx = self.b.ins().load(types::I64, TRUSTED, cache, overture_engine::fast::CC_NCTX);
+        let sig = self.b.import_signature(nfast_sig(self.cc));
+        let call = self.b.ins().call_indirect(sig, nf, &[vm, this, args_ptr, argc_v, a, nctx]);
         let st = self.b.inst_results(call)[0];
         let handled = self.blk();
-        self.b.ins().brif(st, miss, &[], handled, &[]);
+        let nz = self.blk();
+        let thrown = self.blk();
+        self.b.ins().brif(st, nz, &[], handled, &[]);
+        self.b.switch_to_block(nz);
+        let is_throw = self.b.ins().icmp_imm(IntCC::Equal, st, 1);
+        self.b.ins().brif(is_throw, thrown, &[], miss, &[]);
+        self.b.switch_to_block(thrown);
+        let exc = self.exc();
+        self.copy_val(exc, a);
+        self.store_tag(a, 0);
+        self.drop_range(base + 1, base + 2 + argc as usize);
+        self.b.ins().jump(self.unwind, &[]);
         self.b.switch_to_block(handled);
         self.drop_range(base + 1, base + 2 + argc as usize);
         self.b.ins().jump(join, &[]);
@@ -3196,6 +3223,28 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.store_num(a, r);
         self.b.ins().jump(join, &[]);
         self.b.switch_to_block(miss);
+    }
+
+    fn buf_site(&self, argc: u32) -> Option<u8> {
+        let ops = &self.code.ops;
+        let pc = self.cur_pc;
+        if !matches!(ops.get(pc), Some(Op::Call(_))) || pc < 3 {
+            return None;
+        }
+        let d0 = self.plan.depth[pc] - (argc as i32 + 2);
+        let lo = pc.saturating_sub(48);
+        let mut q = pc;
+        while q > lo + 2 {
+            q -= 1;
+            if let (Op::Swap, Op::GetProp(idx), Op::Dup) = (&ops[q], &ops[q - 1], &ops[q - 2]) {
+                if self.plan.depth[q - 2] == d0 + 1 {
+                    let name = self.code.strs[*idx as usize].to_rust();
+                    return overture_engine::builtins::stdnative::buffer::intr_for_name(&name);
+                }
+                return None;
+            }
+        }
+        None
     }
 
     fn intr_calc(&mut self, id: i64, x: Value, y: Option<Value>) -> Value {

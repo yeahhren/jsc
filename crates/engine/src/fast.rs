@@ -314,6 +314,7 @@ pub struct CallCache {
     pub narity: u32,
     pub nf: usize,
     pub nfast: usize,
+    pub nctx: usize,
 }
 
 pub const CC_OBJ: i32 = 0;
@@ -327,6 +328,7 @@ pub const CC_INTR: i32 = 56;
 pub const CC_NARITY: i32 = 60;
 pub const CC_NF: i32 = 64;
 pub const CC_NFAST: i32 = std::mem::offset_of!(CallCache, nfast) as i32;
+pub const CC_NCTX: i32 = std::mem::offset_of!(CallCache, nctx) as i32;
 pub const VM_NRET: i32 = std::mem::offset_of!(Vm, nret) as i32;
 pub const VM_TA_EPOCH: i32 = std::mem::offset_of!(Vm, ta_epoch) as i32;
 pub const VM_NFLAG: i32 = std::mem::offset_of!(Vm, nflag) as i32;
@@ -347,22 +349,21 @@ pub const VM_GLOBAL: i32 = std::mem::offset_of!(Vm, global) as i32;
 
 
 pub fn new_call_cache() -> usize {
-    crate::gc::pin(Box::new(CallCache { obj: 0, ff: 0, code: 0, env: 0, realm: 0, pad: 0, keep: None, nobj: 0, intr: 0, narity: 0, nf: 0, nfast: 0 })) as usize
+    crate::gc::pin(Box::new(CallCache { obj: 0, ff: 0, code: 0, env: 0, realm: 0, pad: 0, keep: None, nobj: 0, intr: 0, narity: 0, nf: 0, nfast: 0, nctx: 0 })) as usize
 }
 
 unsafe fn fill_cache(cache: *mut CallCache, o: &Obj) {
     let b = o.borrow();
     let crate::object::Class::Function(k) = &b.class else { return };
     if let crate::object::FuncKind::Native(n) = &**k {
-        if n.intr.get() != 0 || n.fast.get() != 0 {
-            let cache = &mut *cache;
-            cache.obj = 0;
-            cache.nobj = *(o as *const Obj as *const usize);
-            cache.intr = n.intr.get() as u32;
-            cache.nfast = n.fast.get();
-            drop(b);
-            cache.keep = Some(o.clone());
-        }
+        let cache = &mut *cache;
+        cache.obj = 0;
+        cache.nobj = *(o as *const Obj as *const usize);
+        cache.intr = n.intr.get() as u32;
+        cache.nfast = if n.fast.get() != 0 { n.fast.get() } else { ov_native_shim as usize };
+        cache.nctx = n as *const crate::object::NativeFunc as usize;
+        drop(b);
+        cache.keep = Some(o.clone());
         return;
     }
     let crate::object::FuncKind::Closure(c) = &**k else { return };
@@ -382,6 +383,26 @@ unsafe fn fill_cache(cache: *mut CallCache, o: &Obj) {
     cache.narity = c.code.param_count;
     drop(b);
     cache.keep = Some(o.clone());
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ov_native_shim(vm: *mut Vm, this: *const Value, args: *const Value, argc: u32, out: *mut Value, ctx: *const crate::object::NativeFunc) -> u32 {
+    let vm = &mut *vm;
+    let n = &*ctx;
+    if n.realm != vm.realm {
+        return 2;
+    }
+    let args = std::slice::from_raw_parts(args, argc as usize);
+    match (n.call)(vm, &*this, args, None) {
+        Ok(v) => {
+            std::ptr::write(out, v);
+            0
+        }
+        Err(e) => {
+            std::ptr::write(out, e);
+            1
+        }
+    }
 }
 
 #[no_mangle]

@@ -9,7 +9,7 @@ use crate::string::JsStr;
 use crate::value::{JsResult, Value};
 use crate::vm::Vm;
 
-fn canonical_numeric(s: &JsStr) -> Option<f64> {
+pub fn canonical_numeric(s: &JsStr) -> Option<f64> {
     let first = *s.units().first()?;
     let plausible = (b'0' as u16..=b'9' as u16).contains(&first)
         || first == b'-' as u16

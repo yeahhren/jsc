@@ -4,6 +4,7 @@ use crate::builtins::arraybuffer::{create_bytes, ViewData};
 use crate::builtins::typedarray::Kind;
 use crate::convert::{to_int32_f64, to_uint32_f64};
 use crate::native::arg;
+use crate::object::FuncKind;
 use crate::property::PropKey;
 use num_bigint::BigInt as Big;
 use num_traits::ToPrimitive;
@@ -89,11 +90,19 @@ pub fn make(vm: &mut Vm, name: &str) -> Option<Obj> {
     match family {
         "rd" => {
             let (sp, js) = float_spec(rest)?;
-            Some(vm.native_fn(&format!("read{js}"), 1, move |vm, this, args, _| read_num(vm, this, args, sp)))
+            let o = vm.native_fn(&format!("read{js}"), 1, move |vm, this, args, _| read_num(vm, this, args, sp));
+            if let Some(id) = intr_for_name(&format!("read{js}")) {
+                set_intr(&o, id);
+            }
+            Some(o)
         }
         "wr" => {
             let (sp, js) = float_spec(rest)?;
-            Some(vm.native_fn(&format!("write{js}"), 2, move |vm, this, args, _| write_num(vm, this, args, sp)))
+            let o = vm.native_fn(&format!("write{js}"), 2, move |vm, this, args, _| write_num(vm, this, args, sp));
+            if let Some(id) = intr_for_name(&format!("write{js}")) {
+                set_intr(&o, id);
+            }
+            Some(o)
         }
         "rdv" => {
             let (le, signed) = (rest.starts_with("LE"), rest.ends_with('s'));
@@ -115,6 +124,57 @@ pub fn make(vm: &mut Vm, name: &str) -> Option<Obj> {
     }
 }
 
+fn set_intr(o: &Obj, id: u8) {
+    if let Class::Function(k) = &o.borrow().class {
+        if let FuncKind::Native(n) = &**k {
+            n.intr.set(id);
+        }
+    }
+}
+
+pub const INTR_BASE: u8 = 128;
+
+pub fn intr_for_name(name: &str) -> Option<u8> {
+    let (write, rest) = if let Some(r) = name.strip_prefix("read") {
+        (false, r)
+    } else if let Some(r) = name.strip_prefix("write") {
+        (true, r)
+    } else {
+        return None;
+    };
+    let (sp, _) = float_spec(rest)?;
+    let ends = rest.ends_with("LE") || rest.ends_with("BE");
+    let (kind, sidx) = match (sp.kind, sp.size) {
+        (NK::U, 1) | (NK::U, 2) | (NK::U, 4) => (0u8, (sp.size.trailing_zeros()) as u8),
+        (NK::I, 1) | (NK::I, 2) | (NK::I, 4) => (1u8, (sp.size.trailing_zeros()) as u8),
+        (NK::F, 4) | (NK::F, 8) if ends => (2u8, (sp.size.trailing_zeros()) as u8),
+        _ => return None,
+    };
+    if sp.size > 1 && !ends {
+        return None;
+    }
+    Some(INTR_BASE + (write as u8) * 32 + (kind * 4 + sidx) * 2 + (!sp.le) as u8)
+}
+
+pub struct BufIntr {
+    pub write: bool,
+    pub size: usize,
+    pub kind: u8,
+    pub be: bool,
+}
+
+pub fn intr_info(id: u8) -> Option<BufIntr> {
+    if id < INTR_BASE || id >= INTR_BASE + 64 {
+        return None;
+    }
+    let v = id - INTR_BASE;
+    let write = v >= 32;
+    let v = v % 32;
+    let be = v & 1 == 1;
+    let ks = v >> 1;
+    Some(BufIntr { write, size: 1usize << (ks % 4), kind: ks / 4, be })
+}
+
 fn float_spec(t: &str) -> Option<(Spec, String)> {
     let sp = if let Some(r) = t.strip_prefix("Float") {
         let le = r == "LE";
@@ -129,7 +189,10 @@ fn float_spec(t: &str) -> Option<(Spec, String)> {
 }
 
 fn buf_proto(vm: &Vm) -> Obj {
-    vm.intr.protos.get("Buffer.prototype").cloned().unwrap_or_else(|| uint8_proto(vm))
+    match &vm.intr.buffer_proto {
+        Some(p) => p.clone(),
+        None => uint8_proto(vm),
+    }
 }
 
 pub fn new_buffer(vm: &mut Vm, bytes: Vec<u8>) -> Value {
@@ -154,6 +217,7 @@ pub fn new_view(vm: &mut Vm, of: &Value, offset: usize, len: usize) -> Value {
 fn init(vm: &mut Vm, _: &Value, args: &[Value], _: Option<&Obj>) -> JsResult<Value> {
     if let Some(p) = arg(args, 0).as_object() {
         vm.intr.protos.insert("Buffer.prototype", *p);
+        vm.intr.buffer_proto = Some(*p);
     }
     Ok(Value::Undefined)
 }

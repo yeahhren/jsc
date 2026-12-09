@@ -29,6 +29,8 @@ pub struct Intrinsics {
     pub symbol_proto: Obj,
     pub error_protos: FxHashMap<u8, Obj>,
     pub protos: FxHashMap<&'static str, Obj>,
+    pub buffer_proto: Option<Obj>,
+    pub abuf_proto: Option<Obj>,
     pub ctors: FxHashMap<&'static str, Obj>,
     pub legacy_regexp: crate::builtins::LegacyRegExp,
 }
@@ -149,6 +151,8 @@ pub fn blank_realm() -> RealmState {
         boolean_proto: make(Class::Boolean(false)),
         symbol_proto: make(Class::Ordinary),
         error_protos: FxHashMap::default(),
+        buffer_proto: None,
+        abuf_proto: None,
         protos: FxHashMap::default(),
         ctors: FxHashMap::default(),
         legacy_regexp: Default::default(),
@@ -156,6 +160,7 @@ pub fn blank_realm() -> RealmState {
         function_proto,
     };
     let global = Obj::new(Some(object_proto), Class::Ordinary);
+    global.borrow_mut().props.force_dict();
     RealmState { global, intr, global_lex: FxHashMap::default() }
 }
 

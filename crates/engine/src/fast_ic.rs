@@ -66,7 +66,15 @@ fn code<'a>(ctx: *const FastCtx) -> &'a crate::bytecode::FuncCode {
 }
 
 fn named_ok(c: &Class) -> bool {
-    matches!(c, Class::Ordinary | Class::Array | Class::Function(_))
+    matches!(c, Class::Ordinary | Class::Array | Class::Function(_) | Class::TypedArray(_))
+}
+
+fn numeric_key(key: &PropKey) -> bool {
+    match key {
+        PropKey::Index(_) => true,
+        PropKey::Str(s) => crate::builtins::typedarray::exotic::canonical_numeric(s).is_some(),
+        PropKey::Sym(_) => false,
+    }
 }
 
 fn class_ok(c: &Class) -> bool {
@@ -81,7 +89,7 @@ fn data_at(d: &crate::object::ObjData, i: usize) -> Option<&Value> {
 }
 
 unsafe fn fill_read(o: &Obj, key: &PropKey, c: &mut PropCache) {
-    if matches!(key, PropKey::Index(_)) {
+    if numeric_key(key) {
         return;
     }
     let d = &*o.0.data.as_ptr();

@@ -6,7 +6,7 @@ use std::rc::Rc;
 const LINEAR_LIMIT: usize = 8;
 const MAX_CHILDREN: usize = 256;
 
-pub const MAX_SHAPED: usize = 64;
+pub const MAX_SHAPED: usize = 128;
 
 pub struct Shape {
     cacheable: bool,

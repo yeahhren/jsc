@@ -26,6 +26,12 @@ impl Trace for Intrinsics {
         for o in self.ctors.values() {
             o.trace(t);
         }
+        if let Some(o) = &self.buffer_proto {
+            o.trace(t);
+        }
+        if let Some(o) = &self.abuf_proto {
+            o.trace(t);
+        }
     }
 }
 
