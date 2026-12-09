@@ -1,0 +1,10 @@
+main true null
+boot true false 1 21 1,2,3 0 true 5n [ 9, 8 ]
+echo [1,{"two":2}] héllo true true
+exit 7
+error true TypeError worker failure
+exit 1
+terminated 1
+receive {"via":"channel","n":[1,2]} undefined
+port2 "second"
+broadcast {"hi":1}

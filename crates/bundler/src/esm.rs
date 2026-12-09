@@ -17,6 +17,7 @@ pub struct Rewritten {
     pub has_tla: bool,
     pub bun_props: Vec<String>,
     pub bun_all: bool,
+    pub workers: Vec<String>,
 }
 
 struct Edit {
@@ -30,6 +31,7 @@ struct Scan {
     requires: Vec<String>,
     dynamic: Vec<(Span, Option<String>, Span)>,
     metas: Vec<Span>,
+    workers: Vec<(Span, String)>,
     depth: u32,
     tla: bool,
     bun_props: Vec<String>,
@@ -99,6 +101,38 @@ impl<'a> Visit<'a> for Scan {
             }
         }
         walk::walk_call_expression(self, it);
+    }
+
+    fn visit_new_expression(&mut self, it: &NewExpression<'a>) {
+        let is_worker = match &it.callee {
+            Expression::Identifier(id) => id.name == "Worker",
+            Expression::StaticMemberExpression(m) => m.property.name == "Worker",
+            _ => false,
+        };
+        if is_worker {
+            if let Some(first) = it.arguments.first().and_then(|a| a.as_expression()) {
+                let spec = match first {
+                    Expression::StringLiteral(s) => Some(jstr(s.value)),
+                    Expression::NewExpression(u) if matches!(&u.callee, Expression::Identifier(i) if i.name == "URL") && u.arguments.len() == 2 => {
+                        match (u.arguments[0].as_expression(), u.arguments[1].as_expression()) {
+                            (Some(Expression::StringLiteral(s)), Some(Expression::StaticMemberExpression(m)))
+                                if m.property.name == "url" && matches!(m.object, Expression::ImportMeta(_)) =>
+                            {
+                                Some(jstr(s.value))
+                            }
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                };
+                if let Some(spec) = spec {
+                    if spec.starts_with("./") || spec.starts_with("../") || spec.starts_with('/') {
+                        self.workers.push((first.span(), spec));
+                    }
+                }
+            }
+        }
+        walk::walk_new_expression(self, it);
     }
 
     fn visit_import_expression(&mut self, it: &ImportExpression<'a>) {
@@ -212,6 +246,10 @@ pub fn rewrite(path: &Path, js: &str) -> Result<Rewritten> {
         if let Some(l) = lit {
             dep(l, &mut deps);
         }
+    }
+
+    for (_, spec) in &scan.workers {
+        dep(spec, &mut deps);
     }
 
     let mut edits: Vec<Edit> = Vec::new();
@@ -360,6 +398,9 @@ pub fn rewrite(path: &Path, js: &str) -> Result<Rewritten> {
         };
         edits.push(Edit { start: span.start, end: span.end, text });
     }
+    for (span, spec) in &scan.workers {
+        edits.push(Edit { start: span.start, end: span.end, text: format!("__ov_wk(require, {})", quote(spec)) });
+    }
     for m in &scan.metas {
         edits.push(Edit { start: m.start, end: m.end, text: "__ov_meta".to_string() });
     }
@@ -401,5 +442,5 @@ pub fn rewrite(path: &Path, js: &str) -> Result<Rewritten> {
         }
     }
     code.push_str(&body);
-    Ok(Rewritten { globals, code, deps, is_esm, has_tla: scan.tla, bun_props: scan.bun_props, bun_all: scan.bun_all })
+    Ok(Rewritten { globals, code, deps, is_esm, has_tla: scan.tla, bun_props: scan.bun_props, bun_all: scan.bun_all, workers: scan.workers.iter().map(|w| w.1.clone()).collect() })
 }

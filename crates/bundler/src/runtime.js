@@ -73,6 +73,7 @@ function __load(id) {
     }
     return __load(t);
   };
+  require.__id = function (spec) { return deps[spec]; };
   var dyn = function (spec) {
     return new Promise(function (resolve, reject) {
       var t = deps[spec];
@@ -146,7 +147,23 @@ function __bunext(name, id) {
   if (!t) { t = {}; Object.defineProperty(globalThis, "__ov_bun_ext", { value: t, enumerable: false, configurable: true }); }
   t[name] = function () { return __load(id); };
 }
+function __ov_wk(req, spec) { return "\u0000ovw:" + req.__id(spec); }
+function __ov_boot(root, wt) {
+  try {
+    var e = __host.op("proc.env")();
+    for (var i = 0; i < e.length; i++) {
+      if (e[i][0] === "OVERTURE_WORKER") {
+        var cfg = JSON.parse(e[i][1]);
+        Object.defineProperty(globalThis, "__ov_worker", { value: cfg, enumerable: false, configurable: true });
+        if (wt >= 0) __load(wt);
+        return cfg.entry;
+      }
+    }
+  } catch (_) {}
+  return root;
+}
 function __run(id) {
+  if (id < 0) return undefined;
   __entry = id;
   var d = __defs[id];
   if (d.tla) {
@@ -154,6 +171,7 @@ function __run(id) {
     __cache[id] = module;
     var deps = d.deps;
     var require = function (spec) { return __load(deps[spec]); };
+    require.__id = function (spec) { return deps[spec]; };
     var meta = { url: "file:///" + d.file.replace(/^\//, ""), filename: d.file, dirname: d.dir, main: true, path: d.file, dir: d.dir };
     var dyn = function (spec) { return Promise.resolve().then(function () { return __ov_ns(__load(deps[spec])); }); };
     var r = d.fn.call(undefined, module.exports, module, require, dyn, meta, d.file, d.dir);

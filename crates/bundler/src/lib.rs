@@ -46,6 +46,7 @@ struct Graph<'a> {
     bun_props: std::collections::BTreeSet<String>,
     bun_all: bool,
     need_webcrypto: bool,
+    worker_ids: std::collections::BTreeSet<usize>,
 }
 
 pub fn bun_feature(prop: &str) -> Option<&'static str> {
@@ -142,8 +143,8 @@ impl<'a> Graph<'a> {
         self.ids.insert(key.clone(), id);
         self.records.push(None);
         let (code, json) = js?;
-        let (body, mut deps, esm, tla, globals) = if json {
-            (format!("module.exports = {};\n", code.trim()), Vec::new(), false, false, Vec::new())
+        let (body, mut deps, esm, tla, globals, workers) = if json {
+            (format!("module.exports = {};\n", code.trim()), Vec::new(), false, false, Vec::new(), Vec::new())
         } else {
             let p = path.clone().unwrap_or_else(|| PathBuf::from(&key));
             let rw = esm::rewrite(&p, &code)?;
@@ -154,7 +155,7 @@ impl<'a> Graph<'a> {
                 self.bun_props.extend(rw.bun_props.iter().cloned());
                 self.bun_all |= rw.bun_all;
             }
-            (rw.code, rw.deps, rw.is_esm, rw.has_tla, rw.globals)
+            (rw.code, rw.deps, rw.is_esm, rw.has_tla, rw.globals, rw.workers)
         };
         if !key.starts_with("std:") && deps.iter().any(|d| d == "bun" || d == "bun:bun") {
             self.bun_all = true;
@@ -174,6 +175,11 @@ impl<'a> Graph<'a> {
         for spec in deps {
             let id = self.module_for(&spec, &from, &key)?;
             resolved.push((spec, id));
+        }
+        for w in &workers {
+            if let Some((_, wid)) = resolved.iter().find(|(s, _)| s == w) {
+                self.worker_ids.insert(*wid);
+            }
         }
         self.records[id] = Some(Record { key, body, deps: resolved, esm, tla, path, globals });
         Ok(id)
@@ -222,7 +228,7 @@ const RUNTIME: &str = include_str!("runtime.js");
 pub fn bundle(entry: &Path, opts: &BundleOptions) -> Result<Bundle> {
     let entry = entry.canonicalize().map_err(|e| anyhow!("cannot open {}: {e}", entry.display()))?;
     let entry = PathBuf::from(entry.to_string_lossy().trim_start_matches(r"\\?\"));
-    let mut g = Graph { opts, records: Vec::new(), ids: HashMap::new(), builtins: Vec::new(), globals_used: Default::default(), bun_props: Default::default(), bun_all: false, need_webcrypto: false };
+    let mut g = Graph { opts, records: Vec::new(), ids: HashMap::new(), builtins: Vec::new(), globals_used: Default::default(), bun_props: Default::default(), bun_all: false, need_webcrypto: false, worker_ids: Default::default() };
     let key = entry.to_string_lossy().replace('\\', "/");
     let js = load_file(&entry, opts);
     let root = g.add(key, Some(entry.clone()), js)?;
@@ -247,7 +253,7 @@ pub fn bundle(entry: &Path, opts: &BundleOptions) -> Result<Bundle> {
     }
     let records: Vec<Record> = g.records.into_iter().map(|r| r.expect("module graph entry")).collect();
     for (i, r) in records.iter().enumerate() {
-        if r.tla && i != root {
+        if r.tla && i != root && !g.worker_ids.contains(&i) {
             bail!("top-level await is only supported in the entry module ({})", r.key);
         }
     }
@@ -285,6 +291,10 @@ pub fn bundle(entry: &Path, opts: &BundleOptions) -> Result<Bundle> {
         out.push_str(&format!("__bunext({}, {id});
 ", esm::quote(m)));
     }
-    out.push_str(&format!("__run({root});\n}})();\n"));
+    let worker_mod = records.iter().position(|r| r.key == "std:node:worker_threads").map_or(-1, |i| i as i64);
+    let entry = if g.worker_ids.is_empty() { format!("{root}") } else { format!("__ov_boot({root}, {worker_mod})") };
+    out.push_str(&format!("__run({entry});
+}})();
+"));
     Ok(Bundle { code: out, modules: records.len(), builtins: g.builtins })
 }
