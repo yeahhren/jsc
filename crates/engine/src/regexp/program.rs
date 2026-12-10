@@ -82,6 +82,7 @@ pub struct Info {
     pub bol: bool,
     pub anchored: bool,
     pub prefix: Vec<u16>,
+    pub head: Vec<u16>,
     pub pure: bool,
     pub required: Vec<u16>,
     pub lead_run: Option<usize>,

@@ -1,5 +1,8 @@
 use crate::value::View;
-use super::{advance_index, captures_of, expand_replacement, groups_value, last_index_key, legacy, pristine, regexp_exec, set_last_index, unicode_start, Compiled};
+use super::{
+    advance_index, captures_of, expand_replacement, groups_value, last_index_key, legacy, pristine, recycle_caps, regexp_exec,
+    set_last_index, take_caps, unicode_start, Compiled,
+};
 use crate::builtins::string::get_substitution;
 use crate::regexp::UNSET;
 use crate::builtins::iterator::{define_iterator_proto, host_state};
@@ -85,6 +88,25 @@ fn symbol_match(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
 fn symbol_match_all(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
     let rx = receiver(vm, this)?;
     let s = vm.to_string(&arg(args, 0))?;
+    if let (Some(c), Some(proto)) = (pristine(vm, &rx), vm.intr.regexp_proto.clone()) {
+        let li = super::raw_last_index(&rx).unwrap_or(0.0);
+        let li = if li.is_nan() || li <= 0.0 { 0.0 } else { li.min(9007199254740991.0).floor() };
+        let matcher = Obj::new(
+            Some(proto),
+            Class::RegExp(Box::new(crate::regexp::RegExpData {
+                source: c.source.clone(),
+                flags: c.flags,
+                program: c.program.clone(),
+                legacy: true,
+                realm: vm.realm,
+            })),
+        );
+        matcher.set_raw(last_index_key(), Value::Num(li), crate::property::WRITABLE);
+        let state = MatchIter { matcher, input: s, global: c.flags.global, unicode: c.flags.is_unicode(), done: false };
+        let it_proto =
+            vm.intr.protos.get("RegExpStringIterator.prototype").cloned().unwrap_or_else(|| vm.intr.object_proto.clone());
+        return Ok(Value::Obj(Obj::new(Some(it_proto), Class::Host(Box::new(state)))));
+    }
     let default = vm.intr_ctor("RegExp");
     let c = species_constructor(vm, &rx, &default)?;
     let flags = flags_of(vm, &rx)?;
@@ -198,12 +220,15 @@ fn symbol_search(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
     let rx = receiver(vm, this)?;
     let s = vm.to_string(&arg(args, 0))?;
     if let Some(c) = pristine(vm, &rx) {
-        let mut caps = Vec::new();
-        if c.program.exec(s.units(), 0, c.flags.sticky, &mut caps) {
+        let mut caps = take_caps();
+        let r = if c.program.exec(s.units(), 0, c.flags.sticky, &mut caps) {
             legacy::record(vm, &rx, &s, &caps);
-            return Ok(Value::Num(caps[0] as f64));
-        }
-        return Ok(Value::Num(-1.0));
+            caps[0] as f64
+        } else {
+            -1.0
+        };
+        recycle_caps(caps);
+        return Ok(Value::Num(r));
     }
     let previous = vm.get_str(&rx, "lastIndex")?;
     if !same_value(&previous, &Value::Num(0.0)) {
@@ -294,7 +319,7 @@ fn fast_match(vm: &mut Vm, rx: &Obj, s: &JsStr, c: &Compiled) -> JsResult<Value>
     let units = s.units();
     let unicode = c.flags.is_unicode();
     let mut li = 0usize;
-    let mut caps = Vec::new();
+    let mut caps = take_caps();
     let mut last = Vec::new();
     let mut matches = Vec::new();
     while li <= units.len() {
@@ -309,6 +334,7 @@ fn fast_match(vm: &mut Vm, rx: &Obj, s: &JsStr, c: &Compiled) -> JsResult<Value>
         }
         std::mem::swap(&mut last, &mut caps);
     }
+    recycle_caps(caps);
     set_last_index(vm, rx, 0.0)?;
     if matches.is_empty() {
         return Ok(Value::Null);
@@ -338,7 +364,7 @@ fn fast_replace(vm: &mut Vm, rx: &Obj, s: &JsStr, c: &Compiled, replace: &Value,
     }
     let stride = c.program.group_count * 2;
     let mut found: Vec<usize> = Vec::new();
-    let mut caps = Vec::new();
+    let mut caps = take_caps();
     loop {
         let index = if use_last { li } else { 0 };
         if index > len {
@@ -359,6 +385,7 @@ fn fast_replace(vm: &mut Vm, rx: &Obj, s: &JsStr, c: &Compiled, replace: &Value,
             li = advance_index(s, li as f64, unicode) as usize;
         }
     }
+    recycle_caps(caps);
     if use_last {
         set_last_index(vm, rx, li as f64)?;
     }
@@ -421,13 +448,14 @@ fn fast_split(vm: &mut Vm, s: &JsStr, c: &Compiled, lim: u32) -> JsResult<Value>
     let units = s.units();
     let size = units.len();
     let unicode = c.flags.is_unicode();
-    let mut caps = Vec::new();
+    let mut caps = take_caps();
     if size == 0 {
         if c.program.exec(units, 0, true, &mut caps) {
             legacy::record_enabled(vm, s, &caps);
         } else {
             parts.push(Value::Str(s.clone()));
         }
+        recycle_caps(caps);
         return Ok(Value::Obj(vm.new_array(parts)));
     }
     let mut last: Vec<usize> = Vec::new();
@@ -460,6 +488,7 @@ fn fast_split(vm: &mut Vm, s: &JsStr, c: &Compiled, lim: u32) -> JsResult<Value>
         }
         q = p;
     }
+    recycle_caps(caps);
     if !last.is_empty() {
         legacy::record_enabled(vm, s, &last);
     }

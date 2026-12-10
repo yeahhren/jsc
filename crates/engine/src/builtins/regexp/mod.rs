@@ -169,7 +169,7 @@ fn last_index(vm: &mut Vm, o: &Obj) -> JsResult<f64> {
     vm.to_length(&v)
 }
 
-fn raw_last_index(o: &Obj) -> Option<f64> {
+pub(super) fn raw_last_index(o: &Obj) -> Option<f64> {
     let key = last_index_key();
     let b = o.borrow();
     match b.props.get(&key)? {
@@ -254,7 +254,7 @@ thread_local! {
     static CAPS_POOL: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-fn take_caps() -> Vec<usize> {
+pub fn take_caps() -> Vec<usize> {
     CAPS_POOL.with(|p| std::mem::take(&mut *p.borrow_mut()))
 }
 

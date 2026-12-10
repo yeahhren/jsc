@@ -524,6 +524,14 @@ impl Program {
         }
     }
 
+    pub fn rejects(&self, input: &[u16]) -> bool {
+        let info = &self.info;
+        if info.anchored {
+            return !input.starts_with(&info.head);
+        }
+        !info.required.is_empty() && self.find_required(input, 0).is_none()
+    }
+
     fn find_required(&self, input: &[u16], from: usize) -> Option<usize> {
         let req = &self.info.required;
         match &self.required_finder {
@@ -556,9 +564,12 @@ impl Program {
         if from > len {
             return false;
         }
+        let info = &self.info;
+        if info.anchored && (from != 0 || !input.starts_with(&info.head)) {
+            return false;
+        }
         caps.clear();
         caps.resize(self.group_count * 2, UNSET);
-        let info = &self.info;
         if info.pure {
             let pat = &info.prefix;
             let at = if sticky {

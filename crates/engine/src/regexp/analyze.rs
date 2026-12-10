@@ -146,6 +146,25 @@ fn prefix(insts: &[Inst]) -> Vec<u16> {
     }
 }
 
+fn anchored_head(insts: &[Inst]) -> Vec<u16> {
+    let mut out = Vec::new();
+    let mut pc = skip_saves(insts, 0);
+    if !matches!(insts.get(pc), Some(Inst::Bol { multiline: false })) {
+        return out;
+    }
+    pc += 1;
+    loop {
+        pc = skip_saves(insts, pc);
+        match insts.get(pc) {
+            Some(Inst::Unit { u, back: false }) => {
+                out.push(*u);
+                pc += 1;
+            }
+            _ => return out,
+        }
+    }
+}
+
 fn required(insts: &[Inst]) -> Vec<u16> {
     let mut best: Vec<u16> = Vec::new();
     let mut run: Vec<u16> = Vec::new();
@@ -235,6 +254,9 @@ pub fn run(insts: &mut [Inst], sets: &[CharSet], unicode: bool) -> Info {
         info.required = req;
     }
     info.prefix = pre;
+    if info.anchored {
+        info.head = anchored_head(insts);
+    }
     let lead = skip_saves(insts, 1);
     if let Some(Inst::Repeat { max: None, possessive: true, .. }) = insts.get(lead) {
         if !info.has_backref {
