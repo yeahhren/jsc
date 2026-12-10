@@ -4,7 +4,7 @@ use crate::SiteAddrs;
 use overture_engine::bytecode::{FuncCode, Op};
 use overture_engine::object::ClosureKind;
 use overture_engine::value::{EMPTY_BITS, NULL_BITS, TAG_SHIFT, T_BOOL, UNDEFINED_BITS};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub struct Builder<'a> {
     code: &'a FuncCode,
@@ -24,6 +24,10 @@ pub struct Builder<'a> {
     shapes: HashMap<NodeId, (u64, bool, NodeId)>,
     fields: HashMap<(NodeId, u32), NodeId>,
     inline_props: bool,
+    props_base: bool,
+    spec: bool,
+    deny: HashSet<u32>,
+    nospec_locals: HashSet<usize>,
 }
 
 pub struct Snap {
@@ -77,7 +81,7 @@ pub fn literal_width(code: &FuncCode, plan: &Plan, pc: usize) -> usize {
     n.min(64)
 }
 
-pub fn build(code: &FuncCode, plan: &Plan, sites: &SiteAddrs, osr: Option<usize>) -> R<Graph> {
+pub fn build(code: &FuncCode, plan: &Plan, sites: &SiteAddrs, osr: Option<usize>, deny: HashSet<u32>) -> R<Graph> {
     if plan.env_mode {
         return unsupported("env mode");
     }
@@ -121,7 +125,19 @@ pub fn build(code: &FuncCode, plan: &Plan, sites: &SiteAddrs, osr: Option<usize>
         shapes: HashMap::new(),
         fields: HashMap::new(),
         inline_props: overture_base::options().ssa_spec && crate::layout().is_some(),
+        props_base: overture_base::options().ssa_spec && crate::layout().is_some(),
+        spec: overture_base::options().ssa_spec,
+        nospec_locals: HashSet::new(),
+        deny,
     };
+    for &dp in b.deny.iter() {
+        let dp = dp as usize;
+        if let Some(Op::GetVar(h, s) | Op::SetVar(h, s) | Op::InitVar(h, s)) = code.ops.get(dp) {
+            if let Some(l) = local_of(plan, dp, *h, *s) {
+                b.nospec_locals.insert(l);
+            }
+        }
+    }
     b.consts.insert(UNDEFINED_BITS, b.g.undef);
     b.run()?;
     Ok(b.g)
@@ -260,6 +276,7 @@ impl<'a> Builder<'a> {
         self.stack.clear();
         if let Some(opc) = self.g.osr {
             let opc = opc as usize;
+            self.spec = overture_base::options().ssa_spec && !self.deny.contains(&(opc as u32));
             if opc >= n || !plan.leaders[opc] || plan.depth[opc] < 0 || plan.try_at.get(opc).copied().flatten().is_some() {
                 return unsupported("osr pc");
             }
@@ -490,7 +507,7 @@ impl<'a> Builder<'a> {
     }
 
     fn spec_local(&self, l: usize) -> bool {
-        self.plan.spec && overture_base::options().ssa_spec && self.plan.spec_class.get(l).copied().unwrap_or(false)
+        self.plan.spec && self.spec && !self.nospec_locals.contains(&l) && self.plan.spec_class.get(l).copied().unwrap_or(false)
     }
 
     fn obj_root(&self, mut n: NodeId) -> NodeId {
@@ -526,7 +543,7 @@ impl<'a> Builder<'a> {
     }
 
     fn hint_num(&self, pc: usize) -> bool {
-        overture_base::options().ssa_spec
+        self.spec
             && self.sites.hints.get(pc).is_some_and(|h| *h & HINT_NUM != 0 && *h & crate::plan::HINT_OTHER == 0)
     }
 
@@ -602,6 +619,9 @@ impl<'a> Builder<'a> {
         let code = self.code;
         let plan = self.plan;
         let op = &code.ops[pc];
+        let denied = self.deny.contains(&(pc as u32));
+        self.inline_props = self.props_base && !denied;
+        self.spec = overture_base::options().ssa_spec && !denied;
         self.force_point(pc, op);
         match op {
             Op::Nop | Op::CopyScope | Op::TryEnd => {}
@@ -833,9 +853,9 @@ impl<'a> Builder<'a> {
                 let (a, b) = (self.peek(1), self.peek(0));
                 let both = self.known_number(a) && self.known_number(b);
                 let one = self.known_number(a) || self.known_number(b);
-                let arith = overture_base::options().ssa_spec && ((1..=3).contains(&c) || (c == 0 && one));
+                let arith = self.spec && ((1..=3).contains(&c) || (c == 0 && one));
                 let intop = c == 4 || (6..=11).contains(&c);
-                if (c <= 3 && (both || arith || self.hint_num(pc))) || (intop && overture_base::options().ssa_spec && (both || self.hint_num(pc))) {
+                if (c <= 3 && (both || arith || self.hint_num(pc))) || (intop && self.spec && (both || self.hint_num(pc))) {
                     self.check_num(pc, a);
                     self.check_num(pc, b);
                     let kids = self.popn(2)?;
@@ -851,7 +871,7 @@ impl<'a> Builder<'a> {
                 let c = Self::cmp_code(op).unwrap();
                 let (a, b) = (self.peek(1), self.peek(0));
                 let both = self.known_number(a) && self.known_number(b);
-                let one = overture_base::options().ssa_spec && (self.known_number(a) || self.known_number(b));
+                let one = self.spec && (self.known_number(a) || self.known_number(b));
                 if both || ((one || self.hint_num(pc)) && c >= 4) {
                     self.check_num(pc, a);
                     self.check_num(pc, b);

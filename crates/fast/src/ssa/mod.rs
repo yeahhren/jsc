@@ -20,6 +20,7 @@ pub struct Jit<'a> {
 }
 
 pub mod build;
+pub mod deny;
 pub mod ir;
 pub mod lower;
 pub mod passes;
@@ -60,10 +61,10 @@ fn state_pcs(g: &ir::Graph) -> Vec<usize> {
     pcs
 }
 
-pub fn build_graph(fc: &FuncCode, plan: &crate::plan::Plan, sites: &SiteAddrs, osr: Option<usize>) -> Result<ir::Graph> {
+pub fn build_graph(fc: &FuncCode, plan: &crate::plan::Plan, sites: &SiteAddrs, osr: Option<usize>, deny: std::collections::HashSet<u32>) -> Result<ir::Graph> {
     let name = fc.name.to_string();
     let verify = overture_base::options().ssa_verify;
-    let mut g = build::build(fc, plan, sites, osr).map_err(|e| anyhow!(e))?;
+    let mut g = build::build(fc, plan, sites, osr, deny).map_err(|e| anyhow!(e))?;
     if dump_on("build", &name) {
         eprintln!("{}", ir::print::print(&g, &format!("{name} after build")));
     }
@@ -103,6 +104,8 @@ fn define_ssa(
     plan: &crate::plan::Plan,
     land: FuncId,
     ctx_code: Option<usize>,
+    owner: usize,
+    nops: usize,
 ) -> Result<FuncId> {
     *j.counter += 1;
     let sig = if g.osr.is_some() { emit::osr_sig(j.cc) } else { emit::fast_sig(j.cc) };
@@ -122,6 +125,10 @@ fn define_ssa(
         }
         let lref = j.module.declare_func_in_func(land, b.func);
         let mut lw = lower::Lower::new(b, g, &lay, hrefs, lref, ctx_code);
+        if owner != 0 && overture_base::options().ssa_exit_limit > 0 {
+            let counts: &'static mut [u32] = Box::leak(vec![0u32; nops.max(1)].into_boxed_slice());
+            lw.counts = Some((owner, counts.as_mut_ptr() as usize));
+        }
         lw.run();
         lw.b.finalize(frontend);
     }
@@ -250,14 +257,17 @@ pub fn compile_jit(
         register(j, land, owner, true, outer);
         return Ok(register(j, tr, owner, false, outer));
     }
+    if deny::banned(owner) {
+        return Err(anyhow!("speculation failed too often"));
+    }
     let plan = crate::plan::build_with(fc, &sites.hints).ok_or_else(|| anyhow!("no plan"))?;
     if osr.is_some() && crate::plan::build(fc).is_none_or(|p| p.num_class != plan.num_class) {
         return Err(anyhow!("osr layout mismatch"));
     }
-    let g = build_graph(fc, &plan, sites, osr)?;
+    let g = build_graph(fc, &plan, sites, osr, deny::denied(owner))?;
     let pcs = state_pcs(&g);
     let land = define_landing(j, fc, sites, pcs.clone())?;
-    let id = define_ssa(j, &g, &plan, land, sites.code_ptr)?;
+    let id = define_ssa(j, &g, &plan, land, sites.code_ptr, owner, fc.ops.len())?;
     if overture_base::log::enabled(overture_base::log::Level::Debug, "ssa") {
         let live = g.nodes.iter().filter(|n| !n.dead).count();
         overture_base::log::debug(

@@ -86,6 +86,7 @@ pub struct Lower<'a, 'b> {
     exc: StackSlot,
     tmp: StackSlot,
     frame: StackSlot,
+    pub counts: Option<(usize, usize)>,
     osr_frame: Option<Value>,
     osr_xfer: Option<Value>,
     xfer: StackSlot,
@@ -173,6 +174,7 @@ impl<'a, 'b> Lower<'a, 'b> {
             exc,
             tmp,
             frame,
+            counts: None,
             osr_frame: None,
             osr_xfer: None,
             xfer,
@@ -1221,8 +1223,37 @@ impl<'a, 'b> Lower<'a, 'b> {
         self.b.set_cold_block(bad);
         self.b.ins().brif(cond, bad, &[], cont, &[]);
         self.b.switch_to_block(bad);
+        if node.kind != Kind::ForcePoint {
+            self.count_exit(node.pc);
+        }
         self.exit(f, &held);
         self.b.switch_to_block(cont);
+    }
+
+    fn count_exit(&mut self, pc: u32) {
+        let Some((owner, counts)) = self.counts else { return };
+        let limit = overture_base::options().ssa_exit_limit as i64;
+        let a = self.i64c((counts + pc as usize * 4) as i64);
+        let c = self.b.ins().load(types::I32, T, a, 0);
+        let c1 = self.b.ins().iadd_imm(c, 1);
+        self.b.ins().store(T, c1, a, 0);
+        let hit = self.b.ins().icmp_imm(IntCC::Equal, c1, limit);
+        let call = self.b.create_block();
+        let done = self.b.create_block();
+        self.b.ins().brif(hit, call, &[], done, &[]);
+        self.b.switch_to_block(call);
+        let mut sig = ir::Signature::new(self.b.func.signature.call_conv);
+        sig.params.push(ir::AbiParam::new(types::I64));
+        sig.params.push(ir::AbiParam::new(types::I32));
+        sig.params.push(ir::AbiParam::new(types::I32));
+        let sr = self.b.import_signature(sig);
+        let fp = self.i64c(crate::ssa::deny::ov_ssa_deny as *const () as i64);
+        let ow = self.i64c(owner as i64);
+        let pcv = self.i32c(pc as i64);
+        let osr = self.i32c(self.g.osr.is_some() as i64);
+        self.b.ins().call_indirect(sr, fp, &[ow, pcv, osr]);
+        self.b.ins().jump(done, &[]);
+        self.b.switch_to_block(done);
     }
 
     fn optr(&mut self, e: Edge) -> Value {
