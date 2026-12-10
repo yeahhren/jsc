@@ -275,9 +275,6 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.switch_to_block(fast);
         let to = self.b.ins().load(types::I64, TRUSTED, cache, overture_engine::fast_ic::PC_TO);
         let q = self.alloc_cell(overture_engine::gc::handle::K_OBJ, Self::obj_total(l, n));
-        let rc = self.b.ins().load(types::I64, TRUSTED, to, 0);
-        let rc1 = self.b.ins().iadd_imm_s(rc, 1);
-        self.b.ins().store(TRUSTED, rc1, to, 0);
         let proto = self.object_proto(l);
         self.init_obj(l, q, proto, n, n, to);
         let und = self.b.ins().iconst(types::I64, overture_engine::value::UNDEFINED_BITS as i64);
@@ -368,10 +365,6 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.ins().store(TRUSTED, proto, q, l.proto as i32);
         let inl = self.b.ins().iadd_imm_s(q, l.obj_inline as i64);
         self.b.ins().store(TRUSTED, inl, q, l.vals_ptr as i32);
-        let sh = self.b.ins().load(types::I64, TRUSTED, q, l.shape as i32);
-        let rc = self.b.ins().load(types::I64, TRUSTED, sh, 0);
-        let rc1 = self.b.ins().iadd_imm_s(rc, 1);
-        self.b.ins().store(TRUSTED, rc1, sh, 0);
         let w = self.obj_word(q);
         self.b.ins().store(TRUSTED, w, dst, 0);
         true

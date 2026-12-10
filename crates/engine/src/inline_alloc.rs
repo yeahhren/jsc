@@ -79,7 +79,6 @@ pub fn init() {
             if sh <= 1 || vp != arr.0.addr() + crate::objref::OBJ_INLINE - crate::objref::HEADER {
                 return;
             }
-            std::rc::Rc::increment_strong_count((sh + crate::property::RC_HDR) as *const crate::shape::Shape);
         }
         let p = arr.0.addr() as *const u64;
         for i in 0..words + prop_words {
@@ -112,7 +111,6 @@ pub unsafe extern "C" fn ov_f_newlit(vm: *mut Vm, ctx: *const FastCtx, dst: *mut
         let sh = d.props.shape_addr();
         let c = &mut *cache;
         if sh > 1 && d.props.named_count() == n && (c.kind != KIND_LIT || c.to != sh || c.holder != h as usize) {
-            std::rc::Rc::increment_strong_count((sh + crate::property::RC_HDR) as *const crate::shape::Shape);
             c.shape = 0;
             c.holder = h as usize;
             c.to = sh;
