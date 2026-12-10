@@ -16,6 +16,7 @@ pub struct ForInState {
     pub hshape: usize,
     pub keys: Vec<JsStr>,
     pub cached: Option<std::rc::Rc<[JsStr]>>,
+    pub pooled: bool,
 }
 
 #[repr(C)]
@@ -29,8 +30,8 @@ pub struct ForInHint {
 impl ForInState {
     fn new(obj: Obj, keys: Vec<JsStr>, cached: Option<(std::rc::Rc<[JsStr]>, usize, bool)>) -> ForInState {
         match cached {
-            Some((c, shape, direct)) => ForInState { index: 0, len: c.len(), keys_ptr: c.as_ptr(), shape, obj, hshape: if direct { shape } else { 0 }, keys, cached: Some(c) },
-            None => ForInState { index: 0, len: 0, keys_ptr: std::ptr::null(), shape: 0, obj, hshape: 0, keys, cached: None },
+            Some((c, shape, direct)) => ForInState { index: 0, len: c.len(), keys_ptr: c.as_ptr(), shape, obj, hshape: if direct { shape } else { 0 }, keys, cached: Some(c), pooled: false },
+            None => ForInState { index: 0, len: 0, keys_ptr: std::ptr::null(), shape: 0, obj, hshape: 0, keys, cached: None, pooled: false },
         }
     }
 }
@@ -154,7 +155,7 @@ impl Vm {
         if let View::Obj(o) = v.view() {
             if let Some(c) = forin_cached(o) {
                 let state = ForInState::new(*o, Vec::new(), Some(c));
-                return Ok(Value::Obj(Obj::new(None, Class::Host(Box::new(state)))));
+                return Ok(self.forin_obj(state));
             }
         }
         let mut keys: Vec<JsStr> = Vec::new();
@@ -189,10 +190,45 @@ impl Vm {
             }
         }
         let state = ForInState::new(obj, keys, None);
-        Ok(Value::Obj(Obj::new(None, Class::Host(Box::new(state)))))
+        Ok(self.forin_obj(state))
+    }
+
+    fn forin_obj(&mut self, state: ForInState) -> Value {
+        let mut state = Some(state);
+        if let Some(o) = self.forin_pool.pop() {
+            {
+                let mut d = o.borrow_mut();
+                if let Class::Host(h) = &mut d.class {
+                    if let Some(s) = h.downcast_mut::<ForInState>() {
+                        *s = state.take().unwrap();
+                    }
+                }
+            }
+            if state.is_none() {
+                return Value::Obj(o);
+            }
+        }
+        Value::Obj(Obj::new(None, Class::Host(Box::new(state.unwrap()))))
     }
 
     pub fn for_in_next(&mut self, it: &Value) -> JsResult<Option<Value>> {
+        let r = self.for_in_step(it);
+        if let (Ok(None), View::Obj(o)) = (&r, it.view()) {
+            let fresh = {
+                let mut d = o.borrow_mut();
+                match &mut d.class {
+                    Class::Host(h) => h.downcast_mut::<ForInState>().is_some_and(|s| !std::mem::replace(&mut s.pooled, true)),
+                    _ => false,
+                }
+            };
+            if fresh && self.forin_pool.len() < 8 {
+                self.forin_pool.push(*o);
+            }
+        }
+        r
+    }
+
+    fn for_in_step(&mut self, it: &Value) -> JsResult<Option<Value>> {
         let View::Obj(o) = it.view() else {
             return Ok(None);
         };

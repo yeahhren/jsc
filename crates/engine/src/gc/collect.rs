@@ -338,6 +338,8 @@ unsafe fn handle_roots(w: u64, f: &mut dyn FnMut(usize)) {
 
 pub unsafe fn minor(vm: &mut Vm) {
     vm.await_callee = 0;
+    vm.iter_pool.clear();
+    vm.forin_pool.clear();
     let t0 = Instant::now();
     let c = coll();
     space::close_alloc();
@@ -420,6 +422,8 @@ unsafe fn finish_young() -> usize {
 
 pub unsafe fn start_major(vm: &mut Vm) {
     vm.await_callee = 0;
+    vm.iter_pool.clear();
+    vm.forin_pool.clear();
     let c = coll();
     c.gray.clear();
     c.regray.clear();
@@ -612,6 +616,8 @@ unsafe fn end_cycle() {
 
 pub unsafe fn step(vm: &mut Vm) {
     vm.await_callee = 0;
+    vm.iter_pool.clear();
+    vm.forin_pool.clear();
     let c = coll();
     let t0 = Instant::now();
     match c.phase {
@@ -799,6 +805,8 @@ pub fn poll(vm: &mut Vm) {
 
 pub fn collect_full(vm: &mut Vm) {
     vm.await_callee = 0;
+    vm.iter_pool.clear();
+    vm.forin_pool.clear();
     unsafe {
         let c = coll();
         if c.phase == P_IDLE {

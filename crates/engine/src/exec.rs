@@ -79,7 +79,10 @@ fn closure_fields_push(o: &Obj, field: ClassField) {
 }
 
 fn new_iter_pair(vm: &mut Vm, f: &mut Frame, v: &Value) -> JsResult<()> {
-    let rec = vm.get_iterator(v)?;
+    let rec = match crate::builtins::array::pair_fast(vm, v) {
+        Some(r) => r?,
+        None => vm.get_iterator(v)?,
+    };
     f.push(rec.iter);
     f.push(rec.next);
     Ok(())
@@ -938,6 +941,7 @@ pub fn step_slow(vm: &mut Vm, f: &mut Frame, code: &crate::bytecode::FuncCode) -
             match stepped {
                 Some(v) => f.push(v),
                 None => {
+                    crate::builtins::array::recycle_iter(vm, &f.stack[n - 2]);
                     f.pop();
                     f.pop();
                     f.pc = *t as usize;

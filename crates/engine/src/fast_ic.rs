@@ -752,6 +752,7 @@ pub unsafe extern "C" fn ov_f_forof_next(vm: *mut Vm, base: *mut Value, exc: *mu
             0
         }
         Ok(None) => {
+            crate::builtins::array::recycle_iter(vm, &*base);
             std::ptr::drop_in_place(base);
             std::ptr::write(base, Value::Undefined);
             std::ptr::drop_in_place(base.add(1));

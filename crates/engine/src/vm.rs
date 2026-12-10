@@ -125,6 +125,8 @@ pub struct Vm {
     pub inline_rec: usize,
     pub co_cur: usize,
     pub gen_next: u64,
+    pub iter_pool: Vec<crate::object::Obj>,
+    pub forin_pool: Vec<crate::object::Obj>,
 }
 
 #[inline(never)]
@@ -218,6 +220,8 @@ impl Vm {
             inline_rec: 0,
             co_cur: 0,
             gen_next: 0,
+            iter_pool: Vec::new(),
+            forin_pool: Vec::new(),
         };
         vm.sync_proto_words();
         vm.intr.array_proto.set_raw("length", Value::Num(0.0), crate::property::WRITABLE);
