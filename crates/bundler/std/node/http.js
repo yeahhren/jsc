@@ -7,9 +7,10 @@ const { Readable, Writable } = stream;
 const METHODS = ["ACL", "BIND", "CHECKOUT", "CONNECT", "COPY", "DELETE", "GET", "HEAD", "LINK", "LOCK", "M-SEARCH", "MERGE", "MKACTIVITY", "MKCALENDAR", "MKCOL", "MOVE", "NOTIFY", "OPTIONS", "PATCH", "POST", "PROPFIND", "PROPPATCH", "PURGE", "PUT", "QUERY", "REBIND", "REPORT", "SEARCH", "SOURCE", "SUBSCRIBE", "TRACE", "UNBIND", "UNLINK", "UNLOCK", "UNSUBSCRIBE"];
 const STATUS_CODES = { 100: "Continue", 101: "Switching Protocols", 102: "Processing", 103: "Early Hints", 200: "OK", 201: "Created", 202: "Accepted", 203: "Non-Authoritative Information", 204: "No Content", 205: "Reset Content", 206: "Partial Content", 207: "Multi-Status", 208: "Already Reported", 226: "IM Used", 300: "Multiple Choices", 301: "Moved Permanently", 302: "Found", 303: "See Other", 304: "Not Modified", 305: "Use Proxy", 307: "Temporary Redirect", 308: "Permanent Redirect", 400: "Bad Request", 401: "Unauthorized", 402: "Payment Required", 403: "Forbidden", 404: "Not Found", 405: "Method Not Allowed", 406: "Not Acceptable", 407: "Proxy Authentication Required", 408: "Request Timeout", 409: "Conflict", 410: "Gone", 411: "Length Required", 412: "Precondition Failed", 413: "Payload Too Large", 414: "URI Too Long", 415: "Unsupported Media Type", 416: "Range Not Satisfiable", 417: "Expectation Failed", 418: "I'm a Teapot", 421: "Misdirected Request", 422: "Unprocessable Entity", 423: "Locked", 424: "Failed Dependency", 425: "Too Early", 426: "Upgrade Required", 428: "Precondition Required", 429: "Too Many Requests", 431: "Request Header Fields Too Large", 451: "Unavailable For Legal Reasons", 500: "Internal Server Error", 501: "Not Implemented", 502: "Bad Gateway", 503: "Service Unavailable", 504: "Gateway Timeout", 505: "HTTP Version Not Supported", 506: "Variant Also Negotiates", 507: "Insufficient Storage", 508: "Loop Detected", 509: "Bandwidth Limit Exceeded", 510: "Not Extended", 511: "Network Authentication Required" };
 
-const badNameOp = __host.op("http.badName");
-const badValueOp = __host.op("http.badValue");
-const utf8LenOp = __host.op("text.utf8len");
+const badNameOp = __host.fn("http.badName");
+const badValueOp = __host.fn("http.badValue");
+const utf8LenOp = __host.fn("http.utf8len");
+const snapHeadersOp = __host.fn("http.snapHeaders");
 function validateHeaderName(n) {
   if (typeof n !== "string" || badNameOp(n)) throw Object.assign(new TypeError('Header name must be a valid HTTP token ["' + n + '"]'), { code: "ERR_INVALID_HTTP_TOKEN" });
 }
@@ -29,7 +30,7 @@ function lowerName(n) {
   return l;
 }
 
-const parseHeadOp = __host.op("http.parseHead");
+const parseHeadOp = __host.fn("http.parseHead");
 const EMPTY = Buffer.alloc(0);
 const PARSE_ERRORS = { HPE_INVALID_HEADER_TOKEN: "Parse Error: Invalid header", HPE_INVALID_METHOD: "Parse Error: Invalid method encountered", HPE_INVALID_CONSTANT: "Parse Error: Expected HTTP/" };
 
@@ -258,6 +259,13 @@ class OutgoingMessage extends Writable {
   }
   set _writableState(v) { this._lw = 0; Object.defineProperty(this, "_writableState", { value: v, writable: true, configurable: true, enumerable: true }); }
   _mat() {
+    const snap = this._hsnap;
+    if (snap !== null) {
+      this._hsnap = null;
+      const a = snap[2];
+      if (this._headers === EMPTY_MAP) this._headers = new Map();
+      for (let i = 0; i < a.length; i += 3) this._headers.set(a[i + 1], [a[i], a[i + 2]]);
+    }
     if (this._fastLen >= 0) {
       if (this._headers === EMPTY_MAP) this._headers = new Map();
       this._headers.set("content-length", ["Content-Length", this._fastLen]);
@@ -269,6 +277,7 @@ class OutgoingMessage extends Writable {
   setHeader(name, value) {
     const k = lowerName(name); validateHeaderValue(name, value);
     if (this._headerSent) throw Object.assign(new Error("Cannot set headers after they are sent to the client"), { code: "ERR_HTTP_HEADERS_SENT" });
+    if (this._hsnap !== null) this._mat();
     if (this._headers === EMPTY_MAP) this._headers = new Map();
     this._headers.set(k, [name, value]);
     return this;
@@ -283,11 +292,11 @@ class OutgoingMessage extends Writable {
     this._headers.set(k, [cur[0], arr.concat(value)]);
     return this;
   }
-  getHeader(name) { if (this._fastLen >= 0) this._mat(); const h = this._headers.get(String(name).toLowerCase()); return h ? h[1] : undefined; }
+  getHeader(name) { if (this._fastLen >= 0 || this._hsnap !== null) this._mat(); const h = this._headers.get(String(name).toLowerCase()); return h ? h[1] : undefined; }
   getHeaders() { this._mat(); const o = Object.create(null); for (const [k, v] of this._headers) o[k] = v[1]; return o; }
   getHeaderNames() { this._mat(); return [...this._headers.keys()]; }
   getRawHeaderNames() { this._mat(); return [...this._headers.values()].map((v) => v[0]); }
-  hasHeader(name) { if (this._fastLen >= 0) this._mat(); return this._headers.has(String(name).toLowerCase()); }
+  hasHeader(name) { if (this._fastLen >= 0 || this._hsnap !== null) this._mat(); return this._headers.has(String(name).toLowerCase()); }
   removeHeader(name) { this._mat(); if (this._headerSent) throw Object.assign(new Error("Cannot remove headers after they are sent to the client"), { code: "ERR_HTTP_HEADERS_SENT" }); this._headers.delete(String(name).toLowerCase()); }
   flushHeaders() { this._sendHead(); }
   setTimeout(ms, cb) { if (cb) this.once("timeout", cb); if (this.socket) this.socket.setTimeout(ms); return this; }
@@ -331,6 +340,7 @@ class OutgoingMessage extends Writable {
   _hasTransferEncoding() { return this.hasHeader("transfer-encoding"); }
   _autoLength() {}
 }
+OutgoingMessage.prototype._hsnap = null;
 
 class ServerResponse extends OutgoingMessage {
   constructor(req, server) {
@@ -355,7 +365,11 @@ class ServerResponse extends OutgoingMessage {
       if (Array.isArray(headers)) {
         if (Array.isArray(headers[0])) for (const [k, v] of headers) this.appendHeader(k, v);
         else for (let i = 0; i < headers.length; i += 2) this.appendHeader(headers[i], headers[i + 1]);
-      } else for (const k of Object.keys(headers)) this.setHeader(k, headers[k]);
+      } else if (this._headers === EMPTY_MAP && this._hsnap === null && this._fastLen < 0 && (this._hsnap = snapHeadersOp(headers)) !== undefined) {
+      } else {
+        this._hsnap = null;
+        for (const k of Object.keys(headers)) this.setHeader(k, headers[k]);
+      }
     }
     return this;
   }
@@ -364,6 +378,7 @@ class ServerResponse extends OutgoingMessage {
   writeEarlyHints() {}
   _autoLength(len) { if (!this._noBody && !this._headerSent && this.statusCode >= 200 && this.statusCode !== 204 && this.statusCode !== 304) this.setHeader("Content-Length", len); }
   _headText() {
+    if (this._hsnap !== null) this._mat();
     this._headerSent = true;
     const code = this.statusCode;
     const noBodyStatus = code === 204 || code === 304 || (code >= 100 && code < 200);
@@ -397,6 +412,8 @@ class ServerResponse extends OutgoingMessage {
     const s = lazy ? null : this._writableState;
     const sock = this.socket;
     if (this._headerSent || (!lazy && (s.ending || s.writing || s.corked || s.destroyed || s.queue.length !== 0)) || sock === null || sock.destroyed || typeof sock._writeNow !== "function") return super.end(chunk, enc, cb);
+    let snap = this._hsnap;
+    if (snap !== null && snap[1] !== 0) { this._mat(); snap = null; }
     const hs = this._headers;
     const isStr = typeof chunk === "string";
     const fcode = this.statusCode;
@@ -408,7 +425,7 @@ class ServerResponse extends OutgoingMessage {
       this._keepAlive = ka;
       this._headerSent = true;
       this._fastLen = len;
-      const lines = hs === EMPTY_MAP ? "" : this._headerLines("");
+      const lines = snap !== null ? snap[0] : hs === EMPTY_MAP ? "" : this._headerLines("");
       const head = "HTTP/1.1 " + fcode + " " + (this.statusMessage || STATUS_CODES[fcode] || "unknown") + "\r\n" + lines + "Content-Length: " + len + "\r\nDate: " + httpDate() + (ka ? "\r\nConnection: keep-alive\r\n\r\n" : "\r\nConnection: close\r\n\r\n");
       if (len === 0) sockWrite(sock, head);
       else if (isStr) sockWrite(sock, head + chunk);
@@ -422,10 +439,11 @@ class ServerResponse extends OutgoingMessage {
       process.nextTick(() => this.emit("finish"));
       return this;
     }
-    if ((chunk != null && (isStr ? enc && enc !== "utf8" && enc !== "utf-8" : !(chunk instanceof Uint8Array))) || hs.has("transfer-encoding")) return super.end(chunk, enc, cb);
+    if (snap !== null) this._mat();
+    if ((chunk != null && (isStr ? enc && enc !== "utf8" && enc !== "utf-8" : !(chunk instanceof Uint8Array))) || this._headers.has("transfer-encoding")) return super.end(chunk, enc, cb);
     const code = this.statusCode;
     const bodyless = this._noBody || code === 204 || code === 304 || (code >= 100 && code < 200);
-    if (!bodyless && !hs.has("content-length")) {
+    if (!bodyless && !this._headers.has("content-length")) {
       if (code < 200) return super.end(chunk, enc, cb);
       this.setHeader("Content-Length", chunk == null ? 0 : isStr ? utf8LenOp(chunk) : chunk.length);
     }
@@ -448,6 +466,27 @@ class ServerResponse extends OutgoingMessage {
     const f = this._done;
     if (f !== undefined) { this._done = undefined; f(this._keepAlive); }
   }
+}
+
+const eeInit = EventEmitter.init;
+const IM_PROTO = IncomingMessage.prototype;
+const SR_PROTO = ServerResponse.prototype;
+function newIncoming(sock) {
+  if (EventEmitter.init !== eeInit) return new IncomingMessage(sock);
+  return {
+    __proto__: IM_PROTO, _events: { __proto__: null }, _eventsCount: 0, _maxListeners: undefined, readable: true,
+    socket: sock, httpVersion: "1.1", httpVersionMajor: 1, httpVersionMinor: 1, complete: false, headers: {}, rawHeaders: [],
+    url: "", method: null, _deferEnd: false, _bodied: false, _rsDone: false, _deadEnd: false,
+  };
+}
+function newServerResponse(req, server) {
+  if (EventEmitter.init !== eeInit) return new ServerResponse(req, server);
+  return {
+    __proto__: SR_PROTO, _events: { __proto__: null }, _eventsCount: 0, _maxListeners: undefined, writable: true,
+    _lw: 1, _headers: EMPTY_MAP, _fastLen: -1, _headerSent: false, _chunked: false, finished: false, socket: req.socket,
+    _ended: false, sendDate: true, useChunkedEncodingByDefault: true, req, _server: server, statusCode: 200, statusMessage: undefined,
+    _noBody: req.method === "HEAD", _http10: req.httpVersionMinor === 0 && req.httpVersionMajor === 1, _keepAlive: true,
+  };
 }
 
 class Agent extends EventEmitter {
@@ -793,12 +832,12 @@ class Server extends net.Server {
     };
     const parser = new Parser("request", {
       onHead(info) {
-        req = new IncomingMessage(sock);
+        req = newIncoming(sock);
         req.httpVersionMajor = info.major; req.httpVersionMinor = info.minor; req.httpVersion = info.major + "." + info.minor;
         req.method = info.method; req.url = info.url;
         req._setHeaders(info.headers, info.lower);
         if (info.upgrade) return false;
-        res = new ServerResponse(req, server);
+        res = newServerResponse(req, server);
         req.res = res;
         queue.push([req, res]);
         next();
