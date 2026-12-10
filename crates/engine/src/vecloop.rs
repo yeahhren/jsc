@@ -419,7 +419,7 @@ fn decode_raw(u: &[u16]) -> Option<Kernel> {
 
 fn num_of(v: &Value) -> Option<f64> {
     match v.view() {
-        View::Num(n) => Some(*n),
+        View::Num(n) => Some(n),
         _ => None,
     }
 }

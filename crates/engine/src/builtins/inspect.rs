@@ -113,7 +113,7 @@ fn primitive(v: &Value, top: bool) -> Option<String> {
         View::Undefined | View::Empty => "undefined".into(),
         View::Null => "null".into(),
         View::Bool(b) => b.to_string(),
-        View::Num(n) => format_number(*n),
+        View::Num(n) => format_number(n),
         View::BigInt(b) => format!("{b}n"),
         View::Str(s) => {
             if top {

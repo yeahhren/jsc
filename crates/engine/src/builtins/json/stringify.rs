@@ -163,7 +163,7 @@ fn serialize(vm: &mut Vm, st: &mut State, holder: &Value, key: &PropKey, mut val
         View::Bool(false) => push_ascii(&mut st.out, b"false"),
         View::Str(s) => quote_into(&mut st.out, s.units()),
         View::BigInt(_) => return vm.type_error("Do not know how to serialize a BigInt"),
-        View::Num(n) => push_number(&mut st.out, *n),
+        View::Num(n) => push_number(&mut st.out, n),
         View::Obj(o) if !o.is_callable() => {
             if is_array(vm, &value)? {
                 serialize_array(vm, st, o)?;

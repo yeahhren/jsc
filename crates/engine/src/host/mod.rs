@@ -258,7 +258,7 @@ impl Vm {
         Ok(match v.view() {
             View::Undefined | View::Null | View::Empty => Data::Undef,
             View::Bool(b) => Data::Bool(*b),
-            View::Num(n) => Data::Num(*n),
+            View::Num(n) => Data::Num(n),
             View::Str(s) => Data::Str(s.to_rust()),
             View::Obj(o) => {
                 if let Some(view) = view_of(o) {
@@ -440,7 +440,7 @@ impl Vm {
         }
         match self.call(&hook, &Value::Undefined, &[]) {
             Ok(v) => match v.view() {
-                View::Num(n) => Some(*n as i32),
+                View::Num(n) => Some(n as i32),
                 _ => None,
             },
             Err(_) => Some(1),

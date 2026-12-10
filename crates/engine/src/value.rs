@@ -21,6 +21,8 @@ pub const UNDEFINED_BITS: u64 = NUM_LIMIT;
 pub const NULL_BITS: u64 = NUM_LIMIT | 1;
 pub const EMPTY_BITS: u64 = NUM_LIMIT | 2;
 pub const BIG_OFF: u64 = 16;
+pub const INT_HI: u64 = 0xFFF8_0001;
+pub const INT_BASE: u64 = INT_HI << 32;
 
 #[repr(transparent)]
 pub struct Value(u64);
@@ -30,7 +32,7 @@ pub enum View<'a> {
     Null,
     Empty,
     Bool(&'a bool),
-    Num(&'a f64),
+    Num(f64),
     BigInt(&'a Big),
     Str(&'a JsStr),
     Sym(&'a Symbol),
@@ -46,7 +48,12 @@ impl Value {
     #[inline(always)]
     pub fn Num(n: f64) -> Value {
         let b = n.to_bits();
-        Value(if b >= NUM_LIMIT { CANON_NAN } else { b })
+        Value(if b >= INT_BASE { CANON_NAN } else { b })
+    }
+
+    #[inline(always)]
+    pub fn int(i: i32) -> Value {
+        Value(INT_BASE | i as u32 as u64)
     }
 
     #[inline(always)]
@@ -107,6 +114,29 @@ impl Value {
     }
 
     #[inline(always)]
+    pub fn is_int(&self) -> bool {
+        self.0 >> 32 == INT_HI
+    }
+
+    #[inline(always)]
+    pub fn as_i32(&self) -> Option<i32> {
+        if self.is_int() {
+            Some(self.0 as u32 as i32)
+        } else {
+            None
+        }
+    }
+
+    #[inline(always)]
+    pub fn num_unchecked(&self) -> f64 {
+        if self.0 >= INT_BASE {
+            (self.0 as u32 as i32) as f64
+        } else {
+            f64::from_bits(self.0)
+        }
+    }
+
+    #[inline(always)]
     pub fn is_bool(&self) -> bool {
         self.tag() == T_BOOL
     }
@@ -159,7 +189,7 @@ impl Value {
     #[inline(always)]
     pub fn as_num(&self) -> Option<f64> {
         if self.is_num() {
-            Some(f64::from_bits(self.0))
+            Some(self.num_unchecked())
         } else {
             None
         }
@@ -227,7 +257,7 @@ impl Value {
         let w = self.0;
         unsafe {
             if w < NUM_LIMIT {
-                return View::Num(&*(self as *const Value as *const f64));
+                return View::Num(self.num_unchecked());
             }
             match w >> TAG_SHIFT {
                 T_SPECIAL => match w & 3 {
@@ -256,7 +286,7 @@ impl Value {
         match self.view() {
             View::Undefined | View::Null | View::Empty => false,
             View::Bool(b) => *b,
-            View::Num(n) => !(*n == 0.0 || n.is_nan()),
+            View::Num(n) => !(n == 0.0 || n.is_nan()),
             View::BigInt(b) => !num_traits::Zero::is_zero(b),
             View::Str(s) => !s.is_empty(),
             View::Obj(o) => !o.is_html_dda(),
@@ -360,7 +390,7 @@ impl View<'_> {
             View::Null => Value::Null,
             View::Empty => Value::Empty,
             View::Bool(b) => Value::Bool(**b),
-            View::Num(n) => Value::Num(**n),
+            View::Num(n) => Value::Num(*n),
             View::BigInt(b) => Value::BigInt(Rc::new((*b).clone())),
             View::Str(s) => Value::Str((*s).clone()),
             View::Sym(s) => Value::Sym((*s).clone()),

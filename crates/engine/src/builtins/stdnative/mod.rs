@@ -113,7 +113,7 @@ pub fn describe(vm: &mut Vm, v: &Value) -> String {
         View::Undefined | View::Empty => "undefined".into(),
         View::Null => "null".into(),
         View::Bool(b) => format!("type boolean ({b})"),
-        View::Num(n) => format!("type number ({})", crate::convert::number_to_jsstr(*n)),
+        View::Num(n) => format!("type number ({})", crate::convert::number_to_jsstr(n)),
         View::BigInt(b) => format!("type bigint ({b}n)"),
         View::Sym(y) => format!("type symbol (Symbol({}))", y.description.as_ref().map(|d| d.to_rust()).unwrap_or_default()),
         View::Str(s) => {
@@ -170,7 +170,7 @@ pub fn separators(s: &str) -> String {
 pub fn received_range(vm: &mut Vm, v: &Value) -> String {
     match v.view() {
         View::Num(n) => {
-            let s = crate::convert::number_to_jsstr(*n).to_rust();
+            let s = crate::convert::number_to_jsstr(n).to_rust();
             if n.fract() == 0.0 && n.abs() > 4294967296.0 && n.is_finite() && !s.contains('e') {
                 separators(&s)
             } else {

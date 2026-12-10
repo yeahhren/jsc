@@ -392,7 +392,7 @@ fn encode_stringified(vm: &mut Vm, v: &Value, out: &mut Vec<u16>) -> JsResult<()
             }
         }
         View::Num(n) if n.is_finite() => {
-            let s = crate::convert::number_to_jsstr(*n);
+            let s = crate::convert::number_to_jsstr(n);
             if n.abs() < 1e21 {
                 out.extend_from_slice(s.units());
             } else {

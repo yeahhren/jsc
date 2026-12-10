@@ -10,7 +10,7 @@ const DIGITS: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
 
 fn this_number(vm: &mut Vm, this: &Value) -> JsResult<f64> {
     match this.view() {
-        View::Num(n) => return Ok(*n),
+        View::Num(n) => return Ok(n),
         View::Obj(o) => {
             if let Class::Number(n) = &o.borrow().class {
                 return Ok(*n);
@@ -363,10 +363,10 @@ fn init_statics(vm: &mut Vm, ctor: &Obj) {
     });
     vm.def_fn(ctor, "isNaN", 1, |_, _, args, _| Ok(Value::Bool(matches!(arg(args, 0).view(), View::Num(n) if n.is_nan()))));
     vm.def_fn(ctor, "isInteger", 1, |_, _, args, _| {
-        Ok(Value::Bool(matches!(arg(args, 0).view(), View::Num(n) if is_integral(*n))))
+        Ok(Value::Bool(matches!(arg(args, 0).view(), View::Num(n) if is_integral(n))))
     });
     vm.def_fn(ctor, "isSafeInteger", 1, |_, _, args, _| {
-        Ok(Value::Bool(matches!(arg(args, 0).view(), View::Num(n) if is_integral(*n) && n.abs() <= 9007199254740991.0)))
+        Ok(Value::Bool(matches!(arg(args, 0).view(), View::Num(n) if is_integral(n) && n.abs() <= 9007199254740991.0)))
     });
 }
 

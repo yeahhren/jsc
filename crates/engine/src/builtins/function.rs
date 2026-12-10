@@ -19,8 +19,8 @@ fn bound_length(vm: &mut Vm, target: &Obj, bound_args: usize) -> crate::value::J
         return Ok(0.0);
     }
     match vm.get(target, &key)?.view() {
-        View::Num(n) if *n == f64::INFINITY => Ok(f64::INFINITY),
-        View::Num(n) if *n == f64::NEG_INFINITY => Ok(0.0),
+        View::Num(n) if n == f64::INFINITY => Ok(f64::INFINITY),
+        View::Num(n) if n == f64::NEG_INFINITY => Ok(0.0),
         View::Num(n) => Ok((n.trunc() - bound_args as f64).max(0.0)),
         _ => Ok(0.0),
     }

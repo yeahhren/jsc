@@ -75,7 +75,7 @@ fn not_callable(vm: &mut Vm, f: &Value) -> JsResult<Value> {
         View::Undefined | View::Empty => ("undefined".to_string(), "undefined"),
         View::Null => ("null".to_string(), "null"),
         View::Bool(b) => (b.to_string(), "a boolean"),
-        View::Num(n) => (crate::convert::number_to_jsstr(*n).to_rust(), "a number"),
+        View::Num(n) => (crate::convert::number_to_jsstr(n).to_rust(), "a number"),
         View::BigInt(b) => (b.to_string(), "a bigint"),
         View::Str(s) => (s.to_rust(), "a string"),
         View::Sym(_) => ("Symbol()".to_string(), "a symbol"),

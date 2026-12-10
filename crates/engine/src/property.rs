@@ -218,6 +218,9 @@ impl Prop {
     #[inline(always)]
     pub fn num_mut(&mut self) -> Option<&mut f64> {
         if self.value.is_num() {
+            if self.value.is_int() {
+                self.value = Value::Num(self.value.num_unchecked());
+            }
             Some(unsafe { &mut *(&mut self.value as *mut Value as *mut f64) })
         } else {
             None

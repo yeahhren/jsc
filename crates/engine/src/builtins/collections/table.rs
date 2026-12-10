@@ -23,7 +23,7 @@ impl HashKey {
             View::Undefined | View::Empty => HashKey::Undefined,
             View::Null => HashKey::Null,
             View::Bool(b) => HashKey::Bool(*b),
-            View::Num(n) => HashKey::Num(canonical_bits(*n)),
+            View::Num(n) => HashKey::Num(canonical_bits(n)),
             View::Str(s) => HashKey::Str(s.clone()),
             View::BigInt(b) => HashKey::BigInt(b.clone()),
             View::Sym(s) => HashKey::Sym(s.clone()),
@@ -44,7 +44,7 @@ fn canonical_bits(n: f64) -> u64 {
 
 pub fn normalize_key(v: &Value) -> Value {
     match v.view() {
-        View::Num(n) if *n == 0.0 => Value::Num(0.0),
+        View::Num(n) if n == 0.0 => Value::Num(0.0),
         other => other.to_value(),
     }
 }

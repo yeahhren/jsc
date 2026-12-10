@@ -193,6 +193,10 @@ impl<'a> Parser<'a> {
             for &c in ds {
                 n = n * 10 + (c - b'0' as u16) as i64;
             }
+            let v = if neg { -n } else { n };
+            if v >= i32::MIN as i64 && v <= i32::MAX as i64 && !(neg && n == 0) {
+                return Ok(Value::int(v as i32));
+            }
             let x = n as f64;
             return Ok(Value::Num(if neg { -x } else { x }));
         }

@@ -1,5 +1,5 @@
 use super::{Emitter, TRUSTED};
-use cranelift_codegen::ir::condcodes::IntCC;
+use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::{self, types, InstBuilder, Value};
 use cranelift_frontend::FunctionBuilder;
 
@@ -37,7 +37,59 @@ impl<'a, 'b> Emitter<'a, 'b> {
     }
 
     pub(crate) fn unbox_num(&mut self, slot: Value) -> Value {
-        unbox_f64(&mut self.b, slot)
+        let w = self.b.ins().load(types::I64, TRUSTED, slot, 0);
+        self.num_of_word(w)
+    }
+
+    pub(crate) fn num_of_word(&mut self, w: Value) -> Value {
+        let is_int = self.is_int_word(w);
+        let join = self.b.create_block();
+        self.b.append_block_param(join, types::F64);
+        let ib = self.b.create_block();
+        let db = self.b.create_block();
+        self.b.ins().brif(is_int, ib, &[], db, &[]);
+        self.b.switch_to_block(ib);
+        let i = self.b.ins().ireduce(types::I32, w);
+        let f = self.b.ins().fcvt_from_sint(types::F64, i);
+        self.b.ins().jump(join, &[f.into()]);
+        self.b.switch_to_block(db);
+        let d = self.b.ins().bitcast(types::F64, ir::MemFlagsData::new(), w);
+        self.b.ins().jump(join, &[d.into()]);
+        self.b.switch_to_block(join);
+        self.b.block_params(join)[0]
+    }
+
+    pub(crate) fn is_int_word(&mut self, w: Value) -> Value {
+        let rel = self.b.ins().iadd_imm_s(w, (overture_engine::value::INT_BASE as i64).wrapping_neg());
+        self.b.ins().icmp_imm(IntCC::UnsignedLessThan, rel, 1i64 << 32)
+    }
+
+    pub(crate) fn int_word_value(&mut self, w: Value) -> Value {
+        let i = self.b.ins().ireduce(types::I32, w);
+        self.b.ins().sextend(types::I64, i)
+    }
+
+    pub(crate) fn box_i32(&mut self, slot: Value, x: Value) {
+        let w = self.b.ins().uextend(types::I64, x);
+        let w = self.b.ins().bor_imm(w, overture_engine::value::INT_BASE as i64);
+        self.b.ins().store(TRUSTED, w, slot, 0);
+    }
+
+    pub(crate) fn box_int(&mut self, slot: Value, x: Value) {
+        let rel = self.b.ins().iadd_imm_s(x, 1i64 << 31);
+        let fits = self.b.ins().icmp_imm(IntCC::UnsignedLessThan, rel, 1i64 << 32);
+        let lo = self.b.ins().band_imm(x, 0xFFFF_FFFF);
+        let wi = self.b.ins().bor_imm(lo, overture_engine::value::INT_BASE as i64);
+        let f = self.b.ins().fcvt_from_sint(types::F64, x);
+        let wd = self.b.ins().bitcast(types::I64, ir::MemFlagsData::new(), f);
+        let w = self.b.ins().select(fits, wi, wd);
+        self.b.ins().store(TRUSTED, w, slot, 0);
+    }
+
+    pub(crate) fn canon_f64(&mut self, x: Value) -> Value {
+        let nan = self.b.ins().fcmp(FloatCC::Unordered, x, x);
+        let c = self.b.ins().f64const(f64::from_bits(overture_engine::value::CANON_NAN));
+        self.b.ins().select(nan, c, x)
     }
 
     pub(crate) fn obj_ptr(&mut self, w: Value) -> Value {

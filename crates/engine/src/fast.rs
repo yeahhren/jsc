@@ -257,7 +257,7 @@ pub unsafe extern "C" fn ov_f_setprop(vm: *mut Vm, ctx: *const FastCtx, idx: u32
 #[no_mangle]
 pub unsafe extern "C" fn ov_f_getelem(vm: *mut Vm, base: *mut Value, exc: *mut Value) -> u32 {
     if let (View::Obj(o), View::Num(i)) = ((&*base).view(), (&*base.add(1)).view()) {
-        if let Some(x) = crate::builtins::typedarray::direct::get(o, *i) {
+        if let Some(x) = crate::builtins::typedarray::direct::get(o, i) {
             drop(take(base));
             std::ptr::write(base, Value::Num(x));
             return 0;
@@ -277,8 +277,7 @@ pub unsafe extern "C" fn ov_f_getelem(vm: *mut Vm, base: *mut Value, exc: *mut V
 #[no_mangle]
 pub unsafe extern "C" fn ov_f_setelem(vm: *mut Vm, ctx: *const FastCtx, base: *mut Value, exc: *mut Value) -> u32 {
     if let (View::Obj(o), View::Num(i), View::Num(x)) = ((&*base).view(), (&*base.add(1)).view(), (&*base.add(2)).view()) {
-        if crate::builtins::typedarray::direct::set(o, *i, *x) {
-            let x = *x;
+        if crate::builtins::typedarray::direct::set(o, i, x) {
             drop(take(base));
             std::ptr::write(base, Value::Num(x));
             return 0;

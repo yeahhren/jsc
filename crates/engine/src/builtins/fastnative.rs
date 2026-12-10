@@ -113,7 +113,7 @@ unsafe extern "C" fn from_char_code(_: *mut Vm, _: *const Value, args: *const Va
         return DECLINE;
     }
     match (&*args).view() {
-        View::Num(n) if *n >= 0.0 && *n < 65536.0 && n.fract() == 0.0 => put(out, Value::Str(JsStr::single(*n as u16))),
+        View::Num(n) if n >= 0.0 && n < 65536.0 && n.fract() == 0.0 => put(out, Value::Str(JsStr::single(n as u16))),
         _ => DECLINE,
     }
 }
@@ -187,12 +187,11 @@ unsafe extern "C" fn arr_index_of(_: *mut Vm, this: *const Value, args: *const V
     let needle = &*args;
     let found = match (e.f64s(), needle.view()) {
         (Some(xs), View::Num(n)) => {
-            let n = *n;
             xs[start..].iter().position(|&x| x == n).map(|i| i + start)
         }
         (None, View::Num(n)) if e.i32s().is_some() => {
             let xs = e.i32s().unwrap_or(&[]);
-            match int_needle(*n) {
+            match int_needle(n) {
                 Some(k) => xs[start..].iter().position(|&x| x == k).map(|i| i + start),
                 None => None,
             }
@@ -254,7 +253,6 @@ unsafe extern "C" fn arr_includes(_: *mut Vm, this: *const Value, args: *const V
     let needle = &*args;
     let hit = match (e.f64s(), needle.view()) {
         (Some(xs), View::Num(n)) => {
-            let n = *n;
             if n.is_nan() {
                 xs[start..].iter().any(|x| x.is_nan() && x.to_bits() != crate::elems::HOLE_BITS)
             } else {
@@ -263,7 +261,7 @@ unsafe extern "C" fn arr_includes(_: *mut Vm, this: *const Value, args: *const V
         }
         (None, View::Num(n)) if e.i32s().is_some() => {
             let xs = e.i32s().unwrap_or(&[]);
-            match int_needle(*n) {
+            match int_needle(n) {
                 Some(k) => xs[start..].iter().any(|&x| x == k),
                 None => false,
             }

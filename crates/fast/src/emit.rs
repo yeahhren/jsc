@@ -647,9 +647,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 self.box_num(a, x);
             }
             Opd::Int(x) => {
-                let f = self.int_to_f64(x);
                 let a = self.pos(i);
-                self.box_num(a, f);
+                self.box_int(a, x);
             }
             Opd::Bool(x) => {
                 let a = self.pos(i);
@@ -1338,9 +1337,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 self.stack[i] = Opd::Mem;
             }
             Opd::Int(x) => {
-                let f = self.int_to_f64(x);
                 let a = self.pos(i);
-                self.box_num(a, f);
+                self.box_int(a, x);
                 self.stack[i] = Opd::Mem;
             }
             Opd::Bool(x) => {

@@ -40,9 +40,9 @@ fn copy_name_and_length(vm: &mut Vm, wrapper: &Obj, target: &Obj) -> JsResult<()
     let mut length = 0.0;
     if vm.has_own_property(target, &PropKey::name("length"))? {
         if let View::Num(n) = vm.get_str(target, "length")?.view() {
-            length = if *n == f64::INFINITY {
-                *n
-            } else if *n == f64::NEG_INFINITY {
+            length = if n == f64::INFINITY {
+                n
+            } else if n == f64::NEG_INFINITY {
                 0.0
             } else {
                 n.trunc().max(0.0)

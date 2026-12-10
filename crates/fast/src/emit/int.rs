@@ -92,13 +92,29 @@ impl<'a, 'b> Emitter<'a, 'b> {
         if let Opd::Int(x) = self.stack[i] {
             return x;
         }
-        let f = match self.stack[i] {
-            Opd::Num(x) => x,
-            _ => self.guard_num_operand(i, pc),
-        };
+        if let Opd::Num(x) = self.stack[i] {
+            let (r, ok) = self.exact_int_of(x);
+            self.int_guard(ok, pc);
+            return r;
+        }
+        let a = self.operand_addr(i);
+        let w = self.b.ins().load(types::I64, super::TRUSTED, a, 0);
+        let join = self.b.create_block();
+        self.b.append_block_param(join, types::I64);
+        let ib = self.b.create_block();
+        let db = self.blk();
+        let isint = self.is_int_word(w);
+        self.b.ins().brif(isint, ib, &[], db, &[]);
+        self.b.switch_to_block(ib);
+        let iv = self.int_word_value(w);
+        self.b.ins().jump(join, &[iv.into()]);
+        self.b.switch_to_block(db);
+        let f = self.guard_num_operand(i, pc);
         let (r, ok) = self.exact_int_of(f);
         self.int_guard(ok, pc);
-        r
+        self.b.ins().jump(join, &[r.into()]);
+        self.b.switch_to_block(join);
+        self.b.block_params(join)[0]
     }
 
     fn exact_int_of(&mut self, f: Value) -> (Value, Value) {

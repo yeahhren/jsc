@@ -1240,16 +1240,33 @@ impl<'a, 'b> Emitter<'a, 'b> {
             Opd::Num(x) => Key::F(x),
             Opd::Mem => {
                 let k = self.pos(ki);
+                let w = self.b.ins().load(types::I64, TRUSTED, k, 0);
+                let join = self.b.create_block();
+                self.b.append_block_param(join, types::I64);
+                let ib = self.b.create_block();
+                let db = self.blk();
+                let isint = self.is_int_word(w);
+                self.b.ins().brif(isint, ib, &[], db, &[]);
+                self.b.switch_to_block(ib);
+                let i = self.int_word_value(w);
+                self.b.ins().jump(join, &[i.into()]);
+                self.b.switch_to_block(db);
                 let t = self.tag_eq(k, 3);
                 let c = self.blk();
                 self.br(t, c, slow);
                 self.b.switch_to_block(c);
-                let x = self.unbox_num(k);
-                if g {
-                    Key::G(x)
-                } else {
-                    Key::F(x)
+                let x = self.b.ins().bitcast(types::F64, ir::MemFlagsData::new(), w);
+                let ii = self.b.ins().fcvt_to_sint_sat(types::I64, x);
+                if !g {
+                    let back = self.b.ins().fcvt_from_sint(types::F64, ii);
+                    let exact = self.b.ins().fcmp(FloatCC::Equal, back, x);
+                    let c1 = self.blk();
+                    self.br(exact, c1, slow);
+                    self.b.switch_to_block(c1);
                 }
+                self.b.ins().jump(join, &[ii.into()]);
+                self.b.switch_to_block(join);
+                Key::I(self.b.block_params(join)[0])
             }
             Opd::Bool(_) | Opd::Ref(..) => {
                 let c = self.blk();
@@ -1262,9 +1279,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
 
     fn spill_key(&mut self, ki: usize) {
         if let Opd::Int(x) = self.stack[ki] {
-            let f = self.int_to_f64(x);
             let k = self.pos(ki);
-            self.box_num(k, f);
+            self.box_int(k, x);
         } else if let Opd::Num(x) = self.stack[ki] {
             let k = self.pos(ki);
             self.box_num(k, x);
@@ -1335,11 +1351,11 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let rdi = self.blk();
         self.b.ins().brif(hole, slow, &[], rdi, &[]);
         self.b.switch_to_block(rdi);
-        let xf = self.b.ins().fcvt_from_sint(types::F64, xi);
         if wn {
+            let xf = self.b.ins().fcvt_from_sint(types::F64, xi);
             self.b.ins().jump(join, &[xf.into()]);
         } else {
-            self.box_num(a, xf);
+            self.box_i32(a, xi);
             self.b.ins().jump(join, &[]);
         }
         self.b.switch_to_block(kb);
@@ -1618,12 +1634,13 @@ impl<'a, 'b> Emitter<'a, 'b> {
             let raw = if info.be && size > 1 { self.b.ins().bswap(raw) } else { raw };
             let x = match info.kind {
                 2 => {
-                    if size == 4 {
+                    let f = if size == 4 {
                         let f = self.b.ins().bitcast(types::F32, ir::MemFlagsData::new(), raw);
                         self.b.ins().fpromote(types::F64, f)
                     } else {
                         self.b.ins().bitcast(types::F64, ir::MemFlagsData::new(), raw)
-                    }
+                    };
+                    self.canon_f64(f)
                 }
                 1 => {
                     let w = if size == 4 { raw } else { self.b.ins().sextend(types::I32, raw) };
@@ -1741,10 +1758,12 @@ impl<'a, 'b> Emitter<'a, 'b> {
             let off = self.b.ins().ishl_imm(ii, shift);
             let addr = self.b.ins().iadd(ptr, off);
             let x = if ty == types::F64 {
-                self.b.ins().load(types::F64, TRUSTED, addr, 0)
+                let f = self.b.ins().load(types::F64, TRUSTED, addr, 0);
+                self.canon_f64(f)
             } else if ty == types::F32 {
                 let f = self.b.ins().load(types::F32, TRUSTED, addr, 0);
-                self.b.ins().fpromote(types::F64, f)
+                let f = self.b.ins().fpromote(types::F64, f);
+                self.canon_f64(f)
             } else {
                 let v = self.b.ins().load(ty, TRUSTED, addr, 0);
                 if ty == types::I32 && !signed {

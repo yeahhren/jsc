@@ -124,7 +124,7 @@ fn parse_types(vm: &mut Vm, list: &Value) -> JsResult<Vec<T>> {
 
 fn address_of(v: &Value) -> Option<usize> {
     match v.view() {
-        View::Num(n) => Some(*n as usize),
+        View::Num(n) => Some(n as usize),
         View::Null | View::Undefined => Some(0),
         View::Obj(o) => {
             if let Some(view) = view_of(o) {

@@ -801,7 +801,7 @@ fn fill_impl(vm: &mut Vm, buf: &mut [u8], value: &Value, offset: &Value, end: &V
             }
             fill_pattern(dst, &pat);
         }
-        View::Num(n) => dst.fill(to_u8(*n)),
+        View::Num(n) => dst.fill(to_u8(n)),
         View::Bool(b) => dst.fill(*b as u8),
         View::Obj(_) => {
             if let Some(vw) = typed_view(value) {

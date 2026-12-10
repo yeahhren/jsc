@@ -52,8 +52,59 @@ fn apply(op: Arith, a: f64, b: f64) -> f64 {
     }
 }
 
+fn apply_value(op: Arith, a: f64, b: f64) -> Value {
+    match op {
+        Arith::BitAnd => Value::int(to_int32_f64(a) & to_int32_f64(b)),
+        Arith::BitOr => Value::int(to_int32_f64(a) | to_int32_f64(b)),
+        Arith::BitXor => Value::int(to_int32_f64(a) ^ to_int32_f64(b)),
+        Arith::Shl => Value::int(to_int32_f64(a).wrapping_shl(to_uint32_f64(b) & 31)),
+        Arith::Shr => Value::int(to_int32_f64(a) >> (to_uint32_f64(b) & 31)),
+        Arith::UShr => {
+            let r = to_uint32_f64(a) >> (to_uint32_f64(b) & 31);
+            if r <= i32::MAX as u32 {
+                Value::int(r as i32)
+            } else {
+                Value::Num(r as f64)
+            }
+        }
+        _ => Value::Num(apply(op, a, b)),
+    }
+}
+
+#[inline]
+fn int_arith(op: Arith, a: i32, b: i32) -> Option<Value> {
+    let r = match op {
+        Arith::Sub => a.checked_sub(b)?,
+        Arith::Mul => {
+            let r = a.checked_mul(b)?;
+            if r == 0 && (a < 0 || b < 0) {
+                return None;
+            }
+            r
+        }
+        Arith::Mod => {
+            if b <= 0 || a < 0 {
+                return None;
+            }
+            a % b
+        }
+        Arith::BitAnd => a & b,
+        Arith::BitOr => a | b,
+        Arith::BitXor => a ^ b,
+        Arith::Shl => a.wrapping_shl(b as u32 & 31),
+        Arith::Shr => a >> (b as u32 & 31),
+        _ => return None,
+    };
+    Some(Value::int(r))
+}
+
 impl Vm {
     pub fn op_add(&mut self, a: Value, b: Value) -> JsResult<Value> {
+        if let (Some(x), Some(y)) = (a.as_i32(), b.as_i32()) {
+            if let Some(r) = x.checked_add(y) {
+                return Ok(Value::int(r));
+            }
+        }
         match ((&a).view(), (&b).view()) {
             (View::Num(x), View::Num(y)) => return Ok(Value::Num(x + y)),
             (View::Str(x), View::Str(y)) => return Ok(Value::Str(x.concat(y))),
@@ -108,13 +159,18 @@ impl Vm {
     }
 
     pub fn op_arith(&mut self, op: Arith, a: Value, b: Value) -> JsResult<Value> {
+        if let (Some(x), Some(y)) = (a.as_i32(), b.as_i32()) {
+            if let Some(r) = int_arith(op, x, y) {
+                return Ok(r);
+            }
+        }
         if let (View::Num(x), View::Num(y)) = ((&a).view(), (&b).view()) {
-            return Ok(Value::Num(apply(op, *x, *y)));
+            return Ok(apply_value(op, x, y));
         }
         let x = self.to_numeric(&a)?;
         let y = self.to_numeric(&b)?;
         match (x.view(), y.view()) {
-            (View::Num(x), View::Num(y)) => Ok(Value::Num(apply(op, *x, *y))),
+            (View::Num(x), View::Num(y)) => Ok(apply_value(op, x, y)),
             (View::BigInt(x), View::BigInt(y)) => self.big_arith(op, x, y),
             _ => self.type_error("Cannot mix BigInt and other types, use explicit conversions"),
         }
@@ -147,8 +203,8 @@ impl Vm {
         Ok(match ((&nx).view(), (&ny).view()) {
             (View::Num(x), View::Num(y)) => (!x.is_nan() && !y.is_nan()).then_some(x < y),
             (View::BigInt(x), View::BigInt(y)) => Some(x < y),
-            (View::BigInt(x), View::Num(y)) => bigint::compare_f64(x, *y).map(|o| o == Ordering::Less),
-            (View::Num(x), View::BigInt(y)) => bigint::compare_f64(y, *x).map(|o| o == Ordering::Greater),
+            (View::BigInt(x), View::Num(y)) => bigint::compare_f64(x, y).map(|o| o == Ordering::Less),
+            (View::Num(x), View::BigInt(y)) => bigint::compare_f64(y, x).map(|o| o == Ordering::Greater),
             _ => None,
         })
     }

@@ -158,7 +158,7 @@ pub fn to_bits(kind: Kind, v: &Value) -> u64 {
         return bigint_bits(b);
     }
     let n = match v.view() {
-        View::Num(n) => *n,
+        View::Num(n) => n,
         _ => f64::NAN,
     };
     match kind {

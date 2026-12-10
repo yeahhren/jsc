@@ -54,7 +54,7 @@ pub fn init(vm: &mut Vm) {
         }
         let prim = vm.to_primitive(&arg(args, 0), Hint::Number)?;
         if let View::Num(n) = prim.view() {
-            return match bigint::from_f64(*n) {
+            return match bigint::from_f64(n) {
                 Some(b) => Ok(Value::BigInt(Rc::new(b))),
                 None => vm.range_error("The number cannot be converted to a BigInt because it is not an integer"),
             };

@@ -10,7 +10,6 @@ macro_rules! num_binary {
     ($f:expr, $pc:expr, |$a:ident, $b:ident| $body:expr) => {{
         let n = $f.stack.len();
         if let (View::Num($a), View::Num($b)) = ((&$f.stack[n - 2]).view(), (&$f.stack[n - 1]).view()) {
-            let ($a, $b) = (*$a, *$b);
             let r = $body;
             $f.stack.pop();
             $f.stack[n - 2] = r;
@@ -127,7 +126,7 @@ pub fn run_fast(f: &mut Frame, code: &FuncCode) {
                 let delta = if matches!(code.ops[pc], Op::Inc) { 1.0 } else { -1.0 };
                 let n = f.stack.len();
                 if let View::Num(x) = (&f.stack[n - 1]).view() {
-                    f.stack[n - 1] = Value::Num(*x + delta);
+                    f.stack[n - 1] = Value::Num(x + delta);
                 } else {
                     break;
                 }

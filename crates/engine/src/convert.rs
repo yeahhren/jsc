@@ -198,7 +198,7 @@ impl Vm {
 
     pub fn to_number(&mut self, v: &Value) -> JsResult<f64> {
         match v.view() {
-            View::Num(n) => Ok(*n),
+            View::Num(n) => Ok(n),
             View::Undefined | View::Empty => Ok(f64::NAN),
             View::Null => Ok(0.0),
             View::Bool(b) => Ok(*b as u8 as f64),
@@ -223,7 +223,7 @@ impl Vm {
     pub fn to_string(&mut self, v: &Value) -> JsResult<JsStr> {
         match v.view() {
             View::Str(s) => Ok(s.clone()),
-            View::Num(n) => Ok(number_to_jsstr(*n)),
+            View::Num(n) => Ok(number_to_jsstr(n)),
             View::Undefined | View::Empty => Ok(JsStr::from("undefined")),
             View::Null => Ok(JsStr::from("null")),
             View::Bool(b) => Ok(JsStr::from(if *b { "true" } else { "false" })),
@@ -240,7 +240,7 @@ impl Vm {
         match v.view() {
             View::Str(s) => Ok(PropKey::from_jsstr(s.clone())),
             View::Sym(s) => Ok(PropKey::Sym(s.clone())),
-            View::Num(n) if *n >= 0.0 && *n < 4294967295.0 && n.fract() == 0.0 => Ok(PropKey::Index(*n as u32)),
+            View::Num(n) if n >= 0.0 && n < 4294967295.0 && n.fract() == 0.0 => Ok(PropKey::Index(n as u32)),
             View::Obj(_) => {
                 let p = self.to_primitive(v, Hint::String)?;
                 self.to_property_key(&p)
@@ -259,7 +259,7 @@ impl Vm {
                 self.type_error("Cannot convert undefined or null to object")
             }
             View::Bool(b) => Ok(Obj::new(Some(self.intr.boolean_proto.clone()), Class::Boolean(*b))),
-            View::Num(n) => Ok(Obj::new(Some(self.intr.number_proto.clone()), Class::Number(*n))),
+            View::Num(n) => Ok(Obj::new(Some(self.intr.number_proto.clone()), Class::Number(n))),
             View::BigInt(b) => {
                 let proto =
                     self.intr.protos.get("BigInt.prototype").cloned().unwrap_or_else(|| self.intr.object_proto.clone());
@@ -329,7 +329,7 @@ impl Vm {
             (View::Num(_), View::Str(s)) => Ok(strict_equals(a, &Value::Num(string_to_number(s)))),
             (View::Str(s), View::Num(_)) => Ok(strict_equals(&Value::Num(string_to_number(s)), b)),
             (View::BigInt(x), View::Num(n)) | (View::Num(n), View::BigInt(x)) => {
-                Ok(crate::bigint::compare_f64(x, *n) == Some(std::cmp::Ordering::Equal))
+                Ok(crate::bigint::compare_f64(x, n) == Some(std::cmp::Ordering::Equal))
             }
             (View::BigInt(x), View::Str(s)) | (View::Str(s), View::BigInt(x)) => {
                 Ok(crate::bigint::string_to_bigint(s.units()).is_some_and(|y| *x == y))

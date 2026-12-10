@@ -578,8 +578,8 @@ pub unsafe extern "C" fn ov_f_arraypush(vm: *mut Vm, base: *mut Value) {
 #[no_mangle]
 pub unsafe extern "C" fn ov_f_getelem_ic(vm: *mut Vm, base: *mut Value, exc: *mut Value) -> u32 {
     if let (View::Obj(o), View::Num(n)) = ((&*base).view(), (&*base.add(1)).view()) {
-        let i = *n as usize;
-        if i as f64 == *n {
+        let i = n as usize;
+        if i as f64 == n {
             let d = &*o.0.data.as_ptr();
             if class_ok(&d.class) && !d.props.is_sparse() {
                 if let Some(r) = d.props.elems().get(i) {
@@ -591,9 +591,9 @@ pub unsafe extern "C" fn ov_f_getelem_ic(vm: *mut Vm, base: *mut Value, exc: *mu
         }
     }
     if let (View::Obj(o), View::Num(n)) = ((&*base).view(), (&*base.add(1)).view()) {
-        let i = *n as usize;
-        if i as f64 == *n {
-            if let Some(x) = crate::builtins::typedarray::direct::get(o, *n) {
+        let i = n as usize;
+        if i as f64 == n {
+            if let Some(x) = crate::builtins::typedarray::direct::get(o, n) {
                 std::ptr::drop_in_place(base);
                 std::ptr::write(base, Value::Num(x));
                 return 0;
@@ -601,8 +601,8 @@ pub unsafe extern "C" fn ov_f_getelem_ic(vm: *mut Vm, base: *mut Value, exc: *mu
         }
     }
     if let (View::Str(s), View::Num(n)) = ((&*base).view(), (&*base.add(1)).view()) {
-        let i = *n as usize;
-        if i as f64 == *n && i < s.len() {
+        let i = n as usize;
+        if i as f64 == n && i < s.len() {
             let r = Value::Str(crate::string::JsStr::single(s.units()[i]));
             std::ptr::drop_in_place(base);
             std::ptr::write(base, r);
@@ -632,8 +632,8 @@ pub unsafe extern "C" fn ov_f_getelem_ic(vm: *mut Vm, base: *mut Value, exc: *mu
 #[no_mangle]
 pub unsafe extern "C" fn ov_f_setelem_ic(vm: *mut Vm, ctx: *const FastCtx, base: *mut Value, exc: *mut Value) -> u32 {
     if let (View::Obj(o), View::Num(n)) = ((&*base).view(), (&*base.add(1)).view()) {
-        let i = *n as usize;
-        if i as f64 == *n {
+        let i = n as usize;
+        if i as f64 == n {
             o.0.barrier();
             let d = &mut *o.0.data.as_ptr();
             if class_ok(&d.class) && d.props.extensible && !d.props.is_sparse() {
@@ -670,9 +670,9 @@ pub unsafe extern "C" fn ov_f_setelem_ic(vm: *mut Vm, ctx: *const FastCtx, base:
         }
     }
     if let (View::Obj(o), View::Num(n), View::Num(x)) = ((&*base).view(), (&*base.add(1)).view(), (&*base.add(2)).view()) {
-        let i = *n as usize;
-        if i as f64 == *n && crate::builtins::typedarray::direct::set(o, *n, *x) {
-            let v = Value::Num(*x);
+        let i = n as usize;
+        if i as f64 == n && crate::builtins::typedarray::direct::set(o, n, x) {
+            let v = Value::Num(x);
             std::ptr::drop_in_place(base);
             std::ptr::write(base, v);
             return 0;
@@ -699,7 +699,7 @@ pub unsafe extern "C" fn ov_f_hofguard(vm: *mut Vm, v: *const Value, id: u32) ->
 #[no_mangle]
 pub unsafe extern "C" fn ov_f_hofelem(vm: *mut Vm, base: *mut Value) -> u32 {
     let (o, i) = match ((&*base).view(), (&*base.add(1)).view()) {
-        (View::Obj(o), View::Num(n)) => (o.clone(), *n),
+        (View::Obj(o), View::Num(n)) => (o.clone(), n),
         _ => {
             std::ptr::drop_in_place(base);
             std::ptr::write(base, Value::Undefined);

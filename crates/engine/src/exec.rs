@@ -24,7 +24,7 @@ pub(crate) fn describe(v: &Value) -> String {
         View::Undefined => "undefined".into(),
         View::Null => "null".into(),
         View::Str(s) => format!("\"{s}\""),
-        View::Num(n) => overture_rt::js_num_to_string(*n),
+        View::Num(n) => overture_rt::js_num_to_string(n),
         View::Bool(b) => b.to_string(),
         _ => "value".into(),
     }
@@ -261,7 +261,7 @@ pub fn step_slow(vm: &mut Vm, f: &mut Frame, code: &crate::bytecode::FuncCode) -
             let v = match holder.view() {
                 View::Obj(o) => vm.get_object_binding(&o, &name, strict)?,
                 View::Num(code) => {
-                    let code = *code as usize;
+                    let code = code as usize;
                     let env = f.env.as_ref().expect("scope chain").ancestor(code >> 20);
                     let v = env.get(code & 0xFFFFF);
                     if v.is_empty() {
@@ -291,7 +291,7 @@ pub fn step_slow(vm: &mut Vm, f: &mut Frame, code: &crate::bytecode::FuncCode) -
                     }
                 }
                 View::Num(code) => {
-                    let code = *code as usize;
+                    let code = code as usize;
                     let env = f.env.as_ref().expect("scope chain").ancestor(code >> 20);
                     vm.assign_slot(&env, code & 0xFFFFF, &name, v.clone(), strict)?;
                 }
@@ -325,7 +325,7 @@ pub fn step_slow(vm: &mut Vm, f: &mut Frame, code: &crate::bytecode::FuncCode) -
         Op::NewArrayCap => {
             let n = f.pop();
             let cap = match n.view() {
-                View::Num(x) if *x >= 0.0 && *x <= 1.0e8 => *x as usize,
+                View::Num(x) if x >= 0.0 && x <= 1.0e8 => x as usize,
                 _ => 0,
             };
             let a = vm.new_array(Vec::new());
@@ -913,7 +913,7 @@ pub fn step_slow(vm: &mut Vm, f: &mut Frame, code: &crate::bytecode::FuncCode) -
         }
         Op::Ret => {
             if let View::Num(n) = f.pop().view() {
-                f.pc = *n as usize;
+                f.pc = n as usize;
             }
         }
         Op::GetIterator => {
