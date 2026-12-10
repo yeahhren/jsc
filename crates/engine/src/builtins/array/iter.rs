@@ -1,6 +1,7 @@
 use super::{get_index, length_of};
 use crate::builtins::iterator::{define_iterator_proto, host_state};
 use crate::object::{Class, Obj};
+use crate::watch::Cond;
 use crate::property::{Prop, PropKey, HIDDEN};
 use crate::value::{JsResult, Value, View};
 use crate::gc::trace::{Trace, Tracer};
@@ -262,14 +263,6 @@ pub fn close_indexed(vm: &mut Vm, idx: &Value, arr: &Value, silent: bool) -> JsR
     }
 }
 
-thread_local! {
-    static PAIR_AT: std::cell::Cell<[usize; 6]> = const { std::cell::Cell::new([0; 6]) };
-}
-
-fn slot_is(d: &crate::object::ObjData, i: usize, want: &Obj) -> bool {
-    d.props.val_at(i).and_then(|p| p.val()).is_some_and(|v| matches!(v.view(), View::Obj(o) if o.ptr_eq(want)))
-}
-
 fn stored_is(d: &crate::object::ObjData, key: &PropKey, want: &Obj) -> bool {
     match d.props.get(key) {
         Some(crate::property::PropRef::Stored(p)) => p.val().is_some_and(|v| matches!(v.view(), View::Obj(o) if o.ptr_eq(want))),
@@ -277,7 +270,7 @@ fn stored_is(d: &crate::object::ObjData, key: &PropKey, want: &Obj) -> bool {
     }
 }
 
-pub fn pair_pristine(vm: &Vm) -> bool {
+fn pair_check(vm: &Vm) -> bool {
     let Some([aip, ip, vals, next]) = vm.intr.iter_fast.as_ref() else {
         return false;
     };
@@ -288,27 +281,37 @@ pub fn pair_pristine(vm: &Vm) -> bool {
     if !ai.proto.as_ref().is_some_and(|x| x.ptr_eq(ip)) || !it.proto.as_ref().is_some_and(|x| x.ptr_eq(&vm.intr.object_proto)) || ob.proto.is_some() {
         return false;
     }
-    let shapes = [ap.props.shape_addr(), ai.props.shape_addr(), it.props.shape_addr(), ob.props.shape_addr()];
-    let c = PAIR_AT.with(|c| c.get());
-    let cacheable = shapes.iter().all(|s| *s > 1);
-    if cacheable && c[0..4] == shapes && slot_is(&ap, c[4], vals) && slot_is(&ai, c[5], next) {
-        return true;
-    }
-    let iter_key = PropKey::Sym(vm.sym.iterator.clone());
-    let next_key = PropKey::name("next");
     let ret_key = PropKey::name("return");
-    if !stored_is(&ap, &iter_key, vals) || !stored_is(&ai, &next_key, next) {
-        return false;
+    stored_is(&ap, &PropKey::Sym(vm.sym.iterator.clone()), vals)
+        && stored_is(&ai, &PropKey::name("next"), next)
+        && ai.props.get(&ret_key).is_none()
+        && it.props.get(&ret_key).is_none()
+        && ob.props.get(&ret_key).is_none()
+}
+
+fn pair_conds(vm: &Vm) -> Option<Vec<(Obj, Cond)>> {
+    use crate::watch::equals_now;
+    let [aip, ip, _, _] = vm.intr.iter_fast?;
+    if !pair_check(vm) {
+        return None;
     }
-    if ai.props.get(&ret_key).is_some() || it.props.get(&ret_key).is_some() || ob.props.get(&ret_key).is_some() {
-        return false;
-    }
-    if cacheable {
-        if let (Some(i), Some(j)) = (ap.props.find_named(&iter_key), ai.props.find_named(&next_key)) {
-            PAIR_AT.with(|c| c.set([shapes[0], shapes[1], shapes[2], shapes[3], i, j]));
-        }
-    }
-    true
+    let ap = vm.intr.array_proto;
+    let ob = vm.intr.object_proto;
+    let ret = || Cond::Absent(PropKey::name("return"));
+    Some(vec![
+        (ap, equals_now(&ap, &PropKey::Sym(vm.sym.iterator.clone()))?),
+        (aip, equals_now(&aip, &PropKey::name("next"))?),
+        (aip, Cond::Proto(ip.0.word())),
+        (ip, Cond::Proto(ob.0.word())),
+        (ob, Cond::Proto(0)),
+        (aip, ret()),
+        (ip, ret()),
+        (ob, ret()),
+    ])
+}
+
+pub fn pair_pristine(vm: &Vm) -> bool {
+    crate::watch::intact_with(crate::watch::P_PAIR, || pair_conds(vm)) || pair_check(vm)
 }
 
 pub fn init(vm: &mut Vm, proto: &Obj) {

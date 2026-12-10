@@ -20,6 +20,7 @@ pub const P_ARRAY_CTOR: u32 = 3;
 pub const P_ARRAY_ITER: u32 = 4;
 pub const P_ARRAY_NEXT: u32 = 5;
 pub const P_STR_ITER: u32 = 6;
+pub const P_PAIR: u32 = 7;
 pub const P_HOF: u32 = 8;
 pub const P_MAP_SET: u32 = 16;
 pub const P_SET_ADD: u32 = 17;
@@ -502,6 +503,27 @@ fn intact_slow(bit: u32, holder: impl FnOnce() -> Option<Obj>, key: impl FnOnce(
         }
         _ => false,
     }
+}
+
+#[inline]
+pub fn intact_with(bit: u32, conds: impl FnOnce() -> Option<Vec<(Obj, Cond)>>) -> bool {
+    if INTACT.with(|p| p.get() >> bit & 1 != 0) {
+        return true;
+    }
+    intact_with_slow(bit, conds)
+}
+
+#[cold]
+fn intact_with_slow(bit: u32, conds: impl FnOnce() -> Option<Vec<(Obj, Cond)>>) -> bool {
+    if FIRED.with(|p| p.get() >> bit & 1 != 0) || protected(bit) {
+        return false;
+    }
+    let Some(c) = conds() else { return false };
+    if !arm(bit, c) {
+        return false;
+    }
+    INTACT.with(|p| p.set(p.get() | 1u64 << bit));
+    true
 }
 
 pub unsafe fn pin_value(holder: &Obj, key: &PropKey, slot: *mut usize) -> Option<Obj> {

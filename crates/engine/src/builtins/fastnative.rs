@@ -615,41 +615,37 @@ fn mark(obj: &Obj, name: &str, f: Fast) {
 
 pub const HOF_NAMES: [&str; 8] = ["map", "filter", "forEach", "reduce", "some", "every", "find", "findIndex"];
 
-thread_local! {
-    static HOF_FNS: std::cell::RefCell<[(u64, u64); 8]> = const { std::cell::RefCell::new([(0, 0); 8]) };
-}
-
 pub fn hof_guard(vm: &mut Vm, recv: &Value, id: u32) -> bool {
     let Some(name) = HOF_NAMES.get(id as usize) else { return false };
     let View::Obj(o) = recv.view() else { return false };
     if !unsafe { plain_array(vm as *mut Vm, o) } {
         return false;
     }
-    let ap = &vm.intr.array_proto;
-    if !ap.borrow().props.no_indexed() || !vm.intr.object_proto.borrow().props.no_indexed() {
+    if !vm.intr.array_proto.borrow().props.no_indexed() || !vm.intr.object_proto.borrow().props.no_indexed() {
         return false;
     }
-    if let Some(f) = crate::watch::guard_obj(crate::watch::P_HOF + id, ap, || PropKey::from(*name)) {
-        let ok = HOF_FNS.with(|h| {
-            let mut h = h.borrow_mut();
-            let slot = &mut h[id as usize];
-            if slot.0 != ap.0.word() {
-                *slot = (ap.0.word(), vm.intr.protos.get(hof_key(id)).map_or(0, |w| w.0.word()));
-            }
-            slot.1 == f.0.word()
-        });
-        if !ok {
-            return false;
-        }
-        if id >= 2 {
-            return true;
-        }
-        if let (Some(c), Some(ctor)) = (crate::watch::guard_obj(crate::watch::P_ARRAY_CTOR, ap, || PropKey::from("constructor")), vm.intr.ctors.get("Array")) {
-            return c.ptr_eq(ctor);
-        }
+    crate::watch::intact_with(crate::watch::P_HOF + id, || hof_conds(vm, id, name)) || hof_check(vm, id, name)
+}
+
+fn hof_conds(vm: &Vm, id: u32, name: &str) -> Option<Vec<(Obj, crate::watch::Cond)>> {
+    use crate::watch::equals_now;
+    if !hof_check(vm, id, name) {
+        return None;
     }
+    let ap = vm.intr.array_proto;
+    let mut v = vec![(ap, equals_now(&ap, &PropKey::from(name))?)];
+    if id < 2 {
+        let ctor = *vm.intr.ctors.get("Array")?;
+        v.push((ap, equals_now(&ap, &PropKey::from("constructor"))?));
+        v.push((ctor, equals_now(&ctor, &PropKey::Sym(vm.sym.species.clone()))?));
+    }
+    Some(v)
+}
+
+fn hof_check(vm: &Vm, id: u32, name: &str) -> bool {
+    let ap = &vm.intr.array_proto;
     let Some(want) = vm.intr.protos.get(hof_key(id)) else { return false };
-    let Some(p) = ap.get_own(&PropKey::from(*name)) else { return false };
+    let Some(p) = ap.get_own(&PropKey::from(name)) else { return false };
     let Slot::Data(fv) = p.into_slot() else { return false };
     match fv.view() {
         View::Obj(f) if f.ptr_eq(want) => {}
