@@ -211,6 +211,8 @@ pub struct Emitter<'a, 'b> {
     pure_fail: bool,
     tjoin: HashMap<usize, (ir::Block, Value, u8)>,
     jump_preds: Vec<u32>,
+    jfwd: Vec<bool>,
+    tgen: std::collections::HashSet<usize>,
     no_tjoin: bool,
 }
 
@@ -392,6 +394,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
             pure_fail: false,
             tjoin: HashMap::new(),
             jump_preds: Vec::new(),
+            jfwd: Vec::new(),
+            tgen: Default::default(),
             no_tjoin: false,
         }
     }
@@ -1693,14 +1697,29 @@ impl<'a, 'b> Emitter<'a, 'b> {
     }
 
     fn try_typed_jump(&mut self, pc: usize, t: usize) -> bool {
-        if !self.spec || self.no_tjoin || t <= pc || self.osr_pc == Some(t) || self.tjoin.contains_key(&t) || self.fused_join.is_some() || self.skip_to.is_some() {
+        if !self.spec || self.no_tjoin || t <= pc || self.osr_pc == Some(t) || self.tgen.contains(&t) || self.fused_join.is_some() || self.skip_to.is_some() {
             return false;
         }
         let d = self.plan.depth[t];
-        if d < 1 || d as usize != self.stack.len() || self.jump_preds.get(t).copied() != Some(1) || !self.blocks.contains_key(&t) {
+        if d < 1 || d as usize != self.stack.len() || !self.jfwd.get(t).copied().unwrap_or(false) || !self.blocks.contains_key(&t) {
             return false;
         }
         let Some((kind, x)) = Self::opd_kind(self.stack.last().copied()) else { return false };
+        if let Some(&(jb, p, k)) = self.tjoin.get(&t) {
+            let pty = self.b.func.dfg.value_type(p);
+            let y = if k == kind && self.b.func.dfg.value_type(x) == pty {
+                x
+            } else if k == 0 && kind == 1 && pty == types::F64 {
+                self.int_to_f64(x)
+            } else {
+                return false;
+            };
+            self.stack.pop();
+            self.materialize_all();
+            self.stack.push(Self::mk_opd(k, y));
+            self.b.ins().jump(jb, &[y.into()]);
+            return true;
+        }
         let top = self.stack.pop().unwrap();
         self.materialize_all();
         self.stack.push(top);
@@ -1731,9 +1750,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
 
     fn enter_typed_join(&mut self, pc: usize, blk: ir::Block, jb: ir::Block, p: Value, kind: u8) {
         let depth = self.plan.depth[pc] as usize;
-        let mut typed = true;
+        let mut typed = !self.tgen.contains(&pc);
         if !self.terminated {
-            let same = match Self::opd_kind(self.stack.last().copied()) {
+            let same = match Self::opd_kind(self.stack.last().copied()).filter(|_| typed) {
                 Some((k, y)) if k == kind && self.b.func.dfg.value_type(y) == self.b.func.dfg.value_type(p) => Some(y),
                 _ => None,
             };
@@ -1778,12 +1797,17 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let n = self.code.ops.len();
         let mut jumped = vec![false; n + 1];
         self.jump_preds = vec![0; n + 1];
+        self.jfwd = vec![true; n + 1];
+        self.tgen.clear();
         self.tjoin.clear();
         for q in 0..n {
             if self.plan.depth[q] >= 0 {
                 if let Some(t) = super::plan::target_of(&self.code.ops[q]) {
                     jumped[t as usize] = true;
                     self.jump_preds[t as usize] += 1;
+                    if !matches!(self.code.ops[q], Op::Jump(_)) || t as usize <= q {
+                        self.jfwd[t as usize] = false;
+                    }
                 }
             }
         }
@@ -5083,6 +5107,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             }
             Op::Jump(t) => {
                 if !self.try_typed_jump(pc, *t as usize) {
+                    self.tgen.insert(*t as usize);
                     self.materialize_all();
                     self.jump_to(pc, *t);
                 }

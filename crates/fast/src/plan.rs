@@ -771,73 +771,11 @@ fn spec_classify(code: &FuncCode, plan: &mut Plan, da_ok: Vec<bool>, hints: &[u8
     let mut cand: Vec<bool> = (0..nl).map(|l| da_ok[l] && !plan.locals[l].special).collect();
     let starts = block_starts(code, plan);
     loop {
+        let entry = spec_entry_types(code, plan, hints, &cand, &starts);
         let mut demoted = false;
         for &s in &starts {
-            let mut tys: Vec<Ty> = vec![Ty::Any; plan.depth[s] as usize];
-            let mut pc = s;
-            loop {
-                let op = &code.ops[pc];
-                match op {
-                    Op::GetVar(h, sl) => {
-                        let t = match local_of(plan, pc, *h, *sl) {
-                            Some(l) if cand[l] => Ty::Num,
-                            _ => Ty::Any,
-                        };
-                        tys.push(t);
-                    }
-                    Op::SetVar(h, sl) | Op::InitVar(h, sl) => {
-                        let t = tys.pop().unwrap();
-                        if let Some(l) = local_of(plan, pc, *h, *sl) {
-                            let ok = t == Ty::Num || (t == Ty::Any && numeric[l] && !other[l]);
-                            if cand[l] && !ok {
-                                cand[l] = false;
-                                demoted = true;
-                            }
-                        }
-                    }
-                    Op::Pop => {
-                        tys.pop();
-                    }
-                    Op::Dup => {
-                        let t = *tys.last().unwrap();
-                        tys.push(t);
-                    }
-                    Op::Dup2 => {
-                        let n = tys.len();
-                        let (a, b) = (tys[n - 2], tys[n - 1]);
-                        tys.push(a);
-                        tys.push(b);
-                    }
-                    Op::Swap => {
-                        let n = tys.len();
-                        tys.swap(n - 1, n - 2);
-                    }
-                    Op::JumpIfFalseKeep(_) | Op::JumpIfTrueKeep(_) | Op::JumpIfNotNullishKeep(_) | Op::JumpIfNotUndefinedKeep(_) => break,
-                    _ => {
-                        let (pops, pushes) = effect(op).unwrap_or((0, 0));
-                        let n = tys.len();
-                        let a = if pops >= 2 { tys[n - 2] } else if pops == 1 { tys[n - 1] } else { Ty::Any };
-                        let b = if pops >= 2 { tys[n - 1] } else { Ty::Any };
-                        tys.truncate(n - pops);
-                        if pushes == 1 {
-                            let mut t = if pops == 2 { spec_ty_of(op, a, b) } else if pops == 1 { spec_ty_of(op, a, Ty::Any) } else { spec_ty_of(op, Ty::Any, Ty::Any) };
-                            if t == Ty::Any && hints.get(pc).is_some_and(|h| h & HINT_RNUM != 0) {
-                                t = Ty::Num;
-                            }
-                            tys.push(t);
-                        } else {
-                            tys.extend(std::iter::repeat(Ty::Any).take(pushes));
-                        }
-                        if matches!(op, Op::Jump(_) | Op::JumpIfFalse(_) | Op::JumpIfTrue(_) | Op::Return) {
-                            break;
-                        }
-                    }
-                }
-                if is_leader_boundary(op) || pc + 1 >= code.ops.len() || plan.leaders[pc + 1] {
-                    break;
-                }
-                pc += 1;
-            }
+            let tys = entry.get(&s).cloned().unwrap_or_else(|| vec![Ty::Any; plan.depth[s] as usize]);
+            spec_walk(code, plan, hints, &mut cand, Some((&numeric, &other)), &mut demoted, s, tys, &mut |_, _| {});
         }
         if !demoted {
             break;
@@ -847,6 +785,133 @@ fn spec_classify(code: &FuncCode, plan: &mut Plan, da_ok: Vec<bool>, hints: &[u8
         cand[l] = cand[l] || plan.num_class[l];
     }
     plan.spec_class = cand;
+}
+
+fn edge_tys(tys: &[Ty], d: i32) -> Vec<Ty> {
+    let d = d.max(0) as usize;
+    (0..d).map(|i| tys.get(i).copied().unwrap_or(Ty::Any)).collect()
+}
+
+fn spec_entry_types(code: &FuncCode, plan: &Plan, hints: &[u8], cand: &[bool], starts: &[usize]) -> HashMap<usize, Vec<Ty>> {
+    let mut entry: HashMap<usize, Vec<Ty>> = HashMap::new();
+    entry.insert(0, Vec::new());
+    let mut scratch = cand.to_vec();
+    let mut changed = true;
+    let mut rounds = 0;
+    while changed && rounds < 64 {
+        changed = false;
+        rounds += 1;
+        for &s in starts {
+            let Some(tys) = entry.get(&s).cloned() else { continue };
+            let mut out: Vec<(usize, Vec<Ty>)> = Vec::new();
+            let mut no = false;
+            spec_walk(code, plan, hints, &mut scratch, None, &mut no, s, tys, &mut |t, v| out.push((t, v)));
+            for (t, v) in out {
+                if plan.depth.get(t).copied().unwrap_or(-1) < 0 || !plan.leaders[t] {
+                    continue;
+                }
+                let v = edge_tys(&v, plan.depth[t]);
+                match entry.get_mut(&t) {
+                    None => {
+                        entry.insert(t, v);
+                        changed = true;
+                    }
+                    Some(e) => {
+                        for (a, b) in e.iter_mut().zip(v) {
+                            if *a != b && *a != Ty::Any {
+                                *a = Ty::Any;
+                                changed = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if changed {
+        return HashMap::new();
+    }
+    entry
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spec_walk(code: &FuncCode, plan: &Plan, hints: &[u8], cand: &mut [bool], uses: Option<(&[bool], &[bool])>, demoted: &mut bool, s: usize, mut tys: Vec<Ty>, edge: &mut dyn FnMut(usize, Vec<Ty>)) {
+    let n = code.ops.len();
+    let mut pc = s;
+    loop {
+        let op = &code.ops[pc];
+        match op {
+            Op::GetVar(h, sl) => {
+                let t = match local_of(plan, pc, *h, *sl) {
+                    Some(l) if cand[l] => Ty::Num,
+                    _ => Ty::Any,
+                };
+                tys.push(t);
+            }
+            Op::SetVar(h, sl) | Op::InitVar(h, sl) => {
+                let t = tys.pop().unwrap_or(Ty::Any);
+                if let (Some(l), Some((numeric, other))) = (local_of(plan, pc, *h, *sl), uses) {
+                    let ok = t == Ty::Num || (t == Ty::Any && numeric[l] && !other[l]);
+                    if cand[l] && !ok {
+                        cand[l] = false;
+                        *demoted = true;
+                    }
+                }
+            }
+            Op::Pop => {
+                tys.pop();
+            }
+            Op::Dup => {
+                let t = tys.last().copied().unwrap_or(Ty::Any);
+                tys.push(t);
+            }
+            Op::Dup2 => {
+                let k = tys.len();
+                let (a, b) = (tys[k - 2], tys[k - 1]);
+                tys.push(a);
+                tys.push(b);
+            }
+            Op::Swap => {
+                let k = tys.len();
+                tys.swap(k - 1, k - 2);
+            }
+            Op::JumpIfFalseKeep(_) | Op::JumpIfTrueKeep(_) | Op::JumpIfNotNullishKeep(_) | Op::JumpIfNotUndefinedKeep(_) => {
+                for t in successors(code, pc) {
+                    edge(t, Vec::new());
+                }
+                return;
+            }
+            _ => {
+                let (pops, pushes) = effect(op).unwrap_or((0, 0));
+                let k = tys.len();
+                let a = if pops >= 2 { tys[k - 2] } else if pops == 1 { tys[k - 1] } else { Ty::Any };
+                let b = if pops >= 2 { tys[k - 1] } else { Ty::Any };
+                tys.truncate(k - pops);
+                if pushes == 1 {
+                    let mut t = if pops == 2 { spec_ty_of(op, a, b) } else if pops == 1 { spec_ty_of(op, a, Ty::Any) } else { spec_ty_of(op, Ty::Any, Ty::Any) };
+                    if t == Ty::Any && hints.get(pc).is_some_and(|h| h & HINT_RNUM != 0) {
+                        t = Ty::Num;
+                    }
+                    tys.push(t);
+                } else {
+                    let t = if matches!(op, Op::VecLoop(..)) { Ty::Num } else { Ty::Any };
+                    tys.extend(std::iter::repeat(t).take(pushes));
+                }
+            }
+        }
+        let last = is_leader_boundary(op) || pc + 1 >= n || plan.leaders[pc + 1];
+        if last {
+            let plain = matches!(op, Op::Jump(_) | Op::JumpIfFalse(_) | Op::JumpIfTrue(_) | Op::Return | Op::Throw | Op::VecLoop(..)) || target_of(op).is_none();
+            for t in successors(code, pc) {
+                edge(t, if plain { tys.clone() } else { Vec::new() });
+            }
+            return;
+        }
+        if let Some(t) = target_of(op) {
+            edge(t as usize, Vec::new());
+        }
+        pc += 1;
+    }
 }
 
 fn int_literal(x: f64) -> bool {
