@@ -8,8 +8,146 @@ use rustc_hash::FxHashMap;
 pub fn plain(name: &str) -> Option<(Native, u32, &'static str)> {
     Some(match name {
         "web.cloneFast" => (clone_fast, 1, "cloneFast"),
+        "web.uncloneable" => (uncloneable, 1, "uncloneable"),
+        "web.structuredClone" => (structured_clone, 2, "structuredClone"),
+        "web.setCloneSlow" => (set_clone_slow, 1, "setCloneSlow"),
         _ => return None,
     })
+}
+
+const SLOW_KEY: &str = "structuredClone.slow";
+
+fn set_clone_slow(vm: &mut Vm, _: &Value, args: &[Value], _: Option<&Obj>) -> JsResult<Value> {
+    if let Some(o) = args.first().and_then(|v| v.as_object()) {
+        vm.intr.ctors.insert(SLOW_KEY, o.clone());
+    }
+    Ok(Value::Undefined)
+}
+
+fn structured_clone(vm: &mut Vm, _: &Value, args: &[Value], _: Option<&Obj>) -> JsResult<Value> {
+    let Some(v) = args.first() else {
+        return throw_code(vm, ErrorKind::Type, "ERR_MISSING_ARGS", "The \"The value argument must be specified\" argument must be specified");
+    };
+    let plain = args.get(1).map_or(true, |o| o.is_undefined());
+    match v.view() {
+        View::Obj(o) => {
+            if plain && !o.is_callable() {
+                let mut cx = Cx { seen: FxHashMap::default(), depth: 0 };
+                if let Some(r) = clone_obj(vm, &mut cx, o) {
+                    return Ok(r);
+                }
+            }
+        }
+        View::Sym(_) => {}
+        _ if plain => return Ok(v.clone()),
+        _ => {}
+    }
+    let Some(slow) = vm.intr.ctors.get(SLOW_KEY).cloned() else { return Ok(Value::Undefined) };
+    vm.call(&Value::Obj(slow), &Value::Undefined, args)
+}
+
+fn data_prop(o: &Obj, key: &PropKey) -> Option<Value> {
+    let mut cur = o.clone();
+    for _ in 0..10000 {
+        if cur.is_proxy() || cur.is_namespace() {
+            return None;
+        }
+        let next = {
+            let d = cur.borrow();
+            match d.props.get(key) {
+                Some(crate::property::PropRef::Elem(v)) => return Some(v),
+                Some(crate::property::PropRef::Stored(p)) => {
+                    return match p.slot() {
+                        SlotRef::Data(v) => Some(v.clone()),
+                        SlotRef::Accessor(_) => None,
+                    }
+                }
+                None => d.proto.clone(),
+            }
+        };
+        cur = next?;
+    }
+    None
+}
+
+fn class_tag(o: &Obj) -> &'static str {
+    match &o.borrow().class {
+        Class::Arguments | Class::MappedArguments(_) => "Arguments",
+        Class::Error(_) => "Error",
+        Class::Boolean(_) => "Boolean",
+        Class::Number(_) => "Number",
+        Class::String(_) => "String",
+        Class::Date(_) => "Date",
+        Class::RegExp(_) => "RegExp",
+        Class::Array => "Array",
+        Class::Function(_) => "Function",
+        _ => "Object",
+    }
+}
+
+fn describe(vm: &mut Vm, o: &Obj) -> JsStr {
+    let to_string = PropKey::name("toString");
+    let default = data_prop(&vm.intr.object_proto, &to_string);
+    let own = data_prop(o, &to_string);
+    let same = match (own.as_ref().and_then(|v| v.as_object()), default.as_ref().and_then(|v| v.as_object())) {
+        (Some(a), Some(b)) => a.ptr_eq(b),
+        _ => false,
+    };
+    if same {
+        let ctor = data_prop(o, &PropKey::name("constructor"));
+        if let Some(c) = ctor.as_ref().and_then(|v| v.as_object()) {
+            {
+                if c.is_callable() {
+                    if let Some(name) = data_prop(c, &PropKey::name("name")) {
+                        if let View::Str(s) = name.view() {
+                            if !s.units().is_empty() {
+                                let mut u: Vec<u16> = "#<".encode_utf16().collect();
+                                u.extend_from_slice(s.units());
+                                u.push(b'>' as u16);
+                                return JsStr::new(u);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let tag_key = PropKey::Sym(vm.sym.to_string_tag.clone());
+    let mut u: Vec<u16> = "[object ".encode_utf16().collect();
+    match data_prop(o, &tag_key).as_ref().map(|v| v.view()) {
+        Some(View::Str(s)) => u.extend_from_slice(s.units()),
+        _ => u.extend(class_tag(o).encode_utf16()),
+    }
+    u.push(b']' as u16);
+    JsStr::new(u)
+}
+
+fn uncloneable(vm: &mut Vm, _: &Value, args: &[Value], _: Option<&Obj>) -> JsResult<Value> {
+    let Some(mut o) = args.first().and_then(|v| v.as_object()).cloned() else { return Ok(Value::Undefined) };
+    let mut proxied = false;
+    for _ in 0..10000 {
+        let target = match &o.borrow().class {
+            Class::Proxy(p) => Some(if p.handler.is_some() { p.target.clone() } else { None }),
+            _ => None,
+        };
+        match target {
+            Some(Some(t)) => {
+                proxied = true;
+                o = t;
+            }
+            Some(None) => return Ok(Value::Str(JsStr::from("null"))),
+            None => break,
+        }
+    }
+    let ok = match &o.borrow().class {
+        Class::Ordinary | Class::Array | Class::Error(_) | Class::Boolean(_) | Class::Number(_) | Class::BigInt(_) | Class::String(_) | Class::Date(_) | Class::RegExp(_) | Class::ArrayBuffer(_) | Class::TypedArray(_) | Class::DataView(_) => !proxied,
+        Class::Host(h) => !proxied && (h.is::<collections::MapData>() || h.is::<collections::SetData>()),
+        _ => false,
+    };
+    if ok {
+        return Ok(Value::Undefined);
+    }
+    Ok(Value::Str(describe(vm, &o)))
 }
 
 struct Cx {

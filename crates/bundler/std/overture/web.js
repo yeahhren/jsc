@@ -121,7 +121,7 @@ class AbortController {
   abort(reason) { AbortSignal._abort(this.#signal, reason); }
 }
 
-const cloneFastOp = __host.fn("web.cloneFast");
+const uncloneableOp = __host.fn("web.uncloneable");
 const transferableOp = __host.fn("buffer.transferable");
 const isObj = (v) => v !== null && (typeof v === "object" || typeof v === "function");
 const argErr = (m) => Object.assign(new TypeError(m), { code: "ERR_INVALID_ARG_TYPE" });
@@ -155,7 +155,7 @@ function transferOption(options) {
   }
   return list;
 }
-function structuredClone(value, options) {
+__host.fn("web.setCloneSlow")(function structuredCloneSlow(value, options) {
   const list = transferOption(options);
   if (list.length) {
     const bufs = checkTransfer(list);
@@ -165,12 +165,9 @@ function structuredClone(value, options) {
     detachAll(bufs);
     return r;
   }
-  if (value !== null && typeof value === "object") {
-    const r = cloneFastOp(value);
-    if (r !== undefined) return r;
-  }
   return cloneWith(value, null);
-}
+});
+const structuredClone = __host.fn("web.structuredClone");
 const urlKind = __host.fn("url.kind");
 function cloneWith(value, moved) {
   const seen = new Map();
@@ -180,6 +177,9 @@ function cloneWith(value, moved) {
     if (typeof v === "symbol") throw new DOMException(String(v) + " could not be cloned.", "DataCloneError");
     if (v === null || typeof v !== "object") return v;
     if (seen.has(v)) return seen.get(v);
+    if (urlKind(v) !== 0) throw new DOMException("Cannot clone object of unsupported type.", "DataCloneError");
+    const bad = uncloneableOp(v);
+    if (bad !== undefined) throw new DOMException(bad + " could not be cloned.", "DataCloneError");
     let out;
     if (v instanceof Date) out = new Date(v.getTime());
     else if (v instanceof RegExp) out = new RegExp(v.source, v.flags);
@@ -191,7 +191,6 @@ function cloneWith(value, moved) {
     else if (v instanceof Error) { out = new (globalThis[v.name] || Error)(v.message); seen.set(v, out); if (v.stack) out.stack = v.stack; if ("cause" in v) out.cause = clone(v.cause); return out; }
     else if (v instanceof Boolean || v instanceof Number || v instanceof String) out = Object(v.valueOf());
     else if (Array.isArray(v)) { out = new Array(v.length); seen.set(v, out); for (const k of Object.keys(v)) out[k] = clone(v[k]); return out; }
-    else if (urlKind(v) !== 0) throw new DOMException("Cannot clone object of unsupported type.", "DataCloneError");
     else { out = {}; seen.set(v, out); for (const k of Object.keys(v)) out[k] = clone(v[k]); return out; }
     seen.set(v, out);
     return out;
