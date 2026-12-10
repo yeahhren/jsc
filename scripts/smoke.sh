@@ -4,11 +4,14 @@ target="${1:-$(rustc -vV | sed -n 's/^host: //p')}"
 profile="${PROFILE:-release}"
 bin="target/$target/$profile/overture"
 case "$target" in *windows*) bin="$bin.exe"; ext=.exe;; *) ext=;; esac
-tmp="$(mktemp -d)"
+tmp="$PWD/target/smoke-tmp"
+rm -rf "$tmp"
+mkdir -p "$tmp"
 fail=0
 for src in tests/smoke/*.ts tests/smoke/*.tsx tests/smoke/*.js; do
   name="${src%.*}"
   expected="$name.expected"
+  case " ${SMOKE_SKIP:-} " in *" $(basename "$src") "*) echo "skip       $src"; continue;; esac
   [ -f "$expected" ] || continue
   lines=$(wc -l < "$expected")
   "$bin" run "$src" 2>&1 | tr -d '\r' | head -n "$lines" > "$tmp/run.out"
