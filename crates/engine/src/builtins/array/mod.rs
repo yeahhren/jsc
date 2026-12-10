@@ -266,6 +266,7 @@ pub fn init(vm: &mut Vm) {
     vm.def_fn(&ctor, "from", 1, |vm, this, args, _| array_from(vm, this, args));
     vm.def_fn(&ctor, "of", 0, |vm, this, args, _| array_of(vm, this, args));
     let species = vm.native_fn("get [Symbol.species]", 0, |_, this, _, _| Ok(this.clone()));
+    vm.intr.protos.insert("Array.species", species.clone());
     let key = PropKey::Sym(vm.sym.species.clone());
     ctor.borrow_mut().props.insert(key, crate::property::Prop::accessor(Some(species), None, CONFIGURABLE));
     access::init(vm, &proto);

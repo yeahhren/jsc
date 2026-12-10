@@ -700,6 +700,16 @@ pub fn hof_guard(vm: &mut Vm, recv: &Value, id: u32) -> bool {
         if !matches!(cv.view(), View::Obj(c) if c.ptr_eq(ctor)) {
             return false;
         }
+        let Some(want) = vm.intr.protos.get("Array.species") else { return false };
+        let key = PropKey::Sym(vm.sym.species.clone());
+        let d = ctor.borrow();
+        match d.props.get(&key) {
+            Some(crate::property::PropRef::Stored(p)) => match p.slot() {
+                crate::property::SlotRef::Accessor(a) if a.get.as_ref().is_some_and(|g| g.ptr_eq(want)) => {}
+                _ => return false,
+            },
+            _ => return false,
+        }
     }
     true
 }
