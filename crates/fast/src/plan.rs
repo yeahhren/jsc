@@ -721,9 +721,10 @@ pub fn build_with(code: &FuncCode, hints: &[u8]) -> Option<Plan> {
         }
     }
     let try_at: Vec<Option<usize>> = hs.iter().map(|h| h.last().copied()).collect();
-    let mut env_mode = code.ops.iter().enumerate().any(|(pc, o)| matches!(o, Op::Closure(i) if depth[pc] >= 0 && captures(&code.funcs[*i as usize])));
+    let class_caps = code.ops.iter().enumerate().any(|(pc, o)| depth[pc] >= 0 && class_op(o)) && code.funcs.iter().any(|f| captures(f));
+    let mut env_mode = class_caps || code.ops.iter().enumerate().any(|(pc, o)| matches!(o, Op::Closure(i) if depth[pc] >= 0 && captures(&code.funcs[*i as usize])));
     let (mut snap, mut snap_at) = (Vec::new(), Vec::new());
-    if env_mode && lazy {
+    if env_mode && lazy && !class_caps {
         if let Some((s, a)) = snap_plan(code, &depth, &scopes, &base, locals.len(), &try_at) {
             env_mode = false;
             snap = s;
@@ -890,6 +891,13 @@ fn refine_tdz(code: &FuncCode, plan: &mut Plan) {
             plan.locals[l].tdz = false;
         }
     }
+}
+
+fn class_op(op: &Op) -> bool {
+    matches!(
+        op,
+        Op::ClassCreate(_) | Op::DefineMethod(..) | Op::DefineMethodElem(_) | Op::DefinePrivateMethod(_) | Op::AddField(_) | Op::DefineStaticField(_) | Op::RunStaticBlock
+    )
 }
 
 fn captures(code: &FuncCode) -> bool {
