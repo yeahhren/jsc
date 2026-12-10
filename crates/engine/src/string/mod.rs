@@ -582,7 +582,7 @@ impl JsStr {
     }
 
     pub fn atomize(self) -> JsStr {
-        if self.is_atom() {
+        if self.is_atom() || self.array_index().is_some() {
             return self;
         }
         let hash = self.hash32();
@@ -610,7 +610,7 @@ impl JsStr {
                 return Self::from_atom(p);
             }
             let s = Self::from_repr(r);
-            if s.is_atom() {
+            if s.is_atom() || s.array_index().is_some() {
                 return s;
             }
             let m = s.h().meta.get();
