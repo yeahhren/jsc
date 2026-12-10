@@ -1515,60 +1515,165 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.def_var(self.cur_env, e);
     }
 
-    fn pair_pattern(&self, pc: usize, n: usize) -> Option<(usize, usize, usize)> {
-        if !overture_base::options().opt_forof_pair || n < 2 || n + 3 > self.plan.max_depth {
+    fn untargeted(&self, lo: usize, hi: usize, skip: usize) -> bool {
+        let o = &self.code.ops;
+        let hit = |t: usize| t >= lo && t <= hi;
+        if o.iter().enumerate().any(|(p, op)| p != skip && crate::plan::target_of(op).is_some_and(|t| hit(t as usize))) {
+            return false;
+        }
+        !self.plan.rets.values().any(|v| v.iter().any(|t| hit(*t)))
+    }
+
+    fn destr_plan(&self, gi: usize, n: usize) -> Option<(Vec<usize>, usize, Vec<usize>)> {
+        if !overture_base::options().opt_forof_pair {
             return None;
         }
         let o = &self.code.ops;
-        if pc + 14 >= o.len() || !self.blocks.contains_key(&(pc + 14)) {
+        if !matches!(o.get(gi), Some(Op::GetIterator)) {
             return None;
         }
-        let ok = matches!(
-            (&o[pc + 1], &o[pc + 2], &o[pc + 3], &o[pc + 4], &o[pc + 5], &o[pc + 6], &o[pc + 7], &o[pc + 8], &o[pc + 9], &o[pc + 10], &o[pc + 11], &o[pc + 12], &o[pc + 13]),
-            (Op::TryStart(_), Op::PushScope(_), Op::GetIterator, Op::TryStart(h), Op::IterNextValue, Op::InitVar(0, _), Op::IterNextValue, Op::InitVar(0, _), Op::TryEnd, Op::IterClose, Op::Jump(j), Op::IterCloseSilent, Op::Throw)
-                if *h as usize == pc + 12 && *j as usize == pc + 14
-        );
-        if !ok || (pc + 1..pc + 12).any(|q| self.plan.leaders[q]) {
+        let Some(Op::TryStart(h)) = o.get(gi + 1) else { return None };
+        let h = *h as usize;
+        let mut q = gi + 2;
+        let mut st = Vec::new();
+        while q + 1 < h && matches!(o[q], Op::IterNextValue | Op::IterNextValueAt(0)) && matches!(o[q + 1], Op::InitVar(..) | Op::SetVar(..)) {
+            st.push(q + 1);
+            q += 2;
+        }
+        if st.is_empty() || st.len() > 8 || q + 3 != h || h + 2 > o.len() || n == 0 || n + st.len() > self.plan.max_depth {
             return None;
         }
-        Some((pc + 6, pc + 8, pc + 14))
+        let ok = matches!((&o[q], &o[q + 1], &o[q + 2], &o[h], &o[h + 1]), (Op::TryEnd, Op::IterClose, Op::Jump(j), Op::IterCloseSilent, Op::Throw) if *j as usize == h + 2);
+        if !ok || !self.untargeted(gi + 1, h + 1, gi + 1) || !self.blocks.contains_key(&(h + 2)) {
+            return None;
+        }
+        let mut chk = Vec::new();
+        for (i, &sp) in st.iter().enumerate() {
+            let (Op::InitVar(hh, ss) | Op::SetVar(hh, ss)) = &o[sp] else { return None };
+            let init = matches!(o[sp], Op::InitVar(..));
+            match self.local_index(sp, *hh, *ss) {
+                Ok(l) => {
+                    if self.ivar.get(l).is_some_and(|v| v.is_some()) {
+                        return None;
+                    }
+                    if !init && self.plan.locals[l].tdz {
+                        return None;
+                    }
+                    if self.var_of.get(l).is_some_and(|v| v.is_some()) || self.var_s.get(l).is_some_and(|v| v.is_some()) {
+                        chk.push(i);
+                    }
+                }
+                Err(_) if init => {}
+                Err(_) => return None,
+            }
+        }
+        Some((st, h + 2, chk))
     }
 
-    fn emit_forof_pair(&mut self, pc: usize, t: u32, n: usize, a: Value, s1: usize, s2: usize, body: usize) {
+    fn destr_body(&mut self, n: usize, st: &[usize], after: usize) {
+        let saved = self.stack.clone();
+        self.stack.truncate(n - 1);
+        for (i, &sp) in st.iter().enumerate() {
+            let from = self.pos(n + i);
+            let to = self.pos(n - 1);
+            self.copy_val(to, from);
+            self.store_tag(from, 0);
+            self.stack.push(Opd::Mem);
+            self.op(sp);
+        }
+        self.materialize_all();
+        let bb = self.target(after as u32);
+        self.b.ins().jump(bb, &[]);
+        self.stack = saved;
+    }
+
+    fn num_checks(&mut self, n: usize, chk: &[usize], bad: ir::Block) {
+        for &i in chk {
+            let a = self.pos(n + i);
+            let t = self.tag_eq(a, 3);
+            let nb = self.blk();
+            self.b.ins().brif(t, nb, &[], bad, &[]);
+            self.b.switch_to_block(nb);
+        }
+    }
+
+    fn emit_destr(&mut self, gi: usize) {
+        self.materialize_all();
+        let n = self.stack.len();
+        let Some((st, after, chk)) = self.destr_plan(gi, n) else { return };
+        let vm = self.vm;
+        let a = self.pos(n - 1);
+        let out = self.pos(n);
+        let k = self.iconst32(st.len() as i64);
+        let r = self.call("ov_f_destr", &[vm, a, out, k]).unwrap();
+        let okb = self.blk();
+        let slowb = self.blk();
+        let hit = self.b.ins().icmp_imm(IntCC::Equal, r, 0);
+        self.b.ins().brif(hit, okb, &[], slowb, &[]);
+        self.b.switch_to_block(okb);
+        let undo = self.blk();
+        self.num_checks(n, &chk, undo);
+        self.drop_at(a);
+        self.store_tag(a, 0);
+        self.destr_body(n, &st, after);
+        self.b.switch_to_block(undo);
+        for i in 0..st.len() {
+            let x = self.pos(n + i);
+            self.drop_at(x);
+            self.store_tag(x, 0);
+        }
+        self.b.ins().jump(slowb, &[]);
+        self.b.switch_to_block(slowb);
+    }
+
+    fn pair_pattern(&self, pc: usize, n: usize) -> Option<(Vec<usize>, usize, Vec<usize>)> {
+        let o = &self.code.ops;
+        if pc + 3 >= o.len() || !matches!((&o[pc + 1], &o[pc + 2]), (Op::TryStart(_), Op::PushScope(_))) || !self.blocks.contains_key(&(pc + 1)) {
+            return None;
+        }
+        if !self.untargeted(pc + 2, pc + 3, usize::MAX) {
+            return None;
+        }
+        let d = self.destr_plan(pc + 3, n + 1)?;
+        (d.0.len() == 2).then_some(d)
+    }
+
+    fn emit_forof_pair(&mut self, pc: usize, t: u32, n: usize, a: Value, d: (Vec<usize>, usize, Vec<usize>)) {
+        let (st, after, chk) = d;
         let vm = self.vm;
         let out = self.pos(n + 1);
-        let st = self.call("ov_f_forof_pair", &[vm, a, out]).unwrap();
+        let r = self.call("ov_f_forof_pair", &[vm, a, out]).unwrap();
         let fastb = self.blk();
         let notb = self.blk();
         let doneb = self.blk();
         let slowb = self.blk();
-        let hit = self.b.ins().icmp_imm(IntCC::Equal, st, 0);
+        let hit = self.b.ins().icmp_imm(IntCC::Equal, r, 0);
         self.b.ins().brif(hit, fastb, &[], notb, &[]);
         self.b.switch_to_block(notb);
-        let done = self.b.ins().icmp_imm(IntCC::Equal, st, 2);
+        let done = self.b.ins().icmp_imm(IntCC::Equal, r, 2);
         self.b.ins().brif(done, doneb, &[], slowb, &[]);
         self.b.switch_to_block(doneb);
         let tb = self.target(t);
         self.b.ins().jump(tb, &[]);
         self.b.switch_to_block(fastb);
+        let pack = self.blk();
+        self.num_checks(n + 1, &chk, pack);
         let saved = self.stack.clone();
         let hole = self.pos(n);
         self.store_tag(hole, 0);
         self.stack.push(Opd::Mem);
         self.op(pc + 1);
         self.op(pc + 2);
-        self.stack.truncate(n);
-        for (src, at) in [(n + 1, s1), (n + 2, s2)] {
-            let from = self.pos(src);
-            let to = self.pos(n);
-            self.copy_val(to, from);
-            self.store_tag(from, 0);
-            self.stack.push(Opd::Mem);
-            self.op(at);
-        }
+        self.destr_body(n + 1, &st, after);
+        self.stack = saved;
+        self.b.switch_to_block(pack);
+        let dst = self.pos(n);
+        self.call("ov_f_pack2", &[vm, out, dst]);
+        let saved = self.stack.clone();
+        self.stack.push(Opd::Mem);
         self.materialize_all();
-        let bb = self.target(body as u32);
-        self.b.ins().jump(bb, &[]);
+        let nb = self.target(pc as u32 + 1);
+        self.b.ins().jump(nb, &[]);
         self.stack = saved;
         self.b.switch_to_block(slowb);
     }
@@ -5279,8 +5384,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 self.materialize_all();
                 let n = self.stack.len();
                 let a = self.pos(n - 2);
-                if let Some((s1, s2, body)) = self.pair_pattern(pc, n) {
-                    self.emit_forof_pair(pc, *t, n, a, s1, s2, body);
+                if let Some(d) = self.pair_pattern(pc, n) {
+                    self.emit_forof_pair(pc, *t, n, a, d);
                 }
                 let (vm, exc) = (self.vm, self.exc());
                 let st = self.call("ov_f_forof_next", &[vm, a, exc]).unwrap();
@@ -6078,6 +6183,11 @@ impl<'a, 'b> Emitter<'a, 'b> {
             }
             Op::Yield | Op::Await | Op::GeneratorStart if self.resumable => self.emit_suspend(pc),
             Op::YieldDelegate if self.resumable && self.code.kind == overture_engine::object::ClosureKind::Generator => self.emit_delegate(pc),
+            Op::GetIterator if synth.is_none() => {
+                self.emit_destr(pc);
+                let (pops, pushes) = crate::plan::generic_effect(op).unwrap_or((1, 2));
+                self.emit_generic(pc, pops, pushes);
+            }
             _ => match crate::plan::generic_effect(op) {
                 Some((pops, pushes)) => self.emit_generic(pc, pops, pushes),
                 None => {

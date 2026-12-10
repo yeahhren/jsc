@@ -814,6 +814,42 @@ pub unsafe extern "C" fn ov_f_forof_pair(vm: *mut Vm, base: *mut Value, out: *mu
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn ov_f_destr(vm: *mut Vm, val: *const Value, out: *mut Value, k: u32) -> u32 {
+    let vm = &mut *vm;
+    let View::Obj(o) = (&*val).view() else { return 3 };
+    let k = k as usize;
+    {
+        let d = o.borrow();
+        if !matches!(d.class, Class::Array) || !d.proto.as_ref().is_some_and(|p| p.ptr_eq(&vm.intr.array_proto)) || !d.props.array_plain() {
+            return 3;
+        }
+        let e = d.props.elems();
+        if (0..k.min(e.len())).any(|i| !e.present(i)) {
+            return 3;
+        }
+    }
+    if !crate::builtins::array::pair_pristine(vm) {
+        return 3;
+    }
+    let d = o.borrow();
+    let e = d.props.elems();
+    for i in 0..k {
+        std::ptr::write(out.add(i), e.get(i).unwrap_or(Value::Undefined));
+    }
+    0
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ov_f_pack2(vm: *mut Vm, src: *mut Value, dst: *mut Value) {
+    let a = std::ptr::read(src);
+    let b = std::ptr::read(src.add(1));
+    std::ptr::write(src, Value::Undefined);
+    std::ptr::write(src.add(1), Value::Undefined);
+    let arr = (*vm).new_array(vec![a, b]);
+    std::ptr::write(dst, Value::Obj(arr));
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn ov_f_vecloop(_vm: *mut Vm, ctx: *const FastCtx, k: u32, base: *mut Value, _exc: *mut Value) -> u32 {
     let m = (k & 0xff) as usize;
     let r = ((k >> 8) & 0xff) as usize;
@@ -854,6 +890,8 @@ pub fn symbols() -> Vec<(&'static str, usize)> {
         ("ov_f_hofelem", ov_f_hofelem as *const () as usize),
         ("ov_f_forof_next", ov_f_forof_next as *const () as usize),
         ("ov_f_forof_pair", ov_f_forof_pair as *const () as usize),
+        ("ov_f_destr", ov_f_destr as *const () as usize),
+        ("ov_f_pack2", ov_f_pack2 as *const () as usize),
         ("ov_f_vecloop", ov_f_vecloop as *const () as usize),
     ]
 }
