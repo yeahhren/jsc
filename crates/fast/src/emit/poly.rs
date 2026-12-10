@@ -28,7 +28,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let c3 = self.blk();
         self.br(smp, miss, c3);
         self.b.switch_to_block(c3);
-        let sh = self.exact_shape(o, l);
+        let sh = self.load_shape(o, l);
         let matched = self.blk();
         self.b.append_block_param(matched, types::I64);
         let mega = self.blk();
@@ -84,21 +84,6 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.ins().brif(ok, matched, &[e.into()], miss, &[]);
     }
 
-    pub(super) fn exact_shape(&mut self, o: Value, l: &Layout) -> Value {
-        let raw = self.b.ins().load(types::I64, TRUSTED, o, l.shape as i32);
-        let out = self.blk();
-        self.b.append_block_param(out, types::I64);
-        let z = self.blk();
-        self.b.ins().brif(raw, out, &[raw.into()], z, &[]);
-        self.b.switch_to_block(z);
-        let d = self.b.ins().load(types::I64, TRUSTED, o, l.dict as i32);
-        let nd = self.b.ins().icmp_imm(IntCC::Equal, d, 0);
-        let v = self.b.ins().uextend(types::I64, nd);
-        self.b.ins().jump(out, &[v.into()]);
-        self.b.switch_to_block(out);
-        self.b.block_params(out)[0]
-    }
-
     fn poly_holder(&mut self, l: &Layout, o: Value, e: Value, miss: ir::Block) -> Value {
         let d8 = self.b.ins().load(types::I8, TRUSTED, e, ENT_DEPTH);
         let depth = self.b.ins().uextend(types::I64, d8);
@@ -125,7 +110,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let s2 = self.blk();
         self.br(nm, s2, miss);
         self.b.switch_to_block(s2);
-        let psh = self.exact_shape(pp, l);
+        let psh = self.load_shape(pp, l);
         let off = self.b.ins().ishl_imm(j, 3);
         let ea = self.b.ins().iadd(e, off);
         let want = self.b.ins().load(types::I64, TRUSTED, ea, ENT_CHAIN);

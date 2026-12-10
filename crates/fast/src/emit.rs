@@ -1227,9 +1227,11 @@ impl<'a, 'b> Emitter<'a, 'b> {
     }
     pub(super) fn load_shape(&mut self, o: Value, l: &overture_engine::layout::Layout) -> Value {
         let raw = self.b.ins().load(types::I64, TRUSTED, o, l.shape as i32);
+        let d = self.b.ins().load(types::I64, TRUSTED, o, l.dict as i32);
         let z = self.b.ins().icmp_imm(IntCC::Equal, raw, 0);
-        let one = self.b.ins().iconst(types::I64, 1);
-        self.b.ins().select(z, one, raw)
+        let nd = self.b.ins().icmp_imm(IntCC::Equal, d, 0);
+        let empty = self.b.ins().uextend(types::I64, nd);
+        self.b.ins().select(z, empty, raw)
     }
 
     fn load_obj(&mut self, a: Value) -> Value {
