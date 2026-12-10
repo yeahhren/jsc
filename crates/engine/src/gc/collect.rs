@@ -156,6 +156,10 @@ pub fn shade_value(v: &Value) {
     }
 }
 
+pub fn shade_env(w: usize) {
+    shade_obj(w & PTR_MASK as usize);
+}
+
 #[inline]
 pub fn shade_obj(p: usize) {
     unsafe {
@@ -328,11 +332,16 @@ unsafe fn trace_vm_roots(vm: &Vm, t: &mut dyn Tracer) {
         o.trace(t);
     }
     crate::aot::trace_roots(t);
+    super::root::trace(t);
 }
 
 unsafe fn handle_roots(w: u64, f: &mut dyn FnMut(usize)) {
     if let Some(p) = cell_word(w) {
         f(p);
+    } else if w >> TAG_SHIFT == 0 {
+        if let Some(p) = space::find_cell(w as usize) {
+            f(p);
+        }
     }
 }
 
@@ -352,6 +361,8 @@ pub unsafe fn minor(vm: &mut Vm) {
         m.visit(*i);
     }
     trace_vm_roots(vm, &mut m);
+    crate::coro::trace_dirty(&mut m);
+    super::root::trace_minor(&mut m);
     let t_roots = t0.elapsed().as_micros() as u64;
     let remset = std::mem::take(&mut c.remset);
     for &p in remset.iter() {
@@ -368,6 +379,7 @@ pub unsafe fn minor(vm: &mut Vm) {
         trace_cell_minor(p, &mut m);
     }
     let t_trace = t0.elapsed().as_micros() as u64;
+    crate::coro::clear_dirty();
     let promoted = finish_young();
     c.promoted += promoted;
     c.minors += 1;
@@ -655,6 +667,24 @@ struct Verify {
     remembered: bool,
     errors: usize,
     label: &'static str,
+    extra: rustc_hash::FxHashSet<usize>,
+}
+
+struct Collect(rustc_hash::FxHashSet<usize>);
+
+impl Tracer for Collect {
+    fn obj(&mut self, o: &Obj) {
+        self.0.insert(o.0.addr());
+    }
+
+    fn env(&mut self, e: &Env) {
+        self.0.insert(e.addr());
+    }
+
+    fn ephemeron(&mut self, key: &Obj, value: &Value) {
+        self.0.insert(key.0.addr());
+        value.trace(self);
+    }
 }
 
 impl Verify {
@@ -693,7 +723,7 @@ impl Verify {
             bad(self, "child flagged dead");
             return;
         }
-        if self.old && !self.remembered && !(*h).has(F_OLD) {
+        if self.old && !self.remembered && !(*h).has(F_OLD) && !self.extra.contains(&p) {
             let why = format!("old holder not remembered points to young child (child flags={:#x} holder_flags={:#x} child_ck={} region_kind={} holder_region_kind={} holder_region={})", (*h).flags(), (*header(self.holder)).flags(), (*h).kind(), kind_of(p), kind_of(self.holder), super::space::region_index(self.holder));
             bad(self, &why);
         }
@@ -719,7 +749,10 @@ pub unsafe fn verify_heap(label: &'static str) {
     let c = coll();
     space::close_alloc();
     let sp = &*SPACE.get();
-    let mut v = Verify { holder: 0, old: false, remembered: false, errors: 0, label };
+    let mut x = Collect(Default::default());
+    crate::coro::trace_dirty(&mut x);
+    super::root::trace_shared(&mut x);
+    let mut v = Verify { holder: 0, old: false, remembered: false, errors: 0, label, extra: x.0 };
     let n = sp.regions.len().min(sp.committed_regions + 1);
     let mut cells = 0usize;
     let mut stale = 0usize;
@@ -773,7 +806,7 @@ pub unsafe fn verify_heap(label: &'static str) {
 pub fn poll(vm: &mut Vm) {
     unsafe {
         let c = coll();
-        if !c.enabled || vm.native_depth != 0 {
+        if !c.enabled {
             return;
         }
         if c.stack_hi == 0 {

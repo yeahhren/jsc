@@ -84,11 +84,11 @@ fn reduce(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
 fn to_array(vm: &mut Vm, this: &Value) -> JsResult<Value> {
     let o = this_object(vm, this)?;
     let rec = direct(vm, &o)?;
-    let mut items = Vec::new();
+    let mut items = crate::gc::root::Rooted::new(Vec::new());
     while let Some(v) = vm.iterator_step(&rec)? {
         items.push(v);
     }
-    Ok(Value::Obj(vm.new_array(items)))
+    Ok(Value::Obj(vm.new_array(items.into_inner())))
 }
 
 pub fn init(vm: &mut Vm, proto: &Obj) {

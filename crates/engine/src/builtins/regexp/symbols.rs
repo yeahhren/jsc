@@ -149,7 +149,7 @@ fn symbol_replace(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> 
     if global {
         vm.put(&rx, "lastIndex", Value::Num(0.0))?;
     }
-    let mut results = Vec::new();
+    let mut results = crate::gc::root::Rooted::new(Vec::new());
     loop {
         let result = regexp_exec(vm, &rx, &s)?;
         if result.is_null() {
@@ -165,7 +165,7 @@ fn symbol_replace(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> 
     }
     let mut out: Vec<u16> = Vec::new();
     let mut next = 0usize;
-    for result in results {
+    for result in results.iter().cloned() {
         let View::Obj(ro) = (&result).view() else { continue };
         let len_v = vm.get_str(ro, "length")?;
         let n_captures = (vm.to_length(&len_v)? as usize).saturating_sub(1);
@@ -246,16 +246,16 @@ fn symbol_split(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
         View::Undefined => u32::MAX,
         v => vm.to_uint32(&v.to_value())?,
     };
-    let mut parts: Vec<Value> = Vec::new();
+    let mut parts = crate::gc::root::Rooted::new(Vec::<Value>::new());
     if lim == 0 {
-        return Ok(Value::Obj(vm.new_array(parts)));
+        return Ok(Value::Obj(vm.new_array(parts.into_inner())));
     }
     let size = s.len();
     if size == 0 {
         if regexp_exec(vm, &splitter, &s)?.is_null() {
             parts.push(Value::Str(s));
         }
-        return Ok(Value::Obj(vm.new_array(parts)));
+        return Ok(Value::Obj(vm.new_array(parts.into_inner())));
     }
     let (mut p, mut q) = (0usize, 0usize);
     while q < size {
@@ -272,7 +272,7 @@ fn symbol_split(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
         }
         parts.push(Value::Str(s.slice(p, q)));
         if parts.len() as u32 == lim {
-            return Ok(Value::Obj(vm.new_array(parts)));
+            return Ok(Value::Obj(vm.new_array(parts.into_inner())));
         }
         p = e;
         let len_v = vm.get_str(zo, "length")?;
@@ -280,13 +280,13 @@ fn symbol_split(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
         for i in 1..=captures {
             parts.push(vm.get(zo, &PropKey::Index(i as u32))?);
             if parts.len() as u32 == lim {
-                return Ok(Value::Obj(vm.new_array(parts)));
+                return Ok(Value::Obj(vm.new_array(parts.into_inner())));
             }
         }
         q = p;
     }
     parts.push(Value::Str(s.slice(p, size)));
-    Ok(Value::Obj(vm.new_array(parts)))
+    Ok(Value::Obj(vm.new_array(parts.into_inner())))
 }
 
 fn fast_match(vm: &mut Vm, rx: &Obj, s: &JsStr, c: &Compiled) -> JsResult<Value> {

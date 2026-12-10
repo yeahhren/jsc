@@ -14,7 +14,7 @@ struct State {
     allowed: Option<Vec<PropKey>>,
     gap: Vec<u16>,
     indent: Vec<u16>,
-    stack: Vec<Obj>,
+    stack: crate::gc::root::Rooted<Vec<Obj>>,
     out: Vec<u16>,
 }
 
@@ -337,7 +337,7 @@ fn build_allowed(vm: &mut Vm, list: &Obj) -> JsResult<Vec<PropKey>> {
 }
 
 pub fn stringify(vm: &mut Vm, args: &[Value]) -> JsResult<Value> {
-    let mut st = State { replacer: None, allowed: None, gap: Vec::new(), indent: Vec::new(), stack: Vec::new(), out: Vec::new() };
+    let mut st = State { replacer: None, allowed: None, gap: Vec::new(), indent: Vec::new(), stack: crate::gc::root::Rooted::new(Vec::new()), out: Vec::new() };
     if let View::Obj(r) = (&arg(args, 1)).view() {
         if r.is_callable() {
             st.replacer = Some(Value::Obj(r.clone()));

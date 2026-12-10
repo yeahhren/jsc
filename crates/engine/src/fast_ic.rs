@@ -798,6 +798,8 @@ pub fn symbols() -> Vec<(&'static str, usize)> {
         ("ov_f_newarray", ov_f_newarray as *const () as usize),
         ("ov_f_arraypush", ov_f_arraypush as *const () as usize),
         ("ov_f_barrier", ov_f_barrier as *const () as usize),
+        ("ov_gc_alloc_slow", crate::gc::abi::ov_gc_alloc_slow as *const () as usize),
+        ("ov_gc_alloc_abi", crate::gc::abi::ov_gc_alloc_abi as *const () as usize),
         ("ov_f_getelem_ic", ov_f_getelem_ic as *const () as usize),
         ("ov_f_setelem_ic", ov_f_setelem_ic as *const () as usize),
         ("ov_f_hofguard", ov_f_hofguard as *const () as usize),

@@ -104,6 +104,7 @@ fn element_fn(vm: &mut Vm, agg: Rc<Aggregate>, index: usize, mode: Mode, cap: Ca
             (Mode::AllSettled, true) => settle_entry(vm, "rejected", "reason", x),
             _ => x,
         };
+        crate::gc::collect::shade_value(&stored);
         agg.values.borrow_mut()[index] = stored;
         agg.remaining.set(agg.remaining.get() - 1);
         if agg.remaining.get() == 0 {
@@ -129,6 +130,7 @@ fn combine(vm: &mut Vm, c: &Value, iterable: Value, mode: Mode, cap: &Capability
     }
     let rec = vm.get_iterator(&iterable)?;
     let agg = Rc::new(Aggregate { values: RefCell::new(Vec::new()), remaining: Cell::new(1) });
+    crate::gc::root::share(Rc::downgrade(&agg));
     let mut index = 0;
     loop {
         let item = match vm.iterator_step(&rec) {

@@ -126,7 +126,7 @@ fn enumerable_own(vm: &mut Vm, o: &Obj, kind: Kind) -> JsResult<Vec<Value>> {
     if let Some(v) = enumerable_own_fast(vm, o, &kind) {
         return Ok(v);
     }
-    let mut out = Vec::new();
+    let mut out = crate::gc::root::Rooted::new(Vec::new());
     for key in vm.own_keys(o)? {
         if key.is_symbol() {
             continue;
@@ -147,7 +147,7 @@ fn enumerable_own(vm: &mut Vm, o: &Obj, kind: Kind) -> JsResult<Vec<Value>> {
             }
         }
     }
-    Ok(out)
+    Ok(out.into_inner())
 }
 
 fn set_integrity(vm: &mut Vm, o: &Obj, frozen: bool) -> JsResult<bool> {

@@ -69,11 +69,11 @@ impl Vm {
 
     pub fn iterate_to_vec(&mut self, v: &Value) -> JsResult<Vec<Value>> {
         let rec = self.get_iterator(v)?;
-        let mut out = Vec::new();
+        let mut out = crate::gc::root::Rooted::new(Vec::new());
         while let Some(x) = self.iterator_step(&rec)? {
             out.push(x);
         }
-        Ok(out)
+        Ok(out.into_inner())
     }
 
     pub fn create_iter_result(&mut self, value: Value, done: bool) -> Value {
@@ -86,10 +86,10 @@ impl Vm {
     pub fn array_like_to_vec(&mut self, o: &Obj) -> JsResult<Vec<Value>> {
         let len = self.get_str(o, "length")?;
         let len = self.to_length(&len)? as u32;
-        let mut out = Vec::with_capacity(len as usize);
+        let mut out = crate::gc::root::Rooted::new(Vec::with_capacity(len as usize));
         for i in 0..len {
             out.push(self.get(o, &PropKey::Index(i))?);
         }
-        Ok(out)
+        Ok(out.into_inner())
     }
 }

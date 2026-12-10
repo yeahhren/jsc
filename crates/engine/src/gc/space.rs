@@ -355,6 +355,45 @@ pub unsafe fn clear_start(p: usize) {
     *(s.starts as *mut u64).add(o >> 6) &= !(1u64 << (o & 63));
 }
 
+pub fn find_cell(a: usize) -> Option<usize> {
+    unsafe {
+        let s = &*SPACE.get();
+        let i = a.wrapping_sub(s.base) >> REGION_SHIFT;
+        if i >= s.regions.len() || s.regions[i].kind == R_FREE {
+            return None;
+        }
+        let start = s.base + (i << REGION_SHIFT);
+        if a >= start + s.regions[i].top as usize {
+            return None;
+        }
+        let bm = s.starts as *const u64;
+        let first = (start - s.base) >> 4;
+        let mut o = (a + HEADER - s.base) >> 4;
+        let lim = (start + s.regions[i].top as usize - s.base) >> 4;
+        if o >= lim {
+            o = lim - 1;
+        }
+        loop {
+            let w = o >> 6;
+            let m = if o & 63 == 63 { u64::MAX } else { (1u64 << ((o & 63) + 1)) - 1 };
+            let bits = *bm.add(w) & m;
+            if bits != 0 {
+                let b = (w << 6) + 63 - bits.leading_zeros() as usize;
+                if b < first {
+                    return None;
+                }
+                let p = s.base + (b << 4);
+                let h = &*(p as *const Header).sub(1);
+                return if a + HEADER >= p && a < p - HEADER + h.size as usize { Some(p) } else { None };
+            }
+            if (w << 6) <= first {
+                return None;
+            }
+            o = (w << 6) - 1;
+        }
+    }
+}
+
 #[inline]
 pub fn is_cell_start(p: usize) -> bool {
     unsafe {

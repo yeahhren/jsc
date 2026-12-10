@@ -318,6 +318,9 @@ fn init_registry(vm: &mut Vm) {
             return vm.type_error("Invalid value used as unregister token");
         }
         with_registry(this, |r| r.tokens.borrow_mut().push(token));
+        if let Some(o) = this.as_object() {
+            o.0.barrier();
+        }
         Ok(Value::Undefined)
     });
     vm.def_fn(&proto, "unregister", 1, |vm, this, args, _| {

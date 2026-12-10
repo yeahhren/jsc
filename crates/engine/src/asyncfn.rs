@@ -122,6 +122,10 @@ impl HandlerFn for AsyncCo {
 
     fn resume(&self, vm: &mut Vm, v: Value, rejected: bool) -> JsResult<Value> {
         let mode = if rejected { Resume::Throw(v) } else { Resume::Next(v) };
+        let me = self.me.upgrade();
+        if let Some(c) = &me {
+            vm.temp_roots.push(c.clone());
+        }
         let pending = match self.rec_ptr() {
             Some(p) => {
                 let prev = std::mem::replace(&mut vm.inline_rec, p as usize);
@@ -130,12 +134,16 @@ impl HandlerFn for AsyncCo {
                 r
             }
             None => {
-                let Some(frame) = self.frame.borrow_mut().take() else {
-                    return Ok(Value::Undefined);
-                };
-                step(vm, self, frame, Some(mode))
+                let frame = self.frame.borrow_mut().take();
+                match frame {
+                    Some(frame) => step(vm, self, frame, Some(mode)),
+                    None => None,
+                }
             }
         };
+        if me.is_some() {
+            vm.temp_roots.pop();
+        }
         if let Some(v) = pending {
             if let Some(co) = self.me.upgrade() {
                 suspend(vm, co, v);

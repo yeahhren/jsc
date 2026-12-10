@@ -36,7 +36,11 @@ fn bound_format(vm: &mut Vm, data: &Rc<DateTimeFormatData>) -> Obj {
 pub fn init(vm: &mut Vm, proto: &Obj) {
     def_getter(vm, proto, PropKey::name("format"), "format", |vm, this| {
         let data = unwrap(vm, this, "format")?;
-        Ok(Value::Obj(bound_format(vm, &data)))
+        let f = bound_format(vm, &data);
+        if let Some(o) = this.as_object() {
+            o.0.barrier();
+        }
+        Ok(Value::Obj(f))
     });
     vm.def_fn(proto, "formatToParts", 1, |vm, this, args, _| {
         let data = require(vm, this, "formatToParts")?;

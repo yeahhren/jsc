@@ -4,6 +4,7 @@ use crate::elems::{HOLE_BITS, HOLE_INT};
 use crate::native::arg;
 use crate::object::Obj;
 use crate::string::JsStr;
+use crate::gc::root::Rooted;
 use crate::value::{JsResult, Value};
 use crate::vm::Vm;
 use std::cmp::Ordering;
@@ -106,8 +107,8 @@ fn sort_default_objects(vm: &mut Vm, items: &mut Vec<Value>) -> JsResult<()> {
             Ok(kx < ky)
         })?;
     }
-    let mut slots: Vec<Option<Value>> = items.drain(..).map(Some).collect();
-    items.extend(idx.iter().map(|&i| slots[i as usize].take().unwrap_or(Value::Undefined)));
+    let old = std::mem::take(items);
+    items.extend(idx.iter().map(|&i| old[i as usize].clone()));
     Ok(())
 }
 
@@ -123,16 +124,16 @@ fn sort_default(vm: &mut Vm, items: &mut Vec<Value>) -> JsResult<()> {
         let mut ints: Vec<i32> = items.iter().map(|v| small_int(v).unwrap_or(0)).collect();
         ints.sort_by(|a, b| int_text_order(*a, *b));
         items.clear();
-        items.extend(ints.into_iter().map(|i| Value::Num(i as f64)));
+        items.extend(ints.into_iter().map(Value::int));
         return Ok(());
     }
-    let mut keyed: Vec<(JsStr, Value)> = Vec::with_capacity(items.len());
-    for v in items.drain(..) {
-        let k = vm.to_string(&v)?;
-        keyed.push((k, v));
+    let mut keyed: Vec<(JsStr, u32)> = Vec::with_capacity(items.len());
+    for (i, v) in items.iter().enumerate() {
+        keyed.push((vm.to_string(v)?, i as u32));
     }
     keyed.sort_by(|a, b| a.0.cmp(&b.0));
-    items.extend(keyed.into_iter().map(|(_, v)| v));
+    let old = std::mem::take(items);
+    items.extend(keyed.into_iter().map(|(_, i)| old[i as usize].clone()));
     Ok(())
 }
 
@@ -165,7 +166,7 @@ fn dense_collect(vm: &Vm, o: &Obj, len: f64, skip_holes: bool) -> Option<(Vec<Va
             if x == HOLE_INT {
                 holes += 1;
             } else {
-                items.push(Value::Num(x as f64));
+                items.push(Value::int(x));
             }
         }
     } else if let Some(xs) = e.f64s() {
@@ -195,7 +196,7 @@ fn collect(vm: &mut Vm, o: &Obj, len: f64, skip_holes: bool) -> JsResult<(Vec<Va
     if let Some(r) = dense_collect(vm, o, len, skip_holes) {
         return Ok(r);
     }
-    let mut items = Vec::new();
+    let mut items = Rooted::new(Vec::new());
     let mut undef = 0usize;
     let mut k = 0.0;
     while k < len {
@@ -209,7 +210,7 @@ fn collect(vm: &mut Vm, o: &Obj, len: f64, skip_holes: bool) -> JsResult<(Vec<Va
         }
         k += 1.0;
     }
-    Ok((items, undef))
+    Ok((items.into_inner(), undef))
 }
 
 fn dense_store(vm: &Vm, o: &Obj, len: f64, items: Vec<Value>, undef: usize) -> Result<(), Vec<Value>> {
@@ -245,14 +246,16 @@ fn sort(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
     if len < 2.0 {
         return Ok(Value::Obj(o));
     }
-    let (mut items, undef) = collect(vm, &o, len, true)?;
+    let (items, undef) = collect(vm, &o, len, true)?;
+    let mut items = Rooted::new(items);
     sort_items(vm, &cmp, &mut items)?;
     let n = items.len();
-    let items = match dense_store(vm, &o, len, items, undef) {
+    let items = match dense_store(vm, &o, len, items.into_inner(), undef) {
         Ok(()) => return Ok(Value::Obj(o)),
-        Err(items) => items,
+        Err(items) => Rooted::new(items),
     };
-    for (i, v) in items.into_iter().enumerate() {
+    for i in 0..n {
+        let v = items[i].clone();
         put_index(vm, &o, i as f64, v)?;
     }
     let mut k = n as f64;
@@ -275,8 +278,10 @@ fn to_sorted(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
     if len > 4294967295.0 {
         return vm.range_error("Invalid array length");
     }
-    let (mut items, undef) = collect(vm, &o, len, false)?;
+    let (items, undef) = collect(vm, &o, len, false)?;
+    let mut items = Rooted::new(items);
     sort_items(vm, &cmp, &mut items)?;
+    let mut items = items.into_inner();
     items.extend(std::iter::repeat_n(Value::Undefined, undef));
     Ok(Value::Obj(vm.new_array(items)))
 }

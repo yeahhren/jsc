@@ -24,6 +24,35 @@ pub struct CoRec {
     pub this: Value,
     pub func: Obj,
     pub ff: FastFn,
+    pub dirty: bool,
+}
+
+static mut DIRTY: Vec<*const CoRec> = Vec::new();
+
+unsafe fn mark_dirty(r: &mut CoRec) {
+    if !r.dirty {
+        r.dirty = true;
+        (*std::ptr::addr_of_mut!(DIRTY)).push(r as *const CoRec);
+    }
+}
+
+pub fn trace_dirty(t: &mut dyn Tracer) {
+    unsafe {
+        let d = &mut *std::ptr::addr_of_mut!(DIRTY);
+        for p in d.iter() {
+            (**p).trace(t);
+        }
+    }
+}
+
+pub fn clear_dirty() {
+    unsafe {
+        let d = &mut *std::ptr::addr_of_mut!(DIRTY);
+        for p in d.iter() {
+            (*(*p as *mut CoRec)).dirty = false;
+        }
+        d.clear();
+    }
 }
 
 pub fn resumable(code: &FuncCode) -> bool {
@@ -32,12 +61,21 @@ pub fn resumable(code: &FuncCode) -> bool {
 
 impl CoRec {
     pub fn new(code: Rc<FuncCode>, cenv: Option<Env>, this: Value, func: Obj, ff: FastFn) -> Box<CoRec> {
-        Box::new(CoRec { state: 0, mode: MODE_NEXT, val: Value::Undefined, env: 0, tries: Vec::new(), slots: Vec::new(), code, cenv, this, func, ff })
+        Box::new(CoRec { state: 0, mode: MODE_NEXT, val: Value::Undefined, env: 0, tries: Vec::new(), slots: Vec::new(), code, cenv, this, func, ff, dirty: false })
     }
 }
 
 impl Drop for CoRec {
     fn drop(&mut self) {
+        if self.dirty {
+            unsafe {
+                let d = &mut *std::ptr::addr_of_mut!(DIRTY);
+                let me = self as *const CoRec;
+                if let Some(i) = d.iter().position(|p| *p == me) {
+                    d.swap_remove(i);
+                }
+            }
+        }
         if self.env != 0 {
             drop(unsafe { std::mem::transmute::<usize, Env>(self.env) });
             self.env = 0;
@@ -94,7 +132,9 @@ pub unsafe fn resume(vm: &mut Vm, rec: *mut CoRec, mode: Resume) -> JsResult<Ste
         Resume::Return(v) => (MODE_RETURN, v),
     };
     (*rec).mode = m;
+    crate::gc::collect::shade_value(&v);
     (*rec).val = v;
+    mark_dirty(&mut *rec);
     run(vm, rec, &[])
 }
 
@@ -162,6 +202,15 @@ pub unsafe extern "C" fn ov_r_save(rec: *mut CoRec, base: *mut Value, live: u32,
     }
     r.env = env;
     r.state = state;
+    if crate::gc::collect::marking() {
+        for v in r.slots.iter() {
+            crate::gc::collect::shade_value(v);
+        }
+        if env != 0 {
+            crate::gc::collect::shade_env(env);
+        }
+    }
+    mark_dirty(r);
 }
 
 #[no_mangle]

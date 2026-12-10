@@ -317,7 +317,8 @@ fn emit(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
         }
         v
     };
-    for f in &list {
+    let list = crate::gc::root::Rooted::new(list);
+    for f in list.iter() {
         let r = vm.call(f, this, rest)?;
         after(vm, this, r, args)?;
     }
@@ -469,6 +470,7 @@ fn remove(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
         }
         v
     };
+    let items = crate::gc::root::Rooted::new(items);
     let mut position = None;
     for i in (0..items.len()).rev() {
         if crate::convert::strict_equals(&items[i], &listener) || crate::convert::strict_equals(&listener_of(vm, &items[i])?, &listener) {
@@ -480,7 +482,7 @@ fn remove(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
     if !plain_array(vm, &lo) || lo.borrow().props.elems().len() != items.len() {
         return fallback(vm);
     }
-    let mut rest = items;
+    let mut rest = items.into_inner();
     rest.remove(pos);
     let n = rest.len();
     {

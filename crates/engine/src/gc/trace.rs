@@ -310,6 +310,12 @@ impl Trace for crate::string::JsStr {
     fn trace(&self, _t: &mut dyn Tracer) {}
 }
 
+impl Trace for crate::elems::Elems {
+    fn trace(&self, t: &mut dyn Tracer) {
+        self.for_each_obj(&mut |o| t.obj(o));
+    }
+}
+
 impl Trace for crate::interp::TryHandler {
     fn trace(&self, t: &mut dyn Tracer) {
         self.env.trace(t);

@@ -249,7 +249,7 @@ fn map(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
     let cb = Cb::new(vm, f, arg(args, 1), 3);
     let (a, fresh) = species_create_ex(vm, &o, len)?;
     let fast = len <= FAST_LIMIT && pristine(&a, fresh);
-    let mut out = crate::elems::Elems::default();
+    let mut out = crate::gc::root::Rooted::new(crate::elems::Elems::default());
     let mut k = 0.0;
     while k < len {
         if let Some(v) = present(vm, &o, k)? {
@@ -270,7 +270,7 @@ fn map(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
     }
     if fast {
         out.resize_holes(len as usize);
-        flush(vm, &a, out, len)?;
+        flush(vm, &a, out.into_inner(), len)?;
     }
     Ok(Value::Obj(a))
 }
@@ -282,7 +282,7 @@ fn filter(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
     let cb = Cb::new(vm, f, arg(args, 1), 3);
     let (a, fresh) = species_create_ex(vm, &o, 0.0)?;
     let fast = len <= FAST_LIMIT && pristine(&a, fresh);
-    let mut out = crate::elems::Elems::default();
+    let mut out = crate::gc::root::Rooted::new(crate::elems::Elems::default());
     let mut to = 0.0;
     let mut k = 0.0;
     while k < len {
@@ -303,7 +303,7 @@ fn filter(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
     }
     if fast {
         let n = out.len() as f64;
-        flush(vm, &a, out, n)?;
+        flush(vm, &a, out.into_inner(), n)?;
     }
     Ok(Value::Obj(a))
 }

@@ -247,13 +247,14 @@ fn sp_serialize(vm: &mut Vm, _: &Value, args: &[Value], _: Option<&Obj>) -> JsRe
         None => {
             let lenv = vm.get_str(&list, "length")?;
             let n = vm.to_length(&lenv)? as u64;
-            let mut v = Vec::with_capacity(n as usize);
+            let mut v = crate::gc::root::Rooted::new(Vec::with_capacity(n as usize));
             for i in 0..n {
                 v.push(vm.get(&list, &crate::property::PropKey::Index(i as u32))?);
             }
-            v
+            v.into_inner()
         }
     };
+    let items = crate::gc::root::Rooted::new(items);
     let mut out: Vec<u16> = Vec::new();
     let mut i = 0;
     while i + 1 < items.len() {

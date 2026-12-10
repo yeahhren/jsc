@@ -457,7 +457,20 @@ pub fn parse(vm: &mut Vm, args: &[Value]) -> JsResult<Value> {
     if callable {
         let root = vm.new_object();
         root.set_raw("", value, crate::property::ALL);
+        let rec = crate::gc::root::Rooted::new(rec);
         return internalize(vm, &root, PropKey::name(""), &reviver, &rec);
     }
     Ok(value)
+}
+
+impl crate::gc::trace::Trace for Rec {
+    fn trace(&self, t: &mut dyn crate::gc::trace::Tracer) {
+        if let Some(d) = &self.0 {
+            d.value.trace(t);
+            d.elements.trace(t);
+            for (_, r) in d.entries.iter() {
+                r.trace(t);
+            }
+        }
+    }
 }

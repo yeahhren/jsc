@@ -1,7 +1,9 @@
+pub mod abi;
 mod global;
 pub mod capture;
 pub mod collect;
 pub mod handle;
+pub mod root;
 pub mod roots;
 pub mod space;
 pub(crate) mod sys;

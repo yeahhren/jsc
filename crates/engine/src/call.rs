@@ -35,6 +35,7 @@ impl Vm {
         if self.depth >= self.max_depth {
             return self.range_error("Maximum call stack size exceeded");
         }
+        let _roots = crate::gc::root::ArgsRoot::new(this, args);
         let fd = unsafe { &*f.0.data.as_ptr() };
         if let Class::Function(k) = &fd.class {
             match &**k {
@@ -113,6 +114,7 @@ impl Vm {
             return self.type_error("value is not a constructor");
         }
         let nt = new_target.cloned().unwrap_or_else(|| fo.clone());
+        let _roots = crate::gc::root::ArgsRoot::args(args);
         if self.depth >= self.max_depth {
             return self.range_error("Maximum call stack size exceeded");
         }
@@ -254,6 +256,7 @@ impl Vm {
         if self.depth >= self.max_depth {
             return self.range_error("Maximum call stack size exceeded");
         }
+        let _roots = crate::gc::root::ArgsRoot::new(this, args);
         let ctx = crate::fast::FastCtx { code: p.code, env: p.env, this, func: p.func, nt: std::ptr::null() };
         let mut out = std::mem::MaybeUninit::<Value>::uninit();
         self.depth += 1;

@@ -51,7 +51,11 @@ fn resolved_options(vm: &mut Vm, data: &CollatorData) -> Value {
 pub fn init(vm: &mut Vm, proto: &Obj) {
     def_getter(vm, proto, PropKey::name("compare"), "compare", |vm, this| {
         let data = this_collator(vm, this, "compare")?;
-        Ok(Value::Obj(bound_compare(vm, &data)))
+        let f = bound_compare(vm, &data);
+        if let Some(o) = this.as_object() {
+            o.0.barrier();
+        }
+        Ok(Value::Obj(f))
     });
     vm.def_fn(proto, "resolvedOptions", 0, |vm, this, _, _| {
         let data = this_collator(vm, this, "resolvedOptions")?;

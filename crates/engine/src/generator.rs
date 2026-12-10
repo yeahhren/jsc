@@ -32,13 +32,18 @@ fn gen_object(vm: &mut Vm, f: &Obj, state: GenState) -> JsResult<Value> {
 }
 
 pub fn start_native(vm: &mut Vm, f: &Obj, code: std::rc::Rc<crate::bytecode::FuncCode>, cenv: Option<crate::env::Env>, this: &Value, rf: crate::fast::FastFn, args: &[Value]) -> JsResult<Value> {
-    let mut rec = CoRec::new(code, cenv, this.clone(), *f, rf);
-    let p: *mut CoRec = &mut *rec;
+    let mut rec = crate::gc::root::Rooted::new(CoRec::new(code, cenv, this.clone(), *f, rf));
+    let p: *mut CoRec = &mut **rec;
     match unsafe { crate::coro::run(vm, p, args)? } {
         Step::Suspend(_) | Step::Raw(_) | Step::Await(_) => {}
         Step::Done(_) => return vm.type_error("generator did not start"),
     }
-    gen_object(vm, f, GenState { frame: None, status: GenStatus::Start, co: Some(rec) })
+    let st = GenState { frame: None, status: GenStatus::Start, co: None };
+    let g = gen_object(vm, f, st)?;
+    if let Some(o) = g.as_object() {
+        with_state(o, |s| s.co = Some(rec.into_inner()));
+    }
+    Ok(g)
 }
 
 fn co_ptr(o: &Obj) -> Option<*mut CoRec> {
