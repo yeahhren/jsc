@@ -5,6 +5,7 @@ use crate::object::Obj;
 use crate::string::JsStr;
 use crate::value::{JsResult, Value};
 use crate::vm::Vm;
+use std::cmp::Ordering;
 use std::mem::ManuallyDrop;
 
 fn order(vm: &mut Vm, r: Value) -> JsResult<bool> {
@@ -26,16 +27,90 @@ fn sort_with(vm: &mut Vm, cmp: &Value, items: &mut Vec<Value>) -> JsResult<()> {
     Ok(())
 }
 
+fn digits(x: u64) -> u32 {
+    let mut d = 1;
+    let mut p = 10u64;
+    while x >= p {
+        d += 1;
+        p *= 10;
+    }
+    d
+}
+
+fn decimal_order(a: u64, b: u64) -> Ordering {
+    let (da, db) = (digits(a), digits(b));
+    match da.cmp(&db) {
+        Ordering::Equal => a.cmp(&b),
+        Ordering::Less => (a * 10u64.pow(db - da)).cmp(&b).then(Ordering::Less),
+        Ordering::Greater => a.cmp(&(b * 10u64.pow(da - db))).then(Ordering::Greater),
+    }
+}
+
+fn int_text_order(a: i32, b: i32) -> Ordering {
+    match (a < 0, b < 0) {
+        (true, false) => Ordering::Less,
+        (false, true) => Ordering::Greater,
+        _ => decimal_order(a.unsigned_abs() as u64, b.unsigned_abs() as u64),
+    }
+}
+
+fn small_int(v: &Value) -> Option<i32> {
+    let n = v.as_num()?;
+    let i = n as i32;
+    if i as f64 == n && (i != 0 || n.to_bits() == 0) {
+        Some(i)
+    } else {
+        None
+    }
+}
+
+fn sort_default_objects(vm: &mut Vm, items: &mut Vec<Value>) -> JsResult<()> {
+    let mut keys: Vec<Option<JsStr>> = Vec::with_capacity(items.len());
+    for v in items.iter() {
+        keys.push(if v.is_object() || v.is_sym() { None } else { Some(vm.to_string(v)?) });
+    }
+    let mut idx: Vec<u32> = (0..items.len() as u32).collect();
+    {
+        let items = &*items;
+        let key = |vm: &mut Vm, i: u32| -> JsResult<JsStr> {
+            match &keys[i as usize] {
+                Some(k) => Ok(k.clone()),
+                None => vm.to_string(&items[i as usize]),
+            }
+        };
+        sort_by(&mut idx, |x, y| {
+            let kx = key(vm, x)?;
+            let ky = key(vm, y)?;
+            Ok(kx < ky)
+        })?;
+    }
+    let mut slots: Vec<Option<Value>> = items.drain(..).map(Some).collect();
+    items.extend(idx.iter().map(|&i| slots[i as usize].take().unwrap_or(Value::Undefined)));
+    Ok(())
+}
+
 fn sort_default(vm: &mut Vm, items: &mut Vec<Value>) -> JsResult<()> {
+    if items.iter().any(|v| v.is_object()) {
+        return sort_default_objects(vm, items);
+    }
+    if items.iter().all(|v| v.is_str()) {
+        items.sort_by(|a, b| a.as_str().unwrap().units().cmp(b.as_str().unwrap().units()));
+        return Ok(());
+    }
+    if items.iter().all(|v| small_int(v).is_some()) {
+        let mut ints: Vec<i32> = items.iter().map(|v| small_int(v).unwrap_or(0)).collect();
+        ints.sort_by(|a, b| int_text_order(*a, *b));
+        items.clear();
+        items.extend(ints.into_iter().map(|i| Value::Num(i as f64)));
+        return Ok(());
+    }
     let mut keyed: Vec<(JsStr, Value)> = Vec::with_capacity(items.len());
     for v in items.drain(..) {
         let k = vm.to_string(&v)?;
         keyed.push((k, v));
     }
-    let mut idx: Vec<u32> = (0..keyed.len() as u32).collect();
-    sort_by(&mut idx, |x, y| Ok(keyed[x as usize].0 < keyed[y as usize].0))?;
-    let mut slots: Vec<Option<Value>> = keyed.into_iter().map(|(_, v)| Some(v)).collect();
-    items.extend(idx.iter().map(|&i| slots[i as usize].take().unwrap_or(Value::Undefined)));
+    keyed.sort_by(|a, b| a.0.cmp(&b.0));
+    items.extend(keyed.into_iter().map(|(_, v)| v));
     Ok(())
 }
 
