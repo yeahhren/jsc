@@ -33,6 +33,13 @@ pub fn job<C: Trace + 'static, F: FnOnce(&mut Vm, C) -> JsResult<()> + 'static>(
 pub trait HandlerFn {
     fn call(&self, vm: &mut Vm, v: Value) -> JsResult<Value>;
     fn trace(&self, t: &mut dyn Tracer);
+    fn resume(&self, vm: &mut Vm, v: Value, rejected: bool) -> JsResult<Value> {
+        if rejected {
+            Err(v)
+        } else {
+            self.call(vm, v)
+        }
+    }
 }
 
 struct HandlerCap<C, F> {

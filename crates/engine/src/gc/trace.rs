@@ -373,7 +373,7 @@ impl Trace for crate::promise::Handler {
     fn trace(&self, t: &mut dyn Tracer) {
         match self {
             crate::promise::Handler::Js(v) => v.trace(t),
-            crate::promise::Handler::Native(n) => n.trace(t),
+            crate::promise::Handler::Native(n) | crate::promise::Handler::Resume(n) => n.trace(t),
             crate::promise::Handler::Pass => {}
         }
     }

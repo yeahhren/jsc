@@ -15,6 +15,7 @@ use crate::gc::trace::{Leaf, Trace, Tracer};
 pub enum Handler {
     Js(Value),
     Native(NativeHandler),
+    Resume(NativeHandler),
     Pass,
 }
 
@@ -123,6 +124,12 @@ impl Vm {
             Handler::Native(f) => {
                 self.temp_roots.push(f.clone());
                 let out = f.call(self, value);
+                self.temp_roots.pop();
+                out
+            }
+            Handler::Resume(f) => {
+                self.temp_roots.push(f.clone());
+                let out = f.resume(self, value, rejected);
                 self.temp_roots.pop();
                 out
             }
@@ -253,6 +260,13 @@ impl Vm {
                 if strict_equals(&ctor, c) {
                     return Ok(x);
                 }
+            }
+        }
+        if let (Some(ic), View::Obj(co)) = (self.intr.ctors.get("Promise"), c.view()) {
+            if ic.ptr_eq(co) {
+                let p = self.new_promise();
+                self.resolve_promise(&p, x);
+                return Ok(Value::Obj(p));
             }
         }
         let cap = self.new_capability(c)?;
