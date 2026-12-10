@@ -904,6 +904,13 @@ impl PropMap {
         }
     }
 
+    pub fn shaped_key_at(&self, i: usize) -> Option<&PropKey> {
+        match (&self.dict, &self.shape) {
+            (None, Some(s)) => s.keys().get(i),
+            _ => None,
+        }
+    }
+
     pub fn named_keys(&self) -> Box<dyn Iterator<Item = &PropKey> + '_> {
         match (&self.dict, &self.shape) {
             (Some(d), _) => Box::new(d.keys()),

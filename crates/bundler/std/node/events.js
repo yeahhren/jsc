@@ -12,8 +12,14 @@ function checkListener(listener) {
   }
 }
 
+const N = __host.fn;
+const setup = N("events.setup");
+const initNative = N("events.init");
+
 function EventEmitter(opts) {
-  EventEmitter.init.call(this, opts);
+  const f = EventEmitter.init;
+  if (f === init) initNative(this, opts);
+  else f.call(this, opts);
 }
 
 EventEmitter.prototype._events = undefined;
@@ -23,14 +29,22 @@ EventEmitter.defaultMaxListeners = 10;
 EventEmitter.errorMonitor = errorMonitor;
 EventEmitter.captureRejectionSymbol = captureRejectionSymbol;
 
-EventEmitter.init = function (opts) {
+function initSlow(opts) {
   if (this._events === undefined || this._events === Object.getPrototypeOf(this)._events) {
     this._events = Object.create(null);
     this._eventsCount = 0;
   }
   this._maxListeners = this._maxListeners || undefined;
   if (opts && opts.captureRejections) this[kCapture] = true;
-};
+}
+const init = function (opts) { initNative(this, opts); };
+EventEmitter.init = init;
+setup("init", initSlow);
+setup("EventEmitter", EventEmitter);
+
+function _getMaxListeners(that) {
+  return that._maxListeners === undefined ? EventEmitter.defaultMaxListeners : that._maxListeners;
+}
 
 EventEmitter.prototype.setMaxListeners = function setMaxListeners(n) {
   if (typeof n !== "number" || n < 0 || Number.isNaN(n)) {
@@ -46,7 +60,7 @@ EventEmitter.prototype.getMaxListeners = function getMaxListeners() {
   return this._maxListeners === undefined ? EventEmitter.defaultMaxListeners : this._maxListeners;
 };
 
-EventEmitter.prototype.emit = function emit(type, ...args) {
+function emitSlow(type, ...args) {
   let doError = type === "error";
   const events = this._events;
   if (events !== undefined) {
@@ -77,7 +91,15 @@ EventEmitter.prototype.emit = function emit(type, ...args) {
     }
   }
   return true;
-};
+}
+
+function afterResult(that, result, type, ...args) {
+  if (that[kCapture]) addCatch(that, result, type, args);
+}
+
+setup("emit", emitSlow);
+setup("afterResult", afterResult);
+EventEmitter.prototype.emit = N("events.emit");
 
 function addCatch(that, promise, type, args) {
   try {
@@ -98,7 +120,7 @@ function addCatch(that, promise, type, args) {
   }
 }
 
-function addListener(target, type, listener, prepend) {
+function addListenerSlow(target, type, listener, prepend) {
   checkListener(listener);
   let events = target._events;
   let existing;
@@ -119,7 +141,7 @@ function addListener(target, type, listener, prepend) {
     if (typeof existing === "function") existing = events[type] = prepend ? [listener, existing] : [existing, listener];
     else if (prepend) existing.unshift(listener);
     else existing.push(listener);
-    const m = target.getMaxListeners();
+    const m = _getMaxListeners(target);
     if (m > 0 && existing.length > m && !existing.warned) {
       existing.warned = true;
       const w = new Error("Possible EventEmitter memory leak detected. " + existing.length + " " + String(type) + " listeners added to " + (target.constructor ? "[" + target.constructor.name + "]" : "[EventEmitter]") + ". MaxListeners is " + m + ". Use emitter.setMaxListeners() to increase limit");
@@ -130,26 +152,12 @@ function addListener(target, type, listener, prepend) {
   return target;
 }
 
-EventEmitter.prototype.addListener = function addListenerM(type, listener) { return addListener(this, type, listener, false); };
+setup("add", addListenerSlow);
+EventEmitter.prototype.addListener = N("events.addListener");
 EventEmitter.prototype.on = EventEmitter.prototype.addListener;
-EventEmitter.prototype.prependListener = function prependListener(type, listener) { return addListener(this, type, listener, true); };
+EventEmitter.prototype.prependListener = N("events.prependListener");
 
-function onceWrapper() {
-  if (!this.fired) {
-    this.target.removeListener(this.type, this.wrapFn);
-    this.fired = true;
-    if (arguments.length === 0) return this.listener.call(this.target);
-    return this.listener.apply(this.target, arguments);
-  }
-}
-
-function onceWrap(target, type, listener) {
-  const state = { fired: false, wrapFn: undefined, target, type, listener };
-  const wrapped = onceWrapper.bind(state);
-  wrapped.listener = listener;
-  state.wrapFn = wrapped;
-  return wrapped;
-}
+const onceWrap = N("events.onceWrap");
 
 EventEmitter.prototype.once = function once(type, listener) {
   checkListener(listener);
@@ -163,7 +171,7 @@ EventEmitter.prototype.prependOnceListener = function prependOnceListener(type, 
   return this;
 };
 
-EventEmitter.prototype.removeListener = function removeListener(type, listener) {
+function removeListenerSlow(type, listener) {
   checkListener(listener);
   const events = this._events;
   if (events === undefined) return this;
@@ -188,10 +196,12 @@ EventEmitter.prototype.removeListener = function removeListener(type, listener) 
     if (events.removeListener !== undefined) this.emit("removeListener", type, listener);
   }
   return this;
-};
+}
+setup("remove", removeListenerSlow);
+EventEmitter.prototype.removeListener = N("events.removeListener");
 EventEmitter.prototype.off = EventEmitter.prototype.removeListener;
 
-EventEmitter.prototype.removeAllListeners = function removeAllListeners(type) {
+function removeAllListenersSlow(type) {
   const events = this._events;
   if (events === undefined) return this;
   if (events.removeListener === undefined) {
@@ -220,7 +230,9 @@ EventEmitter.prototype.removeAllListeners = function removeAllListeners(type) {
     for (let i = listeners.length - 1; i >= 0; i--) this.removeListener(type, listeners[i]);
   }
   return this;
-};
+}
+setup("removeAll", removeAllListenersSlow);
+EventEmitter.prototype.removeAllListeners = N("events.removeAllListeners");
 
 function listeners(target, type, unwrap) {
   const events = target._events;
@@ -233,7 +245,7 @@ function listeners(target, type, unwrap) {
 
 EventEmitter.prototype.listeners = function (type) { return listeners(this, type, true); };
 EventEmitter.prototype.rawListeners = function (type) { return listeners(this, type, false); };
-EventEmitter.prototype.listenerCount = function (type, listener) {
+function listenerCountSlow(type, listener) {
   const events = this._events;
   if (events === undefined) return 0;
   const l = events[type];
@@ -241,7 +253,9 @@ EventEmitter.prototype.listenerCount = function (type, listener) {
   if (typeof l === "function") return listener == null || l === listener || l.listener === listener ? 1 : 0;
   if (listener == null) return l.length;
   return l.filter((x) => x === listener || x.listener === listener).length;
-};
+}
+setup("count", listenerCountSlow);
+EventEmitter.prototype.listenerCount = N("events.listenerCount");
 EventEmitter.listenerCount = (emitter, type) => emitter.listenerCount(type);
 EventEmitter.prototype.eventNames = function () { return this._eventsCount > 0 ? Reflect.ownKeys(this._events) : []; };
 
