@@ -68,6 +68,9 @@ pub struct Stats {
     pub typed_pcs: usize,
     pub num_pcs: usize,
     pub rounds: usize,
+    pub classes: usize,
+    pub open_classes: usize,
+    pub leaked_classes: usize,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -235,14 +238,275 @@ struct An<'a> {
     out: Vec<FnFacts>,
     changed: bool,
     callee_seen: Vec<HashMap<u32, Callee>>,
+    classes: HashMap<u32, HashMap<String, u32>>,
+    methods: HashMap<u32, String>,
+    by_name: HashMap<String, Vec<u32>>,
+    cls_off: bool,
+    this_in: Vec<Av>,
+    accessors: HashSet<u32>,
+    inst_leak: HashSet<u32>,
+    cls_leak: HashSet<u32>,
+    dyn_cls: HashSet<u32>,
+}
+
+const INST: u32 = 1 << 31;
+
+fn fid(v: Av) -> Option<usize> {
+    (v.f != 0 && v.f & (INST | TAG) == 0).then(|| (v.f - 1) as usize)
+}
+
+fn inst_of(v: Av) -> Option<u32> {
+    (v.f & INST != 0).then(|| (v.f & !INST) - 1)
 }
 
 fn is_plain_fn(c: &FuncCode) -> bool {
-    matches!(c.kind, ClosureKind::Normal | ClosureKind::Arrow) && !overture_engine::coro::resumable(c) && !c.is_class_constructor && c.simple_params
+    matches!(c.kind, ClosureKind::Normal | ClosureKind::Arrow | ClosureKind::Method) && !overture_engine::coro::resumable(c) && !c.is_class_constructor && c.simple_params
+}
+
+const TAG: u32 = 1 << 30;
+const FRESH: u32 = TAG | 1;
+const OBJECT: u32 = TAG | 2;
+const REFLECT: u32 = TAG | 3;
+const WRITER: u32 = TAG | 4;
+const WRITER_NAMES: &[&str] = &["assign", "defineProperty", "defineProperties", "setPrototypeOf", "getPrototypeOf"];
+
+struct Classes {
+    classes: HashMap<u32, HashMap<String, u32>>,
+    methods: HashMap<u32, String>,
+    by_name: HashMap<String, Vec<u32>>,
+    super_names: HashSet<String>,
+    accessors: HashSet<u32>,
+    self_leak: HashSet<u32>,
+}
+
+fn no_classes() -> Classes {
+    Classes { classes: HashMap::new(), methods: HashMap::new(), by_name: HashMap::new(), super_names: HashSet::new(), accessors: HashSet::new(), self_leak: HashSet::new() }
+}
+
+fn scan_classes(all: &[Rc<FuncCode>], kids: &[Vec<u32>]) -> Classes {
+    let mut out = no_classes();
+    let mut written: HashSet<String> = HashSet::new();
+    for c in all {
+        for op in &c.ops {
+            match op {
+                Op::SetProp(s) | Op::DeleteProp(s) | Op::SetSuperProp(s) => {
+                    written.insert(c.strs[*s as usize].to_string());
+                }
+                Op::GetProp(s) | Op::GetGlobal(s) => {
+                    let n = c.strs[*s as usize].to_string();
+                    if matches!(n.as_str(), "__lookupGetter__" | "__lookupSetter__" | "__defineGetter__" | "__defineSetter__") {
+                        return out;
+                    }
+                }
+                Op::SetSuperElem => return out,
+                Op::SetGlobal(s) | Op::DeclareGlobalFunc(s) | Op::InitGlobalLex(s) if matches!(c.strs[*s as usize].to_string().as_str(), "Object" | "Reflect") => return out,
+                Op::GetSuperProp(s) => {
+                    out.super_names.insert(c.strs[*s as usize].to_string());
+                }
+                _ => {}
+            }
+        }
+    }
+    for (f, c) in all.iter().enumerate() {
+        if !c.ops.iter().any(|o| matches!(o, Op::ClassCreate(_))) {
+            continue;
+        }
+        let Some(plan) = plan::build_for_analysis(c) else { continue };
+        for (pc, op) in c.ops.iter().enumerate() {
+            let Op::ClassCreate(x) = op else { continue };
+            if *x % 2 == 1 || plan.depth[pc] < 0 {
+                continue;
+            }
+            let Some(&ctor) = kids[f].get((*x / 2) as usize) else { continue };
+            let cc = &all[ctor as usize];
+            let mut ok = cc.ops.iter().enumerate().all(|(q, o)| !matches!(o, Op::Return) || (q > 0 && matches!(cc.ops[q - 1], Op::Undefined)));
+            let body = plan.depth[pc] + 2;
+            let mut ms: HashMap<String, u32> = HashMap::new();
+            let mut drop: HashSet<String> = HashSet::new();
+            let mut acc = false;
+            let mut end = None;
+            for j in pc + 1..c.ops.len() {
+                if plan.depth[j] < 0 {
+                    ok = false;
+                    break;
+                }
+                if matches!(c.ops[j], Op::Pop) && plan.depth[j] == body {
+                    end = Some(j);
+                    break;
+                }
+                match &c.ops[j] {
+                    Op::DefineMethod(i, flags) => {
+                        let name = c.strs[*i as usize].to_string();
+                        match (&c.ops[j - 1], plan.depth[j] == body + 1) {
+                            (Op::Closure(k), true) => match kids[f].get(*k as usize) {
+                                Some(&m) if *flags == 0 => {
+                                    if ms.insert(name.clone(), m).is_some() {
+                                        drop.insert(name);
+                                    }
+                                }
+                                _ => {
+                                    acc |= flags & (overture_engine::bytecode::MF_GETTER | overture_engine::bytecode::MF_SETTER) != 0;
+                                    drop.insert(name);
+                                }
+                            },
+                            _ => ok = false,
+                        }
+                    }
+                    Op::DefineMethodElem(flags) if flags & overture_engine::bytecode::MF_STATIC == 0 => ok = false,
+                    Op::ToPropertyKey | Op::ClassCreate(_) => ok = false,
+                    Op::Str(i) => {
+                        drop.insert(c.strs[*i as usize].to_string());
+                    }
+                    Op::DefinePrivateMethod(flags) => {
+                        acc |= flags & (overture_engine::bytecode::MF_GETTER | overture_engine::bytecode::MF_SETTER) != 0;
+                    }
+                    Op::DefineStaticField(_) | Op::RunStaticBlock => {
+                        out.self_leak.insert(ctor);
+                    }
+                    _ => {}
+                }
+                if !ok {
+                    break;
+                }
+            }
+            if !ok || end.is_none() {
+                continue;
+            }
+            if acc {
+                out.accessors.insert(ctor);
+            }
+            ms.retain(|n, _| !drop.contains(n) && !written.contains(n) && !n.starts_with(|c: char| c.is_ascii_digit()) && !out.super_names.contains(n));
+            if out.classes.insert(ctor, ms).is_some() {
+                out.classes.remove(&ctor);
+            }
+        }
+    }
+    for ms in out.classes.values() {
+        for (n, m) in ms {
+            out.methods.insert(*m, n.clone());
+            out.by_name.entry(n.clone()).or_default().push(*m);
+        }
+    }
+    out
 }
 
 impl<'a> An<'a> {
+    fn method_of(&self, recv: Av, name: &str) -> Option<u32> {
+        if self.cls_off || !self.closed {
+            return None;
+        }
+        let c = inst_of(recv)?;
+        if self.dyn_cls.contains(&c) {
+            return None;
+        }
+        self.classes.get(&c)?.get(name).copied()
+    }
+
+    fn reachable_classes(&self, recv: Av) -> Vec<u32> {
+        if recv.f == FRESH || self.classes.is_empty() {
+            return Vec::new();
+        }
+        if let Some(c) = inst_of(recv) {
+            return vec![c];
+        }
+        if let Some(c) = fid(recv) {
+            return if self.classes.contains_key(&(c as u32)) { vec![c as u32] } else { Vec::new() };
+        }
+        if recv.f != 0 {
+            return Vec::new();
+        }
+        self.inst_leak.union(&self.cls_leak).copied().chain(self.dyn_cls.iter().copied()).collect()
+    }
+
+    fn touch(&mut self, recv: Av) {
+        match inst_of(recv) {
+            Some(c) if self.accessors.contains(&c) => self.escape(recv.f),
+            Some(_) => {}
+            None if recv.f == FRESH => {}
+            None => self.consume(recv),
+        }
+    }
+
+    fn leak_classes(&mut self, recv: Av) {
+        let cs: Vec<u32> = match inst_of(recv) {
+            Some(c) => vec![c],
+            None if recv.f == 0 => self.inst_leak.iter().copied().collect(),
+            None => Vec::new(),
+        };
+        for c in cs {
+            if self.cls_leak.insert(c) {
+                self.changed = true;
+            }
+        }
+    }
+
+    fn make_dyn(&mut self, recv: Av) {
+        for c in self.reachable_classes(recv) {
+            if self.dyn_cls.insert(c) {
+                self.changed = true;
+            }
+        }
+    }
+
+    fn loosen_on(&mut self, recv: Av, name: Option<&str>) {
+        let cs: Vec<u32> = match inst_of(recv) {
+            Some(c) if name.is_none() || self.dyn_cls.contains(&c) => vec![c],
+            Some(_) => Vec::new(),
+            None if recv.f == 0 => self.reachable_classes(recv),
+            None => Vec::new(),
+        };
+        let mut ms: Vec<u32> = Vec::new();
+        for c in cs {
+            if let Some(m) = self.classes.get(&c) {
+                match name {
+                    Some(n) => ms.extend(m.get(n).copied()),
+                    None => ms.extend(m.values().copied()),
+                }
+            }
+        }
+        for m in ms {
+            self.escape(m + 1);
+        }
+    }
+
+    fn loosen(&mut self, name: Option<&str>) {
+        let ms: Vec<u32> = match name {
+            Some(n) => self.by_name.get(n).cloned().unwrap_or_default(),
+            None => self.methods.keys().copied().collect(),
+        };
+        for m in ms {
+            self.escape(m + 1);
+        }
+    }
+
+    fn off(&mut self) {
+        if !self.cls_off {
+            self.cls_off = true;
+            self.changed = true;
+        }
+    }
+
     fn escape(&mut self, f: u32) {
+        if f & INST != 0 {
+            let c = (f & !INST) - 1;
+            if self.inst_leak.insert(c) {
+                self.changed = true;
+                let ms: Vec<u32> = self.classes.get(&c).map(|m| m.values().copied().collect()).unwrap_or_default();
+                for m in ms {
+                    self.escape(m + 1);
+                }
+            }
+            return;
+        }
+        if f & TAG != 0 {
+            if f != FRESH {
+                self.off();
+            }
+            return;
+        }
+        if f != 0 && self.classes.contains_key(&(f - 1)) && self.cls_leak.insert(f - 1) {
+            self.changed = true;
+        }
         if f != 0 {
             let i = (f - 1) as usize;
             if !self.esc[i] {
@@ -337,13 +601,37 @@ impl<'a> An<'a> {
                     }
                 }
                 Op::GetGlobal(s) => {
-                    let g = self.global_av(&code.strs[*s as usize].to_string());
+                    let name = code.strs[*s as usize].to_string();
+                    let g = self.global_av(&name);
                     self.escape(g.f);
+                    if name == "Reflect" {
+                        self.make_dyn(AV_ANY);
+                    }
+                }
+                Op::GetProp(s) | Op::GetSuperProp(s) | Op::SetProp(s) => {
+                    let name = code.strs[*s as usize].to_string();
+                    self.loosen(Some(&name));
+                    if matches!(name.as_str(), "prototype" | "__proto__" | "constructor") || WRITER_NAMES.contains(&name.as_str()) {
+                        self.make_dyn(AV_ANY);
+                    }
+                }
+                Op::GetElem | Op::SetElem | Op::DeleteElem | Op::SetSuperElem => {
+                    self.loosen(None);
+                    self.make_dyn(AV_ANY);
                 }
                 _ => {}
             }
         }
+        self.unbind_this(f);
         self.raise_ret(f, AV_ANY);
+    }
+
+    fn unbind_this(&mut self, f: usize) {
+        let t = self.this_in[f];
+        self.escape(t.f);
+        if self.classes.contains_key(&(f as u32)) {
+            self.escape(INST | (f as u32 + 1));
+        }
     }
 
     fn merge(&mut self, entry: &mut [Option<St>], work: &mut Vec<usize>, t: usize, mut st: St, plan: &Plan) {
@@ -388,7 +676,10 @@ impl<'a> An<'a> {
     }
 
     fn note_call(&mut self, f: usize, pc: usize, callee: Av) {
-        let c = if callee.f != 0 { Callee::Fixed(callee.f - 1) } else { Callee::Unknown };
+        let c = match fid(callee) {
+            Some(t) => Callee::Fixed(t as u32),
+            None => Callee::Unknown,
+        };
         let m = &mut self.callee_seen[f];
         match m.get(&(pc as u32)) {
             None => {
@@ -414,7 +705,20 @@ impl<'a> An<'a> {
         let nl = plan.locals.len();
         let has_try = code.ops.iter().any(|o| matches!(o, Op::TryStart(_)));
         let opaque = plan.env_mode;
-        let init: Vec<Av> = (0..nl).map(|l| if plan.locals[l].special || opaque { AV_ANY } else { av(UNDEF) }).collect();
+        let mut init: Vec<Av> = (0..nl).map(|l| if plan.locals[l].special || opaque { AV_ANY } else { av(UNDEF) }).collect();
+        let is_ctor = self.classes.contains_key(&(f as u32));
+        let is_method = self.methods.contains_key(&(f as u32));
+        if is_ctor || is_method {
+            let slot = code.this_slot.filter(|_| !opaque).and_then(|s| plan.base.get(&crate::plan::FN_SID).map(|b| b + s as usize)).filter(|l| *l < nl && plan.locals[*l].special);
+            match slot {
+                Some(l) if is_ctor => init[l] = Av { t: OBJ, f: INST | (f as u32 + 1) },
+                Some(l) if !self.esc[f] && self.closed => {
+                    let t = self.this_in[f];
+                    init[l] = if t.t == BOT { AV_ANY } else { t };
+                }
+                _ => self.unbind_this(f),
+            }
+        }
         let mut scope_locals: HashMap<usize, Vec<usize>> = HashMap::new();
         for (i, l) in plan.locals.iter().enumerate() {
             if l.sid != crate::plan::FN_SID {
@@ -495,6 +799,15 @@ impl<'a> An<'a> {
                 }
                 st.stk.swap(k - 1, k - 2);
             }
+            Op::Pick(n) => {
+                let k = st.stk.len();
+                let n = *n as usize;
+                if k < n + 1 {
+                    return false;
+                }
+                let v = st.stk[k - 1 - n];
+                st.stk.push(v);
+            }
             Op::GetVar(h, s) => {
                 let v = match local_of(plan, pc, *h, *s) {
                     Some(l) if !opaque => st.loc.get(l).copied().unwrap_or(AV_ANY),
@@ -530,9 +843,16 @@ impl<'a> An<'a> {
             Op::GetArg(i) => st.stk.push(av(self.param(f, *i as usize))),
             Op::GetGlobal(s) => {
                 let name = code.strs[*s as usize].to_string();
-                let g = self.global_av(&name);
-                if g.f != 0 {
-                    self.out[f].fixed.insert(pc as u32, g.f - 1);
+                let mut g = self.global_av(&name);
+                if let Some(t) = fid(g) {
+                    self.out[f].fixed.insert(pc as u32, t as u32);
+                }
+                if g.f == 0 && !self.classes.is_empty() && !self.globals.contains_key(&name) {
+                    match name.as_str() {
+                        "Object" => g.f = OBJECT,
+                        "Reflect" => g.f = REFLECT,
+                        _ => {}
+                    }
                 }
                 st.stk.push(g);
             }
@@ -592,9 +912,108 @@ impl<'a> An<'a> {
             }
             Op::GetProp(k) => {
                 let r = pop(st);
-                self.consume(r);
-                let len = name_is(&code.strs[*k as usize], "length");
-                st.stk.push(av(if len && only(r.t, STR) { NUM } else { ANY }));
+                let name = code.strs[*k as usize].to_string();
+                if r.f == OBJECT || r.f == REFLECT {
+                    let w = r.f == REFLECT || WRITER_NAMES.contains(&name.as_str());
+                    st.stk.push(if w { Av { t: ANY, f: WRITER } } else { AV_ANY });
+                } else if let Some(m) = self.method_of(r, &name) {
+                    self.touch(r);
+                    st.stk.push(Av { t: FUNC, f: m + 1 });
+                } else {
+                    self.touch(r);
+                    self.loosen_on(r, Some(&name));
+                    match name.as_str() {
+                        "prototype" | "__proto__" => self.make_dyn(r),
+                        "constructor" => self.leak_classes(r),
+                        _ => {}
+                    }
+                    if WRITER_NAMES.contains(&name.as_str()) && r.f == 0 {
+                        st.stk.push(Av { t: ANY, f: WRITER });
+                    } else {
+                        let len = name == "length";
+                        st.stk.push(av(if len && only(r.t, STR) { NUM } else { ANY }));
+                    }
+                }
+            }
+            Op::SetProp(k) => {
+                let v = pop(st);
+                let r = pop(st);
+                self.consume(v);
+                self.touch(r);
+                if name_is(&code.strs[*k as usize], "__proto__") {
+                    self.make_dyn(r);
+                }
+                st.stk.push(av(v.t));
+            }
+            Op::GetSuperProp(k) => {
+                let a = pop(st);
+                let b = pop(st);
+                self.consume(a);
+                self.consume(b);
+                let name = code.strs[*k as usize].to_string();
+                self.loosen(Some(&name));
+                st.stk.push(AV_ANY);
+            }
+            Op::ClassCreate(x) => {
+                if x % 2 == 1 {
+                    let h = pop(st);
+                    self.make_dyn(h);
+                    self.consume(h);
+                }
+                match self.kids[f].get((*x / 2) as usize).copied() {
+                    Some(c) => st.stk.push(Av { t: FUNC, f: c + 1 }),
+                    None => st.stk.push(av(FUNC)),
+                }
+                st.stk.push(av(OBJ));
+            }
+            Op::DefineMethod(..) => {
+                let v = pop(st);
+                if !fid(v).is_some_and(|m| self.methods.contains_key(&(m as u32))) {
+                    self.consume(v);
+                }
+            }
+            Op::GetPrivate | Op::SetPrivate | Op::HasPrivate => {
+                let (pops, pushes) = effect(op).unwrap_or((2, 1));
+                if st.stk.len() < pops {
+                    return false;
+                }
+                for i in (0..pops).rev() {
+                    let v = pop(st);
+                    if i == 0 || matches!(op, Op::HasPrivate) {
+                        self.touch(v);
+                    } else {
+                        self.consume(v);
+                    }
+                }
+                for _ in 0..pushes {
+                    st.stk.push(AV_ANY);
+                }
+            }
+            Op::GetElem | Op::SetElem | Op::DeleteElem => {
+                let (pops, pushes) = effect(op).unwrap_or((2, 1));
+                if st.stk.len() < pops {
+                    return false;
+                }
+                let base = st.stk.len() - pops;
+                let recv = st.stk[base];
+                let key = st.stk[base + 1];
+                if !only(key.t, NUM) {
+                    self.loosen_on(recv, None);
+                    if !matches!(op, Op::GetElem) || fid(recv).is_some() {
+                        self.make_dyn(recv);
+                    }
+                }
+                for i in (0..pops).rev() {
+                    let v = pop(st);
+                    if i == 0 {
+                        self.touch(v);
+                    } else {
+                        self.consume(v);
+                    }
+                }
+                for _ in 0..pushes {
+                    st.stk.push(AV_ANY);
+                }
             }
             Op::Call(argc) => {
                 let n = *argc as usize;
@@ -604,14 +1023,31 @@ impl<'a> An<'a> {
                 let args: Vec<Av> = st.stk.split_off(st.stk.len() - n);
                 let this = pop(st);
                 let callee = pop(st);
+                if callee.f == WRITER {
+                    match args.first() {
+                        Some(a) => self.make_dyn(*a),
+                        None => self.make_dyn(AV_ANY),
+                    }
+                } else if callee.f & TAG != 0 {
+                    self.consume(callee);
+                }
                 for a in &args {
                     self.consume(*a);
                 }
-                self.consume(this);
                 self.note_call(f, pc, callee);
                 let mut r = AV_ANY;
-                if callee.f != 0 {
-                    let t = (callee.f - 1) as usize;
+                match fid(callee) {
+                    Some(t) if self.methods.contains_key(&(t as u32)) => {
+                        let n = self.join(self.this_in[t], this);
+                        if n != self.this_in[t] {
+                            self.this_in[t] = n;
+                            self.changed = true;
+                        }
+                    }
+                    _ if this.f == OBJECT || this.f == REFLECT => {}
+                    _ => self.consume(this),
+                }
+                if let Some(t) = fid(callee) {
                     self.feed(t, &args);
                     if is_plain_fn(&self.all[t]) {
                         r = self.ret[t];
@@ -629,8 +1065,13 @@ impl<'a> An<'a> {
                 for a in &args {
                     self.consume(*a);
                 }
-                self.consume(callee);
-                st.stk.push(av(OBJ));
+                match fid(callee) {
+                    Some(c) if self.classes.contains_key(&(c as u32)) => st.stk.push(Av { t: OBJ, f: INST | (c as u32 + 1) }),
+                    _ => {
+                        self.consume(callee);
+                        st.stk.push(av(OBJ));
+                    }
+                }
             }
             Op::GuardCall(..) => {}
             Op::Sub | Op::Mul | Op::Div | Op::Mod | Op::Exp | Op::BitAnd | Op::BitOr | Op::BitXor | Op::Shl | Op::Shr => {
@@ -680,7 +1121,16 @@ impl<'a> An<'a> {
                 pop(st);
                 st.stk.push(av(BOOL));
             }
-            Op::Lt | Op::Le | Op::Gt | Op::Ge | Op::In | Op::InstanceOf => {
+            Op::InstanceOf => {
+                let b = pop(st);
+                let a = pop(st);
+                if !fid(b).is_some_and(|c| self.classes.contains_key(&(c as u32))) {
+                    self.consume(a);
+                    self.consume(b);
+                }
+                st.stk.push(av(BOOL));
+            }
+            Op::Lt | Op::Le | Op::Gt | Op::Ge | Op::In => {
                 let b = pop(st);
                 let a = pop(st);
                 self.consume(a);
@@ -700,14 +1150,14 @@ impl<'a> An<'a> {
                     let c = pop(st);
                     self.consume(c);
                 }
-                st.stk.push(av(OBJ));
+                st.stk.push(Av { t: OBJ, f: FRESH });
             }
             Op::InitProp(_) | Op::ArrayPush | Op::ArrayPushPriv => {
                 let v = pop(st);
                 self.consume(v);
                 let o = pop(st);
                 self.consume(o);
-                st.stk.push(av(OBJ));
+                st.stk.push(Av { t: OBJ, f: if o.f == FRESH { FRESH } else { 0 } });
             }
             Op::JumpIfFalse(t) | Op::JumpIfTrue(t) => {
                 pop(st);
@@ -783,7 +1233,7 @@ impl<'a> An<'a> {
 }
 
 pub fn speculate(all: &[Rc<FuncCode>]) -> Facts {
-    analyze_with(all, true, overture_base::options().opt_facts)
+    run_analysis(all, true, overture_base::options().opt_facts, true)
 }
 
 pub fn analyze(all: &[Rc<FuncCode>]) -> Facts {
@@ -792,6 +1242,11 @@ pub fn analyze(all: &[Rc<FuncCode>]) -> Facts {
 }
 
 pub fn analyze_with(all: &[Rc<FuncCode>], aot: bool, enabled: bool) -> Facts {
+    run_analysis(all, aot, enabled, false)
+}
+
+fn run_analysis(all: &[Rc<FuncCode>], aot: bool, enabled: bool, spec: bool) -> Facts {
+    let _mode = plan::AnalysisMode::enter();
     let n = all.len();
     if !enabled || n == 0 {
         return Facts { funcs: vec![FnFacts::default(); n], ..Default::default() };
@@ -808,7 +1263,9 @@ pub fn analyze_with(all: &[Rc<FuncCode>], aot: bool, enabled: bool) -> Facts {
             }
         }
     }
-    let plans: Vec<Option<Rc<Plan>>> = all.iter().map(|c| plan::build(c).map(Rc::new)).collect();
+    let plans: Vec<Option<Rc<Plan>>> = all.iter().map(|c| plan::build_for_analysis(c).map(Rc::new)).collect();
+    let cls = if spec && closed { scan_classes(all, &kids) } else { no_classes() };
+    let self_leak: HashSet<u32> = cls.self_leak.iter().filter(|c| cls.classes.contains_key(c)).copied().collect();
     let mut an = An {
         all,
         plans,
@@ -816,7 +1273,7 @@ pub fn analyze_with(all: &[Rc<FuncCode>], aot: bool, enabled: bool) -> Facts {
         closed,
         const_funcs,
         globals: decls.lex.keys().map(|k| (k.clone(), BOT)).collect(),
-        lex_mut: decls.lex.clone(),
+        lex_mut: decls.lex.iter().map(|(k, m)| (k.clone(), *m && (!closed || decls.assigned.contains(k)))).collect(),
         gid: HashMap::new(),
         esc: vec![false; n],
         arg_in: all.iter().map(|c| vec![BOT; c.param_count as usize]).collect(),
@@ -825,6 +1282,15 @@ pub fn analyze_with(all: &[Rc<FuncCode>], aot: bool, enabled: bool) -> Facts {
         out: vec![FnFacts::default(); n],
         changed: false,
         callee_seen: vec![HashMap::new(); n],
+        classes: cls.classes,
+        methods: cls.methods,
+        by_name: cls.by_name,
+        cls_off: false,
+        this_in: vec![Av::default(); n],
+        accessors: cls.accessors,
+        inst_leak: HashSet::new(),
+        cls_leak: self_leak,
+        dyn_cls: HashSet::new(),
     };
     an.esc[0] = true;
     for (i, c) in all.iter().enumerate() {
@@ -853,7 +1319,8 @@ pub fn analyze_with(all: &[Rc<FuncCode>], aot: bool, enabled: bool) -> Facts {
             return Facts { funcs: vec![FnFacts::default(); n], ..Default::default() };
         }
     }
-    let mut stats = Stats { funcs: n, rounds, ..Default::default() };
+    let open = if an.cls_off { an.classes.len() } else { an.dyn_cls.len() };
+    let mut stats = Stats { funcs: n, rounds, classes: an.classes.len(), open_classes: open, leaked_classes: an.inst_leak.len(), ..Default::default() };
     let mut funcs = std::mem::take(&mut an.out);
     for f in 0..n {
         let ff = &mut funcs[f];
@@ -974,8 +1441,8 @@ impl Facts {
     pub fn summary(&self) -> String {
         let s = &self.stats;
         format!(
-            "facts: closed={} sealed={} static={} funcs={} analyzed={} private={} params(typed={} num={}) rets(typed={} num={}) calls={} resolved={} const_globals={} fixed_loads={} typed_pcs={} num_pcs={} rounds={}",
-            self.closed, self.sealed, self.static_code, s.funcs, s.analyzed, s.private, s.typed_params, s.num_params, s.typed_rets, s.num_rets, s.calls, s.resolved_calls, s.const_globals, s.fixed_loads, s.typed_pcs, s.num_pcs, s.rounds
+            "facts: closed={} sealed={} static={} funcs={} analyzed={} private={} params(typed={} num={}) rets(typed={} num={}) calls={} resolved={} const_globals={} fixed_loads={} typed_pcs={} num_pcs={} rounds={} classes={} open_classes={} leaked_instances={}",
+            self.closed, self.sealed, self.static_code, s.funcs, s.analyzed, s.private, s.typed_params, s.num_params, s.typed_rets, s.num_rets, s.calls, s.resolved_calls, s.const_globals, s.fixed_loads, s.typed_pcs, s.num_pcs, s.rounds, s.classes, s.open_classes, s.leaked_classes
         )
     }
 
@@ -1087,6 +1554,74 @@ mod tests {
         }
         let all = overture_engine::aot::flatten(&code);
         (analyze_with(&all, aot, true), all)
+    }
+
+    fn spec_of(src: &str) -> (Facts, Vec<Rc<FuncCode>>) {
+        let mut code = overture_engine::compiler::compile_script_in(src, Rc::from("t.js")).map_err(|e| e.0).unwrap();
+        if let Some(c) = Rc::get_mut(&mut code) {
+            for op in c.ops.iter_mut() {
+                match op {
+                    Op::StashRet => *op = Op::Pop,
+                    Op::UnstashRet => *op = Op::Undefined,
+                    _ => {}
+                }
+            }
+        }
+        let all = overture_engine::aot::flatten(&code);
+        (run_analysis(&all, true, true, true), all)
+    }
+
+    const CLS: &str = "class V { constructor(x) { this.x = x; } len(k) { return this.x * k; } }\nfunction run(n) { const v = new V(n); let s = 0; for (let i = 0; i < n; i++) s += v.len(i); return s; }\nconsole.log(run(3));";
+
+    #[test]
+    fn class_methods_resolve_on_known_instances() {
+        let (f, all) = spec_of(CLS);
+        let run = idx(&all, "run");
+        let len = idx(&all, "len");
+        assert!(f.funcs[run].callee.values().any(|t| *t as usize == len));
+        assert!(!f.funcs[len].escapes);
+        assert_eq!(f.funcs[len].params, vec![NUM]);
+        let (p, _) = facts_of(CLS, true);
+        assert!(!p.funcs[run].callee.values().any(|t| *t as usize == len));
+    }
+
+    #[test]
+    fn classes_with_fields_and_private_members_resolve() {
+        let src = "class Q { #m = new Map(); hits = 0; static make() { return new Q(); } #bump() { this.hits++; } get(k) { this.#bump(); return this.#m.get(k); } }\nfunction run(n) { const q = new Q(); let s = 0; for (let i = 0; i < n; i++) s += q.get(i) ?? 1; return s; }\nconsole.log(run(3));";
+        let (f, all) = spec_of(src);
+        let run = idx(&all, "run");
+        let get = idx(&all, "get");
+        assert!(f.funcs[run].callee.values().any(|t| *t as usize == get));
+        let shadow = format!("{src}\nclass R {{ get = 1; get(k) {{ return k; }} }}\nfunction z() {{ return new R().get(1); }}");
+        let (f, all) = spec_of(&shadow);
+        let z = idx(&all, "z");
+        assert!(f.funcs[z].callee.is_empty());
+    }
+
+    #[test]
+    fn class_methods_stay_open_when_shadowed_or_reflected() {
+        let cases = [
+            ("function z(o) { o.len = 1; }", false),
+            ("V.prototype.len = function () { return 0; };", false),
+            ("function z(o, k) { o[k] = 1; }\nz(new V(1), 'len');", false),
+            ("function z(o, k) { o[k] = 1; }\nz({}, 'len');", true),
+            ("const d = {};\nfunction z(k) { d[k] = new V(2); }\nz('a');", true),
+            ("class W extends V { len() { return 2; } }\nnew W(1).len(1);", false),
+            ("function z(o) { Reflect.set(o, 'len', 1); }\nz(new V(1));", false),
+            ("function z(o) { Object.defineProperty(o, 'len', { value: 1 }); }\nz(new V(1));", false),
+            ("function z(o) { Object.setPrototypeOf(o, null); }\nconst xs = [new V(1)];\nz(xs[0]);", false),
+            ("function z(o) { return Object.keys(o); }\nz(new V(1));", true),
+            ("function z(o) { return o.constructor.prototype; }\nz(new V(1));", false),
+            ("const W = V;\nW.prototype.len = 3;", false),
+        ];
+        for (extra, want) in cases {
+            let src = format!("{CLS}\n{extra}");
+            let (f, all) = spec_of(&src);
+            let run = idx(&all, "run");
+            let len = idx(&all, "len");
+            let resolved = f.funcs[run].callee.values().any(|t| *t as usize == len);
+            assert_eq!(resolved, want, "{extra}");
+        }
     }
 
     fn idx(all: &[Rc<FuncCode>], name: &str) -> usize {

@@ -362,8 +362,37 @@ pub fn effect(op: &Op) -> Option<(usize, usize)> {
         CreateArguments => (0, 0),
         LoadThis => (0, 1),
         PushScope(_) | PopScope | CopyScope | Nop => (0, 0),
+        ClassCreate(x) if ANALYSIS.with(|a| a.get()) => ((*x % 2) as usize, 2),
+        DefineMethod(..) if ANALYSIS.with(|a| a.get()) => (1, 0),
+        DefineMethodElem(_) | AddField(_) | DefinePrivateMethod(_) | DefineStaticField(_) if ANALYSIS.with(|a| a.get()) => (2, 0),
+        RunStaticBlock if ANALYSIS.with(|a| a.get()) => (1, 0),
+        NewPrivateName(_) if ANALYSIS.with(|a| a.get()) => (0, 1),
         _ => return None,
     })
+}
+
+thread_local! {
+    static ANALYSIS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub struct AnalysisMode(bool);
+
+impl AnalysisMode {
+    pub fn enter() -> Self {
+        AnalysisMode(ANALYSIS.with(|a| a.replace(true)))
+    }
+}
+
+impl Drop for AnalysisMode {
+    fn drop(&mut self) {
+        let prev = self.0;
+        ANALYSIS.with(|a| a.set(prev));
+    }
+}
+
+pub fn build_for_analysis(code: &FuncCode) -> Option<Plan> {
+    let _m = AnalysisMode::enter();
+    build(code)
 }
 
 pub fn ty_of(op: &Op, a: Ty, b: Ty) -> Ty {
