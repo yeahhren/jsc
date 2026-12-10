@@ -32,6 +32,7 @@ impl Vm {
         &mut self,
         f: impl Fn(&mut Vm, &Value, &[Value], Option<&Obj>) -> JsResult<Value> + 'static,
     ) -> Obj {
+        crate::object::DDA_SEEN.store(true, std::sync::atomic::Ordering::Relaxed);
         let kind = FuncKind::Native(NativeFunc { call: Rc::new(move |vm: &mut Vm, this: &Value, args: &[Value], nt: Option<&Obj>| {
             vm.native_depth += 1;
             let r = f(vm, this, args, nt);

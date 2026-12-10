@@ -11,6 +11,8 @@ use std::rc::Rc;
 
 pub type NativeFn = Rc<dyn Fn(&mut Vm, &Value, &[Value], Option<&Obj>) -> JsResult<Value>>;
 
+pub static DDA_SEEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 pub struct NativeFunc {
     pub call: NativeFn,
     pub constructor: bool,
@@ -282,7 +284,11 @@ impl Obj {
         }
     }
 
+    #[inline(always)]
     pub fn is_html_dda(&self) -> bool {
+        if !DDA_SEEN.load(std::sync::atomic::Ordering::Relaxed) {
+            return false;
+        }
         match &self.borrow().class {
             Class::Function(f) => matches!(&**f, FuncKind::Native(n) if n.html_dda),
             _ => false,
