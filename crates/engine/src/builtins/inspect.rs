@@ -33,8 +33,8 @@ pub fn inspect_with(vm: &mut Vm, v: &Value, depth: usize, break_len: usize, max_
 }
 
 struct Ctx {
-    seen: Vec<Obj>,
-    circular: Vec<Obj>,
+    seen: crate::gc::root::Rooted<Vec<Obj>>,
+    circular: crate::gc::root::Rooted<Vec<Obj>>,
     indentation: usize,
     current_depth: usize,
 }
@@ -324,7 +324,7 @@ fn custom_inspect(vm: &mut Vm, o: &Obj, level: usize) -> Option<String> {
     if same {
         return None;
     }
-    let mut ctx = Ctx { seen: Vec::new(), circular: Vec::new(), indentation: 0, current_depth: 0 };
+    let mut ctx = Ctx { seen: crate::gc::root::Rooted::new(Vec::new()), circular: crate::gc::root::Rooted::new(Vec::new()), indentation: 0, current_depth: 0 };
     Some(format_value(vm, &mut ctx, &r, level, false))
 }
 
@@ -587,12 +587,12 @@ fn format_value(vm: &mut Vm, ctx: &mut Ctx, v: &Value, level: usize, top: bool) 
 }
 
 pub fn inspect(vm: &mut Vm, v: &Value) -> String {
-    let mut ctx = Ctx { seen: Vec::new(), circular: Vec::new(), indentation: 0, current_depth: 0 };
+    let mut ctx = Ctx { seen: crate::gc::root::Rooted::new(Vec::new()), circular: crate::gc::root::Rooted::new(Vec::new()), indentation: 0, current_depth: 0 };
     format_value(vm, &mut ctx, v, 0, false)
 }
 
 fn display(vm: &mut Vm, v: &Value) -> String {
-    let mut ctx = Ctx { seen: Vec::new(), circular: Vec::new(), indentation: 0, current_depth: 0 };
+    let mut ctx = Ctx { seen: crate::gc::root::Rooted::new(Vec::new()), circular: crate::gc::root::Rooted::new(Vec::new()), indentation: 0, current_depth: 0 };
     format_value(vm, &mut ctx, v, 0, true)
 }
 

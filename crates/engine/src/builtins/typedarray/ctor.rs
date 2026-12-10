@@ -70,7 +70,7 @@ fn from_buffer(vm: &mut Vm, kind: Kind, proto: Obj, buffer: &Obj, offset: &Value
     Ok(Value::Obj(make_typed(proto, view)))
 }
 
-fn from_values(vm: &mut Vm, kind: Kind, proto: Obj, values: Vec<Value>) -> JsResult<Value> {
+fn from_values(vm: &mut Vm, kind: Kind, proto: Obj, values: &[Value]) -> JsResult<Value> {
     let (o, view) = allocate_typed(vm, kind, proto, values.len())?;
     for (i, v) in values.iter().enumerate() {
         let num = to_numeric_for(vm, kind, v)?;
@@ -114,11 +114,11 @@ fn construct(vm: &mut Vm, kind: Kind, args: &[Value], nt: Option<&Obj>) -> JsRes
     match vm.get_method(&first, &key)? {
         Some(method) => {
             let rec = vm.iterator_from_method(&first, &method)?;
-            let mut values = Vec::new();
+            let mut values = crate::gc::root::Rooted::new(Vec::new());
             while let Some(v) = vm.iterator_step(&rec)? {
                 values.push(v);
             }
-            from_values(vm, kind, proto, values)
+            from_values(vm, kind, proto, &values)
         }
         None => from_array_like(vm, kind, proto, src),
     }

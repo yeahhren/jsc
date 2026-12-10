@@ -211,11 +211,11 @@ fn list(vm: &mut Vm, v: &Value) -> JsResult<Vec<Value>> {
     let View::Obj(o) = v.view() else { return Ok(Vec::new()) };
     let n = vm.get_str(o, "length")?;
     let n = vm.to_number(&n)? as usize;
-    let mut out = Vec::with_capacity(n);
+    let mut out = crate::gc::root::Rooted::new(Vec::with_capacity(n));
     for i in 0..n {
         out.push(vm.get_str(o, &i.to_string())?);
     }
-    Ok(out)
+    Ok(out.into_inner())
 }
 
 fn id_arg(vm: &mut Vm, args: &[Value], i: usize) -> JsResult<u32> {
