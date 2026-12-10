@@ -71,6 +71,7 @@ pub fn literal_width(code: &FuncCode, plan: &Plan, pc: usize) -> usize {
 }
 
 pub const REACHED: u32 = 1 << 31;
+pub const INT_DENY: u32 = 1 << 30;
 
 fn live_in(code: &FuncCode, plan: &Plan) -> Vec<Vec<u64>> {
     let n = code.ops.len();
@@ -264,6 +265,7 @@ impl<'a> Builder<'a> {
         let throws = kind.may_throw() && kind != Kind::Tick;
         let int_spec = self.spec
             && overture_base::options().ssa_int
+            && !self.deny.contains(&(pc as u32 | INT_DENY))
             && matches!(kind, Kind::Binop(0..=2) | Kind::NumBinop(0..=2) | Kind::Unop(5) | Kind::Unop(6));
         let exits = kind.exits() || int_spec;
         let operands = if int_spec && !kind.exits() { kids.clone() } else { Vec::new() };
@@ -369,10 +371,16 @@ impl<'a> Builder<'a> {
                 self.push(v);
             }
             if let Some(da) = plan.entry_da.get(&opc).cloned() {
+                let ints = overture_base::options().ssa_int && !self.deny.contains(&(opc as u32 | INT_DENY));
                 for l in 0..self.nl {
                     if self.spec_local(l) && self.live_at(opc, l) && da.get(l / 64).is_some_and(|w| w >> (l % 64) & 1 == 1) {
                         let v = self.locals[l];
-                        self.check_num(opc, v);
+                        if ints && plan.int_class.get(l).copied().unwrap_or(false) {
+                            let r = Edge::of(self.emit(opc, Kind::CheckInt, vec![v]));
+                            self.locals[l] = r;
+                        } else {
+                            self.check_num(opc, v);
+                        }
                     }
                 }
             }

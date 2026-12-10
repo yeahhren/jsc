@@ -2,7 +2,7 @@ use crate::ssa::ir::*;
 use std::collections::{HashMap, HashSet};
 
 fn root(g: &Graph, mut n: NodeId) -> NodeId {
-    while matches!(g.node(n).kind, Kind::CheckShape { .. } | Kind::CheckNum) {
+    while matches!(g.node(n).kind, Kind::CheckShape { .. } | Kind::CheckNum | Kind::CheckInt) {
         n = g.node(n).kids[0].node();
     }
     n
@@ -69,6 +69,57 @@ fn solve(g: &Graph, params: &[(BlockId, usize, NodeId)], incoming: &[Vec<NodeId>
         }
     }
     vec![L::Bot; params.len()]
+}
+
+pub fn preheaders(g: &mut Graph) {
+    g.compute_preds();
+    let order = g.rpo();
+    let mut num = vec![usize::MAX; g.blocks.len()];
+    for (i, b) in order.iter().enumerate() {
+        num[b.idx()] = i;
+    }
+    for &h in &order {
+        let preds = g.blocks[h.idx()].preds.clone();
+        let reach = |p: &BlockId| num[p.idx()] != usize::MAX;
+        let latch = preds.iter().filter(|p| reach(p)).any(|p| num[p.idx()] >= num[h.idx()]);
+        let mut entries: Vec<BlockId> = preds.iter().copied().filter(|p| reach(p) && num[p.idx()] < num[h.idx()]).collect();
+        entries.dedup();
+        let single = entries.len() == 1 && matches!(&g.blocks[entries[0].idx()].term, Term::Jump(t) if t.block == h);
+        if !latch || entries.is_empty() || single {
+            continue;
+        }
+        let ph = g.add_block(g.blocks[h.idx()].pc);
+        let np = g.blocks[h.idx()].params.len();
+        let params: Vec<NodeId> = (0..np).map(|_| g.add_param(ph)).collect();
+        let mut seen = Vec::new();
+        for e in entries {
+            if seen.contains(&e) {
+                continue;
+            }
+            seen.push(e);
+            for t in g.blocks[e.idx()].term.targets_mut() {
+                if t.block == h {
+                    t.block = ph;
+                }
+            }
+        }
+        let hp = g.blocks[h.idx()].params.clone();
+        g.blocks[ph.idx()].term = Term::Jump(Target { block: h, args: params.iter().map(|p| Edge::of(*p)).collect() });
+        if let Some(&f) = g.entry_states.get(&h) {
+            let s = g.states[f.0 as usize].clone();
+            let slots = s
+                .slots
+                .iter()
+                .map(|e| match hp.iter().position(|p| *p == e.node()) {
+                    Some(i) => e.with_node(params[i]),
+                    None => *e,
+                })
+                .collect();
+            let nf = g.add_state(s.pc, s.nlocals as usize, slots);
+            g.entry_states.insert(ph, nf);
+        }
+    }
+    g.compute_preds();
 }
 
 pub fn prune_params(g: &mut Graph) {

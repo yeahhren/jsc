@@ -19,6 +19,7 @@ fn class(k: &Kind) -> Class {
         | Kind::IsNullish
         | Kind::IsUndef
         | Kind::CheckNum
+        | Kind::CheckInt
         | Kind::CheckCallee(_) => Class::Pure,
         Kind::CheckShape { .. }
         | Kind::GetByOffset { .. }

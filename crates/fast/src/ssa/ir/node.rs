@@ -138,6 +138,7 @@ pub enum Kind {
     CharCodeAt,
     FromCharCode,
     CheckNum,
+    CheckInt,
     CheckShape { shape: u64, named: bool },
     GetByOffset { idx: u32, holder: u64, hshape: u64, num: bool },
     PutByOffset { idx: u32, boxed: bool, old_num: bool },
@@ -211,6 +212,7 @@ impl Kind {
         matches!(
             self,
             Kind::CheckNum
+                | Kind::CheckInt
                 | Kind::CheckNotEmpty
                 | Kind::ForcePoint
                 | Kind::CheckShape { .. }
@@ -278,7 +280,7 @@ impl Kind {
     pub fn result_type(&self) -> SpecType {
         match self {
             Kind::Const(b) => SpecType::of_bits(*b),
-            Kind::GetLength => SpecType::INTEGRAL,
+            Kind::GetLength | Kind::CheckInt => SpecType::INTEGRAL,
             Kind::NumBinop(_) | Kind::CheckNum | Kind::Intrinsic(_) => SpecType::NUMBER,
             Kind::GetByOffset { num: true, .. } | Kind::PushNum | Kind::CharCodeAt => SpecType::NUMBER,
             Kind::FromCharCode => SpecType::STRING,

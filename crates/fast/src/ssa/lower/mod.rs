@@ -1295,13 +1295,14 @@ impl<'a, 'b> Lower<'a, 'b> {
         self.b.ins().brif(cond, bad, &[], cont, &[]);
         self.b.switch_to_block(bad);
         if node.kind != Kind::ForcePoint {
-            self.count_exit(node.pc);
+            let int = matches!(node.kind, Kind::CheckInt | Kind::NumBinop(_));
+            self.count_exit(node.pc, if int { node.pc | crate::ssa::build::INT_DENY } else { node.pc });
         }
         self.exit(f, &held);
         self.b.switch_to_block(cont);
     }
 
-    fn count_exit(&mut self, pc: u32) {
+    fn count_exit(&mut self, pc: u32, key: u32) {
         let Some((owner, counts)) = self.counts else { return };
         let limit = overture_base::options().ssa_exit_limit as i64;
         let a = self.i64c((counts + pc as usize * 4) as i64);
@@ -1313,7 +1314,7 @@ impl<'a, 'b> Lower<'a, 'b> {
         let done = self.b.create_block();
         self.b.ins().brif(hit, call, &[], done, &[]);
         self.b.switch_to_block(call);
-        self.deny_call(owner, pc);
+        self.deny_call(owner, key);
         self.b.ins().jump(done, &[]);
         self.b.switch_to_block(done);
     }
@@ -1734,6 +1735,7 @@ impl<'a, 'b> Lower<'a, 'b> {
                 | Kind::CheckCallee(_)
                 | Kind::Intrinsic(_)
                 | Kind::CheckNum
+                | Kind::CheckInt
                 | Kind::CheckNotEmpty
                 | Kind::NumBinop(_)
                 | Kind::NumCmp(_)
@@ -1823,6 +1825,33 @@ impl<'a, 'b> Lower<'a, 'b> {
                 if *c <= 2 && node.fs.is_some() && self.int_phi(n) =>
             {
                 Some(self.int_arith(n, *c, node.kids[0], node.kids[1]))
+            }
+            Kind::NumBinop(c)
+                if (6..=11).contains(c) && self.int_of(node.kids[0]).is_some() && self.int_of(node.kids[1]).is_some() =>
+            {
+                let a = self.int_of(node.kids[0]).unwrap();
+                let b = self.int_of(node.kids[1]).unwrap();
+                let a = self.b.ins().ireduce(types::I32, a);
+                let b = self.b.ins().ireduce(types::I32, b);
+                let r = match c {
+                    6 => self.b.ins().band(a, b),
+                    7 => self.b.ins().bor(a, b),
+                    8 => self.b.ins().bxor(a, b),
+                    9 => {
+                        let s = self.b.ins().band_imm(b, 31);
+                        self.b.ins().ishl(a, s)
+                    }
+                    10 => {
+                        let s = self.b.ins().band_imm(b, 31);
+                        self.b.ins().sshr(a, s)
+                    }
+                    _ => {
+                        let s = self.b.ins().band_imm(b, 31);
+                        self.b.ins().ushr(a, s)
+                    }
+                };
+                let r = if *c == 11 { self.b.ins().uextend(types::I64, r) } else { self.b.ins().sextend(types::I64, r) };
+                Some(self.set_int(n, r))
             }
             Kind::NumBinop(c) => {
                 let (a, b) = (self.val(node.kids[0]), self.val(node.kids[1]));
@@ -2207,6 +2236,24 @@ impl<'a, 'b> Lower<'a, 'b> {
                 }
                 Some(self.b.ins().icmp_imm(IntCC::Equal, st, 0))
             }
+            Kind::CheckInt => {
+                let a = self.val(node.kids[0]);
+                let bad = self.not_num(a);
+                self.exit_if(bad, n);
+                let x = self.f(a);
+                let r = self.b.ins().fcvt_to_sint_sat(types::I64, x);
+                let back = self.b.ins().fcvt_from_sint(types::F64, r);
+                let inexact = self.b.ins().fcmp(FloatCC::NotEqual, back, x);
+                self.exit_if(inexact, n);
+                let t = self.b.ins().iadd_imm(r, 1i64 << 53);
+                let out = self.b.ins().icmp_imm(IntCC::UnsignedGreaterThanOrEqual, t, 1i64 << 54);
+                self.exit_if(out, n);
+                let mz = self.b.ins().icmp_imm(IntCC::Equal, a, i64::MIN);
+                self.exit_if(mz, n);
+                self.ints.insert(n, r);
+                self.numeric.insert(node.kids[0].node());
+                Some(a)
+            }
             Kind::CheckNum => {
                 let a = self.val(node.kids[0]);
                 let bad = self.not_num(a);
@@ -2374,13 +2421,11 @@ impl<'a, 'b> Lower<'a, 'b> {
             0 => self.b.ins().iadd(a, b),
             1 => self.b.ins().isub(a, b),
             _ => {
-                let fa = self.b.ins().fcvt_from_sint(types::F64, a);
-                let fb = self.b.ins().fcvt_from_sint(types::F64, b);
-                let p = self.b.ins().fmul(fa, fb);
-                let r = self.b.ins().fcvt_to_sint_sat(types::I64, p);
-                let back = self.b.ins().fcvt_from_sint(types::F64, r);
-                let inexact = self.b.ins().fcmp(FloatCC::NotEqual, back, p);
-                self.exit_if(inexact, n);
+                let r = self.b.ins().imul(a, b);
+                let hi = self.b.ins().smulhi(a, b);
+                let sign = self.b.ins().sshr_imm(r, 63);
+                let of = self.b.ins().icmp(IntCC::NotEqual, hi, sign);
+                self.exit_if(of, n);
                 let z = self.b.ins().icmp_imm(IntCC::Equal, r, 0);
                 let neg = self.b.ins().bor(a, b);
                 let negs = self.b.ins().icmp_imm(IntCC::SignedLessThan, neg, 0);

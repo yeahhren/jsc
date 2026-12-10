@@ -15,7 +15,7 @@ fn dominates(idom: &[Option<BlockId>], a: BlockId, mut b: BlockId) -> bool {
 
 fn hoistable(kind: &Kind, written: &HashSet<u32>) -> bool {
     match kind {
-        Kind::CheckShape { .. } | Kind::GetLength | Kind::CheckNum | Kind::LoadGlobal { .. } | Kind::CheckCallee(_) => true,
+        Kind::CheckShape { .. } | Kind::GetLength | Kind::CheckNum | Kind::CheckInt | Kind::LoadGlobal { .. } | Kind::CheckCallee(_) => true,
         Kind::GetByOffset { idx, holder, .. } => *holder == 0 && !written.contains(idx),
         _ => false,
     }
@@ -82,7 +82,7 @@ pub fn run(g: &mut Graph) {
             let insts = g.blocks[b.idx()].insts.clone();
             for n in insts {
                 let node = &g.nodes[n.idx()];
-                if node.dead || !hoistable(&node.kind, &written) || (!ok && node.kind != Kind::CheckNum) {
+                if node.dead || !hoistable(&node.kind, &written) || (!ok && !matches!(node.kind, Kind::CheckNum | Kind::CheckInt)) {
                     continue;
                 }
                 if node.kids.iter().any(|e| body.contains(&g.nodes[e.node().idx()].block)) {

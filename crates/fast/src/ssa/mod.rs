@@ -71,6 +71,9 @@ pub fn build_graph(fc: &FuncCode, plan: &crate::plan::Plan, sites: &SiteAddrs, o
     if verify {
         ir::verify::verify(&g).map_err(|e| anyhow!("verify after build: {e}"))?;
     }
+    if overture_base::options().ssa_preheader {
+        passes::simplify::preheaders(&mut g);
+    }
     passes::simplify::prune_params(&mut g);
     if verify {
         ir::verify::verify(&g).map_err(|e| anyhow!("verify after prune: {e}"))?;
@@ -90,6 +93,9 @@ pub fn build_graph(fc: &FuncCode, plan: &crate::plan::Plan, sites: &SiteAddrs, o
         }
     }
     passes::types::infer(&mut g);
+    if passes::types::relax_int_checks(&mut g) {
+        passes::types::infer(&mut g);
+    }
     if dump_on("types", &name) {
         eprintln!("{}", ir::print::print(&g, &format!("{name} after types")));
     }

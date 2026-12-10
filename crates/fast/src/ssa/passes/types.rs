@@ -52,6 +52,16 @@ fn transfer(g: &Graph, n: NodeId) -> SpecType {
         }
         Kind::SetProp { .. } => k(1),
         Kind::SetElem => k(2),
+        Kind::CheckInt => {
+            let a = k(0);
+            if a.is_none() {
+                SpecType::NONE
+            } else if a.overlaps(SpecType::INTEGRAL) {
+                a.inter(SpecType::INTEGRAL)
+            } else {
+                SpecType::INTEGRAL
+            }
+        }
         Kind::CheckNum => {
             let a = k(0);
             if a.is_none() {
@@ -68,7 +78,80 @@ fn transfer(g: &Graph, n: NodeId) -> SpecType {
     }
 }
 
+fn incoming(g: &Graph) -> std::collections::HashMap<NodeId, Vec<NodeId>> {
+    let mut m: std::collections::HashMap<NodeId, Vec<NodeId>> = std::collections::HashMap::new();
+    for b in g.live_blocks() {
+        for t in g.blocks[b.idx()].term.targets() {
+            let ps = &g.blocks[t.block.idx()].params;
+            for (k, a) in t.args.iter().enumerate() {
+                if let Some(&p) = ps.get(k) {
+                    m.entry(p).or_default().push(a.node());
+                }
+            }
+        }
+    }
+    m
+}
+
+fn unbounded(g: &Graph, inc: &std::collections::HashMap<NodeId, Vec<NodeId>>, n: NodeId) -> bool {
+    let node = g.node(n);
+    let Kind::NumBinop(c) = node.kind else { return false };
+    for (i, e) in node.kids.iter().enumerate() {
+        let p = e.node();
+        if inc.get(&p).is_some_and(|v| v.contains(&n)) {
+            let other = node.kids[1 - i].node();
+            if c == 2 || g.konst(other).is_none() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn wants_int(g: &Graph, inc: &std::collections::HashMap<NodeId, Vec<NodeId>>) -> Vec<bool> {
+    let mut want = vec![false; g.nodes.len()];
+    let mut work = Vec::new();
+    for b in g.live_blocks() {
+        for &n in &g.blocks[b.idx()].insts {
+            let node = &g.nodes[n.idx()];
+            match &node.kind {
+                Kind::LoadElem | Kind::LoadElemObj | Kind::GetElem | Kind::SetElem | Kind::CharCodeAt => {
+                    work.push(node.kids[1].node());
+                }
+                Kind::Binop(c) | Kind::NumBinop(c) if *c >= 4 && *c != 5 => {
+                    for e in &node.kids {
+                        work.push(e.node());
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    while let Some(n) = work.pop() {
+        if want[n.idx()] {
+            continue;
+        }
+        want[n.idx()] = true;
+        match &g.nodes[n.idx()].kind {
+            Kind::Param => {
+                if let Some(v) = inc.get(&n) {
+                    work.extend(v.iter().copied());
+                }
+            }
+            Kind::NumBinop(0..=2) | Kind::CheckNum | Kind::CheckInt => {
+                for e in &g.nodes[n.idx()].kids {
+                    work.push(e.node());
+                }
+            }
+            _ => {}
+        }
+    }
+    want
+}
+
 pub fn strip_int_states(g: &mut Graph) {
+    let inc = incoming(g);
+    let want = wants_int(g, &inc);
     for i in 0..g.nodes.len() {
         let n = &g.nodes[i];
         if n.dead || n.fs.is_none() {
@@ -76,10 +159,52 @@ pub fn strip_int_states(g: &mut Graph) {
         }
         let int_kind = matches!(n.kind, Kind::NumBinop(0..=2));
         let leftover = matches!(n.kind, Kind::Binop(_) | Kind::Unop(_) | Kind::NumBinop(_));
-        if leftover && !(int_kind && !n.ty.is_none() && n.ty.within(SpecType::INTEGRAL)) {
+        if leftover && !(int_kind && want[i] && !n.ty.is_none() && n.ty.within(SpecType::INTEGRAL) && !unbounded(g, &inc, NodeId(i as u32))) {
             g.nodes[i].fs = None;
         }
     }
+}
+
+pub fn relax_int_checks(g: &mut Graph) -> bool {
+    let mut users: Vec<Vec<Option<NodeId>>> = vec![Vec::new(); g.nodes.len()];
+    for b in g.live_blocks() {
+        for &n in &g.blocks[b.idx()].insts {
+            for e in &g.nodes[n.idx()].kids {
+                users[e.node().idx()].push(None);
+            }
+        }
+        let term = &g.blocks[b.idx()].term;
+        if let Term::Branch { cond, .. } = term {
+            users[cond.node().idx()].push(None);
+        }
+        if let Term::Return(e) | Term::Throw { v: e, .. } = term {
+            users[e.node().idx()].push(None);
+        }
+        for t in term.targets() {
+            let ps = &g.blocks[t.block.idx()].params;
+            for (k, a) in t.args.iter().enumerate() {
+                users[a.node().idx()].push(ps.get(k).copied());
+            }
+        }
+    }
+    let mut any = false;
+    for i in 0..g.nodes.len() {
+        if g.nodes[i].dead || g.nodes[i].kind != Kind::CheckInt {
+            continue;
+        }
+        let gain = users[i].iter().any(|u| match u {
+            None => true,
+            Some(p) => {
+                let t = g.ty(*p);
+                !t.is_none() && t.within(SpecType::INTEGRAL)
+            }
+        });
+        if !gain {
+            g.nodes[i].kind = Kind::CheckNum;
+            any = true;
+        }
+    }
+    any
 }
 
 pub fn infer(g: &mut Graph) {
@@ -179,6 +304,9 @@ pub fn specialize(g: &mut Graph) {
                 Kind::Unop(6) if num(0) => Some((Kind::NumBinop(1), vec![node.kids[0], Edge::of(one)])),
                 Kind::Unop(7) | Kind::Unop(1) if num(0) => Some((Kind::Unop(255), node.kids.clone())),
                 Kind::CheckNum if num(0) => Some((Kind::Unop(255), node.kids.clone())),
+                Kind::CheckInt if g.ty(node.kids[0].node()).within(SpecType::INTEGRAL) && !g.ty(node.kids[0].node()).is_none() => {
+                    Some((Kind::Unop(255), node.kids.clone()))
+                }
                 _ => None,
             };
             if let Some((k, kids)) = new {
