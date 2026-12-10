@@ -150,6 +150,29 @@ thread_local! {
     static REMOVE_METHOD: PropKey = PropKey::name("removeListener");
 }
 
+fn shape_sym(vm: &Vm) -> Option<Value> {
+    let h = vm.intr.protos.get("events.shapeKey")?;
+    let d = h.borrow();
+    d.props.val_at(0).and_then(|p| p.val()).cloned()
+}
+
+fn shape_key(vm: &mut Vm, _: &Value, _: &[Value], _: Option<&Obj>) -> JsResult<Value> {
+    if let Some(v) = shape_sym(vm) {
+        return Ok(v);
+    }
+    let v = Value::Sym(crate::symbol::Symbol::new(Some(crate::string::JsStr::from("shapeMode"))));
+    let holder = vm.new_object();
+    holder.set_raw("s", v.clone(), crate::property::ALL);
+    vm.intr.protos.insert("events.shapeKey", holder);
+    Ok(v)
+}
+
+fn shape_mode(vm: &mut Vm, this: &Value) -> JsResult<bool> {
+    let Some(s) = shape_sym(vm) else { return Ok(false) };
+    let k = vm.to_property_key(&s)?;
+    Ok(vm.get_v(this, &k)?.to_boolean())
+}
+
 pub fn str_key(s: &crate::string::JsStr) -> PropKey {
     match s.units().first() {
         Some(c) if (48..=57).contains(c) => PropKey::from_jsstr(s.clone()),
@@ -224,6 +247,7 @@ pub fn plain(name: &str) -> Option<(Native, u32, &'static str)> {
         "events.setup" => (setup, 2, "setup"),
         "events.init" => (init, 2, "init"),
         "events.onceWrap" => (once_wrap, 3, "onceWrap"),
+        "events.shapeKey" => (shape_key, 0, "shapeKey"),
         _ => return None,
     })
 }
@@ -350,46 +374,12 @@ fn emit(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
     if !plain_array(vm, h) {
         return slow(vm, "events.emit", this, args);
     }
+    let held = [handler.clone()];
+    let _root = crate::gc::root::ArgsRoot::args(&held);
     let n = h.borrow().props.elems().len();
-    if n <= 4 {
-        let mut few: [Value; 4] = [Value::Undefined, Value::Undefined, Value::Undefined, Value::Undefined];
-        {
-            let d = h.borrow();
-            let e = d.props.elems();
-            for (i, slot) in few.iter_mut().enumerate().take(n) {
-                match e.get(i) {
-                    Some(x) if x.is_callable() => *slot = x,
-                    _ => {
-                        drop(d);
-                        return slow(vm, "events.emit", this, args);
-                    }
-                }
-            }
-        }
-        for f in &few[..n] {
-            let r = vm.call(f, this, rest)?;
-            after(vm, this, r, args)?;
-        }
-        return Ok(Value::Bool(true));
-    }
-    let list: Vec<Value> = {
-        let d = h.borrow();
-        let e = d.props.elems();
-        let mut v = Vec::with_capacity(n);
-        for i in 0..n {
-            match e.get(i) {
-                Some(x) if x.is_callable() => v.push(x),
-                _ => {
-                    drop(d);
-                    return slow(vm, "events.emit", this, args);
-                }
-            }
-        }
-        v
-    };
-    let list = crate::gc::root::Rooted::new(list);
-    for f in list.iter() {
-        let r = vm.call(f, this, rest)?;
+    for i in 0..n {
+        let f = h.borrow().props.elems().get(i).unwrap_or(Value::Undefined);
+        let r = vm.call(&f, this, rest)?;
         after(vm, this, r, args)?;
     }
     Ok(Value::Bool(true))
@@ -426,13 +416,24 @@ fn add(vm: &mut Vm, this: &Value, args: &[Value], prepend: bool) -> JsResult<Val
         return fallback(vm);
     }
     let key = key_of(vm, &ty)?;
-    let present = eo.borrow().props.get(&key).is_some();
     let existing = own_get(vm, &eo, &key)?;
     if existing.is_undefined() {
-        if present {
-            return fallback(vm);
+        let filled = {
+            let mut d = eo.borrow_mut();
+            match d.props.get_mut(&key) {
+                Some(p) if p.flags & WRITABLE != 0 && p.val().is_some() => {
+                    *p.val_mut().unwrap() = listener.clone();
+                    Some(true)
+                }
+                Some(_) => Some(false),
+                None => None,
+            }
+        };
+        match filled {
+            Some(false) => return fallback(vm),
+            Some(true) => {}
+            None => vm.define_value_prop(&eo, &key, listener.clone())?,
         }
-        vm.define_value_prop(&eo, &key, listener.clone())?;
         let c = COUNT.with(|k| k.get(vm, this))?;
         let Some(n) = c.as_num() else {
             let n = vm.op_inc(c, 1.0)?;
@@ -453,7 +454,7 @@ fn add(vm: &mut Vm, this: &Value, args: &[Value], prepend: bool) -> JsResult<Val
         crate::exec::put_value(vm, &events, &key, Value::Obj(arr), true)?;
         return Ok(this.clone());
     }
-    if prepend || !plain_array(vm, &ex) {
+    if !plain_array(vm, &ex) {
         return fallback(vm);
     }
     let len = ex.borrow().props.elems().len();
@@ -461,9 +462,22 @@ fn add(vm: &mut Vm, this: &Value, args: &[Value], prepend: bool) -> JsResult<Val
     if !m.is_some_and(|m| !(m > 0.0 && (len + 1) as f64 > m)) {
         return fallback(vm);
     }
-    if !ex.borrow_mut().props.array_push(listener.clone()) {
-        return fallback(vm);
+    let mut items = Vec::with_capacity(len + 1);
+    if prepend {
+        items.push(listener.clone());
     }
+    {
+        let d = ex.borrow();
+        let e = d.props.elems();
+        for i in 0..len {
+            items.push(e.get(i).unwrap_or(Value::Undefined));
+        }
+    }
+    if !prepend {
+        items.push(listener.clone());
+    }
+    let arr = vm.new_array(items);
+    crate::exec::put_value(vm, &events, &key, Value::Obj(arr), true)?;
     Ok(this.clone())
 }
 
@@ -511,7 +525,9 @@ fn remove(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
         let c = COUNT.with(|k| k.get(vm, this))?;
         let Some(n) = c.as_num() else { return fallback(vm) };
         COUNT.with(|k| k.set(vm, this, Value::Num(n - 1.0)))?;
-        if n - 1.0 == 0.0 {
+        if shape_mode(vm, this)? {
+            crate::exec::put_value(vm, &events, &key, Value::Undefined, true)?;
+        } else if n - 1.0 == 0.0 {
             let fresh = Obj::new(None, Class::Ordinary);
             EVENTS.with(|k| k.set(vm, this, Value::Obj(fresh)))?;
         } else {
@@ -554,18 +570,8 @@ fn remove(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
     }
     let mut rest = items.into_inner();
     rest.remove(pos);
-    let n = rest.len();
-    {
-        let mut d = lo.borrow_mut();
-        d.props.elems_mut().take_values();
-        if let Err(v) = d.props.array_install(rest) {
-            d.props.array_install(v).ok();
-        }
-    }
-    if n == 1 {
-        let only = lo.borrow().props.elems().get(0).unwrap_or(Value::Undefined);
-        crate::exec::put_value(vm, &events, &key, only, true)?;
-    }
+    let next = if rest.len() == 1 { rest.pop().unwrap() } else { Value::Obj(vm.new_array(rest)) };
+    crate::exec::put_value(vm, &events, &key, next, true)?;
     Ok(this.clone())
 }
 
@@ -577,7 +583,7 @@ fn remove_all(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
         }
         return slow(vm, "events.removeAll", this, args);
     };
-    if !null_proto_plain(&eo) || REMOVE_LISTENER.with(|k| eo.borrow().props.get(k).is_some()) {
+    if !null_proto_plain(&eo) || REMOVE_LISTENER.with(|k| eo.borrow().props.get(k).is_some()) || shape_mode(vm, this)? {
         return slow(vm, "events.removeAll", this, args);
     }
     if args.is_empty() {

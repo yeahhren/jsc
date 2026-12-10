@@ -15,6 +15,24 @@ function checkListener(listener) {
 const N = __host.fn;
 const setup = N("events.setup");
 const initNative = N("events.init");
+const kShapeMode = N("events.shapeKey")();
+
+function withAdded(list, listener, prepend) {
+  const n = list.length;
+  const out = new Array(n + 1);
+  if (prepend) { out[0] = listener; for (let i = 0; i < n; i++) out[i + 1] = list[i]; }
+  else { for (let i = 0; i < n; i++) out[i] = list[i]; out[n] = listener; }
+  if (list.warned) out.warned = true;
+  return out;
+}
+
+function withRemoved(list, position) {
+  const n = list.length;
+  const out = new Array(n - 1);
+  for (let i = 0, j = 0; i < n; i++) if (i !== position) out[j++] = list[i];
+  if (list.warned) out.warned = true;
+  return out;
+}
 
 function EventEmitter(opts) {
   const f = EventEmitter.init;
@@ -84,7 +102,7 @@ function emitSlow(type, ...args) {
     const result = Reflect.apply(handler, this, args);
     if (result !== undefined && result !== null && this[kCapture]) addCatch(this, result, type, args);
   } else {
-    const listeners = handler.slice();
+    const listeners = handler;
     for (let i = 0; i < listeners.length; ++i) {
       const result = Reflect.apply(listeners[i], this, args);
       if (result !== undefined && result !== null && this[kCapture]) addCatch(this, result, type, args);
@@ -140,13 +158,15 @@ function addListenerSlow(target, type, listener, prepend) {
     ++target._eventsCount;
   } else {
     if (typeof existing === "function") existing = events[type] = prepend ? [listener, existing] : [existing, listener];
-    else if (prepend) existing.unshift(listener);
-    else existing.push(listener);
+    else existing = events[type] = withAdded(existing, listener, prepend);
     const m = _getMaxListeners(target);
     if (m > 0 && existing.length > m && !existing.warned) {
       existing.warned = true;
       const w = new Error("Possible EventEmitter memory leak detected. " + existing.length + " " + String(type) + " listeners added to " + (target.constructor ? "[" + target.constructor.name + "]" : "[EventEmitter]") + ". MaxListeners is " + m + ". Use emitter.setMaxListeners() to increase limit");
       w.name = "MaxListenersExceededWarning";
+      w.emitter = target;
+      w.type = type;
+      w.count = existing.length;
       process.emitWarning(w);
     }
   }
@@ -180,7 +200,8 @@ function removeListenerSlow(type, listener) {
   if (list === undefined) return this;
   if (list === listener || list.listener === listener) {
     this._eventsCount -= 1;
-    if (this._eventsCount === 0) this._events = Object.create(null);
+    if (this[kShapeMode]) events[type] = undefined;
+    else if (this._eventsCount === 0) this._events = Object.create(null);
     else {
       delete events[type];
       if (events.removeListener) this.emit("removeListener", type, list.listener || listener);
@@ -191,9 +212,7 @@ function removeListenerSlow(type, listener) {
       if (list[i] === listener || list[i].listener === listener) { position = i; break; }
     }
     if (position < 0) return this;
-    if (position === 0) list.shift();
-    else list.splice(position, 1);
-    if (list.length === 1) events[type] = list[0];
+    events[type] = list.length === 2 ? list[1 - position] : withRemoved(list, position);
     if (events.removeListener !== undefined) this.emit("removeListener", type, listener);
   }
   return this;
@@ -213,6 +232,7 @@ function removeAllListenersSlow(type) {
       if (--this._eventsCount === 0) this._events = Object.create(null);
       else delete events[type];
     }
+    if (this[kShapeMode]) this[kShapeMode] = false;
     return this;
   }
   if (arguments.length === 0) {
@@ -223,6 +243,7 @@ function removeAllListenersSlow(type) {
     this.removeAllListeners("removeListener");
     this._events = Object.create(null);
     this._eventsCount = 0;
+    if (this[kShapeMode]) this[kShapeMode] = false;
     return this;
   }
   const listeners = events[type];
@@ -258,7 +279,14 @@ function listenerCountSlow(type, listener) {
 setup("count", listenerCountSlow);
 EventEmitter.prototype.listenerCount = N("events.listenerCount");
 EventEmitter.listenerCount = (emitter, type) => emitter.listenerCount(type);
-EventEmitter.prototype.eventNames = function () { return this._eventsCount > 0 ? Reflect.ownKeys(this._events) : []; };
+EventEmitter.prototype.eventNames = function () {
+  if (!(this._eventsCount > 0)) return [];
+  const e = this._events;
+  const keys = Reflect.ownKeys(e);
+  const out = [];
+  for (let i = 0; i < keys.length; i++) if (e[keys[i]] !== undefined) out.push(keys[i]);
+  return out;
+};
 
 EventEmitter.once = function (emitter, name, options) {
   return new Promise((resolve, reject) => {
