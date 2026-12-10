@@ -1,5 +1,6 @@
 pub mod buffer;
 pub mod codec;
+pub mod deep;
 pub mod events;
 pub mod qs;
 pub mod text;
@@ -23,7 +24,7 @@ pub fn make(vm: &mut Vm, name: &str) -> Option<Obj> {
 }
 
 fn plain(name: &str) -> Option<(Native, u32, &'static str)> {
-    buffer::plain(name).or_else(|| text::plain(name)).or_else(|| events::plain(name)).or_else(|| qs::plain(name)).or_else(|| url::plain(name))
+    buffer::plain(name).or_else(|| text::plain(name)).or_else(|| events::plain(name)).or_else(|| qs::plain(name)).or_else(|| url::plain(name)).or_else(|| deep::plain(name))
 }
 
 pub fn view_bytes<'a>(v: &ViewData) -> Option<&'a mut [u8]> {

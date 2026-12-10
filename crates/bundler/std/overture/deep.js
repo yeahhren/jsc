@@ -1,7 +1,16 @@
 "use strict";
 const toStr = (v) => Object.prototype.toString.call(v);
+const nStrict = __host.fn("deep.strict");
 
 function isDeepEqual(a, b, strict, memo) {
+  if (strict && memo === undefined) {
+    const r = nStrict(a, b);
+    if (r !== undefined) return r;
+  }
+  return deepSlow(a, b, strict, memo);
+}
+
+function deepSlow(a, b, strict, memo) {
   if (strict ? Object.is(a, b) : a == b || (a !== a && b !== b)) return true;
   if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) {
     if (typeof a === "function" || typeof b === "function") return false;
