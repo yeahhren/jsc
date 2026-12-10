@@ -8,6 +8,7 @@ mod imp {
 
     extern "system" {
         fn VirtualAlloc(addr: *mut c_void, size: usize, ty: u32, prot: u32) -> *mut c_void;
+        fn VirtualFree(addr: *mut c_void, size: usize, ty: u32) -> i32;
         fn GetCurrentThreadStackLimits(low: *mut usize, high: *mut usize);
         fn RtlCaptureContext(ctx: *mut c_void);
         fn GetModuleHandleW(name: *const u16) -> *mut c_void;
@@ -63,6 +64,10 @@ mod imp {
 
     pub unsafe fn commit(ptr: *mut u8, size: usize) -> bool {
         !VirtualAlloc(ptr as *mut c_void, size, MEM_COMMIT, PAGE_READWRITE).is_null()
+    }
+
+    pub unsafe fn decommit(ptr: *mut u8, size: usize) -> bool {
+        VirtualFree(ptr as *mut c_void, size, 0x4000) != 0
     }
 
     pub unsafe fn stack_high() -> usize {
@@ -206,6 +211,10 @@ mod imp {
         mprotect(ptr as *mut c_void, size, PROT_READ | PROT_WRITE) == 0
     }
 
+    pub unsafe fn decommit(ptr: *mut u8, size: usize) -> bool {
+        mmap(ptr as *mut c_void, size, PROT_NONE, MAP_PRIVATE | MAP_ANON | MAP_NORESERVE | 0x10, -1, 0) as usize == ptr as usize
+    }
+
     #[cfg(any(target_os = "linux", target_os = "android"))]
     pub unsafe fn stack_high() -> usize {
         let mut attr = [0u64; 32];
@@ -305,6 +314,10 @@ mod imp {
     }
 
     pub unsafe fn commit(_ptr: *mut u8, _size: usize) -> bool {
+        false
+    }
+
+    pub unsafe fn decommit(_ptr: *mut u8, _size: usize) -> bool {
         false
     }
 

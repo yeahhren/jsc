@@ -623,6 +623,12 @@ unsafe fn end_cycle() {
     c.old_limit = ((c.old_live + super::malloc_bytes()) * 2).max(64 << 20);
     let sp = &mut *SPACE.get();
     sp.old_bytes = c.old_live;
+    let keep = 64 + sp.used_regions / 8;
+    let trimmed = space::trim(keep);
+    super::trim_malloc();
+    if c.trace && trimmed != 0 {
+        overture_base::log::trace("gc", format_args!("trim decommitted={}MB", (trimmed << space::REGION_SHIFT) >> 20));
+    }
     if c.trace {
         overture_base::log::trace("gc", format_args!("major end live={}MB limit={}MB regions={}", c.old_live >> 20, c.old_limit >> 20, sp.used_regions));
     }

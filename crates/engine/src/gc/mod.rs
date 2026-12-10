@@ -23,6 +23,14 @@ fn count(d: isize) {
     let _ = MALLOC.try_with(|m| m.set(m.get() + d));
 }
 
+extern "C" {
+    fn mi_collect(force: bool);
+}
+
+pub fn trim_malloc() {
+    unsafe { mi_collect(false) }
+}
+
 pub fn malloc_bytes() -> usize {
     MALLOC.try_with(|m| m.get().max(0) as usize).unwrap_or(0)
 }

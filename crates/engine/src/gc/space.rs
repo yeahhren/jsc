@@ -33,6 +33,7 @@ pub struct Space {
     pub recycle: Vec<u32>,
     pub touched: Vec<u32>,
     pub committed_regions: usize,
+    pub committed: Vec<bool>,
     pub cur: usize,
     pub lim: usize,
     pub buf_start: usize,
@@ -54,6 +55,7 @@ pub static SPACE: Global<Space> = Global::new(Space {
     recycle: Vec::new(),
     touched: Vec::new(),
     committed_regions: 0,
+    committed: Vec::new(),
     cur: 0,
     lim: 0,
     buf_start: 0,
@@ -97,6 +99,7 @@ pub unsafe fn init(young_mb: usize) {
     }
     s.starts = bm as usize;
     s.regions = vec![Region { kind: R_FREE, flags: 0, top: 0, live: 0 }; n];
+    s.committed = vec![false; n];
     s.holes = (0..n).map(|_| Vec::new()).collect();
     s.free = (0..n as u32).rev().collect();
     s.young_budget = (young_mb << 20).max(2 * REGION);
@@ -141,7 +144,7 @@ unsafe fn take_region(s: &mut Space) -> u32 {
         None => std::process::abort(),
     };
     let start = s.base + ((i as usize) << REGION_SHIFT);
-    if (i as usize) >= s.committed_regions {
+    if !s.committed[i as usize] {
         let ok = sys::commit(start as *mut u8, REGION);
         if !ok {
             std::process::abort();
@@ -150,11 +153,35 @@ unsafe fn take_region(s: &mut Space) -> u32 {
         if !sys::commit((s.starts + (i as usize) * BITMAP) as *mut u8, BITMAP) {
             std::process::abort();
         }
+        s.committed[i as usize] = true;
     }
     std::ptr::write_bytes((s.starts + (i as usize) * BITMAP) as *mut u8, 0, BITMAP);
     s.regions[i as usize] = Region { kind: R_USED, flags: 0, top: 0, live: 0 };
     s.used_regions += 1;
     i
+}
+
+pub unsafe fn trim(keep: usize) -> usize {
+    let s = &mut *SPACE.get();
+    let n = s.free.len();
+    let mut kept = 0usize;
+    let mut freed = 0usize;
+    for k in (0..n).rev() {
+        let i = s.free[k] as usize;
+        if !s.committed[i] {
+            continue;
+        }
+        if kept < keep {
+            kept += 1;
+            continue;
+        }
+        let start = s.base + (i << REGION_SHIFT);
+        if sys::decommit(start as *mut u8, REGION) {
+            s.committed[i] = false;
+            freed += 1;
+        }
+    }
+    freed
 }
 
 pub unsafe fn release_region(i: u32) {
