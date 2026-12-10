@@ -161,6 +161,10 @@ pub unsafe fn fire(code: *const FuncCode, pc: i32) {
     if h.state != STATE_COUNTING {
         return;
     }
+    if crate::coro::resumable(&*code) {
+        h.state = STATE_FAILED;
+        return;
+    }
     h.state = STATE_QUEUED;
     h.count = POLL_EVERY;
     if pc >= 0 {

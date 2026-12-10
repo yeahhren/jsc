@@ -154,6 +154,8 @@ pub fn effect(op: &Op) -> Option<(usize, usize)> {
         HofElem(_) => (2, 1),
         ForOfNext(_) => (2, 3),
         ForInStart => (1, 1),
+        Yield | Await => (1, 1),
+        GeneratorStart => (0, 0),
         ForInNext(_) => (1, 2),
         VecLoop(k, _) => ((*k & 0xff) as usize, ((*k >> 8) & 0xff) as usize),
         TryStart(_) | TryEnd => (0, 0),
@@ -290,6 +292,9 @@ pub fn is_leader_boundary(op: &Op) -> bool {
             | Op::HofElem(_)
             | Op::ForOfNext(_)
             | Op::ForInNext(_)
+            | Op::Yield
+            | Op::Await
+            | Op::GeneratorStart
             | Op::VecLoop(..)
             | Op::TryStart(_)
             | Op::Gosub(_)
@@ -340,10 +345,29 @@ fn fail(line: u32, name: &str) -> Option<Plan> {
     None
 }
 
+pub fn resumable(code: &FuncCode) -> bool {
+    overture_engine::coro::resumable(code)
+}
+
 pub fn build_with(code: &FuncCode, hints: &[u8]) -> Option<Plan> {
     match code.kind {
         ClosureKind::Normal | ClosureKind::Arrow | ClosureKind::Method | ClosureKind::ClassConstructor | ClosureKind::DerivedConstructor => {}
+        _ if resumable(code) => {}
         _ => return fail(line!(), &code.name.to_string()),
+    }
+    if !resumable(code) && code.ops.iter().any(|o| matches!(o, Op::Yield | Op::Await | Op::GeneratorStart)) {
+        return fail(line!(), &code.name.to_string());
+    }
+    if resumable(code) {
+        let starts = code.ops.iter().filter(|o| matches!(o, Op::GeneratorStart)).count();
+        if starts != (code.kind == ClosureKind::Generator) as usize {
+            return fail(line!(), &code.name.to_string());
+        }
+        if let Some(gs) = code.ops.iter().position(|o| matches!(o, Op::GeneratorStart | Op::Await)) {
+            if code.ops.iter().enumerate().any(|(pc, o)| pc > gs && matches!(o, Op::GetArg(_) | Op::GetRestArgs(_) | Op::CreateArguments)) {
+                return fail(line!(), &code.name.to_string());
+            }
+        }
     }
     let args_ok = code.args_slot.is_none() || code.param_slots.is_empty() || code.strict || !code.simple_params;
     if !args_ok || (code.has_fields && code.kind != ClosureKind::ClassConstructor) {
@@ -508,7 +532,7 @@ pub fn build_with(code: &FuncCode, hints: &[u8]) -> Option<Plan> {
         }
     }
     let try_at: Vec<Option<usize>> = hs.iter().map(|h| h.last().copied()).collect();
-    let env_mode = code.ops.iter().enumerate().any(|(pc, o)| matches!(o, Op::Closure(i) if depth[pc] >= 0 && captures(&code.funcs[*i as usize])));
+    let env_mode = resumable(code) || code.ops.iter().enumerate().any(|(pc, o)| matches!(o, Op::Closure(i) if depth[pc] >= 0 && captures(&code.funcs[*i as usize])));
     if env_mode && code.args_slot.is_some() {
         return fail(line!(), &code.name.to_string());
     }
@@ -526,7 +550,7 @@ pub fn build_with(code: &FuncCode, hints: &[u8]) -> Option<Plan> {
         plan.num_class.iter_mut().for_each(|c| *c = false);
         plan.spec_class = vec![false; plan.locals.len()];
     }
-    plan.spec = spec_useful(code, &plan);
+    plan.spec = spec_useful(code, &plan) && !resumable(code);
     if !plan.spec {
         plan.spec_class = plan.num_class.clone();
     }

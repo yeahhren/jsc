@@ -258,3 +258,75 @@ function* nestedTry() {
   }
 }
 console.log([...nestedTry()].join(","));
+
+function plainClosures() {
+  const fns = [];
+  for (let i = 0; i < 3; i++) fns.push(() => i);
+  return fns.map((f) => f()).join("");
+}
+console.log(plainClosures());
+
+function* usesArguments() {
+  yield arguments.length;
+  yield arguments[0];
+}
+console.log([...usesArguments(7, 8)].join(","));
+
+function* loopFinally(n) {
+  for (let i = 0; i < n; i++) {
+    try {
+      if (i === 2) continue;
+      yield i;
+      if (i === 4) return "early";
+    } finally {
+      yield "f" + i;
+    }
+  }
+}
+console.log(JSON.stringify([...loopFinally(6)]));
+{
+  const it = loopFinally(6);
+  it.next();
+  console.log(JSON.stringify(it.return("R")), JSON.stringify(it.next()), JSON.stringify(it.next()));
+}
+
+function* scoped() {
+  let a = 1;
+  {
+    let b = a + 1;
+    const f = () => a + b;
+    yield f();
+    b += 10;
+    yield f();
+  }
+  a += 100;
+  yield a;
+}
+console.log([...scoped()].join(","));
+
+const gens = [];
+for (let k = 0; k < 50; k++) gens.push(count(k % 7));
+let acc = 0;
+for (let round = 0; round < 8; round++) {
+  for (const g of gens) {
+    const r = g.next();
+    if (!r.done) acc += r.value;
+  }
+}
+console.log(acc);
+
+function* throwInside() {
+  try {
+    yield 1;
+  } catch (e) {
+    yield "c:" + e;
+    throw new Error("rethrow " + e);
+  }
+}
+{
+  const it = throwInside();
+  it.next();
+  console.log(JSON.stringify(it.throw("x")));
+  try { it.next(); } catch (e) { console.log(e.message); }
+  console.log(JSON.stringify(it.next()));
+}

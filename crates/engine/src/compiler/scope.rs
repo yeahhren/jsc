@@ -615,6 +615,7 @@ impl<'s> Compiler<'s> {
             origin: self.origin.clone(),
             native: std::cell::Cell::new(None),
             fast: std::cell::Cell::new(None),
+            resume: std::cell::Cell::new(None),
             num: std::cell::Cell::new(0),
             ctor_cap: std::cell::Cell::new(0),
             hot: std::cell::Cell::new(0),

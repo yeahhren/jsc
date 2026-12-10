@@ -479,6 +479,11 @@ pub fn call_closure(vm: &mut Vm, f: &Obj, this: &Value, args: &[Value], nt: Opti
             return if st == 0 { Ok(v) } else { Err(v) };
         }
     }
+    if code.kind == ClosureKind::Generator && nt.is_none() {
+        if let Some(rf) = code.resume.get() {
+            return crate::generator::start_native(vm, f, code, cenv, this, rf, args);
+        }
+    }
     let frame = vm.new_frame(&code, f, cenv, home, this, nt, args)?;
     match code.kind {
         ClosureKind::Generator => crate::generator::start_generator(vm, f, frame),

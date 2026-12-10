@@ -491,6 +491,7 @@ pub(super) fn copy_code(c: &FuncCode, mut ops: Vec<Op>, strs: Vec<JsStr>, layout
         origin: c.origin.clone(),
         native: Cell::new(c.native.get()),
         fast: Cell::new(c.fast.get()),
+        resume: Cell::new(c.resume.get()),
         num: Cell::new(c.num.get()),
         ctor_cap: Cell::new(0),
         hot: Cell::new(0),

@@ -271,6 +271,7 @@ pub struct FuncCode {
     pub origin: Rc<str>,
     pub native: Cell<Option<NativeFn>>,
     pub fast: Cell<Option<crate::fast::FastFn>>,
+    pub resume: Cell<Option<crate::fast::FastFn>>,
     pub num: Cell<usize>,
     pub ctor_cap: Cell<u8>,
     pub hot: Cell<usize>,

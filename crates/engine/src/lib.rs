@@ -11,6 +11,7 @@ pub mod call;
 pub mod compiler;
 pub mod features;
 pub mod convert;
+pub mod coro;
 pub mod delegate;
 pub mod direct_eval;
 pub mod dispose;

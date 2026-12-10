@@ -4,6 +4,7 @@ use crate::object::{Class, Obj};
 use crate::value::{JsResult, Value};
 use crate::gc::trace::{Trace, Tracer};
 use crate::vm::Vm;
+use crate::coro::{CoRec, Step};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum GenStatus {
@@ -16,13 +17,10 @@ pub enum GenStatus {
 pub struct GenState {
     pub frame: Option<Frame>,
     pub status: GenStatus,
+    pub co: Option<Box<CoRec>>,
 }
 
-pub fn start_generator(vm: &mut Vm, f: &Obj, mut frame: Frame) -> JsResult<Value> {
-    match run(vm, &mut frame)? {
-        Flow::Start => {}
-        _ => return vm.type_error("generator did not start"),
-    }
+fn gen_object(vm: &mut Vm, f: &Obj, state: GenState) -> JsResult<Value> {
     let fallback = vm.intr.protos.get("Generator.prototype").cloned().unwrap_or_else(|| vm.intr.object_proto.clone());
     let proto = vm.proto_from_constructor(f, &fallback)?;
     let binding = vm.get_str(f, "prototype")?;
@@ -30,8 +28,29 @@ pub fn start_generator(vm: &mut Vm, f: &Obj, mut frame: Frame) -> JsResult<Value
         View::Obj(p) => p,
         _ => &proto,
     };
-    let state = GenState { frame: Some(frame), status: GenStatus::Start };
     Ok(Value::Obj(Obj::new(Some(*proto), Class::Host(Box::new(state)))))
+}
+
+pub fn start_native(vm: &mut Vm, f: &Obj, code: std::rc::Rc<crate::bytecode::FuncCode>, cenv: Option<crate::env::Env>, this: &Value, rf: crate::fast::FastFn, args: &[Value]) -> JsResult<Value> {
+    let mut rec = CoRec::new(code, cenv, this.clone(), *f, rf);
+    let p: *mut CoRec = &mut *rec;
+    match unsafe { crate::coro::run(vm, p, args)? } {
+        Step::Suspend(_) => {}
+        Step::Done(_) => return vm.type_error("generator did not start"),
+    }
+    gen_object(vm, f, GenState { frame: None, status: GenStatus::Start, co: Some(rec) })
+}
+
+fn co_ptr(o: &Obj) -> Option<*mut CoRec> {
+    with_state(o, |s| s.co.as_mut().map(|b| &mut **b as *mut CoRec)).flatten()
+}
+
+pub fn start_generator(vm: &mut Vm, f: &Obj, mut frame: Frame) -> JsResult<Value> {
+    match run(vm, &mut frame)? {
+        Flow::Start => {}
+        _ => return vm.type_error("generator did not start"),
+    }
+    gen_object(vm, f, GenState { frame: Some(frame), status: GenStatus::Start, co: None })
 }
 
 pub fn start_async(vm: &mut Vm, frame: Frame) -> JsResult<Value> {
@@ -71,22 +90,27 @@ pub fn step_fast(vm: &mut Vm, iter: &Value, next_fn: &Value) -> Option<JsResult<
         GenStatus::Done => return Some(Ok(None)),
         _ => {}
     }
-    let mut frame = frame.expect("suspended generator frame");
     with_state(o, |s| s.status = GenStatus::Running);
-    let started = status != GenStatus::Start;
-    let r = resume(vm, &mut frame, Resume::Next(Value::Undefined), started);
+    let (r, frame) = match co_ptr(o) {
+        Some(p) => (unsafe { crate::coro::resume_flow(vm, p, Resume::Next(Value::Undefined)) }, None),
+        None => {
+            let mut frame = frame.expect("suspended generator frame");
+            let started = status != GenStatus::Start;
+            (resume(vm, &mut frame, Resume::Next(Value::Undefined), started), Some(frame))
+        }
+    };
     Some(match r {
         Ok(Flow::Yield(v)) => {
             with_state(o, |s| {
                 s.status = GenStatus::Suspended;
-                s.frame = Some(frame);
+                s.frame = frame;
             });
             Ok(Some(v))
         }
         Ok(Flow::YieldResult(r)) => {
             with_state(o, |s| {
                 s.status = GenStatus::Suspended;
-                s.frame = Some(frame);
+                s.frame = frame;
             });
             match r.view() {
                 View::Obj(ro) => match vm.get_str(ro, "done") {
@@ -98,15 +122,24 @@ pub fn step_fast(vm: &mut Vm, iter: &Value, next_fn: &Value) -> Option<JsResult<
             }
         }
         Ok(Flow::Return(_)) => {
-            with_state(o, |s| s.status = GenStatus::Done);
+            with_state(o, |s| {
+                s.status = GenStatus::Done;
+                s.co = None;
+            });
             Ok(None)
         }
         Ok(_) => {
-            with_state(o, |s| s.status = GenStatus::Done);
+            with_state(o, |s| {
+                s.status = GenStatus::Done;
+                s.co = None;
+            });
             vm.type_error("unexpected suspension in generator")
         }
         Err(e) => {
-            with_state(o, |s| s.status = GenStatus::Done);
+            with_state(o, |s| {
+                s.status = GenStatus::Done;
+                s.co = None;
+            });
             Err(e)
         }
     })
@@ -126,6 +159,9 @@ pub fn generator_resume(vm: &mut Vm, this: &Value, mode: Resume) -> JsResult<Val
         with_state(o, |s| {
             s.status = st;
             s.frame = fr;
+            if st == GenStatus::Done {
+                s.co = None;
+            }
         });
     };
     match (status, mode) {
@@ -141,16 +177,23 @@ pub fn generator_resume(vm: &mut Vm, this: &Value, mode: Resume) -> JsResult<Val
             Err(e)
         }
         (st, mode) => {
-            let mut frame = frame.expect("suspended generator frame");
+            let native = co_ptr(o);
             set(GenStatus::Running, None);
-            let started = st != GenStatus::Start;
-            match resume(vm, &mut frame, mode, started) {
+            let (r, frame) = match native {
+                Some(p) => (unsafe { crate::coro::resume_flow(vm, p, mode) }, None),
+                None => {
+                    let mut frame = frame.expect("suspended generator frame");
+                    let started = st != GenStatus::Start;
+                    (resume(vm, &mut frame, mode, started), Some(frame))
+                }
+            };
+            match r {
                 Ok(Flow::Yield(v)) => {
-                    set(GenStatus::Suspended, Some(frame));
+                    set(GenStatus::Suspended, frame);
                     Ok(vm.create_iter_result(v, false))
                 }
                 Ok(Flow::YieldResult(r)) => {
-                    set(GenStatus::Suspended, Some(frame));
+                    set(GenStatus::Suspended, frame);
                     Ok(r)
                 }
                 Ok(Flow::Return(v)) => {
@@ -173,6 +216,9 @@ pub fn generator_resume(vm: &mut Vm, this: &Value, mode: Resume) -> JsResult<Val
 impl Trace for GenState {
     fn trace(&self, t: &mut dyn Tracer) {
         self.frame.trace(t);
+        if let Some(c) = &self.co {
+            c.trace(t);
+        }
     }
 }
 

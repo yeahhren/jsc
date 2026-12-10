@@ -92,6 +92,7 @@ unsafe fn step_guarded(vm: *mut Vm, f: *mut Frame, i: u32) -> u32 {
 pub fn helper_symbols() -> Vec<(&'static str, usize)> {
     let mut v = vec![("ov_step", ov_step as usize)];
     v.extend(crate::fast::symbols());
+    v.extend(crate::coro::symbols());
     v
 }
 

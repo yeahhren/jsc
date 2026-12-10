@@ -1035,7 +1035,11 @@ pub fn attach_num(root: &Rc<FuncCode>, nums: &[usize]) {
 pub fn attach_fast(root: &Rc<FuncCode>, fns: &[Option<FastFn>]) {
     for (code, f) in crate::aot::flatten(root).iter().zip(fns) {
         if f.is_some() {
-            code.fast.set(*f);
+            if crate::coro::resumable(code) {
+                code.resume.set(*f);
+            } else {
+                code.fast.set(*f);
+            }
         }
     }
 }
