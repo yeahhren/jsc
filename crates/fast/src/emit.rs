@@ -306,7 +306,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             nmem = plan.locals.len();
         } else {
             for i in 0..plan.locals.len() {
-                if !plan.num_class[i] && !plan.env_mode {
+                if plan.in_mem(i) {
                     mem_of[i] = Some(nmem);
                     nmem += 1;
                 }
@@ -1515,9 +1515,42 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.def_var(self.cur_env, e);
     }
 
+    fn scope_enter(&mut self, pc: usize) {
+        self.tdz_ok.clear();
+        self.clean.clear();
+        self.flush_scope_refs(pc);
+        let locals: Vec<usize> = (0..self.plan.locals.len()).filter(|l| self.plan.locals[*l].sid == pc).collect();
+        for l in locals {
+            if self.mem_of[l].is_some() && !(self.plan.unread[l] && !self.plan.locals[l].tdz) {
+                let a = self.mem_local(l);
+                if self.plan.locals[l].tdz {
+                    self.store_tag(a, 8);
+                }
+                self.clean.insert(l);
+            }
+        }
+    }
+
+    fn scope_exit(&mut self, pc: usize) {
+        self.tdz_ok.clear();
+        self.clean.clear();
+        let sid = *self.plan.scopes[pc].last().unwrap();
+        self.flush_scope_refs(sid);
+        let locals: Vec<usize> = (0..self.plan.locals.len()).filter(|l| self.plan.locals[*l].sid == sid).collect();
+        for l in locals {
+            if self.mem_of[l].is_some() && !(self.plan.unread[l] && !self.plan.locals[l].tdz) {
+                if self.spec && self.var_of[l].is_some() {
+                    continue;
+                }
+                let a = self.mem_local(l);
+                self.drop_at(a);
+            }
+        }
+    }
+
     fn local_index(&self, pc: usize, h: u32, s: u32) -> Result<usize, u32> {
         if self.env_mode {
-            return Err(h);
+            return self.plan.env_local(pc, h, s);
         }
         resolve(&self.plan.scopes[pc], h).map(|sid| self.plan.base[&sid] + s as usize)
     }
@@ -2091,7 +2124,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
     }
 
     fn track_da(&mut self, pc: usize) {
-        if self.env_mode || self.da.is_empty() {
+        if self.da.is_empty() {
             return;
         }
         match &self.code.ops[pc] {
@@ -2831,7 +2864,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.materialize_all();
         self.sync_ints();
         for l in 0..self.plan.locals.len() {
-            if self.plan.spec && !self.da.is_empty() && self.plan.spec_class[l] && !self.plan.num_class[l] && !self.env_mode && self.da[l / 64] >> (l % 64) & 1 == 1 {
+            if self.plan.spec && !self.da.is_empty() && self.plan.spec_class[l] && !self.plan.num_class[l] && self.da[l / 64] >> (l % 64) & 1 == 1 {
                 if let (Some(v), Some(_)) = (self.var_of[l], self.mem_of[l]) {
                     let x = self.b.use_var(v);
                     let a = self.mem_local(l);
@@ -2905,7 +2938,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.da = self.plan.entry_da.get(&pc).cloned().unwrap_or_default();
             if !self.da.is_empty() {
                 for l in 0..self.plan.locals.len() {
-                    if self.plan.spec && !self.da.is_empty() && self.plan.spec_class[l] && !self.plan.num_class[l] && !self.env_mode && self.da[l / 64] >> (l % 64) & 1 == 1 {
+                    if self.plan.spec && !self.da.is_empty() && self.plan.spec_class[l] && !self.plan.num_class[l] && self.da[l / 64] >> (l % 64) & 1 == 1 {
                         if let (Some(v), Some(_)) = (self.var_s[l], self.mem_of[l]) {
                             let a = self.mem_local(l);
                             let t = self.tag_eq(a, 3);
@@ -3059,7 +3092,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.materialize_all();
         self.sync_ints();
         for l in 0..self.plan.locals.len() {
-            if self.plan.spec && !self.da.is_empty() && self.plan.spec_class[l] && !self.plan.num_class[l] && !self.env_mode && self.da[l / 64] >> (l % 64) & 1 == 1 {
+            if self.plan.spec && !self.da.is_empty() && self.plan.spec_class[l] && !self.plan.num_class[l] && self.da[l / 64] >> (l % 64) & 1 == 1 {
                 if let (Some(v), Some(_)) = (self.var_of[l], self.mem_of[l]) {
                     let x = self.b.use_var(v);
                     let a = self.mem_local(l);
@@ -5041,7 +5074,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         }
         match op {
             Op::Nop => {}
-            Op::CopyScope if !self.env_mode => {}
+            Op::CopyScope if !self.env_mode || self.plan.scopes[pc].last().is_some_and(|s| self.plan.reg_scope(*s)) => {}
             Op::GetGlobal(_) if self.pure_self.is_some() => {
                 let i = self.stack.len();
                 self.stack.push(Opd::Mem);
@@ -5568,11 +5601,13 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 }
                 self.stack.pop();
             }
-            Op::PushScope(l) if self.env_mode => {
+            Op::PushScope(l) if self.env_mode && !self.plan.reg_scope(pc) => {
                 let (ctx, lv) = (self.ctx, self.iconst32(*l as i64));
                 self.env_op("ov_f_env_push", &[ctx, lv]);
+                self.scope_enter(pc);
             }
-            Op::PopScope if self.env_mode => {
+            Op::PopScope if self.env_mode && !self.plan.scopes[pc].last().is_some_and(|s| self.plan.reg_scope(*s)) => {
+                self.scope_exit(pc);
                 self.env_op("ov_f_env_pop", &[]);
             }
             Op::CopyScope if self.env_mode => {
@@ -5593,37 +5628,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
                     self.call("ov_f_closure_plain", &[vm, ctx, k, dst]);
                 }
             }
-            Op::PushScope(_) => {
-                self.tdz_ok.clear();
-                self.clean.clear();
-                self.flush_scope_refs(pc);
-                let locals: Vec<usize> = (0..self.plan.locals.len()).filter(|l| self.plan.locals[*l].sid == pc).collect();
-                for l in locals {
-                    if self.mem_of[l].is_some() && !(self.plan.unread[l] && !self.plan.locals[l].tdz) {
-                        let a = self.mem_local(l);
-                        if self.plan.locals[l].tdz {
-                            self.store_tag(a, 8);
-                        }
-                        self.clean.insert(l);
-                    }
-                }
-            }
-            Op::PopScope => {
-                self.tdz_ok.clear();
-                self.clean.clear();
-                let sid = *self.plan.scopes[pc].last().unwrap();
-                self.flush_scope_refs(sid);
-                let locals: Vec<usize> = (0..self.plan.locals.len()).filter(|l| self.plan.locals[*l].sid == sid).collect();
-                for l in locals {
-                    if self.mem_of[l].is_some() && !(self.plan.unread[l] && !self.plan.locals[l].tdz) {
-                        if self.spec && self.var_of[l].is_some() {
-                            continue;
-                        }
-                        let a = self.mem_local(l);
-                        self.drop_at(a);
-                    }
-                }
-            }
+            Op::PushScope(_) => self.scope_enter(pc),
+            Op::PopScope => self.scope_exit(pc),
             Op::NewObject if self.emit_new_object(pc) => {}
             Op::InitProp(_) if self.emit_lit_store(pc) => {}
             Op::NewObject => {

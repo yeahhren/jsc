@@ -528,7 +528,7 @@ impl Main {
                     let mut v = vec![None; p.locals.len()];
                     let mut n = 0;
                     for l in 0..p.locals.len() {
-                        if !p.num_class[l] && !p.env_mode {
+                        if p.in_mem(l) {
                             v[l] = Some(n);
                             n += 1;
                         }

@@ -47,6 +47,8 @@ pub struct Plan {
     pub rets: HashMap<usize, Vec<usize>>,
     pub snap: Vec<bool>,
     pub snap_at: Vec<bool>,
+    pub reg_sids: Vec<usize>,
+    pub reg_local: Vec<bool>,
 }
 
 thread_local! {
@@ -64,6 +66,159 @@ impl Plan {
     pub fn snap_closure(&self, pc: usize) -> bool {
         self.snap_at.get(pc).copied().unwrap_or(false)
     }
+
+    #[inline]
+    pub fn reg_scope(&self, sid: usize) -> bool {
+        !self.reg_sids.is_empty() && self.reg_sids.binary_search(&sid).is_ok()
+    }
+
+    #[inline]
+    pub fn reg(&self, l: usize) -> bool {
+        self.reg_local.get(l).copied().unwrap_or(false)
+    }
+
+    pub fn in_mem(&self, l: usize) -> bool {
+        !self.num_class[l] && (!self.env_mode || self.reg(l))
+    }
+
+    pub fn env_local(&self, pc: usize, h: u32, s: u32) -> Result<usize, u32> {
+        let ch = &self.scopes[pc];
+        if let Ok(sid) = resolve(ch, h) {
+            let l = self.base[&sid] + s as usize;
+            if self.reg(l) {
+                return Ok(l);
+            }
+        }
+        if self.reg_sids.is_empty() {
+            return Err(h);
+        }
+        let k = (h as usize).min(ch.len());
+        let skip = ch[ch.len() - k..].iter().filter(|s| self.reg_scope(**s)).count();
+        Err(h - skip as u32)
+    }
+}
+
+fn reg_locals(code: &FuncCode, depth: &[i32], scopes: &[Vec<usize>], base: &HashMap<usize, usize>, locals: &[LocalInfo], reg_sids: &[usize]) -> Vec<bool> {
+    let nl = locals.len();
+    if !overture_base::options().opt_reg_scopes || resumable(code) || code.kind == ClosureKind::DerivedConstructor || code.args_slot.is_some() || code.has_fields {
+        return vec![false; nl];
+    }
+    let live = |pc: usize| depth[pc] >= 0;
+    if code.ops.iter().enumerate().any(|(pc, o)| live(pc) && matches!(o, Op::DirectEval(..) | Op::TailDirectEval(..) | Op::DirectEvalSpread(_) | Op::CheckEvalVar(_) | Op::DeclareEvalVar(_) | Op::SetEvalVar(_) | Op::GetVarEnv(..) | Op::SetVarEnv(..))) {
+        return vec![false; nl];
+    }
+    let mut cap = vec![false; nl];
+    let pin_chain = |cap: &mut Vec<bool>, pc: usize| {
+        for sid in &scopes[pc] {
+            for (l, info) in locals.iter().enumerate() {
+                if info.sid == *sid {
+                    cap[l] = true;
+                }
+            }
+        }
+    };
+    for pc in 0..code.ops.len() {
+        if !live(pc) {
+            continue;
+        }
+        match &code.ops[pc] {
+            Op::Closure(i) => {
+                let mut refs = Vec::new();
+                if !outer_refs(&code.funcs[*i as usize], &mut refs) {
+                    pin_chain(&mut cap, pc);
+                    continue;
+                }
+                for (r, s, _) in refs {
+                    if let Ok(sid) = resolve(&scopes[pc], r) {
+                        match base.get(&sid) {
+                            Some(b) if b + (s as usize) < nl => cap[b + s as usize] = true,
+                            _ => pin_chain(&mut cap, pc),
+                        }
+                    }
+                }
+            }
+            o if reg_blocked(o) => pin_chain(&mut cap, pc),
+            _ => {}
+        }
+    }
+    (0..nl)
+        .map(|l| {
+            let info = &locals[l];
+            if reg_sids.binary_search(&info.sid).is_ok() {
+                return true;
+            }
+            !cap[l] && !info.special
+        })
+        .collect()
+}
+
+fn reg_blocked(op: &Op) -> bool {
+    matches!(
+        op,
+        Op::Closure(_)
+            | Op::ClassCreate(_)
+            | Op::DefineMethod(..)
+            | Op::DefineMethodElem(_)
+            | Op::DefinePrivateMethod(_)
+            | Op::AddField(_)
+            | Op::DefineStaticField(_)
+            | Op::RunStaticBlock
+            | Op::InitFields
+            | Op::SuperCall(_)
+            | Op::SuperCallSpread
+            | Op::SuperBase
+            | Op::GetSuperProp(_)
+            | Op::GetSuperElem
+            | Op::SetSuperProp(_)
+            | Op::SetHome(_)
+            | Op::GetPrivate
+            | Op::SetPrivate
+            | Op::HasPrivate
+            | Op::AddDisposable(_)
+            | Op::Dispose(..)
+            | Op::Yield
+            | Op::YieldDelegate
+            | Op::Await
+            | Op::GeneratorStart
+            | Op::ForAwaitNext
+            | Op::ForAwaitResult(_)
+            | Op::DirectEval(..)
+            | Op::TailDirectEval(..)
+            | Op::DirectEvalSpread(_)
+            | Op::CheckEvalVar(_)
+            | Op::DeclareEvalVar(_)
+            | Op::SetEvalVar(_)
+            | Op::BindThis(..)
+            | Op::GetVarEnv(..)
+            | Op::SetVarEnv(..)
+            | Op::CreateArguments
+            | Op::DynamicImport
+            | Op::Debugger
+    )
+}
+
+fn reg_scopes(code: &FuncCode, depth: &[i32], scopes: &[Vec<usize>]) -> Vec<usize> {
+    if !overture_base::options().opt_reg_scopes || resumable(code) || code.kind == ClosureKind::DerivedConstructor || code.args_slot.is_some() || code.has_fields {
+        return Vec::new();
+    }
+    let live = |pc: usize| depth[pc] >= 0;
+    if code.ops.iter().enumerate().any(|(pc, o)| live(pc) && matches!(o, Op::DirectEval(..) | Op::TailDirectEval(..) | Op::DirectEvalSpread(_) | Op::CheckEvalVar(_) | Op::DeclareEvalVar(_) | Op::SetEvalVar(_) | Op::GetVarEnv(..) | Op::SetVarEnv(..))) {
+        return Vec::new();
+    }
+    let mut cand: Vec<usize> = (0..code.ops.len()).filter(|pc| live(*pc) && matches!(code.ops[*pc], Op::PushScope(_))).collect();
+    let mut bad: Vec<usize> = Vec::new();
+    for pc in 0..code.ops.len() {
+        if !live(pc) || !reg_blocked(&code.ops[pc]) {
+            continue;
+        }
+        for s in &scopes[pc] {
+            bad.push(*s);
+        }
+    }
+    bad.sort_unstable();
+    bad.dedup();
+    cand.retain(|s| bad.binary_search(s).is_err());
+    cand
 }
 
 pub fn ret_sites(code: &FuncCode) -> HashMap<usize, Vec<usize>> {
@@ -586,11 +741,14 @@ pub fn build_with(code: &FuncCode, hints: &[u8]) -> Option<Plan> {
             return fail(line!(), &code.name.to_string());
         }
     }
-    let mut plan = Plan { depth, scopes, max_depth, locals, base, leaders, num_class, env_mode, spec_class: Vec::new(), int_class: Vec::new(), idx_class: Vec::new(), unread: Vec::new(), entry_da: HashMap::new(), spec: false, try_at, da_ok: Vec::new(), rets, snap, snap_at };
+    let reg_sids = if env_mode { reg_scopes(code, &depth, &scopes) } else { Vec::new() };
+    let reg_local = if env_mode { reg_locals(code, &depth, &scopes, &base, &locals, &reg_sids) } else { Vec::new() };
+    let mut plan = Plan { depth, scopes, max_depth, locals, base, leaders, num_class, env_mode, spec_class: Vec::new(), int_class: Vec::new(), idx_class: Vec::new(), unread: Vec::new(), entry_da: HashMap::new(), spec: false, try_at, da_ok: Vec::new(), rets, snap, snap_at, reg_sids, reg_local };
     classify(code, &mut plan, hints);
     if env_mode {
-        plan.num_class.iter_mut().for_each(|c| *c = false);
-        plan.spec_class = vec![false; plan.locals.len()];
+        let reg = plan.reg_local.clone();
+        plan.num_class.iter_mut().enumerate().for_each(|(l, c)| *c = *c && reg.get(l).copied().unwrap_or(false));
+        plan.spec_class.iter_mut().enumerate().for_each(|(l, c)| *c = *c && reg.get(l).copied().unwrap_or(false));
     }
     let snapped: Vec<usize> = (0..plan.snap.len()).filter(|l| plan.snap[*l]).collect();
     for &l in &snapped {
@@ -605,6 +763,14 @@ pub fn build_with(code: &FuncCode, hints: &[u8]) -> Option<Plan> {
     }
     plan.int_class = if plan.spec { int_classify(code, &plan, false) } else { vec![false; plan.locals.len()] };
     plan.idx_class = if plan.spec { int_classify(code, &plan, true) } else { vec![false; plan.locals.len()] };
+    if env_mode {
+        for l in 0..plan.locals.len() {
+            if !plan.reg(l) {
+                plan.int_class[l] = false;
+                plan.idx_class[l] = false;
+            }
+        }
+    }
     plan.unread = unread_locals(code, &plan);
     let tdz: Vec<bool> = snapped.iter().map(|&l| plan.locals[l].tdz).collect();
     refine_tdz(code, &mut plan);
