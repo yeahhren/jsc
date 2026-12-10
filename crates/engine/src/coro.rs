@@ -27,7 +27,7 @@ pub struct CoRec {
 }
 
 pub fn resumable(code: &FuncCode) -> bool {
-    matches!(code.kind, crate::object::ClosureKind::Generator | crate::object::ClosureKind::Async | crate::object::ClosureKind::AsyncArrow)
+    matches!(code.kind, crate::object::ClosureKind::Generator | crate::object::ClosureKind::AsyncGenerator | crate::object::ClosureKind::Async | crate::object::ClosureKind::AsyncArrow)
 }
 
 impl CoRec {
@@ -62,6 +62,7 @@ impl Trace for CoRec {
 pub enum Step {
     Suspend(Value),
     Raw(Value),
+    Await(Value),
     Done(Value),
 }
 
@@ -81,6 +82,7 @@ pub unsafe fn run(vm: &mut Vm, rec: *mut CoRec, args: &[Value]) -> JsResult<Step
         0 => Ok(Step::Done(v)),
         2 => Ok(Step::Suspend(v)),
         3 => Ok(Step::Raw(v)),
+        4 => Ok(Step::Await(v)),
         _ => Err(v),
     }
 }
@@ -100,6 +102,7 @@ pub unsafe fn resume_flow(vm: &mut Vm, rec: *mut CoRec, mode: Resume) -> JsResul
     match resume(vm, rec, mode)? {
         Step::Suspend(v) => Ok(Flow::Yield(v)),
         Step::Raw(v) => Ok(Flow::YieldResult(v)),
+        Step::Await(v) => Ok(Flow::Await(v)),
         Step::Done(v) => Ok(Flow::Return(v)),
     }
 }

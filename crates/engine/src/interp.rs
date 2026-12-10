@@ -483,6 +483,7 @@ pub fn call_closure(vm: &mut Vm, f: &Obj, this: &Value, args: &[Value], nt: Opti
         if let Some(rf) = code.resume.get() {
             match code.kind {
                 ClosureKind::Generator => return crate::generator::start_native(vm, f, code, cenv, this, rf, args),
+                ClosureKind::AsyncGenerator => return crate::asyncgen::start_native(vm, f, code, cenv, this, rf, args),
                 ClosureKind::Async | ClosureKind::AsyncArrow => {
                     let direct = crate::fast::await_marked(vm, f);
                     return crate::asyncfn::start_native(vm, f, code, cenv, this, rf, args, direct);

@@ -108,7 +108,8 @@ pub fn generic_effect(op: &Op) -> Option<(usize, usize)> {
         CopyRest(n) => (*n as usize + 1, 1),
         DeclareGlobalLex(..) | CheckGlobalLex(_) | CheckGlobalVar(_) | CheckGlobalFunc(_) | DeclareGlobalVar(_) => (0, 0),
         InitGlobalLex(_) | DeclareGlobalFunc(_) => (1, 0),
-        GetIterator => (1, 2),
+        GetIterator | GetAsyncIterator => (1, 2),
+        ForAwaitNext => (2, 3),
         In | InstanceOf | GetPrivate | HasPrivate => (2, 1),
         SetPrivate | CallSpread => (3, 1),
         IterNextValue | IterNextValueAt(_) | IterRest | IterRestAt(_) => (0, 1),
@@ -158,7 +159,7 @@ pub fn effect(op: &Op) -> Option<(usize, usize)> {
         HofElem(_) => (2, 1),
         ForOfNext(_) => (2, 3),
         ForInStart => (1, 1),
-        Yield | Await | YieldDelegate => (1, 1),
+        Yield | Await | YieldDelegate | ForAwaitResult(_) => (1, 1),
         GeneratorStart => (0, 0),
         ForInNext(_) => (1, 2),
         VecLoop(k, _) => ((*k & 0xff) as usize, ((*k >> 8) & 0xff) as usize),
@@ -295,6 +296,7 @@ pub fn is_leader_boundary(op: &Op) -> bool {
             | Op::HofGuard(..)
             | Op::HofElem(_)
             | Op::ForOfNext(_)
+            | Op::ForAwaitResult(_)
             | Op::ForInNext(_)
             | Op::Yield
             | Op::YieldDelegate
@@ -316,6 +318,7 @@ pub fn target_of(op: &Op) -> Option<u32> {
         | Op::HofGuard(_, t)
         | Op::HofElem(t)
         | Op::ForOfNext(t)
+        | Op::ForAwaitResult(t)
         | Op::ForInNext(t)
         | Op::VecLoop(_, t)
         | Op::TryStart(t)
@@ -365,7 +368,10 @@ pub fn build_with(code: &FuncCode, hints: &[u8]) -> Option<Plan> {
     }
     if resumable(code) {
         let starts = code.ops.iter().filter(|o| matches!(o, Op::GeneratorStart)).count();
-        if starts != (code.kind == ClosureKind::Generator) as usize {
+        if starts != matches!(code.kind, ClosureKind::Generator | ClosureKind::AsyncGenerator) as usize {
+            return fail(line!(), &code.name.to_string());
+        }
+        if code.kind == ClosureKind::AsyncGenerator && code.ops.iter().any(|o| matches!(o, Op::YieldDelegate)) {
             return fail(line!(), &code.name.to_string());
         }
         if let Some(gs) = code.ops.iter().position(|o| matches!(o, Op::GeneratorStart | Op::Await)) {
@@ -477,7 +483,7 @@ pub fn build_with(code: &FuncCode, hints: &[u8]) -> Option<Plan> {
                 succs.push((*t as usize, nd as i32 - 1));
                 succs.push((fall, nd as i32));
             }
-            Op::ForOfNext(t) => {
+            Op::ForOfNext(t) | Op::ForAwaitResult(t) => {
                 succs.push((*t as usize, nd as i32 - 3));
                 succs.push((fall, nd as i32));
             }

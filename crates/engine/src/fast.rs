@@ -1090,6 +1090,7 @@ fn symbols_core() -> Vec<(&'static str, usize)> {
         ("ov_f_forin_next", ov_f_forin_next as usize),
         ("ov_f_forin_state", ov_f_forin_state as usize),
         ("ov_f_await_mark", ov_f_await_mark as usize),
+        ("ov_f_forawait_result", crate::delegate::ov_f_forawait_result as usize),
     ]
 }
 

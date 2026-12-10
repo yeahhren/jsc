@@ -3289,7 +3289,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let env = self.b.use_var(self.cur_env);
         let kv = self.iconst32(k as i64);
         self.call("ov_r_save", &[rec, base, lv, ra, env, kv]);
-        let two = self.iconst32(2);
+        let agen = self.code.kind == overture_engine::object::ClosureKind::AsyncGenerator && matches!(self.code.ops[pc], Op::Await);
+        let two = self.iconst32(if agen { 4 } else { 2 });
         self.b.ins().return_(&[two]);
         self.terminated = true;
     }
@@ -4999,6 +5000,25 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 self.b.ins().jump(tb, &[]);
                 self.b.switch_to_block(cont);
                 self.stack.push(Opd::Mem);
+            }
+            Op::ForAwaitResult(t) => {
+                self.materialize_all();
+                let n = self.stack.len();
+                let a = self.pos(n - 3);
+                let (vm, exc) = (self.vm, self.exc());
+                let st = self.call("ov_f_forawait_result", &[vm, a, exc]).unwrap();
+                let done = self.b.ins().icmp_imm(IntCC::Equal, st, 2);
+                let donep = self.blk();
+                let chk = self.blk();
+                let cont = self.blk();
+                self.b.ins().brif(done, donep, &[], chk, &[]);
+                self.b.switch_to_block(chk);
+                self.b.ins().brif(st, self.unwind, &[], cont, &[]);
+                self.b.switch_to_block(donep);
+                let tb = self.target(*t);
+                self.b.ins().jump(tb, &[]);
+                self.b.switch_to_block(cont);
+                self.stack[n - 1] = Opd::Mem;
             }
             Op::ForInStart => {
                 let n = self.stack.len();

@@ -41,6 +41,35 @@ fn forward(vm: &mut Vm, f: &mut Frame, mode: Resume) -> JsResult<(CallKind, Valu
     }
 }
 
+#[no_mangle]
+pub unsafe extern "C" fn ov_f_forawait_result(vm: *mut Vm, base: *mut Value, exc: *mut Value) -> u32 {
+    let vm = &mut *vm;
+    let result = std::mem::replace(&mut *base.add(2), Value::Undefined);
+    let r = match (&result).view() {
+        View::Obj(ro) => match vm.get_str(ro, "done") {
+            Ok(d) if d.to_boolean() => Ok(None),
+            Ok(_) => vm.get_str(ro, "value").map(Some),
+            Err(e) => Err(e),
+        },
+        _ => vm.type_error("Iterator result is not an object"),
+    };
+    match r {
+        Ok(Some(v)) => {
+            *base.add(2) = v;
+            0
+        }
+        Ok(None) => {
+            *base = Value::Undefined;
+            *base.add(1) = Value::Undefined;
+            2
+        }
+        Err(e) => {
+            std::ptr::write(exc, e);
+            1
+        }
+    }
+}
+
 pub enum Delegated {
     Done(Value),
     Return(Value),

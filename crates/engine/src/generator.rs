@@ -35,7 +35,7 @@ pub fn start_native(vm: &mut Vm, f: &Obj, code: std::rc::Rc<crate::bytecode::Fun
     let mut rec = CoRec::new(code, cenv, this.clone(), *f, rf);
     let p: *mut CoRec = &mut *rec;
     match unsafe { crate::coro::run(vm, p, args)? } {
-        Step::Suspend(_) | Step::Raw(_) => {}
+        Step::Suspend(_) | Step::Raw(_) | Step::Await(_) => {}
         Step::Done(_) => return vm.type_error("generator did not start"),
     }
     gen_object(vm, f, GenState { frame: None, status: GenStatus::Start, co: Some(rec) })
@@ -123,6 +123,11 @@ pub fn step_fast(vm: &mut Vm, iter: &Value, next_fn: &Value) -> Option<JsResult<
                 s.status = GenStatus::Done;
                 s.co = None;
                 Ok(None)
+            }
+            Ok(Step::Await(_)) => {
+                s.status = GenStatus::Done;
+                s.co = None;
+                vm.type_error("unexpected suspension in generator")
             }
             Err(e) => {
                 s.status = GenStatus::Done;
