@@ -2,6 +2,9 @@
 const EventEmitter = require("events");
 const H = __host;
 const op = (n) => H.op(n);
+const opCwd = op("proc.cwd");
+const opChdir = op("proc.chdir");
+let cachedCwd;
 const rawArgv = op("proc.argv")();
 const execPath = op("proc.execPath")();
 const info = JSON.parse(op("os.info")());
@@ -141,8 +144,8 @@ Object.assign(process, {
   env,
   features: {},
   config: { variables: {} },
-  cwd: op("proc.cwd"),
-  chdir: op("proc.chdir"),
+  cwd: function wrappedCwd() { return cachedCwd !== undefined ? cachedCwd : (cachedCwd = opCwd()); },
+  chdir: function wrappedChdir(directory) { cachedCwd = undefined; opChdir(directory); },
   umask: () => 0o22,
   uptime: op("proc.uptime"),
   getuid: () => 1000,

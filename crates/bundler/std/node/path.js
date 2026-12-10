@@ -74,8 +74,6 @@ const isWinSep = (c) => c === 47 || c === 92;
 const isDriveLetter = (c) => (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
 
 const posix = {
-  sep: "/",
-  delimiter: ":",
   resolve(...args) {
     let resolved = "";
     let abs = false;
@@ -279,8 +277,6 @@ const posix = {
 };
 
 const win32 = {
-  sep: "\\",
-  delimiter: ";",
   resolve(...args) {
     let resolvedDevice = "";
     let resolvedTail = "";
@@ -668,12 +664,19 @@ const win32 = {
   matchesGlob: posix.matchesGlob,
 };
 
-posix.posix = posix;
-posix.win32 = win32;
-win32.posix = posix;
-win32.win32 = win32;
+for (const k of ["normalize", "join", "resolve", "relative", "isAbsolute"]) {
+  posix[k] = __host.fn("path.posix." + k);
+  win32[k] = __host.fn("path.win32." + k);
+}
 
-const impl = process.platform === "win32" ? win32 : posix;
-module.exports = Object.assign({}, impl);
-module.exports.posix = posix;
-module.exports.win32 = win32;
+posix.sep = "/";
+posix.delimiter = ":";
+win32.sep = "\\";
+win32.delimiter = ";";
+for (const o of [posix, win32]) {
+  o.win32 = win32;
+  o.posix = posix;
+  o._makeLong = o.toNamespacedPath;
+}
+
+module.exports = process.platform === "win32" ? win32 : posix;
