@@ -1,5 +1,6 @@
 pub mod buffer;
 pub mod codec;
+pub mod crypto;
 pub mod deep;
 pub mod events;
 pub mod qs;
@@ -24,7 +25,7 @@ pub fn make(vm: &mut Vm, name: &str) -> Option<Obj> {
 }
 
 fn plain(name: &str) -> Option<(Native, u32, &'static str)> {
-    buffer::plain(name).or_else(|| text::plain(name)).or_else(|| events::plain(name)).or_else(|| qs::plain(name)).or_else(|| url::plain(name)).or_else(|| deep::plain(name))
+    buffer::plain(name).or_else(|| text::plain(name)).or_else(|| events::plain(name)).or_else(|| qs::plain(name)).or_else(|| url::plain(name)).or_else(|| deep::plain(name)).or_else(|| crypto::plain(name))
 }
 
 pub fn view_bytes<'a>(v: &ViewData) -> Option<&'a mut [u8]> {
@@ -96,7 +97,7 @@ pub fn uint8_proto(vm: &Vm) -> Obj {
 
 pub fn throw_code<T>(vm: &mut Vm, kind: ErrorKind, code: &str, msg: &str) -> JsResult<T> {
     let e = vm.make_error(kind, msg);
-    if let Some(o) = e.as_object() {
+    if let Some(o) = e.as_object().filter(|_| !code.is_empty()) {
         o.set_raw("code", Value::str(code), ALL);
     }
     Err(e)
