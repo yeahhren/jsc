@@ -6,6 +6,7 @@ const customInspect = Symbol.for("nodejs.util.inspect.custom");
 const customPromisify = Symbol.for("nodejs.util.promisify.custom");
 
 const nInspectPrim = H.fn("util.inspectPrim");
+const nInspectHidden = H.fn("util.inspectHidden");
 const format = H.fn("util.format");
 
 function inspect(value, opts, legacyDepth) {
@@ -20,6 +21,8 @@ function inspect(value, opts, legacyDepth) {
     if (typeof r === "string") return r;
     return H.inspect(r, depth, breakLength, maxArrayLength);
   }
+  const hidden = opts.showHidden === undefined ? dflt.showHidden : opts.showHidden;
+  if (hidden) return nInspectHidden(value, depth, breakLength, maxArrayLength);
   return H.inspect(value, depth, breakLength, maxArrayLength);
 }
 inspect.custom = customInspect;

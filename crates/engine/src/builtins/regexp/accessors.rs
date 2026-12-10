@@ -5,7 +5,7 @@ use crate::property::{Prop, PropKey, CONFIGURABLE};
 use crate::value::{JsResult, Value};
 use crate::vm::Vm;
 
-fn escape_source(source: &str) -> String {
+pub(crate) fn escape_source(source: &str) -> String {
     if source.is_empty() {
         return "(?:)".to_string();
     }

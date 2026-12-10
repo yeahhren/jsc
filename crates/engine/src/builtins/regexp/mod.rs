@@ -1,4 +1,4 @@
-mod accessors;
+pub(crate) mod accessors;
 pub mod legacy;
 mod symbols;
 

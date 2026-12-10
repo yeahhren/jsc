@@ -33,6 +33,7 @@ fn plain(name: &str) -> Option<(Native, u32, &'static str)> {
     match name {
         "util.format" => return Some((crate::builtins::util_format, 0, "format")),
         "util.inspectPrim" => return Some((crate::builtins::util_inspect_prim, 1, "inspect")),
+        "util.inspectHidden" => return Some((crate::builtins::util_inspect_hidden, 4, "inspect")),
         _ => {}
     }
     buffer::plain(name).or_else(|| text::plain(name)).or_else(|| events::plain(name)).or_else(|| qs::plain(name)).or_else(|| url::plain(name)).or_else(|| deep::plain(name)).or_else(|| crypto::plain(name)).or_else(|| als::plain(name)).or_else(|| path::plain(name)).or_else(|| types::plain(name)).or_else(|| http::plain(name)).or_else(|| clone::plain(name))

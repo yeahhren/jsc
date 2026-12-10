@@ -11,6 +11,30 @@ const COMPACT: usize = 3;
 
 thread_local! {
     static LIMITS: std::cell::Cell<(usize, usize, usize)> = const { std::cell::Cell::new((80, 2, 100)) };
+    static HIDDEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn show_hidden() -> bool {
+    HIDDEN.with(|h| h.get())
+}
+
+pub fn inspect_hidden(vm: &mut Vm, v: &Value, depth: usize, break_len: usize, max_arr: usize) -> String {
+    let prev = HIDDEN.with(|h| h.replace(true));
+    let out = inspect_with(vm, v, depth, break_len, max_arr);
+    HIDDEN.with(|h| h.set(prev));
+    out
+}
+
+pub fn util_inspect_hidden(vm: &mut Vm, _: &Value, args: &[Value], _: Option<&Obj>) -> crate::value::JsResult<Value> {
+    let lim = |i: usize, d: usize| match args.get(i).and_then(|v| v.as_num()) {
+        Some(n) if n.is_nan() => d,
+        Some(n) if n >= usize::MAX as f64 || n.is_infinite() => usize::MAX / 4,
+        Some(n) if n >= 0.0 => n as usize,
+        _ => d,
+    };
+    let v = args.first().cloned().unwrap_or(Value::Undefined);
+    let (d, b, m) = (lim(1, 2), lim(2, 80), lim(3, 100));
+    Ok(Value::str(&inspect_hidden(vm, &v, d, b, m)))
 }
 
 fn break_length() -> usize {
@@ -91,7 +115,7 @@ fn format_number(n: f64) -> String {
 
 fn format_key(key: &PropKey) -> String {
     match key {
-        PropKey::Sym(s) => format!("[{}]", symbol_text(s)),
+        PropKey::Sym(s) => symbol_text(s),
         PropKey::Index(i) => i.to_string(),
         PropKey::Str(s) => {
             let name = s.to_rust();
@@ -278,6 +302,7 @@ fn format_property(vm: &mut Vm, ctx: &mut Ctx, o: &Obj, key: &PropKey, level: us
     let Some(p) = o.get_own(key) else {
         return String::new();
     };
+    let enumerable = p.enumerable();
     let value_text = match &p.into_slot() {
         Slot::Data(v) => {
             ctx.indentation += 2;
@@ -295,14 +320,18 @@ fn format_property(vm: &mut Vm, ctx: &mut Ctx, o: &Obj, key: &PropKey, level: us
     if array_item {
         return value_text;
     }
+    if !enumerable {
+        return format!("[{}]: {value_text}", format_key(key));
+    }
     format!("{}: {value_text}", format_key(key))
 }
 
 fn visible_keys(vm: &mut Vm, o: &Obj, skip_indices: bool) -> Vec<PropKey> {
     let keys = vm.own_keys(o).unwrap_or_default();
+    let hidden = show_hidden();
     keys.into_iter()
         .filter(|k| !(skip_indices && matches!(k, PropKey::Index(_))))
-        .filter(|k| o.get_own(k).is_some_and(|p| p.enumerable()))
+        .filter(|k| o.get_own(k).is_some_and(|p| hidden || p.enumerable()))
         .collect()
 }
 
@@ -371,6 +400,7 @@ fn format_object(vm: &mut Vm, ctx: &mut Ctx, o: &Obj, level: usize) -> String {
             Class::BigInt(b) => base = format!("[BigInt: {b}n]"),
             Class::String(s) => base = format!("[String: {}]", quote(&s.to_rust())),
             Class::Date(t) => base = super::date::inspect_text(*t),
+            Class::RegExp(r) => base = format!("/{}/{}", super::regexp::accessors::escape_source(&r.source.to_rust()), super::regexp::flag_string(&r.flags).to_rust()),
             Class::Arguments | Class::MappedArguments(_) => {
                 prefix_name = "[Arguments]".into();
                 special = Special::Array;
@@ -421,11 +451,16 @@ fn format_object(vm: &mut Vm, ctx: &mut Ctx, o: &Obj, level: usize) -> String {
             ctx.indentation -= 2;
         }
     }
+    if matches!(o.borrow().class, Class::String(_)) {
+        keys.retain(|k| !matches!(k, PropKey::Index(_)));
+    }
     if is_callable {
         base = function_text(o);
-        keys.retain(
-            |k| !matches!(k, PropKey::Str(s) if matches!(s.to_rust().as_str(), "prototype" | "name" | "length")),
-        );
+        if !show_hidden() {
+            keys.retain(
+                |k| !matches!(k, PropKey::Str(s) if matches!(s.to_rust().as_str(), "prototype" | "name" | "length")),
+            );
+        }
         if keys.is_empty() {
             return base;
         }
@@ -466,6 +501,15 @@ fn format_object(vm: &mut Vm, ctx: &mut Ctx, o: &Obj, level: usize) -> String {
             output.push(format!("... {rest} more item{}", if rest == 1 { "" } else { "s" }));
             has_more = true;
         }
+        if show_hidden() {
+            let size = v.kind.size();
+            let ab_len = crate::builtins::arraybuffer::byte_length(&v.buffer).unwrap_or(0);
+            output.push(format!("[BYTES_PER_ELEMENT]: {size}"));
+            output.push(format!("[length]: {len}"));
+            output.push(format!("[byteLength]: {}", len * size));
+            output.push(format!("[byteOffset]: {}", v.offset));
+            output.push(format!("[buffer]: ArrayBuffer {{ [byteLength]: {ab_len} }}"));
+        }
     } else if matches!(special, Special::Array) {
         is_array = true;
         open = "[";
@@ -499,8 +543,10 @@ fn format_object(vm: &mut Vm, ctx: &mut Ctx, o: &Obj, level: usize) -> String {
             has_more = true;
         }
         keys.retain(|k| !matches!(k, PropKey::Index(_)));
-        if let Some(pos) = keys.iter().position(|k| matches!(k, PropKey::Str(s) if s.to_rust() == "length")) {
-            keys.remove(pos);
+        if !show_hidden() {
+            if let Some(pos) = keys.iter().position(|k| matches!(k, PropKey::Str(s) if s.to_rust() == "length")) {
+                keys.remove(pos);
+            }
         }
         if prefix_name == "Array" {
             prefix_name.clear();
@@ -783,15 +829,8 @@ fn format_spec(vm: &mut Vm, out: &mut Vec<u16>, spec: u16, arg: &Value) -> crate
             }
         },
         0x6F => {
-            let t = inspect_with(vm, arg, 4, break_length(), max_array());
-            match arg.view() {
-                View::Obj(o) if matches!(o.borrow().class, Class::Array) && t != "[]" => {
-                    let n = vm.array_len(o);
-                    let body = t.trim_end_matches(" ]").to_string();
-                    push_ascii(out, &format!("{body}, [length]: {n} ]"));
-                }
-                _ => push_ascii(out, &t),
-            }
+            let t = inspect_hidden(vm, arg, 4, break_length(), max_array());
+            push_ascii(out, &t);
         }
         0x4F => push_inspect(vm, out, arg),
         _ => {}
