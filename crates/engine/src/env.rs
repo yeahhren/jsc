@@ -32,15 +32,15 @@ struct EnvBox {
 impl Env {
     fn alloc(data: EnvData) -> Env {
         unsafe {
-            let (payload, idx) = crate::objref::alloc_cell(K_ENV, std::mem::size_of::<EnvBox>());
+            let payload = crate::objref::alloc_cell(K_ENV, std::mem::size_of::<EnvBox>());
             (payload as *mut RefCell<EnvData>).write(RefCell::new(data));
-            Env(NonZeroU64::new_unchecked(handle::word_of(T_ENV, idx)))
+            Env(NonZeroU64::new_unchecked(handle::word_of(T_ENV, payload as usize)))
         }
     }
 
     #[inline(always)]
-    pub fn idx(&self) -> u32 {
-        self.0.get() as u32
+    pub fn addr(&self) -> usize {
+        (self.0.get() & handle::PTR_MASK) as usize
     }
 
     #[inline(always)]
@@ -49,13 +49,13 @@ impl Env {
     }
 
     #[inline(always)]
-    pub fn from_idx(idx: u32) -> Env {
-        Env(unsafe { NonZeroU64::new_unchecked(handle::word_of(T_ENV, idx)) })
+    pub fn from_addr(p: usize) -> Env {
+        Env(unsafe { NonZeroU64::new_unchecked(handle::word_of(T_ENV, p)) })
     }
 
     #[inline(always)]
     pub fn cell_ptr(&self) -> *const RefCell<EnvData> {
-        unsafe { *handle::base().add(self.idx() as usize) as *const RefCell<EnvData> }
+        self.addr() as *const RefCell<EnvData>
     }
 
     #[inline(always)]
@@ -79,7 +79,7 @@ impl Env {
 
     #[inline(always)]
     pub fn borrow_mut(&self) -> RefMut<'_, EnvData> {
-        crate::gc::collect::barrier(self.idx());
+        crate::gc::collect::barrier(self.addr());
         unsafe { (*self.cell_ptr()).borrow_mut() }
     }
 

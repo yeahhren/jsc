@@ -19,24 +19,17 @@ pub const HEADER: usize = std::mem::offset_of!(ObjBox, cell);
 pub struct ObjRef(NonZeroU64);
 
 pub struct ObjWeak {
-    idx: u32,
-    gen: u32,
+    p: usize,
+    serial: u32,
 }
 
 #[inline(always)]
-pub unsafe fn alloc_cell(kind: u8, total: usize) -> (*mut u8, u32) {
+pub unsafe fn alloc_cell(kind: u8, total: usize) -> *mut u8 {
     let total = (total + 15) & !15;
     let p = crate::gc::space::alloc_young(total);
-    let idx = handle::alloc(p.add(handle::HEADER));
-    (p as *mut Header).write(Header::new(idx, kind, 0, total));
-    (p.add(handle::HEADER), idx)
-}
-
-pub unsafe fn relocate_cell(payload: *mut u8) {
-    let p = payload.sub(HEADER) as *mut ObjBox;
-    let buf = std::ptr::addr_of_mut!((*p).inline) as *mut crate::property::Prop;
-    let d = (*p).cell.data.as_ptr();
-    (*d).props.relocate_inline(buf);
+    (p as *mut Header).write(Header::new(handle::next_serial(), kind, 0, total));
+    crate::gc::space::set_start(p as usize + handle::HEADER);
+    p.add(handle::HEADER)
 }
 
 impl ObjRef {
@@ -46,7 +39,7 @@ impl ObjRef {
         unsafe {
             let prop = std::mem::size_of::<crate::property::Prop>();
             let total = (std::mem::size_of::<ObjBox>() + n * prop + 15) & !15;
-            let (payload, idx) = alloc_cell(K_OBJ, total);
+            let payload = alloc_cell(K_OBJ, total);
             let p = payload.sub(HEADER) as *mut ObjBox;
             std::ptr::addr_of_mut!((*p).cell).write(cell);
             let buf = std::ptr::addr_of_mut!((*p).inline) as *mut crate::property::Prop;
@@ -55,18 +48,18 @@ impl ObjRef {
                 let d = (*p).cell.data.as_ptr();
                 (*d).props.attach_inline(buf, n);
             }
-            ObjRef::from_idx(idx)
+            ObjRef::from_addr(payload as usize)
         }
     }
 
     #[inline(always)]
-    pub fn from_idx(idx: u32) -> ObjRef {
-        ObjRef(unsafe { NonZeroU64::new_unchecked(handle::word_of(T_OBJ, idx)) })
+    pub fn from_addr(p: usize) -> ObjRef {
+        ObjRef(unsafe { NonZeroU64::new_unchecked(handle::word_of(T_OBJ, p)) })
     }
 
     #[inline(always)]
-    pub fn idx(&self) -> u32 {
-        self.0.get() as u32
+    pub fn addr(&self) -> usize {
+        (self.0.get() & handle::PTR_MASK) as usize
     }
 
     #[inline(always)]
@@ -76,7 +69,7 @@ impl ObjRef {
 
     #[inline(always)]
     pub fn as_ptr(&self) -> *const ObjCell {
-        unsafe { *handle::base().add(self.idx() as usize) as *const ObjCell }
+        self.addr() as *const ObjCell
     }
 
     #[inline(always)]
@@ -95,17 +88,16 @@ impl ObjRef {
     }
 
     pub fn downgrade(&self) -> ObjWeak {
-        ObjWeak { idx: self.idx(), gen: unsafe { handle::generation(self.idx()) } }
+        ObjWeak { p: self.addr(), serial: unsafe { (*handle::header(self.addr())).serial() } }
     }
 
     pub unsafe fn from_raw(cell: *const ObjCell) -> ObjRef {
-        let h = handle::header_of(cell as *mut u8);
-        ObjRef::from_idx((*h).idx())
+        ObjRef::from_addr(cell as usize)
     }
 
     #[inline(always)]
     pub fn barrier(&self) {
-        crate::gc::collect::barrier(self.idx());
+        crate::gc::collect::barrier(self.addr());
     }
 }
 
@@ -121,20 +113,23 @@ impl Deref for ObjRef {
 impl ObjWeak {
     pub fn upgrade(&self) -> Option<ObjRef> {
         if self.is_alive() {
-            crate::gc::collect::shade_weak(self.idx);
-            Some(ObjRef::from_idx(self.idx))
+            crate::gc::collect::shade_weak(self.p);
+            Some(ObjRef::from_addr(self.p))
         } else {
             None
         }
     }
 
     pub fn is_alive(&self) -> bool {
-        self.idx != 0 && handle::is_live_index(self.idx) && unsafe { handle::generation(self.idx) } == self.gen && !crate::gc::collect::pending_dead(self.idx)
+        self.p != 0
+            && crate::gc::space::is_cell_start(self.p)
+            && unsafe { (*handle::header(self.p)).serial() == self.serial }
+            && !crate::gc::collect::pending_dead(self.p)
     }
 }
 
 impl Clone for ObjWeak {
     fn clone(&self) -> ObjWeak {
-        ObjWeak { idx: self.idx, gen: self.gen }
+        ObjWeak { p: self.p, serial: self.serial }
     }
 }

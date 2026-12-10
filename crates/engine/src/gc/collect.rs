@@ -14,22 +14,17 @@ use std::time::Instant;
 pub const P_IDLE: u8 = 0;
 pub const P_MARK: u8 = 1;
 pub const P_SWEEP: u8 = 2;
-pub const P_EVAC: u8 = 3;
 
 pub struct Collector {
     pub phase: u8,
-    pub remset: Vec<u32>,
-    pub gray: Vec<u32>,
-    pub regray: Vec<u32>,
-    pub partial: Option<(u32, usize)>,
+    pub remset: Vec<usize>,
+    pub gray: Vec<usize>,
+    pub regray: Vec<usize>,
+    pub partial: Option<(usize, usize)>,
     pub rounds: u32,
-    pub retained: Vec<u32>,
-    pub ephem: Vec<(u32, Value)>,
+    pub ephem: Vec<(usize, Value)>,
     pub sweep: Vec<u32>,
     pub sweep_pos: usize,
-    pub evac: Vec<u32>,
-    pub evac_pos: usize,
-    pub evac_cell: usize,
     pub stack_hi: usize,
     pub ranges: Vec<(usize, usize)>,
     pub minors: usize,
@@ -52,13 +47,9 @@ pub static COLL: Global<Collector> = Global::new(Collector {
     regray: Vec::new(),
     partial: None,
     rounds: 0,
-    retained: Vec::new(),
     ephem: Vec::new(),
     sweep: Vec::new(),
     sweep_pos: 0,
-    evac: Vec::new(),
-    evac_pos: 0,
-    evac_cell: 0,
     stack_hi: 0,
     ranges: Vec::new(),
     minors: 0,
@@ -99,53 +90,53 @@ pub fn init(young_mb: usize, min_old_mb: usize) {
 }
 
 #[inline(always)]
-pub fn barrier(idx: u32) {
+pub fn barrier(p: usize) {
     unsafe {
-        let h = header(idx);
+        let h = header(p);
         let f = (*h).flags();
         if f & F_OLD != 0 && (f & F_REMEMBERED == 0 || MARKING) {
-            barrier_slow(idx);
+            barrier_slow(p);
         }
     }
 }
 
 #[cold]
 #[inline(never)]
-pub fn barrier_slow(idx: u32) {
+pub fn barrier_slow(p: usize) {
     unsafe {
         let c = coll();
-        let h = header(idx);
+        let h = header(p);
         if !(*h).has(F_REMEMBERED) {
             (*h).set_flag(F_REMEMBERED);
-            c.remset.push(idx);
+            c.remset.push(p);
         }
         if MARKING && (*h).has(F_MARK) && !(*h).has(F_GRAY) {
             (*h).set_flag(F_GRAY);
-            c.regray.push(idx);
+            c.regray.push(p);
         }
     }
 }
 
-pub fn shade_weak(idx: u32) {
+pub fn shade_weak(p: usize) {
     unsafe {
         if !MARKING {
             return;
         }
-        let h = header(idx);
+        let h = header(p);
         if (*h).has(F_OLD) && !(*h).has(F_MARK) {
             (*h).set_flag(F_MARK | F_GRAY);
-            coll().gray.push(idx);
+            coll().gray.push(p);
         }
     }
 }
 
-pub fn pending_dead(idx: u32) -> bool {
+pub fn pending_dead(p: usize) -> bool {
     unsafe {
         let c = coll();
         if c.phase != P_SWEEP {
             return false;
         }
-        unswept_dead(header(idx))
+        unswept_dead(header(p))
     }
 }
 
@@ -161,27 +152,26 @@ unsafe fn unswept_dead(h: *const Header) -> bool {
 
 pub fn shade_value(v: &Value) {
     if let Some(o) = v.as_object() {
-        shade_obj(o.0.idx());
+        shade_obj(o.0.addr());
     }
 }
 
 #[inline]
-pub fn shade_obj(idx: u32) {
+pub fn shade_obj(p: usize) {
     unsafe {
         if !MARKING {
             return;
         }
-        let h = header(idx);
+        let h = header(p);
         if (*h).has(F_OLD) && !(*h).has(F_MARK) {
             (*h).set_flag(F_MARK | F_GRAY);
-            coll().gray.push(idx);
+            coll().gray.push(p);
         }
     }
 }
 
-unsafe fn trace_cell_minor(idx: u32, t: &mut dyn Tracer) {
-    let p = payload(idx);
-    let h = header_of(p);
+unsafe fn trace_cell_minor(p: usize, t: &mut dyn Tracer) {
+    let h = header(p);
     match (*h).kind() {
         K_OBJ => {
             let cell = &*(p as *const ObjCell);
@@ -195,9 +185,8 @@ unsafe fn trace_cell_minor(idx: u32, t: &mut dyn Tracer) {
     }
 }
 
-unsafe fn trace_cell(idx: u32, t: &mut dyn Tracer) {
-    let p = payload(idx);
-    let h = header_of(p);
+unsafe fn trace_cell(p: usize, t: &mut dyn Tracer) {
+    let h = header(p);
     match (*h).kind() {
         K_OBJ => {
             let cell = &*(p as *const ObjCell);
@@ -211,53 +200,47 @@ unsafe fn trace_cell(idx: u32, t: &mut dyn Tracer) {
     }
 }
 
-unsafe fn finalize(idx: u32) {
-    let p = payload(idx);
-    let h = header_of(p);
+unsafe fn finalize(p: usize) {
+    let h = header(p);
     match (*h).kind() {
         K_OBJ => std::ptr::drop_in_place(p as *mut ObjCell),
         K_ENV => std::ptr::drop_in_place(p as *mut RefCell<EnvData>),
         _ => {}
     }
     (*h).set_flag(F_DEAD);
-    handle::free(idx);
+    space::clear_start(p);
+    handle::LIVE -= 1;
 }
 
 struct Minor<'a> {
-    work: &'a mut Vec<u32>,
+    work: &'a mut Vec<usize>,
 }
 
 impl Minor<'_> {
     #[inline]
-    unsafe fn visit(&mut self, idx: u32) {
-        let p = payload(idx);
-        let sp = &*SPACE.get();
-        let ri = (p as usize).wrapping_sub(sp.base) >> REGION_SHIFT;
-        if ri >= sp.regions.len() {
-            return;
-        }
-        let h = header_of(p);
+    unsafe fn visit(&mut self, p: usize) {
+        let h = header(p);
         if (*h).has(F_OLD | F_MARK) {
             return;
         }
         (*h).set_flag(F_MARK);
-        self.work.push(idx);
+        self.work.push(p);
     }
 }
 
 impl Tracer for Minor<'_> {
     #[inline]
     fn obj(&mut self, o: &Obj) {
-        unsafe { self.visit(o.0.idx()) }
+        unsafe { self.visit(o.0.addr()) }
     }
 
     #[inline]
     fn env(&mut self, e: &Env) {
-        unsafe { self.visit(e.idx()) }
+        unsafe { self.visit(e.addr()) }
     }
 
     fn ephemeron(&mut self, key: &Obj, value: &Value) {
-        unsafe { self.visit(key.0.idx()) };
+        unsafe { self.visit(key.0.addr()) };
         value.trace(self);
     }
 }
@@ -266,30 +249,13 @@ struct Major {
     ephem_seen: usize,
 }
 
-static mut MARKBITS: Vec<u64> = Vec::new();
-
-#[inline(always)]
-unsafe fn mark_bits() -> &'static mut Vec<u64> {
-    &mut *std::ptr::addr_of_mut!(MARKBITS)
-}
-
 impl Major {
     #[inline]
-    unsafe fn visit(&mut self, idx: u32) {
-        let bits = mark_bits();
-        let w = (idx >> 6) as usize;
-        let bit = 1u64 << (idx & 63);
-        if w < bits.len() {
-            let slot = bits.get_unchecked_mut(w);
-            if *slot & bit != 0 {
-                return;
-            }
-            *slot |= bit;
-        }
-        let h = header(idx);
+    unsafe fn visit(&mut self, p: usize) {
+        let h = header(p);
         if (*h).has(F_OLD) && !(*h).has(F_MARK) {
             (*h).set_flag(F_MARK | F_GRAY);
-            coll().gray.push(idx);
+            coll().gray.push(p);
         }
     }
 }
@@ -297,29 +263,25 @@ impl Major {
 impl Tracer for Major {
     #[inline]
     fn obj(&mut self, o: &Obj) {
-        unsafe { self.visit(o.0.idx()) }
+        unsafe { self.visit(o.0.addr()) }
     }
 
     #[inline]
     fn env(&mut self, e: &Env) {
-        unsafe { self.visit(e.idx()) }
+        unsafe { self.visit(e.addr()) }
     }
 
     fn ephemeron(&mut self, key: &Obj, value: &Value) {
         unsafe {
-            let h = header(key.0.idx());
+            let h = header(key.0.addr());
             if !(*h).has(F_OLD) || (*h).has(F_MARK) {
                 value.trace(self);
             } else {
-                coll().ephem.push((key.0.idx(), value.clone()));
+                coll().ephem.push((key.0.addr(), value.clone()));
                 self.ephem_seen += 1;
             }
         }
     }
-}
-
-trait Roots {
-    fn word(&mut self, w: u64);
 }
 
 unsafe fn scan_words(lo: usize, hi: usize, f: &mut dyn FnMut(u64)) {
@@ -344,39 +306,12 @@ unsafe fn scan_ranges(f: &mut dyn FnMut(u64)) {
     for i in 0..c.ranges.len() {
         let (a, n) = c.ranges[i];
         scan_words(a, a + n, &mut |w| {
-            if let Some((_, idx)) = is_handle_word(w) {
-                f(((T_OBJ << TAG_SHIFT) | idx as u64) as u64);
-                return;
-            }
-            let a = w as usize;
-            if a & 15 == 0 && space::contains(a) && a >= space::region_start(space::region_index(a)) + HEADER {
-                let h = header_of(a as *mut u8);
-                let idx = (*h).idx();
-                if is_live_index(idx) && payload(idx) as usize == a {
-                    f(((T_OBJ << TAG_SHIFT) | idx as u64) as u64);
-                }
+            if w >> TAG_SHIFT == 0 && space::is_cell_start(w as usize) {
+                f(word_of(T_OBJ, w as usize));
+            } else {
+                f(w);
             }
         });
-    }
-}
-
-unsafe fn pin_raw(w: u64) {
-    let a = w as usize;
-    if a < 0x1_0000 {
-        return;
-    }
-    let sp = &mut *SPACE.get();
-    let i = a.wrapping_sub(sp.base) >> REGION_SHIFT;
-    if i < sp.regions.len() && sp.regions[i].kind != R_FREE {
-        sp.regions[i].flags |= RF_PINNED;
-    }
-}
-
-unsafe fn clear_pins() {
-    let sp = &mut *SPACE.get();
-    let n = sp.committed_regions.min(sp.regions.len());
-    for r in sp.regions[..n].iter_mut() {
-        r.flags &= !RF_PINNED;
     }
 }
 
@@ -395,11 +330,9 @@ unsafe fn trace_vm_roots(vm: &Vm, t: &mut dyn Tracer) {
     crate::aot::trace_roots(t);
 }
 
-unsafe fn handle_roots(w: u64, f: &mut dyn FnMut(u32)) {
-    if let Some((_, idx)) = is_handle_word(w) {
-        f(idx);
-    } else {
-        pin_raw(w);
+unsafe fn handle_roots(w: u64, f: &mut dyn FnMut(usize)) {
+    if let Some(p) = cell_word(w) {
+        f(p);
     }
 }
 
@@ -407,9 +340,8 @@ pub unsafe fn minor(vm: &mut Vm) {
     let t0 = Instant::now();
     let c = coll();
     space::close_alloc();
-    clear_pins();
-    let mut work: Vec<u32> = Vec::new();
-    let mut stack_idx: Vec<u32> = Vec::new();
+    let mut work: Vec<usize> = Vec::new();
+    let mut stack_idx: Vec<usize> = Vec::new();
     scan_stack(&mut |w| handle_roots(w, &mut |i| stack_idx.push(i)));
     scan_ranges(&mut |w| handle_roots(w, &mut |i| stack_idx.push(i)));
     let mut m = Minor { work: &mut work };
@@ -419,18 +351,18 @@ pub unsafe fn minor(vm: &mut Vm) {
     trace_vm_roots(vm, &mut m);
     let t_roots = t0.elapsed().as_micros() as u64;
     let remset = std::mem::take(&mut c.remset);
-    for idx in remset.iter() {
-        if !is_live_index(*idx) {
+    for &p in remset.iter() {
+        if !space::is_cell_start(p) {
             continue;
         }
-        let h = header(*idx);
+        let h = header(p);
         (*h).clear_flag(F_REMEMBERED);
         if (*h).has(F_OLD) {
-            m.work.push(*idx);
+            m.work.push(p);
         }
     }
-    while let Some(idx) = m.work.pop() {
-        trace_cell_minor(idx, &mut m);
+    while let Some(p) = m.work.pop() {
+        trace_cell_minor(p, &mut m);
     }
     let t_trace = t0.elapsed().as_micros() as u64;
     let promoted = finish_young();
@@ -457,23 +389,23 @@ unsafe fn finish_young() -> usize {
             continue;
         }
         let unswept = r.flags & RF_UNSWEPT != 0;
-        for_each_cell(ri, |_p, h| {
+        for_each_cell(ri, |cp, h| {
             if h.has(F_DEAD | F_OLD) {
                 return;
             }
-            let idx = h.idx();
+            let p = cp as usize;
             if h.has(F_MARK) {
                 h.clear_flag(F_MARK | F_REMEMBERED);
                 h.set_flag(F_OLD);
                 if MARKING {
                     h.set_flag(F_MARK | F_GRAY);
-                    coll().gray.push(idx);
+                    coll().gray.push(p);
                 } else if unswept {
                     h.set_flag(F_MARK);
                 }
                 promoted += h.size as usize;
             } else {
-                finalize(idx);
+                finalize(p);
             }
         });
         if rebuild_holes(ri) == 0 {
@@ -487,20 +419,14 @@ unsafe fn finish_young() -> usize {
 
 pub unsafe fn start_major(vm: &mut Vm) {
     let c = coll();
-    clear_pins();
     c.gray.clear();
     c.regray.clear();
     c.partial = None;
     c.rounds = 0;
     c.ephem.clear();
-    {
-        let bits = mark_bits();
-        bits.clear();
-        bits.resize(((*handle::HANDLES.get()).next as usize >> 6) + 1, 0);
-    }
     MARKING = true;
     c.phase = P_MARK;
-    let mut stack_idx: Vec<u32> = Vec::new();
+    let mut stack_idx: Vec<usize> = Vec::new();
     scan_stack(&mut |w| handle_roots(w, &mut |i| stack_idx.push(i)));
     scan_ranges(&mut |w| handle_roots(w, &mut |i| stack_idx.push(i)));
     let mut m = Major { ephem_seen: 0 };
@@ -515,8 +441,7 @@ pub unsafe fn start_major(vm: &mut Vm) {
 
 const CHUNK: usize = 8192;
 
-unsafe fn scan_elems_chunk(idx: u32, from: usize, m: &mut Major) -> Option<usize> {
-    let p = payload(idx);
+unsafe fn scan_elems_chunk(p: usize, from: usize, m: &mut Major) -> Option<usize> {
     let cell = &*(p as *const ObjCell);
     let d = &*cell.data.as_ptr();
     let Some(vs) = d.props.elems().vals() else {
@@ -528,7 +453,7 @@ unsafe fn scan_elems_chunk(idx: u32, from: usize, m: &mut Major) -> Option<usize
     let end = (from + CHUNK).min(vs.len());
     for v in &vs[from..end] {
         if let Some(o) = v.as_object() {
-            m.visit(o.0.idx());
+            m.visit(o.0.addr());
         }
     }
     if end < vs.len() {
@@ -552,24 +477,24 @@ unsafe fn drain(budget_us: u64, m: &mut Major) -> bool {
             }
             continue;
         }
-        let Some(idx) = c.gray.pop() else { break };
-        let h = header(idx);
+        let Some(p) = c.gray.pop() else { break };
+        let h = header(p);
         (*h).clear_flag(F_GRAY);
         let big = (*h).kind() == K_OBJ && {
-            let cell = &*(payload(idx) as *const ObjCell);
+            let cell = &*(p as *const ObjCell);
             (*cell.data.as_ptr()).props.elems().vals().map_or(false, |v| v.len() > CHUNK)
         };
         if big {
-            let cell = &*(payload(idx) as *const ObjCell);
+            let cell = &*(p as *const ObjCell);
             let d = &*cell.data.as_ptr();
             d.proto.trace(m);
-            d.props.for_each_obj_props_pub(&mut |o| m.visit(o.0.idx()));
+            d.props.for_each_obj_props_pub(&mut |o| m.visit(o.0.addr()));
             d.class.trace(m);
-            if let Some(next) = scan_elems_chunk(idx, 0, m) {
-                c.partial = Some((idx, next));
+            if let Some(next) = scan_elems_chunk(p, 0, m) {
+                c.partial = Some((p, next));
             }
         } else {
-            trace_cell(idx, m);
+            trace_cell(p, m);
         }
         n += 1;
         if (n & 63 == 0 || big) && budget_us != 0 && t0.elapsed().as_micros() as u64 >= budget_us {
@@ -582,8 +507,7 @@ unsafe fn drain(budget_us: u64, m: &mut Major) -> bool {
 unsafe fn finish_marking(vm: &mut Vm) {
     let c = coll();
     minor(vm);
-    let mut stack_idx: Vec<u32> = Vec::new();
-    clear_pins();
+    let mut stack_idx: Vec<usize> = Vec::new();
     scan_stack(&mut |w| handle_roots(w, &mut |i| stack_idx.push(i)));
     scan_ranges(&mut |w| handle_roots(w, &mut |i| stack_idx.push(i)));
     let mut m = Major { ephem_seen: 0 };
@@ -601,7 +525,7 @@ unsafe fn finish_marking(vm: &mut Vm) {
         let mut progressed = false;
         for (k, v) in pending {
             let h = header(k);
-            if !(*h).has(F_OLD) || (*h).has(F_MARK) || !handle::is_live_index(k) {
+            if !space::is_cell_start(k) || !(*h).has(F_OLD) || (*h).has(F_MARK) {
                 v.trace(&mut m);
                 progressed = true;
             } else {
@@ -641,7 +565,7 @@ unsafe fn sweep_step(budget_us: u64) -> bool {
         }
         let mut live = 0usize;
         let mut freed = 0usize;
-        for_each_cell(ri, |_p, h| {
+        for_each_cell(ri, |cp, h| {
             if h.has(F_DEAD) {
                 return;
             }
@@ -653,7 +577,7 @@ unsafe fn sweep_step(budget_us: u64) -> bool {
                 live += size;
             } else {
                 freed += size;
-                finalize(h.idx());
+                finalize(cp as usize);
             }
         });
         sp.regions[ri as usize].flags &= !RF_UNSWEPT;
@@ -717,7 +641,7 @@ pub unsafe fn step(vm: &mut Vm) {
 }
 
 struct Verify {
-    holder: u32,
+    holder: usize,
     old: bool,
     remembered: bool,
     errors: usize,
@@ -725,12 +649,12 @@ struct Verify {
 }
 
 impl Verify {
-    unsafe fn check(&mut self, idx: u32) {
+    unsafe fn check(&mut self, p: usize) {
         let bad = |s: &mut Verify, why: &str| {
             s.errors += 1;
             if s.errors <= 10 {
-                let hp = payload(s.holder);
-                let desc = if (*header_of(hp)).kind() == K_OBJ {
+                let hp = s.holder;
+                let desc = if (*header(hp)).kind() == K_OBJ {
                     let cell = &*(hp as *const ObjCell);
                     let d = &*cell.data.as_ptr();
                     let cn = match &d.class {
@@ -739,34 +663,29 @@ impl Verify {
                         crate::object::Class::Function(_) => "function",
                         _ => "other",
                     };
-                    let isproto = d.proto.as_ref().map(|p| p.0.idx() == idx).unwrap_or(false);
+                    let isproto = d.proto.as_ref().map(|q| q.0.addr() == p).unwrap_or(false);
                     format!("{} proto={} props={} elems={}", cn, isproto, d.props.len(), d.props.elems().len())
                 } else {
                     "env".to_string()
                 };
-                overture_base::log::error("gc", format_args!("verify:{}] holder {} ({}) -> child {}: {}", s.label, s.holder, desc, idx, why));
+                overture_base::log::error("gc", format_args!("verify:{}] holder {:#x} ({}) -> child {:#x}: {}", s.label, s.holder, desc, p, why));
             }
         };
-        if !is_live_index(idx) {
-            bad(self, "child handle not live");
-            return;
-        }
-        let p = payload(idx);
-        if kind_of(p as usize) == space::R_FREE {
+        if kind_of(p) == space::R_FREE {
             bad(self, "child payload in free region");
             return;
         }
-        let h = header_of(p);
-        if (*h).idx() != idx {
-            bad(self, "child header idx mismatch");
+        if !space::is_cell_start(p) {
+            bad(self, "child is not a live cell start");
             return;
         }
+        let h = header(p);
         if (*h).has(F_DEAD) {
             bad(self, "child flagged dead");
             return;
         }
         if self.old && !self.remembered && !(*h).has(F_OLD) {
-            let why = format!("old holder not remembered points to young child (child flags={:#x} holder_flags={:#x} child_ck={} region_kind={} holder_region_kind={} holder_region={})", (*h).flags(), (*header_of(payload(self.holder))).flags(), (*h).kind(), kind_of(p as usize), kind_of(payload(self.holder) as usize), super::space::region_index(payload(self.holder) as usize));
+            let why = format!("old holder not remembered points to young child (child flags={:#x} holder_flags={:#x} child_ck={} region_kind={} holder_region_kind={} holder_region={})", (*h).flags(), (*header(self.holder)).flags(), (*h).kind(), kind_of(p), kind_of(self.holder), super::space::region_index(self.holder));
             bad(self, &why);
         }
     }
@@ -774,15 +693,15 @@ impl Verify {
 
 impl Tracer for Verify {
     fn obj(&mut self, o: &Obj) {
-        unsafe { self.check(o.0.idx()) }
+        unsafe { self.check(o.0.addr()) }
     }
 
     fn env(&mut self, e: &Env) {
-        unsafe { self.check(e.idx()) }
+        unsafe { self.check(e.addr()) }
     }
 
     fn ephemeron(&mut self, key: &Obj, value: &Value) {
-        unsafe { self.check(key.0.idx()) };
+        unsafe { self.check(key.0.addr()) };
         value.trace(self);
     }
 }
@@ -803,8 +722,8 @@ pub unsafe fn verify_heap(label: &'static str) {
             if h.has(F_DEAD) {
                 return;
             }
-            let idx = h.idx();
-            if !is_live_index(idx) || payload(idx) as usize != _p as usize {
+            let idx = _p as usize;
+            if !space::is_cell_start(idx) {
                 stale += 1;
                 return;
             }
@@ -823,11 +742,11 @@ pub unsafe fn verify_heap(label: &'static str) {
                     let lim = e.lo().min(vs.len());
                     for x in &vs[..lim] {
                         if let Some(o) = x.as_object() {
-                            let ch = header(o.0.idx());
+                            let ch = header(o.0.addr());
                             if !(*ch).has(F_OLD) {
                                 v.errors += 1;
                                 if v.errors <= 10 {
-                                    overture_base::log::error("gc", format_args!("verify:{}] holder {} elems below lo={} has young child {}", label, idx, e.lo(), o.0.idx()));
+                                    overture_base::log::error("gc", format_args!("verify:{}] holder {:#x} elems below lo={} has young child {:#x}", label, idx, e.lo(), o.0.addr()));
                                 }
                             }
                         }
@@ -836,7 +755,7 @@ pub unsafe fn verify_heap(label: &'static str) {
             }
         });
     }
-    if v.errors != 0 {
+    if v.errors != 0 || stale != 0 {
         overture_base::log::error("gc", format_args!("verify:{}] {} errors in {} cells ({} stale)", label, v.errors, cells, stale));
         std::process::abort();
     }

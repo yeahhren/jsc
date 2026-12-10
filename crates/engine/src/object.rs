@@ -232,7 +232,7 @@ impl Obj {
 
     #[inline(always)]
     pub fn id(&self) -> usize {
-        self.0.idx() as usize
+        self.0.addr()
     }
 }
 

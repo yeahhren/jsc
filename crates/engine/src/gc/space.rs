@@ -6,6 +6,7 @@ pub const REGION_SHIFT: usize = 18;
 pub const REGION: usize = 1 << REGION_SHIFT;
 const RESERVE: usize = 16 << 30;
 pub const MIN_HOLE: usize = 256;
+const BITMAP: usize = REGION >> 7;
 
 pub const R_FREE: u8 = 0;
 pub const R_USED: u8 = 2;
@@ -25,6 +26,7 @@ pub struct Region {
 
 pub struct Space {
     pub base: usize,
+    pub starts: usize,
     pub regions: Vec<Region>,
     pub holes: Vec<Vec<(u32, u32)>>,
     pub free: Vec<u32>,
@@ -45,6 +47,7 @@ pub struct Space {
 
 pub static SPACE: Global<Space> = Global::new(Space {
     base: 0,
+    starts: 0,
     regions: Vec::new(),
     holes: Vec::new(),
     free: Vec::new(),
@@ -88,6 +91,11 @@ pub unsafe fn init(young_mb: usize) {
     let aligned = (p as usize + REGION - 1) & !(REGION - 1);
     s.base = aligned;
     let n = (size - (aligned - p as usize)) >> REGION_SHIFT;
+    let bm = sys::reserve(n * BITMAP);
+    if bm.is_null() {
+        std::process::abort();
+    }
+    s.starts = bm as usize;
     s.regions = vec![Region { kind: R_FREE, flags: 0, top: 0, live: 0 }; n];
     s.holes = (0..n).map(|_| Vec::new()).collect();
     s.free = (0..n as u32).rev().collect();
@@ -139,7 +147,11 @@ unsafe fn take_region(s: &mut Space) -> u32 {
             std::process::abort();
         }
         s.committed_regions = s.committed_regions.max(i as usize + 1);
+        if !sys::commit((s.starts + (i as usize) * BITMAP) as *mut u8, BITMAP) {
+            std::process::abort();
+        }
     }
+    std::ptr::write_bytes((s.starts + (i as usize) * BITMAP) as *mut u8, 0, BITMAP);
     s.regions[i as usize] = Region { kind: R_USED, flags: 0, top: 0, live: 0 };
     s.used_regions += 1;
     i
@@ -326,5 +338,32 @@ pub fn used_regions() -> usize {
 }
 
 pub fn handle_stats() -> usize {
-    unsafe { (*handle::HANDLES.get()).live }
+    unsafe { handle::LIVE }
+}
+
+#[inline(always)]
+pub unsafe fn set_start(p: usize) {
+    let s = &*SPACE.get();
+    let o = (p - s.base) >> 4;
+    *(s.starts as *mut u64).add(o >> 6) |= 1u64 << (o & 63);
+}
+
+#[inline(always)]
+pub unsafe fn clear_start(p: usize) {
+    let s = &*SPACE.get();
+    let o = (p - s.base) >> 4;
+    *(s.starts as *mut u64).add(o >> 6) &= !(1u64 << (o & 63));
+}
+
+#[inline]
+pub fn is_cell_start(p: usize) -> bool {
+    unsafe {
+        let s = &*SPACE.get();
+        let i = p.wrapping_sub(s.base) >> REGION_SHIFT;
+        if p & 15 != 0 || i >= s.regions.len() || s.regions[i].kind == R_FREE {
+            return false;
+        }
+        let o = (p - s.base) >> 4;
+        *(s.starts as *const u64).add(o >> 6) & (1u64 << (o & 63)) != 0
+    }
 }

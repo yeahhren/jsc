@@ -3,13 +3,8 @@ use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::{self, types, InstBuilder, Value};
 use cranelift_frontend::FunctionBuilder;
 
-pub(crate) fn obj_ptr(b: &mut FunctionBuilder, vm: Value, w: Value) -> Value {
-    let idx = b.ins().ireduce(types::I32, w);
-    let idx = b.ins().uextend(types::I64, idx);
-    let off = b.ins().ishl_imm(idx, 3);
-    let base = b.ins().load(types::I64, TRUSTED, vm, overture_engine::fast::VM_HANDLES);
-    let a = b.ins().iadd(base, off);
-    b.ins().load(types::I64, TRUSTED, a, 0)
+pub(crate) fn obj_ptr(b: &mut FunctionBuilder, _vm: Value, w: Value) -> Value {
+    b.ins().band_imm(w, overture_engine::value::PTR_MASK as i64)
 }
 
 pub(crate) fn retain_ptr(b: &mut FunctionBuilder, payload: Value) {

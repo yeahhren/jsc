@@ -563,8 +563,7 @@ pub unsafe extern "C" fn ov_f_newarray(vm: *mut Vm, dst: *mut Value) {
 
 #[no_mangle]
 pub unsafe extern "C" fn ov_f_barrier(cell: *mut u8) {
-    let h = crate::gc::handle::header_of(cell);
-    crate::gc::collect::barrier((*h).idx());
+    crate::gc::collect::barrier(cell as usize);
 }
 
 #[no_mangle]
