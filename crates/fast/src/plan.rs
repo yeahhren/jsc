@@ -44,6 +44,51 @@ pub struct Plan {
     pub spec: bool,
     pub try_at: Vec<Option<usize>>,
     pub da_ok: Vec<bool>,
+    pub rets: HashMap<usize, Vec<usize>>,
+}
+
+pub fn ret_sites(code: &FuncCode) -> HashMap<usize, Vec<usize>> {
+    let n = code.ops.len();
+    let mut entries: HashMap<usize, Vec<usize>> = HashMap::new();
+    for (g, op) in code.ops.iter().enumerate() {
+        if let Op::Gosub(t) = op {
+            entries.entry(*t as usize).or_default().push(g + 1);
+        }
+    }
+    let mut out: HashMap<usize, Vec<usize>> = HashMap::new();
+    for (&t, sites) in &entries {
+        let mut seen = vec![false; n];
+        let mut work = vec![t];
+        while let Some(q) = work.pop() {
+            if q >= n || seen[q] {
+                continue;
+            }
+            seen[q] = true;
+            match &code.ops[q] {
+                Op::Ret => {
+                    let v = out.entry(q).or_default();
+                    for s in sites {
+                        if !v.contains(s) {
+                            v.push(*s);
+                        }
+                    }
+                }
+                Op::Return | Op::Throw => {}
+                Op::Gosub(_) => work.push(q + 1),
+                Op::Jump(x) => work.push(*x as usize),
+                op => {
+                    if let Some(x) = target_of(op) {
+                        work.push(x as usize);
+                    }
+                    work.push(q + 1);
+                }
+            }
+        }
+    }
+    for v in out.values_mut() {
+        v.sort_unstable();
+    }
+    out
 }
 
 pub fn generic_effect(op: &Op) -> Option<(usize, usize)> {
@@ -110,6 +155,8 @@ pub fn effect(op: &Op) -> Option<(usize, usize)> {
         ForOfNext(_) => (2, 3),
         VecLoop(k, _) => ((*k & 0xff) as usize, ((*k >> 8) & 0xff) as usize),
         TryStart(_) | TryEnd => (0, 0),
+        Gosub(_) | UnstashRet => (0, 1),
+        Ret | StashRet => (1, 0),
         JumpIfFalse(_) | JumpIfTrue(_) => (1, 0),
         JumpIfFalseKeep(_) | JumpIfTrueKeep(_) | JumpIfNotNullishKeep(_) | JumpIfNotUndefinedKeep(_) => (1, 1),
         Call(n) => (*n as usize + 2, 1),
@@ -189,7 +236,7 @@ pub fn consumer(code: &FuncCode, pc: usize) -> Option<(usize, usize)> {
             return Some((i, pops - 1 - h));
         }
         h = h - pops + pushes;
-        if matches!(op, Op::Jump(_) | Op::Return | Op::Throw) {
+        if matches!(op, Op::Jump(_) | Op::Return | Op::Throw | Op::Gosub(_) | Op::Ret) {
             return None;
         }
         i += 1;
@@ -242,6 +289,8 @@ pub fn is_leader_boundary(op: &Op) -> bool {
             | Op::ForOfNext(_)
             | Op::VecLoop(..)
             | Op::TryStart(_)
+            | Op::Gosub(_)
+            | Op::Ret
     )
 }
 
@@ -256,6 +305,7 @@ pub fn target_of(op: &Op) -> Option<u32> {
         | Op::ForOfNext(t)
         | Op::VecLoop(_, t)
         | Op::TryStart(t)
+        | Op::Gosub(t)
         | Op::JumpIfFalse(t)
         | Op::JumpIfTrue(t)
         | Op::JumpIfFalseKeep(t)
@@ -314,6 +364,7 @@ pub fn build_with(code: &FuncCode, hints: &[u8]) -> Option<Plan> {
         locals.push(LocalInfo { sid: FN_SID, layout: u32::MAX, slot: s as u32, tdz: code.fn_layout.tdz[s], special });
     }
 
+    let rets = ret_sites(code);
     let mut work: Vec<usize> = vec![0];
     depth[0] = 0;
     scopes[0] = vec![FN_SID];
@@ -373,7 +424,15 @@ pub fn build_with(code: &FuncCode, hints: &[u8]) -> Option<Plan> {
         let mut succs: Vec<(usize, i32)> = Vec::new();
         match op {
             Op::Return | Op::Throw => {}
-            Op::Jump(t) => succs.push((*t as usize, nd as i32)),
+            Op::Jump(t) | Op::Gosub(t) => succs.push((*t as usize, nd as i32)),
+            Op::Ret => {
+                for s in rets.get(&pc).map(|v| v.as_slice()).unwrap_or(&[]) {
+                    succs.push((*s, nd as i32));
+                    if *s < n {
+                        leaders[*s] = true;
+                    }
+                }
+            }
             Op::JumpIfFalse(t) | Op::JumpIfTrue(t) | Op::GuardCall(_, _, t) | Op::GuardFn(_, t) | Op::GuardProp(_, t) | Op::HofGuard(_, t) => {
                 succs.push((*t as usize, nd as i32));
                 succs.push((fall, nd as i32));
@@ -453,7 +512,7 @@ pub fn build_with(code: &FuncCode, hints: &[u8]) -> Option<Plan> {
             return fail(line!(), &code.name.to_string());
         }
     }
-    let mut plan = Plan { depth, scopes, max_depth, locals, base, leaders, num_class, env_mode, spec_class: Vec::new(), int_class: Vec::new(), idx_class: Vec::new(), unread: Vec::new(), entry_da: HashMap::new(), spec: false, try_at, da_ok: Vec::new() };
+    let mut plan = Plan { depth, scopes, max_depth, locals, base, leaders, num_class, env_mode, spec_class: Vec::new(), int_class: Vec::new(), idx_class: Vec::new(), unread: Vec::new(), entry_da: HashMap::new(), spec: false, try_at, da_ok: Vec::new(), rets };
     classify(code, &mut plan, hints);
     if env_mode {
         plan.num_class.iter_mut().for_each(|c| *c = false);
@@ -608,7 +667,7 @@ fn successors(code: &FuncCode, pc: usize) -> Vec<usize> {
     if let Some(t) = target_of(op) {
         v.push(t as usize);
     }
-    if !matches!(op, Op::Return | Op::Throw | Op::Jump(_)) {
+    if !matches!(op, Op::Return | Op::Throw | Op::Jump(_) | Op::Ret) {
         v.push(pc + 1);
     }
     v

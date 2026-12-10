@@ -216,6 +216,7 @@ pub struct Emitter<'a, 'b> {
     jfwd: Vec<bool>,
     tgen: std::collections::HashSet<usize>,
     no_tjoin: bool,
+    ret_idx: Option<usize>,
 }
 
 #[derive(Clone, Copy)]
@@ -275,7 +276,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 nmem += 1;
             }
         }
-        let total = nmem + plan.max_depth + 1;
+        let has_stash = code.ops.iter().any(|o| matches!(o, Op::StashRet | Op::UnstashRet));
+        let ret_idx = has_stash.then_some(nmem + plan.max_depth + 1);
+        let total = nmem + plan.max_depth + 1 + has_stash as usize;
         let mut b = b;
         let ss = b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, (total as u32) * VSZ as u32, 3));
         let ctx_ss = b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 48, 3));
@@ -400,6 +403,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             jfwd: Vec::new(),
             tgen: Default::default(),
             no_tjoin: false,
+            ret_idx,
         }
     }
 
@@ -2542,6 +2546,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             && self.osr_ss.is_some()
             && self.pure_self.is_none()
             && self.osr_pc.is_none()
+            && !self.code.ops.iter().any(|o| matches!(o, Op::Gosub(_)))
     }
 
     fn emit_osr_exit(&mut self) {
@@ -4455,6 +4460,63 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 }
             }
             Op::TryEnd => {}
+            Op::Gosub(t) => {
+                let i = self.stack.len();
+                self.stack.push(Opd::Mem);
+                self.materialize_all();
+                let a = self.pos(i);
+                let r = self.b.ins().f64const((pc + 1) as f64);
+                self.box_num(a, r);
+                self.jump_to(pc, *t);
+                self.terminated = true;
+            }
+            Op::Ret => {
+                let i = self.stack.len() - 1;
+                self.materialize_all();
+                let a = self.pos(i);
+                let x = self.unbox_num(a);
+                self.store_tag(a, 0);
+                self.stack.pop();
+                let sites = self.plan.rets.get(&pc).cloned().unwrap_or_default();
+                for s in sites {
+                    let k = self.b.ins().f64const(s as f64);
+                    let hit = self.b.ins().fcmp(FloatCC::Equal, x, k);
+                    let next = self.blk();
+                    let tb = self.target(s as u32);
+                    self.b.ins().brif(hit, tb, &[], next, &[]);
+                    self.b.switch_to_block(next);
+                }
+                self.b.ins().trap(TrapCode::unwrap_user(10));
+                self.terminated = true;
+            }
+            Op::StashRet => {
+                let i = self.stack.len() - 1;
+                let dst = self.addr(self.ret_idx.unwrap());
+                self.materialize_ref(i);
+                self.drop_at(dst);
+                match self.stack[i] {
+                    Opd::Num(x) => self.box_num(dst, x),
+                    Opd::Int(x) => {
+                        let f = self.int_to_f64(x);
+                        self.box_num(dst, f)
+                    }
+                    Opd::Bool(x) => self.store_bool(dst, x),
+                    _ => {
+                        let src = self.pos(i);
+                        self.copy_val(dst, src);
+                        self.store_tag(src, 0);
+                    }
+                }
+                self.stack.pop();
+            }
+            Op::UnstashRet => {
+                let p = self.stack.len();
+                self.stack.push(Opd::Mem);
+                let src = self.addr(self.ret_idx.unwrap());
+                let dst = self.pos(p);
+                self.copy_val(dst, src);
+                self.store_tag(src, 0);
+            }
             Op::VecLoop(k, t) => {
                 self.materialize_all();
                 let n = self.stack.len();
@@ -5110,6 +5172,10 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 let mem_locals: Vec<usize> = (0..self.plan.locals.len()).filter(|l| self.mem_of[*l].is_some()).collect();
                 for l in mem_locals {
                     let a = self.mem_local(l);
+                    self.drop_at(a);
+                }
+                if let Some(r) = self.ret_idx {
+                    let a = self.addr(r);
                     self.drop_at(a);
                 }
                 self.release_env();

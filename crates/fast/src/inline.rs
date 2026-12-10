@@ -1009,6 +1009,7 @@ pub(super) fn set_target(op: &mut Op, t: u32) {
         | Op::ForOfNext(x)
         | Op::VecLoop(_, x)
         | Op::TryStart(x)
+        | Op::Gosub(x)
         | Op::JumpIfFalse(x)
         | Op::JumpIfTrue(x)
         | Op::JumpIfFalseKeep(x)
