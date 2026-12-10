@@ -47,6 +47,7 @@ pub struct Layout {
     pub ty_cls: u32,
     pub ty_fn: u32,
     pub ty_px: u32,
+    pub code_strs: u32,
 }
 
 pub const SIZE: usize = std::mem::size_of::<Layout>();
@@ -55,6 +56,24 @@ impl Layout {
     pub fn to_bytes(&self) -> Vec<u8> {
         let p = self as *const Layout as *const u8;
         unsafe { std::slice::from_raw_parts(p, SIZE).to_vec() }
+    }
+}
+
+fn measure_strs() -> u32 {
+    use crate::string::JsStr;
+    if std::mem::size_of::<JsStr>() != 8 {
+        return 0;
+    }
+    let s = JsStr::from("ab");
+    if Value::Str(s.clone()).to_bits() != s.word() {
+        return 0;
+    }
+    let mut v: Vec<JsStr> = Vec::with_capacity(4);
+    v.push(s);
+    let w = unsafe { std::slice::from_raw_parts(&v as *const Vec<JsStr> as *const usize, 3) };
+    match w.iter().position(|x| *x == v.as_ptr() as usize) {
+        Some(p) => (std::mem::offset_of!(crate::bytecode::FuncCode, strs) + p * 8) as u32,
+        None => 0,
     }
 }
 
@@ -300,6 +319,7 @@ pub fn measure() -> Option<Layout> {
         ty_cls: cl[0],
         ty_fn: cl[1],
         ty_px: cl[2],
+        code_strs: measure_strs(),
     };
     if l.rc_hdr != 0 {
         return None;

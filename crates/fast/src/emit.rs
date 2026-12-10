@@ -5667,8 +5667,20 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 let i = self.stack.len();
                 self.stack.push(Opd::Mem);
                 let a = self.pos(i);
-                let (ctx, k) = (self.ctx, self.iconst32(*idx as i64));
-                self.call("ov_f_str", &[ctx, k, a]);
+                match self.layout.map(|l| l.code_strs).filter(|o| *o != 0) {
+                    Some(off) => {
+                        let code = self.b.ins().load(types::I64, TRUSTED, self.ctx, 0);
+                        let sp = self.b.ins().load(types::I64, TRUSTED, code, off as i32);
+                        let w = self.b.ins().load(types::I64, TRUSTED, sp, *idx as i32 * 8);
+                        let payload = self.mask_ptr(w);
+                        self.inc_rc(payload);
+                        self.b.ins().store(TRUSTED, w, a, 0);
+                    }
+                    None => {
+                        let (ctx, k) = (self.ctx, self.iconst32(*idx as i64));
+                        self.call("ov_f_str", &[ctx, k, a]);
+                    }
+                }
             }
             Op::Pop => {
                 let i = self.stack.len() - 1;
