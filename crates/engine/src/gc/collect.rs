@@ -222,8 +222,6 @@ unsafe fn relocate(kind: u8, np: *mut u8) {
 
 struct Minor<'a> {
     work: &'a mut Vec<u32>,
-    marking: bool,
-    promoted: usize,
 }
 
 impl Minor<'_> {
@@ -231,34 +229,21 @@ impl Minor<'_> {
     unsafe fn visit(&mut self, idx: u32) {
         let p = payload(idx);
         let a = p as usize;
-        if kind_of(a) != R_YOUNG {
+        let sp = &mut *SPACE.get();
+        let ri = a.wrapping_sub(sp.base) >> REGION_SHIFT;
+        if ri >= sp.regions.len() {
+            return;
+        }
+        let r = sp.regions.get_unchecked_mut(ri);
+        if r.kind != R_YOUNG {
             return;
         }
         let h = header_of(p);
         if (*h).has(F_MARK) {
             return;
         }
-        let sp = &mut *SPACE.get();
-        let ri = region_index(a);
-        if sp.regions[ri].flags & RF_PINNED != 0 {
-            (*h).set_flag(F_MARK);
-            self.work.push(idx);
-            return;
-        }
-        let size = (*h).size as usize;
-        let np = alloc_old(size);
-        std::ptr::copy_nonoverlapping(h as *const u8, np, size);
-        let nh = np as *mut Header;
-        (*nh).clear_flag(F_REMEMBERED | F_MARK | F_GRAY);
-        (*nh).set_flag(F_OLD);
-        if self.marking {
-            (*nh).set_flag(F_MARK | F_GRAY);
-            coll().gray.push(idx);
-        }
-        let npayload = np.add(HEADER);
-        set_payload(idx, npayload);
-        relocate((*nh).kind(), npayload);
-        self.promoted += size;
+        (*h).set_flag(F_MARK);
+        r.live += (*h).size as u32;
         self.work.push(idx);
     }
 }
@@ -424,7 +409,6 @@ unsafe fn handle_roots(w: u64, f: &mut dyn FnMut(u32)) {
 pub unsafe fn minor(vm: &mut Vm) {
     let t0 = Instant::now();
     let c = coll();
-    let marking = MARKING;
     clear_pins();
     let mut work: Vec<u32> = Vec::new();
     let mut stack_idx: Vec<u32> = Vec::new();
@@ -433,7 +417,7 @@ pub unsafe fn minor(vm: &mut Vm) {
     if c.phase == P_IDLE || c.phase == P_MARK {
         reclaim_retained();
     }
-    let mut m = Minor { work: &mut work, marking, promoted: 0 };
+    let mut m = Minor { work: &mut work };
     for i in stack_idx.iter() {
         m.visit(*i);
     }
@@ -453,9 +437,8 @@ pub unsafe fn minor(vm: &mut Vm) {
     while let Some(idx) = m.work.pop() {
         trace_cell_minor(idx, &mut m);
     }
-    let promoted = m.promoted;
     let t_trace = t0.elapsed().as_micros() as u64;
-    finish_young();
+    let promoted = finish_young();
     c.promoted += promoted;
     c.minors += 1;
     GC_REQUESTED = false;
@@ -485,7 +468,7 @@ unsafe fn reclaim_retained() {
             continue;
         }
         let mut all_moved = true;
-        for_each_cell(ri, &mut |p, h| {
+        for_each_cell(ri, |p, h| {
             if h.has(F_DEAD) {
                 return;
             }
@@ -518,7 +501,7 @@ unsafe fn reclaim_retained() {
     }
 }
 
-unsafe fn finish_young() {
+unsafe fn finish_young() -> usize {
     let sp = &mut *SPACE.get();
     let n = sp.regions.len().min(sp.committed_regions + 1);
     let mut todo: Vec<u32> = Vec::new();
@@ -528,10 +511,43 @@ unsafe fn finish_young() {
         }
     }
     sp.young_cur = u32::MAX;
+    let mut promoted = 0usize;
     for ri in todo {
-        let pinned = sp.regions[ri as usize].flags & RF_PINNED != 0;
+        let reg = sp.regions[ri as usize];
+        let pinned = reg.flags & RF_PINNED != 0;
+        if !pinned && (reg.live as usize) * 2 < reg.top as usize {
+            for_each_cell(ri, |p, h| {
+                if h.has(F_DEAD) {
+                    return;
+                }
+                let idx = h.idx();
+                if *base().add(idx as usize) != p as u64 {
+                    return;
+                }
+                if h.has(F_MARK) {
+                    let size = h.size as usize;
+                    let np = alloc_old(size);
+                    std::ptr::copy_nonoverlapping(h as *const Header as *const u8, np, size);
+                    let nh = np as *mut Header;
+                    (*nh).clear_flag(F_REMEMBERED | F_MARK | F_GRAY);
+                    (*nh).set_flag(F_OLD);
+                    if MARKING {
+                        (*nh).set_flag(F_MARK | F_GRAY);
+                        coll().gray.push(idx);
+                    }
+                    let npayload = np.add(HEADER);
+                    set_payload(idx, npayload);
+                    relocate((*nh).kind(), npayload);
+                    promoted += size;
+                } else {
+                    finalize(idx);
+                }
+            });
+            release_region(ri);
+            continue;
+        }
         let mut live = 0u32;
-        for_each_cell(ri, &mut |p, h| {
+        for_each_cell(ri, |p, h| {
             if h.has(F_DEAD) {
                 return;
             }
@@ -553,9 +569,8 @@ unsafe fn finish_young() {
                 finalize(idx);
             }
         });
-        if live == 0 && !pinned {
-            release_region(ri);
-        } else if live == 0 {
+        promoted += live as usize;
+        if live == 0 {
             release_region(ri);
         } else {
             if pinned {
@@ -569,6 +584,7 @@ unsafe fn finish_young() {
             sp.old_regions += 1;
         }
     }
+    promoted
 }
 
 pub unsafe fn start_major(vm: &mut Vm) {
@@ -721,7 +737,7 @@ unsafe fn sweep_step(budget_us: u64) -> bool {
         let ri = c.sweep[c.sweep_pos];
         c.sweep_pos += 1;
         let mut live = 0u32;
-        for_each_cell(ri, &mut |_p, h| {
+        for_each_cell(ri, |_p, h| {
             if h.has(F_DEAD) {
                 return;
             }
@@ -794,7 +810,7 @@ unsafe fn evac_step(vm: &mut Vm, budget_us: u64) -> bool {
         }
         let mut all_moved = true;
         let mut n = 0u32;
-        for_each_cell(ri, &mut |p, h| {
+        for_each_cell(ri, |p, h| {
             if h.has(F_DEAD) {
                 return;
             }
@@ -950,7 +966,7 @@ pub unsafe fn verify_heap(label: &'static str) {
         if sp.regions[ri].kind == space::R_FREE {
             continue;
         }
-        for_each_cell(ri as u32, &mut |_p, h| {
+        for_each_cell(ri as u32, |_p, h| {
             if h.has(F_DEAD) {
                 return;
             }

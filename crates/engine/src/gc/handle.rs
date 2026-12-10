@@ -75,6 +75,7 @@ unsafe fn grow(h: &mut Handles) {
     h.committed = want;
 }
 
+#[inline]
 pub unsafe fn alloc(payload: *mut u8) -> u32 {
     let h = &mut *HANDLES.get();
     if h.base.is_null() {
@@ -97,6 +98,7 @@ pub unsafe fn alloc(payload: *mut u8) -> u32 {
     idx as u32
 }
 
+#[inline]
 pub unsafe fn free(idx: u32) {
     let h = &mut *HANDLES.get();
     h.live -= 1;

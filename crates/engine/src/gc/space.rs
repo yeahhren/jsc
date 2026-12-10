@@ -203,7 +203,8 @@ pub unsafe fn alloc_old(size: usize) -> *mut u8 {
     bump(s, i, size)
 }
 
-pub unsafe fn for_each_cell(region: u32, f: &mut dyn FnMut(*mut u8, &mut Header)) {
+#[inline]
+pub unsafe fn for_each_cell<F: FnMut(*mut u8, &mut Header)>(region: u32, mut f: F) {
     let s = &*SPACE.get();
     let start = s.base + ((region as usize) << REGION_SHIFT);
     let top = s.regions[region as usize].top as usize;
