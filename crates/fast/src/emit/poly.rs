@@ -2,7 +2,7 @@ use super::{fast_sig, Emitter, TRUSTED, VSZ};
 use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::{self, types, InstBuilder, StackSlotData, StackSlotKind, Value};
 use overture_engine::layout::Layout;
-use overture_engine::poly_ic::{ACC_GET, ACC_SET, ENT_CHAIN, ENT_DEPTH, ENT_IDX, ENT_KIND, ENT_SHAPE, ENT_SIZE, G_DATA, G_GETTER, PC_POLY, POLY_ENTS, SITE_ENTS, SITE_SAMPLING, S_DATA, S_SETTER};
+use overture_engine::poly_ic::{ME_E, ME_KHASH, ME_KID, ME_OP, ME_SIZE, MEGA_MUL, MEGA_SHIFT, SITE_KHASH, SITE_KID, SITE_MEGA, SITE_MTAB, ACC_GET, ACC_SET, ENT_CHAIN, ENT_DEPTH, ENT_IDX, ENT_KIND, ENT_SHAPE, ENT_SIZE, G_DATA, G_GETTER, PC_POLY, POLY_ENTS, SITE_ENTS, SITE_SAMPLING, S_DATA, S_SETTER};
 
 impl<'a, 'b> Emitter<'a, 'b> {
     pub(super) fn poly_on(&self) -> bool {
@@ -31,19 +31,57 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let sh = self.exact_shape(o, l);
         let matched = self.blk();
         self.b.append_block_param(matched, types::I64);
+        let mega = self.blk();
         for i in 0..POLY_ENTS {
             let e = self.b.ins().iadd_imm_s(ps, (SITE_ENTS + i as i32 * ENT_SIZE) as i64);
             let s = self.b.ins().load(types::I64, TRUSTED, e, ENT_SHAPE);
             let eq = self.b.ins().icmp(IntCC::Equal, s, sh);
-            let next = if i + 1 == POLY_ENTS { miss } else { self.blk() };
+            let next = if i + 1 == POLY_ENTS { mega } else { self.blk() };
             self.b.ins().brif(eq, matched, &[e.into()], next, &[]);
             if i + 1 < POLY_ENTS {
                 self.b.switch_to_block(next);
             }
         }
+        self.b.switch_to_block(mega);
+        self.mega_probe(ps, sh, if named { 0 } else { 1 }, matched, miss);
         self.b.switch_to_block(matched);
         let e = self.b.block_params(matched)[0];
         (o, e)
+    }
+
+    fn mega_probe(&mut self, ps: Value, sh: Value, op: i64, matched: ir::Block, miss: ir::Block) {
+        let on = self.b.ins().load(types::I8, TRUSTED, ps, SITE_MEGA);
+        let kid = self.b.ins().load(types::I64, TRUSTED, ps, SITE_KID);
+        let c0 = self.blk();
+        let c1 = self.blk();
+        self.br(on, c0, miss);
+        self.b.switch_to_block(c0);
+        self.br(kid, c1, miss);
+        self.b.switch_to_block(c1);
+        let kh = self.b.ins().load(types::I64, TRUSTED, ps, SITE_KHASH);
+        let tab = self.b.ins().load(types::I64, TRUSTED, ps, SITE_MTAB);
+        let s3 = self.b.ins().ushr_imm(sh, 3);
+        let r = self.b.ins().rotl_imm(kh, 17);
+        let x = self.b.ins().bxor(s3, r);
+        let x = self.b.ins().bxor_imm(x, op << 7);
+        let m = self.b.ins().iconst(types::I64, MEGA_MUL as i64);
+        let x = self.b.ins().imul(x, m);
+        let idx = self.b.ins().ushr_imm(x, MEGA_SHIFT as i64);
+        let off = self.b.ins().imul_imm(idx, ME_SIZE as i64);
+        let me = self.b.ins().iadd(tab, off);
+        let mop = self.b.ins().load(types::I8, TRUSTED, me, ME_OP);
+        let mkh = self.b.ins().load(types::I64, TRUSTED, me, ME_KHASH);
+        let mkid = self.b.ins().load(types::I64, TRUSTED, me, ME_KID);
+        let e = self.b.ins().iadd_imm_s(me, ME_E as i64);
+        let msh = self.b.ins().load(types::I64, TRUSTED, e, ENT_SHAPE);
+        let a1 = self.b.ins().icmp_imm(IntCC::Equal, mop, op + 1);
+        let a2 = self.b.ins().icmp(IntCC::Equal, mkh, kh);
+        let a3 = self.b.ins().icmp(IntCC::Equal, mkid, kid);
+        let a4 = self.b.ins().icmp(IntCC::Equal, msh, sh);
+        let b1 = self.b.ins().band(a1, a2);
+        let b2 = self.b.ins().band(a3, a4);
+        let ok = self.b.ins().band(b1, b2);
+        self.b.ins().brif(ok, matched, &[e.into()], miss, &[]);
     }
 
     pub(super) fn exact_shape(&mut self, o: Value, l: &Layout) -> Value {

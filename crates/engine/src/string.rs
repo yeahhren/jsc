@@ -361,6 +361,10 @@ impl JsStr {
         }
     }
 
+    pub fn ident(&self) -> usize {
+        self.ptr.as_ptr() as usize
+    }
+
     pub fn ptr_eq(&self, other: &JsStr) -> bool {
         self.raw() == other.raw() && self.n() == other.n()
     }

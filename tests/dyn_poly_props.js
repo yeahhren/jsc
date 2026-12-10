@@ -228,3 +228,37 @@ console.log(readonlySloppy());
 console.log(absentAndProto(50000));
 console.log(addProps(30000));
 console.log(proxies());
+function megaSites(n) {
+  const objs = [];
+  for (let k = 0; k < 20; k++) {
+    const o = {};
+    for (let j = 0; j < k; j++) o["p" + j] = j;
+    o.v = k;
+    objs.push(o);
+  }
+  class Base { get v() { return -1; } }
+  const inst = new Base();
+  objs.push(inst, Object.create({ v: 77 }), Object.create(null));
+  let s = 0;
+  for (let i = 0; i < n; i++) {
+    const o = objs[i % objs.length];
+    s += o.v === undefined ? 1000 : o.v;
+    if (i % 7 === 0 && o !== inst) o.v = (o.v | 0) + 1;
+  }
+  const proto = { v: 5 };
+  const kids = [];
+  for (let k = 0; k < 12; k++) { const c = Object.create(proto); c["q" + k] = k; kids.push(c); }
+  let t = 0;
+  for (let i = 0; i < n; i++) {
+    t += kids[i % 12].v === undefined ? 0 : kids[i % 12].v;
+    if (i === n >> 1) proto.v = 9;
+    if (i === (n >> 1) + 100) delete proto.v;
+    if (i === (n >> 1) + 200) Object.setPrototypeOf(proto, { v: 3 });
+  }
+  const strs = [];
+  for (let k = 0; k < 10; k++) { const o = { ["k" + k]: 1 }; o.name = "n" + k; strs.push(o); }
+  let u = "";
+  for (let i = 0; i < 30; i++) u += strs[i % 10].name;
+  return [s, t, u.length].join(" ");
+}
+console.log(megaSites(60000));

@@ -55,6 +55,17 @@ pub const ENT_CHAIN: i32 = std::mem::offset_of!(Ent, chain) as i32;
 pub const PC_POLY: i32 = std::mem::offset_of!(PropCache, poly) as i32;
 pub const ACC_GET: i32 = std::mem::offset_of!(crate::property::Accessor, get) as i32;
 pub const ACC_SET: i32 = std::mem::offset_of!(crate::property::Accessor, set) as i32;
+pub const SITE_MEGA: i32 = std::mem::offset_of!(Site, mega) as i32;
+pub const SITE_MTAB: i32 = std::mem::offset_of!(Site, mtab) as i32;
+pub const SITE_KID: i32 = std::mem::offset_of!(Site, kid) as i32;
+pub const SITE_KHASH: i32 = std::mem::offset_of!(Site, khash) as i32;
+pub const ME_SIZE: i32 = std::mem::size_of::<MegaEnt>() as i32;
+pub const ME_OP: i32 = std::mem::offset_of!(MegaEnt, op) as i32;
+pub const ME_KHASH: i32 = std::mem::offset_of!(MegaEnt, khash) as i32;
+pub const ME_KID: i32 = std::mem::offset_of!(MegaEnt, kid) as i32;
+pub const ME_E: i32 = std::mem::offset_of!(MegaEnt, e) as i32;
+pub const MEGA_SHIFT: u32 = 64 - MEGA_BITS;
+pub const MEGA_MUL: u64 = 0x9E37_79B9_7F4A_7C15;
 
 pub struct Site {
     n: usize,
@@ -69,6 +80,8 @@ pub struct Site {
     saved: PropCache,
     inl: u32,
     want: usize,
+    mtab: usize,
+    kid: usize,
 }
 
 pub enum Out {
@@ -118,6 +131,13 @@ pub fn key_hash(key: &PropKey) -> u64 {
         PropKey::Index(i) => h.write_u32(*i),
     }
     h.finish() | 1
+}
+
+fn key_id(k: &PropKey) -> usize {
+    match k {
+        PropKey::Str(s) => s.ident(),
+        _ => 0,
+    }
 }
 
 fn key_eq(a: &PropKey, b: &PropKey) -> bool {
@@ -346,6 +366,7 @@ pub unsafe fn exec_has(vm: &Vm, recv: &Value, e: &Ent) -> Option<bool> {
 struct MegaEnt {
     op: u8,
     khash: u64,
+    kid: usize,
     key: Option<PropKey>,
     e: Ent,
 }
@@ -360,7 +381,7 @@ fn mega_table() -> *mut MegaEnt {
         if !p.is_null() {
             return p;
         }
-        let v: Vec<MegaEnt> = (0..1usize << MEGA_BITS).map(|_| MegaEnt { op: 0, khash: 0, key: None, e: EMPTY_ENT }).collect();
+        let v: Vec<MegaEnt> = (0..1usize << MEGA_BITS).map(|_| MegaEnt { op: 0, khash: 0, kid: 0, key: None, e: EMPTY_ENT }).collect();
         let p = Box::into_raw(v.into_boxed_slice()) as *mut MegaEnt;
         m.set(p);
         p
@@ -370,7 +391,7 @@ fn mega_table() -> *mut MegaEnt {
 #[inline(always)]
 fn mega_index(op: Op, shape: usize, khash: u64) -> usize {
     let x = (shape as u64 >> 3) ^ khash.rotate_left(17) ^ ((op as u64) << 7);
-    (x.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> (64 - MEGA_BITS)) as usize
+    (x.wrapping_mul(MEGA_MUL) >> MEGA_SHIFT) as usize
 }
 
 pub unsafe fn mega_get(op: Op, shape: usize, khash: u64, key: &PropKey) -> Option<Ent> {
@@ -390,6 +411,7 @@ pub unsafe fn mega_put(op: Op, khash: u64, key: &PropKey, e: &Ent) {
     if !m.key.as_ref().is_some_and(|k| key_eq(k, key)) {
         m.key = Some(key.clone());
     }
+    m.kid = m.key.as_ref().map_or(0, key_id);
     m.e = *e;
 }
 
@@ -408,6 +430,8 @@ unsafe fn site<'a>(c: &mut PropCache, key: &PropKey) -> &'a mut Site {
             saved: *c,
             inl: 0,
             want: NONE,
+            mtab: mega_table() as usize,
+            kid: key_id(key),
         });
         c.poly = Box::into_raw(s) as usize;
     }
