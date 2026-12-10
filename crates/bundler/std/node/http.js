@@ -476,7 +476,8 @@ class ServerResponse extends OutgoingMessage {
     let s = (this._hflags & ~(F_RENDER | S_LINES | S_SNAPL)) | snapL;
     let f = 0;
     if (this.sendDate && (st & 8) === 0) f |= F_DATE;
-    if (this._server._closing) s &= ~S_KA;
+    const cn = this._conn;
+    if ((cn !== null ? cn.server : this._srv)._closing) s &= ~S_KA;
     const chunkedDefault = this.useChunkedEncodingByDefault;
     if ((st & 4) === 0) {
       if ((s & S_KA) !== 0 && ((st & 1) !== 0 || chunkedDefault)) f |= F_KA;
@@ -687,7 +688,10 @@ function advance(st, res) {
   const server = st.server;
   if (server._closing) { sock.destroy(); return; }
   const kt = server.keepAliveTimeout;
-  if (kt && (st.native ? sock._wk >= 0 : !sock.destroyed)) sock.setTimeout(kt);
+  if (kt && (st.native ? sock._wk >= 0 : !sock.destroyed)) {
+    if (sock._timeout === kt && sock._timer !== null) sock._last = Date.now();
+    else sock.setTimeout(kt);
+  }
 }
 
 function assign(st, res) {
