@@ -153,8 +153,7 @@ pub fn init(vm: &mut Vm) {
 
     vm.def_fn(&proto, "call", 1, |vm, this, args, _| {
         let f = this_function(vm, this)?;
-        let rest: Vec<Value> = args.iter().skip(1).cloned().collect();
-        vm.call_obj(&f, &arg(args, 0), &rest)
+        vm.call_obj(&f, &arg(args, 0), args.get(1..).unwrap_or(&[]))
     });
     vm.def_fn(&proto, "apply", 2, |vm, this, args, _| {
         let f = this_function(vm, this)?;

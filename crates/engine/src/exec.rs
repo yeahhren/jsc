@@ -334,9 +334,9 @@ pub fn step_slow(vm: &mut Vm, f: &mut Frame, code: &crate::bytecode::FuncCode) -
         }
         Op::Tni(id, argc) => {
             let n = f.stack.len() - *argc as usize;
-            let args: Vec<Value> = f.stack.drain(n..).collect();
-            let r = crate::tni::exec(vm, *id, &args)?;
-            f.push(r);
+            let r = crate::tni::exec(vm, *id, &f.stack[n..]);
+            f.stack.truncate(n);
+            f.push(r?);
         }
         Op::ArgCount => {
             let n = f.args.len();
@@ -735,13 +735,15 @@ pub fn step_slow(vm: &mut Vm, f: &mut Frame, code: &crate::bytecode::FuncCode) -
             f.push(r);
         }
         Op::New(n) => {
-            let args = pop_args(f, *n as usize);
-            let ctor = f.pop();
+            let base = f.stack.len() - *n as usize;
+            let ctor = f.stack[base - 1].clone();
             if !matches!((&ctor).view(), View::Obj(o) if o.is_constructor()) {
+                f.stack.truncate(base - 1);
                 return vm.type_error(&format!("{} is not a constructor", describe(&ctor)));
             }
-            let r = vm.construct(&ctor, &args, None)?;
-            f.push(r);
+            let r = vm.construct(&ctor, &f.stack[base..], None);
+            f.stack.truncate(base - 1);
+            f.push(r?);
         }
         Op::NewSpread => {
             let arr = f.pop();
