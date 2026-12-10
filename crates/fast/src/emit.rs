@@ -164,6 +164,7 @@ pub struct Emitter<'a, 'b> {
     cold: u32,
     env_ovr: Option<Value>,
     ovr_vars: HashMap<u32, Variable>,
+    hold_slots: HashMap<u32, StackSlot>,
     ctx_code: Option<usize>,
     osr_map: Option<OsrMap>,
     layout: Option<overture_engine::layout::Layout>,
@@ -273,7 +274,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let total = nmem + plan.max_depth + 1;
         let mut b = b;
         let ss = b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, (total as u32) * VSZ as u32, 3));
-        let ctx_ss = b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 40, 3));
+        let ctx_ss = b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 48, 3));
         let unwind = b.create_block();
         b.set_cold_block(unwind);
         let budget = b.declare_var(types::I32);
@@ -344,6 +345,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             cold: 0,
             env_ovr: None,
             ovr_vars: HashMap::new(),
+            hold_slots: HashMap::new(),
             ctx_code: None,
             osr_map: None,
             layout: None,
@@ -683,6 +685,10 @@ impl<'a, 'b> Emitter<'a, 'b> {
     fn guard_call_env(&mut self, tidx: u32, cache: Value) {
         if self.inline_codes.is_some() {
             let ep = self.b.ins().load(types::I64, TRUSTED, cache, overture_engine::fast::CC_ENV);
+            let callee = self.b.ins().load(types::I64, TRUSTED, cache, overture_engine::fast::CC_OBJ);
+            let hold = self.hold_slot(tidx);
+            let ha = self.b.ins().stack_addr(types::I64, hold, 0);
+            self.b.ins().store(TRUSTED, callee, ha, 0);
             let v = self.ovr_var(tidx);
             self.b.def_var(v, ep);
         }
@@ -2545,6 +2551,15 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.total
     }
 
+    fn hold_slot(&mut self, t: u32) -> StackSlot {
+        if let Some(h) = self.hold_slots.get(&t) {
+            return *h;
+        }
+        let h = self.b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
+        self.hold_slots.insert(t, h);
+        h
+    }
+
     fn ovr_var(&mut self, t: u32) -> Variable {
         if let Some(v) = self.ovr_vars.get(&t) {
             return *v;
@@ -4315,6 +4330,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.switch_to_block(fast);
         let d1 = self.b.ins().iadd_imm_s(depth, 1);
         self.b.ins().store(TRUSTED, d1, vm, overture_engine::fast::VM_DEPTH);
+        let hold = self.b.ins().stack_addr(types::I64, self.ctx_ss, 0);
+        self.b.ins().store(TRUSTED, payload, hold, 40);
         if let Some(nv) = nums {
             let nf = self.b.ins().load(types::I64, TRUSTED, cache, overture_engine::fast::CC_NF);
             let nar = self.b.ins().load(types::I32, TRUSTED, cache, overture_engine::fast::CC_NARITY);
@@ -4372,7 +4389,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.ins().store(TRUSTED, env, cx, 8);
         let this = self.b.ins().iadd_imm_s(a, VSZ as i64);
         self.b.ins().store(TRUSTED, this, cx, 16);
-        let keep = self.b.ins().iadd_imm_s(cache, overture_engine::fast::CC_KEEP as i64);
+        let keep = self.b.ins().iadd_imm_s(cx, 40);
         self.b.ins().store(TRUSTED, keep, cx, 24);
         let zero = self.b.ins().iconst(types::I64, 0);
         self.b.ins().store(TRUSTED, zero, cx, 32);

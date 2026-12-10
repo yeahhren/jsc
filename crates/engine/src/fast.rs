@@ -348,6 +348,15 @@ pub const VM_HANDLES: i32 = std::mem::offset_of!(Vm, handles) as i32;
 pub const VM_GLOBAL: i32 = std::mem::offset_of!(Vm, global) as i32;
 
 
+static mut ROOTED_CACHES: Option<std::collections::HashSet<usize>> = None;
+
+unsafe fn root_cache(cache: *mut CallCache) {
+    let set = (*std::ptr::addr_of_mut!(ROOTED_CACHES)).get_or_insert_with(Default::default);
+    if set.insert(cache as usize) {
+        crate::gc::pin_addr(cache as usize, std::mem::size_of::<CallCache>());
+    }
+}
+
 pub fn new_call_cache() -> usize {
     crate::gc::pin(Box::new(CallCache { obj: 0, ff: 0, code: 0, env: 0, realm: 0, pad: 0, keep: None, nobj: 0, intr: 0, narity: 0, nf: 0, nfast: 0, nctx: 0 })) as usize
 }
@@ -363,6 +372,7 @@ unsafe fn fill_cache(cache: *mut CallCache, o: &Obj) {
         cache.nfast = if n.fast.get() != 0 { n.fast.get() } else { ov_native_shim as usize };
         cache.nctx = n as *const crate::object::NativeFunc as usize;
         drop(b);
+        root_cache(cache);
         cache.keep = Some(o.clone());
         return;
     }
@@ -382,6 +392,7 @@ unsafe fn fill_cache(cache: *mut CallCache, o: &Obj) {
     cache.nf = c.code.num.get();
     cache.narity = c.code.param_count;
     drop(b);
+    root_cache(cache);
     cache.keep = Some(o.clone());
 }
 
