@@ -192,6 +192,15 @@ unsafe fn recv_shape(recv: &Value) -> usize {
 
 #[inline(always)]
 unsafe fn verify<'a>(vm: &'a Vm, recv: &'a Value, e: &Ent) -> Option<Option<&'a mut ObjData>> {
+    if e.depth == 0 && matches!(e.kind, G_DATA | G_GETTER | S_DATA | S_SETTER | H_TRUE) {
+        if let View::Obj(o) = recv.view() {
+            let d = dat(o);
+            if d.props.shape_addr() != e.shape || !ok_class(&d.class) {
+                return None;
+            }
+            return Some(Some(d));
+        }
+    }
     if e.set != 0 {
         match recv.view() {
             View::Obj(o) => {
@@ -215,6 +224,7 @@ unsafe fn verify<'a>(vm: &'a Vm, recv: &'a Value, e: &Ent) -> Option<Option<&'a 
     verify_walk(vm, recv, e)
 }
 
+#[inline(always)]
 unsafe fn verify_walk<'a>(vm: &'a Vm, recv: &'a Value, e: &Ent) -> Option<Option<&'a mut ObjData>> {
     let mut holder: Option<&'a mut ObjData>;
     let mut cur: Option<&'a Obj>;
