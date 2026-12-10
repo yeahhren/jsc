@@ -172,8 +172,7 @@ fn stored_is(d: &crate::object::ObjData, key: &PropKey, want: &Obj) -> bool {
 }
 
 pub fn pair_pristine(vm: &Vm) -> bool {
-    let p = &vm.intr.protos;
-    let (Some(aip), Some(ip), Some(vals), Some(next)) = (p.get("ArrayIterator.prototype"), p.get("Iterator.prototype"), p.get("Array.values"), p.get("ArrayIterator.next")) else {
+    let Some([aip, ip, vals, next]) = vm.intr.iter_fast.as_ref() else {
         return false;
     };
     let ap = vm.intr.array_proto.borrow();
@@ -223,6 +222,10 @@ pub fn init(vm: &mut Vm, proto: &Obj) {
     proto.set_raw("values", Value::Obj(values.clone()), HIDDEN);
     vm.intr.protos.insert("Array.prototype.values", values.clone());
     vm.intr.protos.insert("Array.values", values.clone());
+    let p = &vm.intr.protos;
+    if let (Some(aip), Some(ip), Some(next)) = (p.get("ArrayIterator.prototype"), p.get("Iterator.prototype"), p.get("ArrayIterator.next")) {
+        vm.intr.iter_fast = Some([*aip, *ip, values, *next]);
+    }
     let key = PropKey::Sym(vm.sym.iterator.clone());
     proto.borrow_mut().props.insert(key, Prop::data(Value::Obj(values), HIDDEN));
 }

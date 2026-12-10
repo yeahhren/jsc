@@ -36,6 +36,7 @@ pub struct Intrinsics {
     pub regexp_proto: Option<Obj>,
     pub regexp_exec: Option<Obj>,
     pub collection_next: Vec<Obj>,
+    pub iter_fast: Option<[Obj; 4]>,
 }
 
 pub struct WellKnown {
@@ -170,6 +171,7 @@ pub fn blank_realm() -> RealmState {
         regexp_proto: None,
         regexp_exec: None,
         collection_next: Vec::new(),
+        iter_fast: None,
         object_proto: object_proto.clone(),
         function_proto,
     };
