@@ -3,7 +3,7 @@ use crate::builtins::collections;
 use crate::property::{Prop, PropKey, SlotRef, ALL};
 use crate::shape::Shape;
 use rustc_hash::FxHashMap;
-use std::rc::Rc;
+
 
 pub fn plain(name: &str) -> Option<(Native, u32, &'static str)> {
     Some(match name {
@@ -78,7 +78,7 @@ fn clone_collection(vm: &mut Vm, cx: &mut Cx, o: &Obj) -> Option<Value> {
 }
 
 fn clone_plain(vm: &mut Vm, cx: &mut Cx, o: &Obj) -> Option<Value> {
-    let (shape, entries): (Option<Rc<Shape>>, Vec<(PropKey, Value)>) = {
+    let (shape, entries): (Option<&'static Shape>, Vec<(PropKey, Value)>) = {
         let d = o.borrow();
         if d.props.is_sparse() || d.props.elems().len() != 0 {
             return None;
@@ -95,7 +95,7 @@ fn clone_plain(vm: &mut Vm, cx: &mut Cx, o: &Obj) -> Option<Value> {
                 _ => all = false,
             }
         }
-        (if all { d.props.shaped().cloned() } else { None }, entries)
+        (if all { d.props.shaped() } else { None }, entries)
     };
     let out = Obj::with_inline(Some(vm.intr.object_proto.clone()), Class::Ordinary, entries.len().max(2));
     cx.seen.insert(o.id(), Value::Obj(out.clone()));
@@ -106,7 +106,7 @@ fn clone_plain(vm: &mut Vm, cx: &mut Cx, o: &Obj) -> Option<Value> {
     {
         let mut d = out.borrow_mut();
         match shape {
-            Some(sh) => d.props.init_shaped(&sh, vals.into_iter().map(|v| Prop::data(v, ALL))),
+            Some(sh) => d.props.init_shaped(sh, vals.into_iter().map(|v| Prop::data(v, ALL))),
             None => {
                 for ((k, _), v) in entries.into_iter().zip(vals) {
                     d.props.insert(k, Prop::data(v, ALL));

@@ -198,17 +198,17 @@ fn finish(outcome: JsResult<Flow>, f: &mut Frame) -> JsResult<Flow> {
 }
 
 struct FnShapes {
-    plain: Rc<crate::shape::Shape>,
-    with_proto: Rc<crate::shape::Shape>,
-    ctor: Rc<crate::shape::Shape>,
+    plain: &'static crate::shape::Shape,
+    with_proto: &'static crate::shape::Shape,
+    ctor: &'static crate::shape::Shape,
 }
 
 thread_local! {
     static FN_SHAPES: FnShapes = {
         let root = crate::shape::Shape::root();
-        let plain = root.add(&PropKey::name("length")).add(&PropKey::name("name"));
-        let with_proto = plain.add(&PropKey::name("prototype"));
-        let ctor = root.add(&PropKey::name("constructor"));
+        let plain = root.add_always(&PropKey::name("length")).add_always(&PropKey::name("name"));
+        let with_proto = plain.add_always(&PropKey::name("prototype"));
+        let ctor = root.add_always(&PropKey::name("constructor"));
         FnShapes { plain, with_proto, ctor }
     };
 }
@@ -234,11 +234,11 @@ impl Vm {
             ClosureKind::Normal => {
                 let p = self.new_object();
                 FN_SHAPES.with(|s| {
-                    p.borrow_mut().props.init_shaped(&s.ctor, [Prop::data(Value::Obj(f.clone()), HIDDEN)]);
-                    f.borrow_mut().props.init_shaped(&s.with_proto, [len, nm, Prop::data(Value::Obj(p), WRITABLE)]);
+                    p.borrow_mut().props.init_shaped(s.ctor, [Prop::data(Value::Obj(f.clone()), HIDDEN)]);
+                    f.borrow_mut().props.init_shaped(s.with_proto, [len, nm, Prop::data(Value::Obj(p), WRITABLE)]);
                 });
             }
-            _ => FN_SHAPES.with(|s| f.borrow_mut().props.init_shaped(&s.plain, [len, nm])),
+            _ => FN_SHAPES.with(|s| f.borrow_mut().props.init_shaped(s.plain, [len, nm])),
         }
         match kind {
             ClosureKind::Generator | ClosureKind::AsyncGenerator => {

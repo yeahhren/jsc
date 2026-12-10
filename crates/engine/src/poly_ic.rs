@@ -202,6 +202,11 @@ pub unsafe fn classify(vm: &Vm, recv: &Value, key: &PropKey, op: Op) -> Option<E
     let recv_cls: Option<&Class>;
     match recv.view() {
         View::Obj(o) => {
+            if let Ok(mut m) = o.0.data.try_borrow_mut() {
+                if m.props.has_dict() && ok_class(&m.class) {
+                    m.props.try_flatten();
+                }
+            }
             let d = dat(o);
             let sa = d.props.shape_addr();
             if sa == 0 || !ok_class(&d.class) || (op == Op::Set && d.props.watch != 0) {

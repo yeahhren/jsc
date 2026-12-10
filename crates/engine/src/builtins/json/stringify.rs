@@ -5,7 +5,7 @@ use crate::object::{Class, Obj};
 use crate::property::{PropKey, PropRef, SlotRef};
 use crate::shape::Shape;
 use crate::string::JsStr;
-use std::rc::Rc;
+
 use crate::value::{JsResult, Value};
 use crate::vm::Vm;
 
@@ -208,13 +208,13 @@ fn close(st: &mut State, any: bool, stepback: usize, close: u16) {
 
 const NO_SLOT: usize = usize::MAX;
 
-type Keys = (Vec<(PropKey, usize)>, Option<Rc<Shape>>);
+type Keys = (Vec<(PropKey, usize)>, Option<&'static Shape>);
 
 fn own_enumerable_keys(vm: &mut Vm, o: &Obj) -> JsResult<Keys> {
     if plain(o) {
         let d = o.borrow();
         if !d.props.is_sparse() && d.props.elems().len() == 0 {
-            let shape = d.props.shaped().cloned();
+            let shape = d.props.shaped();
             let mut keys = Vec::new();
             let mut ok = true;
             for (i, (k, p)) in d.props.named_iter().enumerate() {
@@ -245,13 +245,13 @@ fn own_enumerable_keys(vm: &mut Vm, o: &Obj) -> JsResult<Keys> {
     Ok((keys, None))
 }
 
-fn read_slot(o: &Obj, shape: &Option<Rc<Shape>>, slot: usize) -> Option<Value> {
-    let shape = shape.as_ref()?;
+fn read_slot(o: &Obj, shape: &Option<&'static Shape>, slot: usize) -> Option<Value> {
+    let shape = (*shape)?;
     if slot == NO_SLOT {
         return None;
     }
     let d = o.borrow();
-    if !d.props.shaped().is_some_and(|s| Rc::ptr_eq(s, shape)) {
+    if !d.props.shaped().is_some_and(|s| std::ptr::eq(s, shape)) {
         return None;
     }
     match d.props.shaped_prop_at(slot)?.slot() {

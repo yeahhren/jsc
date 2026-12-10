@@ -96,6 +96,15 @@ impl PVec {
         self.len += 1;
     }
 
+    #[inline]
+    pub fn pop(&mut self) -> Option<Prop> {
+        if self.len == 0 {
+            return None;
+        }
+        self.len -= 1;
+        Some(unsafe { self.ptr.add(self.len).read() })
+    }
+
     pub fn reserve_exact(&mut self, n: usize) {
         if self.len + n > self.cap {
             self.grow(self.len + n);

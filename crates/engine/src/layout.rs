@@ -272,7 +272,7 @@ pub fn measure() -> Option<Layout> {
         fn_box: fnl[2],
         rc_val: fnl[3],
     };
-    if l.rc_hdr != 16 {
+    if l.rc_hdr != 0 {
         return None;
     }
     Some(l)

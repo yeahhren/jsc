@@ -3,10 +3,9 @@ use crate::object::Obj;
 use crate::string::JsStr;
 use crate::symbol::Symbol;
 use crate::value::Value;
-use crate::shape::{Shape, MAX_SHAPED};
-use indexmap::IndexMap;
+use crate::dict::Dict;
+use crate::shape::Shape;
 use std::rc::Rc;
-use rustc_hash::FxBuildHasher;
 
 pub const WRITABLE: u8 = 1;
 pub const ENUMERABLE: u8 = 2;
@@ -313,9 +312,8 @@ impl Desc {
     }
 }
 
-type Dict = IndexMap<PropKey, Prop, FxBuildHasher>;
-
 const DENSE_GAP: usize = 64;
+const FLATTEN_MAX: usize = 64;
 
 pub enum PropRef<'a> {
     Stored(&'a Prop),
@@ -349,7 +347,7 @@ impl PropRef<'_> {
 #[derive(Default)]
 #[repr(C)]
 pub struct PropMap {
-    shape: Option<Rc<Shape>>,
+    shape: Option<&'static Shape>,
     vals: crate::propvec::PVec,
     dict: Option<Box<Dict>>,
     elems: Elems,
@@ -360,6 +358,8 @@ pub struct PropMap {
     pub named: bool,
     pub array: bool,
     pub watch: u8,
+    pin: bool,
+    flat: u8,
     gen: u32,
 }
 
@@ -389,29 +389,30 @@ pub fn touch_watch(bits: u8) {
     }
 }
 
-pub const RC_HDR: usize = 2 * std::mem::size_of::<usize>();
+pub const RC_HDR: usize = 0;
 
-pub fn shape_raw(s: &Rc<Shape>) -> usize {
-    unsafe { *(s as *const Rc<Shape> as *const usize) }
+#[inline(always)]
+pub fn shape_raw(s: &Shape) -> usize {
+    s.addr()
 }
 
 thread_local! {
-    static ARRAY_SHAPE: Rc<Shape> = Shape::root().add(&PropKey::name("length"));
-    static MATCH_SHAPE: Rc<Shape> = ARRAY_SHAPE.with(|s| s.clone())
-        .add(&PropKey::name("index"))
-        .add(&PropKey::name("input"))
-        .add(&PropKey::name("groups"));
+    static ARRAY_SHAPE: &'static Shape = Shape::root().add_always(&PropKey::name("length"));
+    static MATCH_SHAPE: &'static Shape = ARRAY_SHAPE.with(|s| *s)
+        .add_always(&PropKey::name("index"))
+        .add_always(&PropKey::name("input"))
+        .add_always(&PropKey::name("groups"));
 }
 
 impl PropMap {
     pub fn init_array(&mut self, elems: Vec<Value>, len: f64) {
-        self.shape = Some(ARRAY_SHAPE.with(|s| s.clone()));
+        self.shape = Some(ARRAY_SHAPE.with(|s| *s));
         self.vals.push(Prop::data(Value::Num(len), WRITABLE));
         self.elems = Elems::from_values(elems);
     }
 
     pub fn init_match(&mut self, elems: Vec<Value>, index: Value, input: Value, groups: Value) {
-        self.shape = Some(MATCH_SHAPE.with(|s| s.clone()));
+        self.shape = Some(MATCH_SHAPE.with(|s| *s));
         self.vals.push(Prop::data(Value::Num(elems.len() as f64), WRITABLE));
         self.vals.push(Prop::data(index, ALL));
         self.vals.push(Prop::data(input, ALL));
@@ -572,9 +573,8 @@ impl PropMap {
         if self.dict.is_some() {
             return 0;
         }
-        match &self.shape {
-            Some(s) if s.cacheable() => shape_raw(s),
-            Some(_) => 0,
+        match self.shape {
+            Some(s) => s.addr(),
             None => 1,
         }
     }
@@ -644,14 +644,14 @@ impl PropMap {
     }
 
     pub fn shape_word(&self) -> usize {
-        self.shape.as_ref().map_or(0, shape_raw)
+        self.shape.map_or(0, |s| s.addr())
     }
 
     pub fn enum_string_keys(&self, data_only: bool) -> Option<Rc<[JsStr]>> {
         if self.dict.is_some() || self.sparse || !self.elems.is_empty() {
             return None;
         }
-        let Some(shape) = self.shape.as_ref() else { return Some(Rc::from([])) };
+        let Some(shape) = self.shape else { return Some(Rc::from([])) };
         for (k, p) in shape.keys().iter().zip(self.vals.iter()) {
             if let PropKey::Str(_) = k {
                 if p.flags & ENUMERABLE == 0 || (data_only && p.is_accessor()) {
@@ -673,21 +673,21 @@ impl PropMap {
         if self.dict.is_some() || self.sparse || !self.elems.is_empty() {
             return true;
         }
-        let Some(shape) = self.shape.as_ref() else { return false };
+        let Some(shape) = self.shape else { return false };
         shape.keys().iter().zip(self.vals.iter()).any(|(k, p)| !k.is_symbol() && p.flags & ENUMERABLE != 0)
     }
 
     pub fn string_vals(&self) -> impl Iterator<Item = &Prop> + '_ {
-        let keys: &[PropKey] = self.shape.as_ref().map_or(&[], |s| s.keys());
+        let keys: &[PropKey] = self.shape.map_or(&[], |s| s.keys());
         keys.iter().zip(self.vals.iter()).filter(|(k, _)| matches!(k, PropKey::Str(_))).map(|(_, p)| p)
     }
 
     pub fn shape_linear(&self) -> bool {
-        self.shape.as_ref().is_some_and(|s| s.cacheable() && s.keys().iter().all(|k| matches!(k, PropKey::Str(_))))
+        self.shape.is_some_and(|s| s.keys().iter().all(|k| matches!(k, PropKey::Str(_))))
     }
 
     pub fn str_key_at(&self, i: usize, k: &JsStr) -> bool {
-        self.shape.as_ref().is_some_and(|s| matches!(s.keys().get(i), Some(PropKey::Str(x)) if x.ptr_eq(k)))
+        self.shape.is_some_and(|s| matches!(s.keys().get(i), Some(PropKey::Str(x)) if x.ptr_eq(k)))
     }
 
     pub fn has_dict(&self) -> bool {
@@ -709,16 +709,14 @@ impl PropMap {
         if self.dict.is_some() {
             return None;
         }
-        self.shape.as_ref()?.find(key)
+        self.shape?.find(key)
     }
 
     pub unsafe fn push_with_shape(&mut self, to: usize, prop: Prop) {
         if self.watch != 0 {
             touch_watch(self.watch);
         }
-        let p = (to + RC_HDR) as *const Shape;
-        Rc::increment_strong_count(p);
-        self.shape = Some(Rc::from_raw(p));
+        self.shape = Some(&*((to + RC_HDR) as *const Shape));
         if prop.flags & WRITABLE == 0 {
             self.has_ro = true;
         }
@@ -781,7 +779,7 @@ impl PropMap {
         if let Some(d) = &self.dict {
             return d.get(key);
         }
-        let i = self.shape.as_ref()?.find(key)?;
+        let i = self.shape?.find(key)?;
         self.vals.get(i)
     }
 
@@ -795,7 +793,7 @@ impl PropMap {
         if let Some(d) = &mut self.dict {
             return d.get_mut(key);
         }
-        let i = self.shape.as_ref()?.find(key)?;
+        let i = self.shape?.find(key)?;
         self.vals.get_mut(i)
     }
 
@@ -826,14 +824,14 @@ impl PropMap {
         if let Some(d) = &self.dict {
             return d.get_index_of(key);
         }
-        self.shape.as_ref()?.find(key)
+        self.shape?.find(key)
     }
 
     pub fn get_index(&self, i: usize) -> Option<(&PropKey, &Prop)> {
         if let Some(d) = &self.dict {
             return d.get_index(i);
         }
-        Some((self.shape.as_ref()?.keys().get(i)?, self.vals.get(i)?))
+        Some((self.shape?.keys().get(i)?, self.vals.get(i)?))
     }
 
     pub fn insert(&mut self, key: PropKey, prop: Prop) -> Option<Prop> {
@@ -861,7 +859,7 @@ impl PropMap {
         None
     }
 
-    pub fn init_shaped(&mut self, shape: &Rc<Shape>, props: impl IntoIterator<Item = Prop>) {
+    pub fn init_shaped(&mut self, shape: &'static Shape, props: impl IntoIterator<Item = Prop>) {
         if self.shape.is_some() || self.dict.is_some() || self.vals.len() != 0 {
             for (i, p) in props.into_iter().enumerate() {
                 self.insert_stored(shape.keys()[i].clone(), p);
@@ -874,7 +872,19 @@ impl PropMap {
             }
             self.vals.push(p);
         }
-        self.shape = Some(shape.clone());
+        self.shape = Some(shape);
+    }
+
+    pub fn adopt_shape(&mut self, shape: &'static Shape, vals: impl Iterator<Item = Prop>) -> bool {
+        if self.shape.is_some() || self.dict.is_some() || self.vals.len() != 0 || self.watch != 0 || shape.len() == 0 {
+            return false;
+        }
+        self.vals.reserve_exact(shape.len());
+        for p in vals {
+            self.vals.push(p);
+        }
+        self.shape = Some(shape);
+        true
     }
 
     fn insert_stored(&mut self, key: PropKey, prop: Prop) -> Option<Prop> {
@@ -888,18 +898,25 @@ impl PropMap {
             self.gen = next_gen();
             return d.insert(key, prop);
         }
-        let shape = self.shape.get_or_insert_with(Shape::root);
+        let shape = match self.shape {
+            Some(s) => s,
+            None => Shape::root(),
+        };
         if let Some(i) = shape.find(&key) {
             return Some(std::mem::replace(&mut self.vals[i], prop));
         }
-        if self.vals.len() >= MAX_SHAPED {
-            self.to_dict();
-            return self.dict.as_mut().and_then(|d| d.insert(key, prop));
+        match shape.add(&key) {
+            Some(next) => {
+                self.shape = Some(next);
+                self.vals.push(prop);
+                None
+            }
+            None => {
+                self.shape = Some(shape);
+                self.to_dict();
+                self.dict.as_mut().and_then(|d| d.insert(key, prop))
+            }
         }
-        let next = shape.add(&key);
-        self.shape = Some(next);
-        self.vals.push(prop);
-        None
     }
 
     pub fn spill(&mut self) {
@@ -934,31 +951,61 @@ impl PropMap {
             }
         }
         if self.dict.is_none() {
-            self.shape.as_ref()?.find(key)?;
+            let shape = self.shape?;
+            let i = shape.find(key)?;
+            if i + 1 == shape.len() {
+                if let Some(parent) = shape.parent() {
+                    self.shape = if parent.len() == 0 { None } else { Some(parent) };
+                    return self.vals.pop();
+                }
+            }
             self.to_dict();
+            if self.flat == 0 {
+                self.flat = 1;
+            }
         }
         self.gen = next_gen();
-        self.dict.as_mut()?.shift_remove(key)
+        self.dict.as_mut()?.remove(key)
+    }
+
+    pub fn try_flatten(&mut self) -> bool {
+        if self.flat != 1 || self.pin || self.watch != 0 {
+            return false;
+        }
+        self.flat = 2;
+        let Some(d) = self.dict.as_ref() else { return false };
+        if d.len() > FLATTEN_MAX || d.len() == 0 {
+            return false;
+        }
+        let Some(shape) = Shape::from_keys(d.keys()) else { return false };
+        let d = self.dict.take().unwrap();
+        self.vals.reserve_exact(shape.len());
+        for (_, p) in d.into_entries() {
+            self.vals.push(p);
+        }
+        self.shape = Some(shape);
+        self.gen = next_gen();
+        true
     }
 
     pub fn watch_unique(&mut self, bit: u8) {
-        if let Some(s) = self.shape.take() {
+        if let Some(s) = self.shape {
             self.shape = Some(s.unique());
-            std::mem::forget(s);
         }
         self.watch |= bit;
     }
 
     pub fn force_dict(&mut self) {
+        self.pin = true;
         if self.dict.is_none() {
             self.to_dict();
         }
     }
 
     fn to_dict(&mut self) {
-        let mut d = Dict::with_capacity_and_hasher(self.vals.len() + 1, FxBuildHasher);
+        let mut d = Dict::with_capacity(self.vals.len() + 1);
         if let Some(shape) = self.shape.take() {
-            for (k, v) in shape.keys().iter().zip(std::mem::take(&mut self.vals)) {
+            for (k, v) in shape.keys().iter().zip(std::mem::take(&mut self.vals).into_vec()) {
                 d.insert(k.clone(), v);
             }
         }
@@ -980,8 +1027,8 @@ impl PropMap {
         }
     }
 
-    pub fn shaped(&self) -> Option<&Rc<Shape>> {
-        match (&self.dict, &self.shape) {
+    pub fn shaped(&self) -> Option<&'static Shape> {
+        match (&self.dict, self.shape) {
             (None, Some(s)) => Some(s),
             _ => None,
         }
@@ -1064,7 +1111,7 @@ impl IntoIterator for PropMap {
             .map(|(i, v)| (PropKey::Index(i as u32), Prop::data(v, ALL)))
             .collect();
         match (self.dict, self.shape) {
-            (Some(d), _) => items.extend((*d).into_iter()),
+            (Some(d), _) => items.extend((*d).into_entries()),
             (None, Some(s)) => items.extend(s.keys().iter().cloned().zip(self.vals)),
             (None, None) => {}
         }

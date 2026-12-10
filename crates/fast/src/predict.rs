@@ -898,15 +898,14 @@ pub unsafe fn init_shapes(keys: &[u8], table: *mut u64) {
     let n = rd(keys, &mut p) as usize;
     for i in 0..n {
         let k = rd(keys, &mut p) as usize;
-        let mut s = overture_engine::shape::Shape::root();
+        let mut s = Some(overture_engine::shape::Shape::root());
         for _ in 0..k {
             let l = rd(keys, &mut p) as usize;
             let name = std::str::from_utf8_unchecked(&keys[p..p + l]);
             p += l;
-            s = s.add(&overture_engine::property::PropKey::name(name));
+            s = s.and_then(|s| s.add(&overture_engine::property::PropKey::name(name)));
         }
-        *table.add(i) = if s.cacheable() { overture_engine::property::shape_raw(&s) as u64 } else { 0 };
-        std::mem::forget(s);
+        *table.add(i) = s.map_or(0, |s| overture_engine::property::shape_raw(s) as u64);
     }
 }
 

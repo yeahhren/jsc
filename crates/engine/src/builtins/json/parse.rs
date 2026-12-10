@@ -5,7 +5,7 @@ use crate::property::{Prop, PropKey, ALL};
 use crate::shape::Shape;
 use crate::string::JsStr;
 use std::cell::RefCell;
-use std::rc::Rc;
+
 use crate::value::{JsResult, Value};
 use crate::vm::Vm;
 
@@ -32,14 +32,8 @@ impl Rec {
     }
 }
 
-struct ShapeCache {
-    shapes: Vec<Rc<Shape>>,
-    next: usize,
-}
-
 thread_local! {
     static KEY_CACHE: RefCell<Vec<Option<(Box<[u16]>, PropKey)>>> = RefCell::new((0..128).map(|_| None).collect());
-    static SHAPE_CACHE: RefCell<ShapeCache> = const { RefCell::new(ShapeCache { shapes: Vec::new(), next: 0 }) };
 }
 
 fn cached_key(units: &[u16]) -> PropKey {
@@ -61,30 +55,11 @@ fn cached_key(units: &[u16]) -> PropKey {
     })
 }
 
-fn shape_for(fields: &[(PropKey, Value)]) -> Option<Rc<Shape>> {
-    SHAPE_CACHE.with(|c| {
-        let mut c = c.borrow_mut();
-        for sh in &c.shapes {
-            if sh.len() == fields.len() && sh.keys().iter().zip(fields).all(|(a, (b, _))| a == b) {
-                return Some(sh.clone());
-            }
-        }
-        let mut sh = Shape::root();
-        for (k, _) in fields {
-            if !matches!(k, PropKey::Str(_)) || sh.find(k).is_some() {
-                return None;
-            }
-            sh = sh.add(k);
-        }
-        if c.shapes.len() < 16 {
-            c.shapes.push(sh.clone());
-        } else {
-            let i = c.next;
-            c.shapes[i] = sh.clone();
-            c.next = (i + 1) % 16;
-        }
-        Some(sh)
-    })
+fn shape_for(fields: &[(PropKey, Value)]) -> Option<&'static Shape> {
+    if fields.iter().any(|(k, _)| !matches!(k, PropKey::Str(_))) {
+        return None;
+    }
+    Shape::literal(fields.iter().map(|(k, _)| k))
 }
 
 struct Parser<'a> {
@@ -374,7 +349,7 @@ impl<'a> Parser<'a> {
         {
             let mut d = o.borrow_mut();
             match shape {
-                Some(sh) => d.props.init_shaped(&sh, self.fields.drain(base..).map(|(_, v)| Prop::data(v, ALL))),
+                Some(sh) => d.props.init_shaped(sh, self.fields.drain(base..).map(|(_, v)| Prop::data(v, ALL))),
                 None => {
                     for (k, v) in self.fields.drain(base..) {
                         d.props.insert(k, Prop::data(v, ALL));

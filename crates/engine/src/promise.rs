@@ -323,7 +323,7 @@ pub struct PromiseIntr {
 static EPOCH: AtomicU32 = AtomicU32::new(1);
 
 thread_local! {
-    static RESOLVER_SHAPE: Rc<crate::shape::Shape> = crate::shape::Shape::root().add(&PropKey::name("length")).add(&PropKey::name("name"));
+    static RESOLVER_SHAPE: &'static crate::shape::Shape = crate::shape::Shape::root().add_always(&PropKey::name("length")).add_always(&PropKey::name("name"));
     static THEN_KEY: PropKey = PropKey::name("then");
     static CTOR_KEY: PropKey = PropKey::name("constructor");
 }
@@ -700,7 +700,7 @@ impl Vm {
         });
         let f = Obj::new(Some(self.intr.function_proto), Class::Function(Box::new(kind)));
         RESOLVER_SHAPE.with(|sh| {
-            f.borrow_mut().props.init_shaped(sh, [
+            f.borrow_mut().props.init_shaped(*sh, [
                 crate::property::Prop::data(Value::Num(1.0), crate::property::CONFIGURABLE),
                 crate::property::Prop::data(Value::Str(crate::string::JsStr::empty()), crate::property::CONFIGURABLE),
             ])
