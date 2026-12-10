@@ -255,7 +255,7 @@ impl Worker {
             let fc = unsafe { &*(a.fc as *const FuncCode) };
             let r = overture_base::crash::guarded(AssertUnwindSafe(|| {
                 let mut j = crate::ssa::Jit { module: &mut self.module, ctx: &mut self.ctx, fbc: &mut self.fbc, helpers: &self.helpers, cc: self.cc, frontend: self.frontend, counter: &mut self.counter };
-                crate::ssa::compile_jit(&mut j, fc, &a.sites, owner, a.outer.as_deref(), None)
+                crate::ssa::compile_jit(&mut j, fc, &a.sites, owner, a.outer.as_deref(), None, None)
             }));
             match r {
                 Ok(Ok(f)) => return (Ok(Output::Ssa(f)), Some(a.sites.fb.clone())),
@@ -271,7 +271,7 @@ impl Worker {
     }
 
     fn ssa_osr(&mut self, a: &Attempt, owner: usize) -> Option<usize> {
-        let Some((pc, None)) = a.osr.as_ref() else { return None };
+        let Some((pc, remap)) = a.osr.as_ref() else { return None };
         let fc = unsafe { &*(a.fc as *const FuncCode) };
         if !crate::ssa::wanted(fc) || !overture_base::options().ssa_osr {
             return None;
@@ -279,7 +279,7 @@ impl Worker {
         let pc = *pc;
         let r = overture_base::crash::guarded(AssertUnwindSafe(|| {
             let mut j = crate::ssa::Jit { module: &mut self.module, ctx: &mut self.ctx, fbc: &mut self.fbc, helpers: &self.helpers, cc: self.cc, frontend: self.frontend, counter: &mut self.counter };
-            crate::ssa::compile_jit(&mut j, fc, &a.sites, owner, a.outer.as_deref(), Some(pc))
+            crate::ssa::compile_jit(&mut j, fc, &a.sites, owner, a.outer.as_deref(), Some(pc), remap.as_ref())
         }));
         match r {
             Ok(Ok(f)) => Some(f),
@@ -298,8 +298,8 @@ impl Worker {
     }
 
     fn run(&mut self, attempts: Vec<Attempt>, owner: usize, cancel: &AtomicBool) -> (std::result::Result<Output, String>, Option<Arc<Feedback>>) {
-        if attempts.len() == 1 && attempts[0].osr.is_some() {
-            for a in attempts.iter() {
+        if attempts.first().is_some_and(|a| a.osr.is_some()) {
+            for a in attempts.iter().take(1) {
                 if let Some(f) = self.ssa_osr(a, owner) {
                     return (Ok(Output::Quick(f)), Some(a.sites.fb.clone()));
                 }

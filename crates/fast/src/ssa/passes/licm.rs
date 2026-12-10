@@ -17,7 +17,7 @@ use super::gvn::{effect, killed, Effect};
 
 fn hoistable(kind: &Kind, effects: &[Effect]) -> bool {
     match kind {
-        Kind::CheckShape { .. } | Kind::GetLength | Kind::CheckNum | Kind::CheckInt | Kind::LoadGlobal { .. } | Kind::CheckCallee(_) | Kind::GetByOffset { .. } => {
+        Kind::CheckShape { .. } | Kind::GetLength | Kind::CheckNum | Kind::CheckInt | Kind::LoadGlobal { .. } | Kind::CheckCallee(_) | Kind::GetByOffset { .. } | Kind::CheckGuard(..) | Kind::EnvCell(_) | Kind::EnvSlot(..) => {
             !effects.iter().any(|e| killed(e, kind))
         }
         _ => false,

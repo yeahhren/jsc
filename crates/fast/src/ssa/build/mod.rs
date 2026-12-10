@@ -22,6 +22,8 @@ pub struct Builder<'a> {
     rank: Vec<(usize, usize, usize)>,
     pending: Vec<usize>,
     shapes: HashMap<NodeId, (u64, bool, NodeId)>,
+    env_cells: HashMap<u32, (Edge, usize, usize)>,
+    env_num: std::collections::HashSet<(NodeId, u32, u32)>,
     fields: HashMap<(NodeId, u32), NodeId>,
     inline_props: bool,
     props_base: bool,
@@ -184,6 +186,8 @@ pub fn build(code: &FuncCode, plan: &Plan, sites: &SiteAddrs, osr: Option<usize>
         rank,
         pending: Vec::new(),
         shapes: HashMap::new(),
+        env_cells: HashMap::new(),
+        env_num: std::collections::HashSet::new(),
         fields: HashMap::new(),
         inline_props: overture_base::options().ssa_spec && crate::layout().is_some(),
         props_base: overture_base::options().ssa_spec && crate::layout().is_some(),
@@ -258,7 +262,8 @@ impl<'a> Builder<'a> {
     }
 
     fn emit(&mut self, pc: usize, kind: Kind, kids: Vec<Edge>) -> NodeId {
-        if kind.writes_heap() || kind.may_throw() {
+        if (kind.writes_heap() || kind.may_throw()) && !matches!(kind, Kind::SetEnvVar(..)) {
+            self.env_num.clear();
             self.shapes.clear();
             self.fields.clear();
         }
@@ -424,6 +429,7 @@ impl<'a> Builder<'a> {
             self.cur = blk;
             self.shapes.clear();
             self.fields.clear();
+            self.env_num.clear();
             let params = self.g.blocks[blk.idx()].params.clone();
             self.locals = params[..self.nl].iter().map(|p| Edge::of(*p)).collect();
             self.stack = params[self.nl..].iter().map(|p| Edge::of(*p)).collect();
@@ -468,6 +474,7 @@ impl<'a> Builder<'a> {
         self.cur = cont;
         self.shapes.clear();
         self.fields.clear();
+        self.env_num.clear();
         Ok(false)
     }
 
@@ -623,6 +630,17 @@ impl<'a> Builder<'a> {
                 *num = true;
                 self.g.nodes[vn.idx()].ty = SpecType::NUMBER;
                 return;
+            }
+            let vpc = self.g.nodes[vn.idx()].pc;
+            if let Kind::GetEnvVar(h, s, false) = self.g.nodes[vn.idx()].kind {
+                if !self.deny.contains(&vpc) {
+                    self.g.nodes[vn.idx()].kind = Kind::GetEnvVar(h, s, true);
+                    self.g.nodes[vn.idx()].ty = SpecType::NUMBER;
+                    let addr = self.g.nodes[vn.idx()].kids[0].node();
+                    let cell = self.g.nodes[addr.idx()].kids[0].node();
+                    self.env_num.insert((cell, h, s));
+                    return;
+                }
             }
         }
         let int = overture_base::options().ssa_int
@@ -994,6 +1012,25 @@ impl<'a> Builder<'a> {
                     Op::Dec => 6,
                     _ => 7,
                 };
+                let a = self.peek(0);
+                if self.spec && matches!(c, 0 | 1 | 5 | 6 | 7) {
+                    self.check_num(pc, a);
+                    let a = self.pop()?;
+                    match c {
+                        1 | 7 => self.stack.push(a),
+                        _ => {
+                            let (k, bits) = match c {
+                                0 => (2, (-1.0f64).to_bits()),
+                                5 => (0, 1.0f64.to_bits()),
+                                _ => (1, 1.0f64.to_bits()),
+                            };
+                            let one = self.konst(bits);
+                            let r = self.emit(pc, Kind::NumBinop(k), vec![a, one]);
+                            self.push(r);
+                        }
+                    }
+                    return Ok(false);
+                }
                 let a = self.pop()?;
                 let r = self.emit(pc, Kind::Unop(c), vec![a]);
                 self.push(r);
@@ -1124,9 +1161,41 @@ impl<'a> Builder<'a> {
                 } else {
                     0
                 };
+                if site != 0 {
+                    let cell = self.emit(pc, Kind::EnvCell(site), vec![]);
+                    self.env_cells.insert(*tidx, (Edge::of(cell), pc, s));
+                    if self.spec {
+                        self.emit(pc, Kind::CheckGuard(want, site), vec![callee]);
+                        return Ok(false);
+                    }
+                } else {
+                    self.env_cells.remove(tidx);
+                }
                 let cond = self.emit(pc, Kind::GuardCode(want, site), vec![callee]);
                 let st = self.target(*slow as usize)?;
                 return self.fall(pc, cond, st);
+            }
+            Op::GetVarEnv(t, h, sl) | Op::SetVarEnv(t, h, sl) => {
+                let cell = match self.env_cells.get(t) {
+                    Some(&(c, g, s)) if g < pc && pc < s => c,
+                    _ => return unsupported("env var outside guard"),
+                };
+                let addr = Edge::of(self.emit(pc, Kind::EnvSlot(*h, *sl), vec![cell]));
+                if matches!(op, Op::GetVarEnv(..)) {
+                    let v = self.emit(pc, Kind::GetEnvVar(*h, *sl, false), vec![addr]);
+                    self.push(v);
+                } else {
+                    let v = self.peek(0);
+                    let key = (cell.node(), *h, *sl);
+                    let old_num = self.env_num.contains(&key);
+                    self.emit(pc, Kind::SetEnvVar(*h, *sl, old_num), vec![cell, addr, v]);
+                    let isnum = self.known_number(v);
+                    self.env_num.retain(|k| k.2 != *sl);
+                    if isnum {
+                        self.env_num.insert(key);
+                    }
+                    self.pop()?;
+                }
             }
             Op::GuardFn(tidx, slow) | Op::GuardProp(tidx, slow) => {
                 let v = self.peek(0);

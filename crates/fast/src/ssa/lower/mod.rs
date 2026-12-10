@@ -47,6 +47,7 @@ pub struct Layout {
     pub xfer_of: Vec<Option<usize>>,
     pub nxfer: usize,
     pub max_depth: usize,
+    pub remap: Option<(HashMap<usize, usize>, HashMap<usize, usize>)>,
 }
 
 impl Layout {
@@ -64,7 +65,7 @@ impl Layout {
                 nmem += 1;
             }
         }
-        Layout { mem_of, nmem, xfer_of, nxfer, max_depth: plan.max_depth }
+        Layout { mem_of, nmem, xfer_of, nxfer, max_depth: plan.max_depth, remap: None }
     }
 }
 
@@ -1415,6 +1416,81 @@ impl<'a, 'b> Lower<'a, 'b> {
         w
     }
 
+    fn env_slot(&mut self, cell: Edge, hops: u32, slot: u32) -> (Value, Value) {
+        let l = self.layout.unwrap();
+        let ep = self.val(cell);
+        let mut e = self.b.ins().load(types::I64, T, ep, 0);
+        for _ in 0..hops {
+            let p = self.obj_ptr(e);
+            e = self.b.ins().load(types::I64, self.meta, p, l.env_parent as i32);
+        }
+        let p = self.obj_ptr(e);
+        let vars = self.b.ins().load(types::I64, self.meta, p, l.env_vars_ptr as i32);
+        (p, self.b.ins().iadd_imm(vars, slot as i64 * 8))
+    }
+
+    fn guard_ok(&mut self, e: Edge, want: u64, site: u64) -> Value {
+        use overture_engine::fast::{CC_CODE, CC_OBJ, CC_REALM, VM_REALM};
+        let vm = self.vm;
+        let a = self.val(e);
+        let s = self.i64c(site as i64);
+        let cobj = self.b.ins().load(types::I64, T, s, CC_OBJ);
+        let same = self.b.ins().icmp(IntCC::Equal, a, cobj);
+        let isobj = self.tag_is(a, T_OBJ);
+        let realm = self.b.ins().load(types::I32, T, vm, VM_REALM);
+        let crealm = self.b.ins().load(types::I32, T, s, CC_REALM);
+        let sr = self.b.ins().icmp(IntCC::Equal, realm, crealm);
+        let cc = self.b.ins().load(types::I64, T, s, CC_CODE);
+        let sf = self.b.ins().icmp_imm(IntCC::Equal, cc, want as i64);
+        let c1 = self.b.ins().band(same, isobj);
+        let c2 = self.b.ins().band(sr, sf);
+        self.b.ins().band(c1, c2)
+    }
+
+    fn get_env_var(&mut self, n: NodeId, ae: Edge) -> Value {
+        let a = self.val(ae);
+        let w = self.b.ins().load(types::I64, self.heap, a, 0);
+        let join = self.b.create_block();
+        let other = self.b.create_block();
+        let isn = self.is_num(w);
+        self.b.ins().brif(isn, join, &[], other, &[]);
+        self.b.switch_to_block(other);
+        let issym = self.sym_or_acc(w);
+        let isempty = self.b.ins().icmp_imm(IntCC::Equal, w, EMPTY_BITS as i64);
+        let bad = self.b.ins().bor(issym, isempty);
+        self.exit_if(bad, n);
+        self.retain(w);
+        self.b.ins().jump(join, &[]);
+        self.b.switch_to_block(join);
+        w
+    }
+
+    fn set_env_var(&mut self, n: NodeId, cell: Edge, ae: Edge, v: Value, hops: u32, slot: u32, boxed: bool, old_num: bool) {
+        let a = self.val(ae);
+        if !old_num {
+            let old = self.b.ins().load(types::I64, self.heap, a, 0);
+            let isempty = self.b.ins().icmp_imm(IntCC::Equal, old, EMPTY_BITS as i64);
+            let acc = self.tag_is(old, T_ACC);
+            let bad = self.b.ins().bor(isempty, acc);
+            self.exit_if(bad, n);
+            self.release(old);
+        }
+        if boxed {
+            let (o, _) = self.env_slot(cell, hops, slot);
+            let f = self.b.ins().load(types::I8, self.meta, o, -12);
+            let t = self.b.ins().band_imm(f, (F_OLD | F_REMEMBERED) as i64);
+            let bar = self.b.create_block();
+            let done = self.b.create_block();
+            self.b.set_cold_block(bar);
+            self.b.ins().brif(t, bar, &[], done, &[]);
+            self.b.switch_to_block(bar);
+            self.call("ov_f_barrier", &[o]);
+            self.b.ins().jump(done, &[]);
+            self.b.switch_to_block(done);
+        }
+        self.b.ins().store(self.heap, v, a, 0);
+    }
+
     fn get_length(&mut self, n: NodeId, e: Edge) -> Value {
         let l = self.layout.unwrap();
         let a = self.val(e);
@@ -1772,7 +1848,21 @@ impl<'a, 'b> Lower<'a, 'b> {
                 let k = *k as usize;
                 let nl = self.lay.mem_of.len();
                 let (fr, xf) = (self.osr_frame.unwrap(), self.osr_xfer.unwrap());
-                if k < nl {
+                if let Some((mem, num)) = &self.lay.remap {
+                    let m = if k < nl { self.lay.mem_of[k] } else { Some(self.lay.nmem + k - nl) };
+                    let from_mem = m.and_then(|m| mem.get(&m).copied());
+                    let from_num = if k < nl && self.lay.xfer_of[k].is_some() { num.get(&k).copied() } else { None };
+                    if let Some(o) = from_mem {
+                        Some(self.b.ins().load(types::I64, T, fr, (o * 8) as i32))
+                    } else if let Some(x) = from_num {
+                        let sa = self.b.ins().iadd_imm(xf, (x * 8) as i64);
+                        let f = heap::unbox_f64(&mut self.b, sa);
+                        let w = self.box_num(f);
+                        Some(self.canon(w))
+                    } else {
+                        Some(self.i64c(UNDEFINED_BITS as i64))
+                    }
+                } else if k < nl {
                     if let Some(m) = self.lay.mem_of[k] {
                         Some(self.b.ins().load(types::I64, T, fr, (m * 8) as i32))
                     } else if let Some(x) = self.lay.xfer_of[k] {
@@ -2015,6 +2105,14 @@ impl<'a, 'b> Lower<'a, 'b> {
                 let a = self.val(node.kids[0]);
                 Some(self.b.ins().icmp_imm(IntCC::Equal, a, UNDEFINED_BITS as i64))
             }
+            Kind::CheckGuard(want, site) => {
+                let ok = self.guard_ok(node.kids[0], *want, *site);
+                let bad = self.b.ins().icmp_imm(IntCC::Equal, ok, 0);
+                self.exit_if(bad, n);
+                None
+            }
+            Kind::GuardCode(want, site) if *site != 0 => Some(self.guard_ok(node.kids[0], *want, *site)),
+            Kind::EnvSlot(h, s) => Some(self.env_slot(node.kids[0], *h, *s).1),
             Kind::GuardCode(want, site) => {
                 let a = self.val(node.kids[0]);
                 let join = self.b.create_block();
@@ -2161,6 +2259,28 @@ impl<'a, 'b> Lower<'a, 'b> {
                 self.check(st, n, Some((0, node.kids.len())));
                 let d = self.w(0);
                 Some(self.ld(d, 0))
+            }
+            Kind::EnvCell(site) => {
+                let s = self.i64c(*site as i64);
+                Some(self.b.ins().load(types::I64, T, s, overture_engine::fast::CC_ENV))
+            }
+            Kind::GetEnvVar(_, _, true) => {
+                let a = self.val(node.kids[0]);
+                let w = self.b.ins().load(types::I64, self.heap, a, 0);
+                let big = self.not_num(w);
+                self.exit_if(big, n);
+                self.numeric.insert(n);
+                Some(w)
+            }
+            Kind::GetEnvVar(..) => Some(self.get_env_var(n, node.kids[0])),
+            Kind::SetEnvVar(h, s, old_num) => {
+                let v = self.val(node.kids[2]);
+                let boxed = !self
+                    .g
+                    .ty(node.kids[2].node())
+                    .within(SpecType(SpecType::NUMBER.0 | SpecType::BOOL.0 | SpecType::UNDEFINED.0 | SpecType::NULL.0));
+                self.set_env_var(n, node.kids[0], node.kids[1], v, *h, *s, boxed, *old_num);
+                None
             }
             Kind::GetOuter(h, s) => {
                 let d = self.w(0);

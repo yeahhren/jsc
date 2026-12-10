@@ -26,7 +26,11 @@ fn class(k: &Kind) -> Class {
         | Kind::GetLength
         | Kind::LoadElem
         | Kind::LoadElemObj
-        | Kind::LoadGlobal { .. } => Class::Heap,
+        | Kind::LoadGlobal { .. }
+        | Kind::EnvCell(_)
+        | Kind::EnvSlot(..)
+        | Kind::CheckGuard(..)
+        | Kind::GetEnvVar(..) => Class::Heap,
         _ => Class::Other,
     }
 }
@@ -35,6 +39,7 @@ pub enum Effect {
     None,
     Slot(u32),
     Elems,
+    Env(u32),
     All,
 }
 
@@ -42,6 +47,7 @@ pub fn effect(k: &Kind) -> Effect {
     match k {
         Kind::PutByOffset { idx, .. } => Effect::Slot(*idx),
         Kind::PushNum => Effect::Elems,
+        Kind::SetEnvVar(_, s, _) => Effect::Env(*s),
         Kind::NewObject(_) | Kind::NewArray | Kind::Closure(_) => Effect::None,
         _ if k.writes_heap() || k.may_throw() => Effect::All,
         _ => Effect::None,
@@ -53,6 +59,7 @@ pub fn killed(e: &Effect, k: &Kind) -> bool {
         Effect::None => false,
         Effect::All => true,
         Effect::Slot(i) => matches!(k, Kind::GetByOffset { idx, .. } if idx == i),
+        Effect::Env(s) => matches!(k, Kind::GetEnvVar(_, t, _) if t == s),
         Effect::Elems => matches!(k, Kind::GetLength | Kind::LoadElem | Kind::LoadElemObj | Kind::GetByOffset { idx: 0, .. }),
     }
 }
@@ -110,6 +117,14 @@ pub fn run(g: &mut Graph) {
                 Effect::All => heap.clear(),
                 _ => heap.retain(|key, _| !killed(&e, &key.0)),
             }
+            if let Kind::SetEnvVar(h, s, _) = g.nodes[n.idx()].kind {
+                let ks = &g.nodes[n.idx()].kids;
+                let (a, v) = (resolve(&map, ks[1].node()), resolve(&map, ks[2].node()));
+                heap.insert((Kind::GetEnvVar(h, s, false), vec![a], true), v);
+                if g.nodes[v.idx()].ty.within(SpecType::NUMBER) {
+                    heap.insert((Kind::GetEnvVar(h, s, true), vec![a], true), v);
+                }
+            }
             keep.push(n);
         }
         g.blocks[b.idx()].insts = keep;
@@ -124,7 +139,7 @@ pub fn run(g: &mut Graph) {
 }
 
 fn removable(k: &Kind) -> bool {
-    !matches!(k, Kind::Const(_) | Kind::Arg(_)) && (k.pure() || class(k) != Class::Other)
+    !matches!(k, Kind::Const(_) | Kind::Arg(_)) && (k.pure() || class(k) != Class::Other) && !(k.exits() && k.repr() == Repr::None)
 }
 
 pub fn dce(g: &mut Graph) {

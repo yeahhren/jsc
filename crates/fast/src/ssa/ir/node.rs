@@ -129,6 +129,11 @@ pub enum Kind {
     New(u32),
     GetOuter(u32, u32),
     SetOuter(u32, u32),
+    EnvCell(u64),
+    EnvSlot(u32, u32),
+    CheckGuard(u64, u64),
+    GetEnvVar(u32, u32, bool),
+    SetEnvVar(u32, u32, bool),
     Generic { pc: u32, pops: u8, pushes: u8 },
     Proj(u8),
     VecLoop(u32),
@@ -172,6 +177,10 @@ impl Kind {
             | Kind::InitProp { .. }
             | Kind::ArrayPush
             | Kind::SetOuter(..)
+            | Kind::EnvCell(_)
+            | Kind::EnvSlot(..)
+            | Kind::CheckGuard(..)
+            | Kind::SetEnvVar(..)
             | Kind::CheckNotEmpty
             | Kind::PutByOffset { .. }
             | Kind::CheckCallee(_)
@@ -226,12 +235,15 @@ impl Kind {
                 | Kind::PushNum
                 | Kind::CharCodeAt
                 | Kind::FromCharCode
+                | Kind::GetEnvVar(..)
+                | Kind::SetEnvVar(..)
+                | Kind::CheckGuard(..)
         )
     }
 
     pub fn writes_heap(&self) -> bool {
         self.may_throw() && !matches!(self, Kind::Binop(_) | Kind::Cmp(_) | Kind::Unop(_))
-            || matches!(self, Kind::ArrayPush | Kind::NewObject(_) | Kind::NewArray | Kind::Closure(_) | Kind::VecLoop(_) | Kind::HofElem | Kind::PushNum)
+            || matches!(self, Kind::ArrayPush | Kind::NewObject(_) | Kind::NewArray | Kind::Closure(_) | Kind::VecLoop(_) | Kind::HofElem | Kind::PushNum | Kind::SetEnvVar(..))
     }
 
     pub fn pure(&self) -> bool {
@@ -260,6 +272,13 @@ impl Kind {
             | Kind::HofElem
             | Kind::SetElem => Own::Consume,
             Kind::Call { .. } | Kind::New(_) | Kind::SetOuter(..) | Kind::Generic { .. } | Kind::VecLoop(_) => Own::Consume,
+            Kind::SetEnvVar(..) => {
+                if i == 2 {
+                    Own::Consume
+                } else {
+                    Own::Borrow
+                }
+            }
             Kind::InitProp { .. } | Kind::ArrayPush | Kind::PutByOffset { .. } => {
                 if i == 0 {
                     Own::Borrow
@@ -282,7 +301,7 @@ impl Kind {
             Kind::Const(b) => SpecType::of_bits(*b),
             Kind::GetLength | Kind::CheckInt => SpecType::INTEGRAL,
             Kind::NumBinop(_) | Kind::CheckNum | Kind::Intrinsic(_) => SpecType::NUMBER,
-            Kind::GetByOffset { num: true, .. } | Kind::PushNum | Kind::CharCodeAt => SpecType::NUMBER,
+            Kind::GetByOffset { num: true, .. } | Kind::GetEnvVar(_, _, true) | Kind::PushNum | Kind::CharCodeAt => SpecType::NUMBER,
             Kind::FromCharCode => SpecType::STRING,
             Kind::NumCmp(_) | Kind::Cmp(_) | Kind::Not => SpecType::BOOL,
             Kind::NewObject(_) => SpecType::OBJ_ORDINARY,

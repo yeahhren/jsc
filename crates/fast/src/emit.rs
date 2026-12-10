@@ -2628,6 +2628,27 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 let v = self.var_g[*l].unwrap();
                 self.b.def_var(v, x);
             }
+            if self.inline_codes.is_some() {
+                let regions: Vec<(u32, usize)> = self
+                    .code
+                    .ops
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(gp, op)| match op {
+                        Op::GuardCall(t, _, g) if gp < pc && pc < *g as usize => Some((*t, *g as usize)),
+                        _ => None,
+                    })
+                    .collect();
+                for (t, g) in regions {
+                    let saved = self.cur_pc;
+                    self.cur_pc = g;
+                    let cache = self.site(true);
+                    self.cur_pc = saved;
+                    let ep = self.b.ins().load(types::I64, TRUSTED, cache, overture_engine::fast::CC_ENV);
+                    let v = self.ovr_var(t);
+                    self.b.def_var(v, ep);
+                }
+            }
             let g = self.gblock(pc);
             self.b.ins().jump(g, &[]);
         }

@@ -121,6 +121,7 @@ fn define_ssa(
     owner: usize,
     nops: usize,
     fb: std::sync::Arc<crate::Feedback>,
+    remap: Option<&emit::OsrMap>,
 ) -> Result<FuncId> {
     *j.counter += 1;
     let sig = if g.osr.is_some() { emit::osr_sig(j.cc) } else { emit::fast_sig(j.cc) };
@@ -131,7 +132,12 @@ fn define_ssa(
     }
     j.ctx.func.signature = sig;
     let frontend = j.frontend;
-    let lay = lower::Layout::new(plan);
+    let mut lay = lower::Layout::new(plan);
+    if let Some(m) = remap {
+        let mem = m.mem.iter().map(|&(o, n)| (n, o)).collect();
+        let num = m.num.iter().map(|&(k, l)| (l, k)).collect();
+        lay.remap = Some((mem, num));
+    }
     {
         let mut b = FunctionBuilder::new(&mut j.ctx.func, j.fbc);
         let mut hrefs = HashMap::new();
@@ -268,6 +274,7 @@ pub fn compile_jit(
     owner: usize,
     outer: Option<&[u32]>,
     osr: Option<usize>,
+    remap: Option<&emit::OsrMap>,
 ) -> Result<usize> {
     let o = overture_base::options();
     if o.ssa_landing_test && !o.ssa_enabled {
@@ -289,7 +296,7 @@ pub fn compile_jit(
     let g = build_graph(fc, &plan, sites, osr, deny::denied(owner))?;
     let pcs = state_pcs(&g);
     let land = define_landing(j, fc, sites, pcs.clone())?;
-    let id = define_ssa(j, &g, &plan, land, sites.code_ptr, owner, fc.ops.len(), sites.fb.clone())?;
+    let id = define_ssa(j, &g, &plan, land, sites.code_ptr, owner, fc.ops.len(), sites.fb.clone(), remap)?;
     if overture_base::log::enabled(overture_base::log::Level::Debug, "ssa") {
         let live = g.nodes.iter().filter(|n| !n.dead).count();
         overture_base::log::debug(

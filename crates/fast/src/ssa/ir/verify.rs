@@ -81,7 +81,7 @@ pub fn verify(g: &Graph) -> Result<(), String> {
                     return Err(format!("v{} kid {k} v{} does not dominate", n.0, m.0));
                 }
                 let r = g.node(m).kind.repr();
-                let want_any = matches!(node.kind, Kind::Proj(_));
+                let want_any = matches!(node.kind, Kind::Proj(_)) || matches!(g.node(m).kind, Kind::EnvCell(_) | Kind::EnvSlot(..));
                 if !want_any && r != Repr::Boxed {
                     return Err(format!("v{} kid {k} v{} has repr {:?}", n.0, m.0, r));
                 }
