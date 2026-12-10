@@ -2,29 +2,15 @@
 const H = __host;
 const getCtx = H.getAsyncContext, setCtx = H.setAsyncContext;
 
+const nRun = H.fn("als.run"), nExit = H.fn("als.exit"), nGet = H.fn("als.get"), nEnter = H.fn("als.enter"), nDisable = H.fn("als.disable");
+
 class AsyncLocalStorage {
   constructor(options = {}) { this._default = options.defaultValue; this._name = options.name; this._disabled = false; }
-  _store(ctx) { return ctx && ctx.has(this) ? ctx.get(this) : this._default; }
-  run(store, fn, ...args) {
-    const prev = getCtx();
-    const next = new Map(prev || undefined);
-    next.set(this, store);
-    setCtx(next);
-    try { return fn(...args); } finally { setCtx(prev); }
-  }
-  exit(fn, ...args) {
-    const prev = getCtx();
-    const next = new Map(prev || undefined);
-    next.delete(this);
-    setCtx(next);
-    try { return fn(...args); } finally { setCtx(prev); }
-  }
-  getStore() { return this._disabled ? undefined : this._store(getCtx()); }
-  enterWith(store) { const next = new Map(getCtx() || undefined); next.set(this, store); setCtx(next); }
-  disable() { this._disabled = true; }
   static bind(fn) { const ctx = getCtx(); return function (...a) { const prev = getCtx(); setCtx(ctx); try { return fn.apply(this, a); } finally { setCtx(prev); } }; }
   static snapshot() { const ctx = getCtx(); return (fn, ...a) => { const prev = getCtx(); setCtx(ctx); try { return fn(...a); } finally { setCtx(prev); } }; }
 }
+
+for (const [k, f] of [["run", nRun], ["exit", nExit], ["getStore", nGet], ["enterWith", nEnter], ["disable", nDisable]]) Object.defineProperty(AsyncLocalStorage.prototype, k, { value: f, writable: true, configurable: true, enumerable: false });
 
 let nextId = 2;
 class AsyncResource {
