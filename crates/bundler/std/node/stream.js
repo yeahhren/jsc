@@ -241,14 +241,30 @@ class Readable extends Stream {
     if (typeof iterable === "string" || iterable instanceof Uint8Array) {
       return new Readable({ objectMode: true, ...opts, read() { this.push(iterable); this.push(null); } });
     }
-    const it = iterable[Symbol.asyncIterator] ? iterable[Symbol.asyncIterator]() : iterable[Symbol.iterator]();
-    return new Readable({
-      objectMode: true, ...opts,
-      read() {
-        Promise.resolve(it.next()).then((r) => { if (r.done) this.push(null); else Promise.resolve(r.value).then((v) => this.push(v)); }, (e) => this.destroy(e));
-      },
+    const isAsync = !!iterable[Symbol.asyncIterator];
+    const it = isAsync ? iterable[Symbol.asyncIterator]() : iterable[Symbol.iterator]();
+    let reading = false;
+    const readable = new Readable({
+      objectMode: true, highWaterMark: 1, ...opts,
+      read() { if (!reading) { reading = true; next(); } },
       destroy(e, cb) { if (typeof it.return === "function") Promise.resolve(it.return()).then(() => cb(e), () => cb(e)); else cb(e); },
     });
+    async function next() {
+      for (;;) {
+        try {
+          const { value, done } = isAsync ? await it.next() : it.next();
+          if (done) readable.push(null);
+          else {
+            const res = value && typeof value.then === "function" ? await value : value;
+            if (res === null) { reading = false; throw err("ERR_STREAM_NULL_VALUES", "May not write null values to stream", TypeError); }
+            if (readable.push(res)) continue;
+            reading = false;
+          }
+        } catch (e) { readable.destroy(e); }
+        break;
+      }
+    }
+    return readable;
   }
   map(fn) { const src = this; return Readable.from((async function* () { for await (const c of src) yield await fn(c); })()); }
   filter(fn) { const src = this; return Readable.from((async function* () { for await (const c of src) if (await fn(c)) yield c; })()); }
