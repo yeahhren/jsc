@@ -13,6 +13,7 @@ mod alloc;
 pub(crate) mod heap;
 mod calls;
 mod ic;
+mod poly;
 mod int;
 
 const TRUSTED: MemFlagsData = MemFlagsData::trusted();

@@ -43,6 +43,19 @@ pub struct Ent {
 
 const EMPTY_ENT: Ent = Ent { shape: 0, to: 0, idx: 0, kind: 0, depth: 0, chain: [0; MAXD] };
 
+pub const POLY_ENTS: usize = POLY;
+pub const SITE_ENTS: i32 = std::mem::offset_of!(Site, ents) as i32;
+pub const SITE_SAMPLING: i32 = std::mem::offset_of!(Site, sampling) as i32;
+pub const ENT_SIZE: i32 = std::mem::size_of::<Ent>() as i32;
+pub const ENT_SHAPE: i32 = std::mem::offset_of!(Ent, shape) as i32;
+pub const ENT_IDX: i32 = std::mem::offset_of!(Ent, idx) as i32;
+pub const ENT_KIND: i32 = std::mem::offset_of!(Ent, kind) as i32;
+pub const ENT_DEPTH: i32 = std::mem::offset_of!(Ent, depth) as i32;
+pub const ENT_CHAIN: i32 = std::mem::offset_of!(Ent, chain) as i32;
+pub const PC_POLY: i32 = std::mem::offset_of!(PropCache, poly) as i32;
+pub const ACC_GET: i32 = std::mem::offset_of!(crate::property::Accessor, get) as i32;
+pub const ACC_SET: i32 = std::mem::offset_of!(crate::property::Accessor, set) as i32;
+
 pub struct Site {
     n: usize,
     ents: [Ent; POLY],

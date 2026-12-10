@@ -550,8 +550,18 @@ impl<'a, 'b> Emitter<'a, 'b> {
 
     fn emit_getprop_slow(&mut self, idx: u32, dst: Value, a: Value, borrowed: Option<Value>, cache: Value, slow: ir::Block, join: ir::Block, want_num: bool) {
         self.b.switch_to_block(slow);
-        self.b.set_cold_block(slow);
+        let poly = self.poly_on();
         self.cold_on();
+        let post = if poly && want_num { self.blk() } else { join };
+        if poly {
+            let helper = self.blk();
+            self.cold_off();
+            self.poly_get(a, dst, cache, join, post, want_num, helper);
+            self.cold_on();
+            self.b.switch_to_block(helper);
+        } else {
+            self.b.set_cold_block(slow);
+        }
         let (vm, ctx, exc) = (self.vm, self.ctx, self.exc());
         if borrowed.is_some() {
             self.copy_or_clone(dst, a);
@@ -560,6 +570,10 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let st = self.call("ov_f_getprop_ic", &[vm, ctx, k, dst, exc, cache]).unwrap();
         self.check(st);
         if want_num {
+            if post != join {
+                self.b.ins().jump(post, &[]);
+                self.b.switch_to_block(post);
+            }
             let t = self.tag_eq(dst, 3);
             let numb = self.blk();
             let bailb = self.blk();
@@ -830,7 +844,16 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.ins().jump(join, &[]);
 
         self.b.switch_to_block(slow);
-        self.b.set_cold_block(slow);
+        if self.poly_on() {
+            self.spill_key(n - 1);
+            self.cold_on();
+            let helper = self.blk();
+            self.cold_off();
+            self.poly_set(a, ab, n - 1, cache, stmt, join, helper);
+            self.b.switch_to_block(helper);
+        } else {
+            self.b.set_cold_block(slow);
+        }
         self.cold_on();
         let (vm, ctx, exc) = (self.vm, self.ctx, self.exc());
         self.spill_key(n - 1);
