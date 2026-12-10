@@ -372,8 +372,10 @@ fn emit_hof(
             out.push(Op::InitVar(0, ACC));
         }
         Hof::Reduce => {
-            if let Some(init) = &site.init {
-                out.push(init.clone());
+            match &site.init {
+                Some(Op::GetVar(d, s)) => out.push(Op::GetVar(d + 1, *s)),
+                Some(init) => out.push(init.clone()),
+                None => {}
             }
             out.push(Op::InitVar(0, ACC));
         }
