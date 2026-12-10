@@ -136,6 +136,7 @@ impl Vm {
         let ctx = self.async_ctx.clone();
         let t = &mut self.timers;
         let (id, seq) = t.bump();
+        t.now = t.now.max(Instant::now());
         let due = t.now + Duration::from_millis(ms as u64);
         t.pending.insert(id, Timer { due, seq, callback, args, repeat: if repeat { ms } else { 0 }, refed: true, ctx });
         t.heap.push(Reverse((due, seq, id)));
@@ -202,6 +203,7 @@ impl Vm {
         let t = &mut self.timers;
         t.next_seq += 1;
         let seq = t.next_seq;
+        t.now = t.now.max(Instant::now());
         let now = t.now;
         if let Some(tm) = t.pending.get_mut(&id) {
             let ms = if tm.repeat > 0 { tm.repeat } else { 1 };
