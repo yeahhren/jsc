@@ -40,6 +40,26 @@ impl Conn {
         }
     }
 
+    pub fn recv_nb(&self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.ensure_nb();
+        loop {
+            match (&self.sock).read(buf) {
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                r => return r,
+            }
+        }
+    }
+
+    pub fn send_nb(&self, data: &[u8]) -> std::io::Result<usize> {
+        self.ensure_nb();
+        loop {
+            match (&self.sock).write(data) {
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                r => return r,
+            }
+        }
+    }
+
     fn read(&self, buf: &mut [u8]) -> std::io::Result<usize> {
         let Some(m) = &self.tls else {
             return (&self.sock).read(buf);
@@ -181,7 +201,7 @@ fn arg(a: &[Data], i: usize) -> &Data {
     a.get(i).unwrap_or(&Data::Undef)
 }
 
-fn net_fault(e: &std::io::Error, syscall: &str) -> Fault {
+pub fn net_fault(e: &std::io::Error, syscall: &str) -> Fault {
     let mut f = io_fault(e, syscall, None);
     if f.code == "EIO" {
         match e.kind() {
@@ -199,6 +219,10 @@ fn net_fault(e: &std::io::Error, syscall: &str) -> Fault {
         }
     }
     f
+}
+
+pub fn bad_fd(syscall: &str) -> Fault {
+    bad(syscall)
 }
 
 fn bad(syscall: &str) -> Fault {

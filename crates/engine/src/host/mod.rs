@@ -494,11 +494,12 @@ fn install_io(vm: &mut Vm, host: &Obj) {
     vm.def_fn(host, "watch", 2, |vm, _, args, _| {
         let id = vm.to_number(&arg(args, 0))? as u32;
         let cb = arg(args, 1);
+        let stream = matches!(arg(args, 2).view(), View::Bool(true));
         let src = match net::source(id, "poll") {
             Ok(s) => s,
             Err(f) => return Err(vm.fault_value(f)),
         };
-        match vm.io_watch(src, cb) {
+        match vm.io_watch(src, cb, stream) {
             Ok(k) => Ok(Value::Num(k as f64)),
             Err(e) => Err(vm.fault_value(ops::io_fault(&e, "poll", None))),
         }
@@ -510,6 +511,10 @@ fn install_io(vm: &mut Vm, host: &Obj) {
             return Err(vm.fault_value(ops::io_fault(&e, "poll", None)));
         }
         Ok(Value::Undefined)
+    });
+    vm.def_fn(host, "sockWrite", 2, |vm, _, args, _| {
+        let k = io_key(vm, &arg(args, 0))?;
+        vm.io_send(k, &arg(args, 1))
     });
     vm.def_fn(host, "unwatch", 1, |vm, _, args, _| {
         let k = io_key(vm, &arg(args, 0))?;

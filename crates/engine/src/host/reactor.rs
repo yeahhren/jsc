@@ -8,6 +8,10 @@ use std::time::Duration;
 
 pub const READ: u8 = 1;
 pub const WRITE: u8 = 2;
+const EOF: u8 = 4;
+const FAIL: u8 = 8;
+const RBUF: usize = 512 * 1024;
+const REPEAT: usize = if cfg!(windows) { 1 } else { 10 };
 
 struct Watch {
     src: Option<Source>,
@@ -15,6 +19,7 @@ struct Watch {
     ctx: Value,
     mask: u8,
     refed: bool,
+    stream: bool,
 }
 
 impl Watch {
@@ -32,6 +37,8 @@ pub struct Io {
     events: Option<Events>,
     ready: Vec<(u32, u8)>,
     active: usize,
+    rbuf: Vec<u8>,
+    wbuf: Vec<u8>,
 }
 
 fn event(key: u32, mask: u8) -> Event {
@@ -75,12 +82,12 @@ impl Io {
         Some(r)
     }
 
-    pub fn watch(&mut self, src: Source, cb: Value, ctx: Value) -> std::io::Result<u32> {
+    pub fn watch(&mut self, src: Source, cb: Value, ctx: Value, stream: bool) -> std::io::Result<u32> {
         let poller = self.poller();
         let key = match self.free.pop() {
             Some(k) => k,
             None => {
-                self.watches.push(Watch { src: None, cb: Value::Undefined, ctx: Value::Undefined, mask: 0, refed: true });
+                self.watches.push(Watch { src: None, cb: Value::Undefined, ctx: Value::Undefined, mask: 0, refed: true, stream: false });
                 (self.watches.len() - 1) as u32
             }
         };
@@ -88,7 +95,8 @@ impl Io {
             self.free.push(key);
             return Err(e);
         }
-        self.watches[key as usize] = Watch { src: Some(src), cb, ctx, mask: 0, refed: true };
+        let stream = stream && matches!(src, Source::Stream(_));
+        self.watches[key as usize] = Watch { src: Some(src), cb, ctx, mask: 0, refed: true, stream };
         Ok(key)
     }
 
@@ -131,9 +139,41 @@ impl Io {
 }
 
 impl Vm {
-    pub fn io_watch(&mut self, src: Source, cb: Value) -> std::io::Result<u32> {
+    pub fn io_watch(&mut self, src: Source, cb: Value, stream: bool) -> std::io::Result<u32> {
         let ctx = self.async_ctx.clone();
-        self.host.io.watch(src, cb, ctx)
+        self.host.io.watch(src, cb, ctx, stream)
+    }
+
+    pub fn io_send(&mut self, key: u32, data: &Value) -> JsResult<Value> {
+        let (bytes, text): (&[u8], bool) = match crate::builtins::stdnative::bytes_of(data) {
+            Some(b) => (b, false),
+            None => {
+                let s = match data.view() {
+                    crate::value::View::Str(x) => x.clone(),
+                    _ => self.to_string(data)?,
+                };
+                let w = &mut self.host.io.wbuf;
+                w.clear();
+                crate::builtins::stdnative::codec::utf8_encode_into(s.units(), w);
+                (unsafe { std::slice::from_raw_parts(w.as_ptr(), w.len()) }, true)
+            }
+        };
+        let conn = match self.host.io.watches.get(key as usize).and_then(|w| w.src.as_ref()) {
+            Some(Source::Stream(c)) => Some(&**c),
+            _ => None,
+        };
+        let Some(conn) = conn else {
+            return Err(self.fault_value(super::net::bad_fd("write")));
+        };
+        if bytes.is_empty() {
+            return Ok(Value::Num(if text { -1.0 } else { 0.0 }));
+        }
+        match conn.send_nb(bytes) {
+            Ok(n) if text && n == bytes.len() => Ok(Value::Num(-(n as f64) - 1.0)),
+            Ok(n) => Ok(Value::Num(n as f64)),
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Ok(Value::Num(0.0)),
+            Err(e) => Err(self.fault_value(super::net::net_fault(&e, "write"))),
+        }
     }
 
     pub fn poll_io(&mut self, timeout: Option<Duration>) -> JsResult<()> {
@@ -169,6 +209,15 @@ impl Vm {
         Ok(())
     }
 
+    fn io_call(&mut self, cb: &Value, ctx: Value, args: &[Value]) -> JsResult<()> {
+        let prev = std::mem::replace(&mut self.async_ctx, ctx);
+        let r = self.call(cb, &Value::Undefined, args);
+        self.async_ctx = prev;
+        r?;
+        self.run_jobs();
+        self.take_stashed_error()
+    }
+
     fn dispatch_io(&mut self, key: u32, f: u8) -> JsResult<()> {
         let Some(w) = self.host.io.watches.get(key as usize) else {
             return Ok(());
@@ -182,11 +231,47 @@ impl Vm {
         }
         let cb = w.cb.clone();
         let ctx = w.ctx.clone();
-        let prev = std::mem::replace(&mut self.async_ctx, ctx);
-        let r = self.call(&cb, &Value::Undefined, &[Value::Num(f as f64)]);
-        self.async_ctx = prev;
-        r?;
-        self.run_jobs();
-        self.take_stashed_error()
+        if !w.stream {
+            return self.io_call(&cb, ctx, &[Value::Num(f as f64)]);
+        }
+        let conn = match &w.src {
+            Some(Source::Stream(c)) => c.clone(),
+            _ => return Ok(()),
+        };
+        if f & WRITE != 0 {
+            self.io_call(&cb, ctx.clone(), &[Value::Num(WRITE as f64)])?;
+        }
+        if f & READ == 0 {
+            return Ok(());
+        }
+        for rep in 0..REPEAT {
+            if rep > 0 {
+                match self.host.io.watches.get(key as usize) {
+                    Some(w) if w.mask & READ != 0 && w.src.as_ref().is_some_and(|s| matches!(s, Source::Stream(c) if Arc::ptr_eq(c, &conn))) => {}
+                    _ => return Ok(()),
+                }
+            }
+            let io = &mut self.host.io;
+            if io.rbuf.len() < RBUF {
+                io.rbuf.resize(RBUF, 0);
+            }
+            match conn.recv_nb(&mut io.rbuf) {
+                Ok(0) => return self.io_call(&cb, ctx, &[Value::Num(EOF as f64)]),
+                Ok(n) => {
+                    let chunk = self.host.io.rbuf[..n].to_vec();
+                    let b = crate::builtins::stdnative::buffer::new_buffer(self, chunk);
+                    self.io_call(&cb, ctx.clone(), &[Value::Num(READ as f64), b])?;
+                    if n < RBUF {
+                        return Ok(());
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return Ok(()),
+                Err(e) => {
+                    let err = self.fault_value(super::net::net_fault(&e, "read"));
+                    return self.io_call(&cb, ctx, &[Value::Num(FAIL as f64), err]);
+                }
+            }
+        }
+        Ok(())
     }
 }

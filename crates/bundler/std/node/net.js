@@ -5,8 +5,9 @@ const EventEmitter = require("node:events");
 
 const READ_SIZE = 65536;
 const WRITE_SIZE = 262144;
-const IO_READ = 1, IO_WRITE = 2;
-const ioWatch = H.watch, ioInterest = H.interest, ioUnwatch = H.unwatch, ioRef = H.watchRef;
+const IO_READ = 1, IO_WRITE = 2, IO_EOF = 4, IO_FAIL = 8;
+const ioWatch = H.watch, ioInterest = H.interest, ioUnwatch = H.unwatch, ioRef = H.watchRef, sockWrite = H.sockWrite;
+const tick1 = H.tick1;
 
 const op = {
   connect: H.opAsync("net.connect"),
@@ -15,8 +16,6 @@ const op = {
   read: H.opAsync("net.read"),
   write: H.opAsync("net.write"),
   tryAccept: H.op("net.tryAccept"),
-  tryRead: H.fn("net.tryRead"),
-  tryWrite: H.fn("net.tryWrite"),
   shutdown: H.op("net.shutdown"),
   close: H.op("net.close"),
   noDelay: H.op("net.setNoDelay"),
@@ -63,6 +62,10 @@ class Socket extends Duplex {
   }
   _attach(h, local, peer) {
     this._h = h;
+    if (!this._blocking) {
+      this._wk = ioWatch(h, (f, x) => this._onIo(f, x), true);
+      if (this._refed === false) ioRef(this._wk, false);
+    }
     if (local) { this.localAddress = local[0]; this.localPort = local[1]; this.localFamily = local[2]; }
     if (peer) { this.remoteAddress = peer[0]; this.remotePort = peer[1]; this.remoteFamily = peer[2]; }
   }
@@ -98,53 +101,35 @@ class Socket extends Duplex {
     if (this._blocking) this._readBlocking(); else this._setIo(this._io | IO_READ);
   }
   _setIo(m) {
-    if (this._io === m) return;
+    if (this._io === m || this._wk < 0) return;
     this._io = m;
-    let k = this._wk;
-    if (k < 0) {
-      if (this._h === null) return;
-      k = this._wk = ioWatch(this._h, (f) => this._onIo(f));
-      if (this._refed === false) ioRef(k, false);
-    }
-    ioInterest(k, m);
+    ioInterest(this._wk, m);
   }
   _stopRead() {
     this._reading = false;
-    if (this._h !== null) this._setIo(this._io & ~IO_READ);
+    this._setIo(this._io & ~IO_READ);
   }
-  _onIo(f) {
-    if (f & IO_WRITE) this._flushPending();
-    if ((f & IO_READ) && this._reading) this._readReady();
-  }
-  _readReady() {
-    const h = this._h;
-    for (let i = 0; i < 16; i++) {
-      let chunk;
-      try { chunk = op.tryRead(h, READ_SIZE); } catch (e) { this._stopRead(); if (!this.destroyed) this.destroy(e); return; }
-      if (chunk === undefined) return;
+  _onIo(f, x) {
+    if (f === IO_READ) {
       if (this.destroyed) { this._stopRead(); return; }
       this._touch();
-      const n = chunk.length;
-      if (n === 0) { this._stopRead(); this.push(null); return; }
-      this.bytesRead += n;
-      Object.setPrototypeOf(chunk, Buffer.prototype);
+      this.bytesRead += x.length;
       if (this._raw !== null) {
-        this._raw(chunk);
-        if (this._h !== h || this._rawPaused) { this._stopRead(); return; }
-      } else {
-        const more = this.push(chunk);
-        if (this._h !== h || !more) { this._stopRead(); return; }
-      }
-      if (n < READ_SIZE) return;
-    }
+        const wk = this._wk;
+        this._raw(x);
+        if (this._wk !== wk || this._rawPaused) this._stopRead();
+      } else if (!this.push(x)) this._stopRead();
+    } else if (f === IO_WRITE) this._flushPending();
+    else if (f === IO_EOF) { this._stopRead(); this.push(null); }
+    else if (f === IO_FAIL) { this._stopRead(); if (!this.destroyed) this.destroy(x); }
   }
   _setRaw(fn) { this._raw = fn; this._rawPaused = false; this._read(); }
   _rawResume() { this._rawPaused = false; this._read(); }
   _writeNow(x) {
     const s = this._writableState;
-    if (this._h === null || this._blocking || s.writing || s.corked || s.ending || s.destroyed || s.queue.length !== 0) return false;
+    if (this._wk < 0 || s.writing || s.corked || s.ending || s.destroyed || s.queue.length !== 0) return false;
     let n;
-    try { n = op.tryWrite(this._h, x); } catch { return false; }
+    try { n = sockWrite(this._wk, x); } catch { return false; }
     this._touch();
     if (typeof x === "string") {
       if (n < 0) { this._bytesWritten += -n - 1; return true; }
@@ -194,7 +179,7 @@ class Socket extends Duplex {
       op.write(this._h, b).then(() => cb(), (e) => cb(e));
       return;
     }
-    this._send(this._h, b, cb);
+    this._send(this._wk, b, cb);
   }
   _send(h, b, cb) {
     const len = b.length;
@@ -202,7 +187,7 @@ class Socket extends Duplex {
     while (off < len) {
       const want = Math.min(len - off, WRITE_SIZE);
       let n;
-      try { n = op.tryWrite(h, off === 0 && want === len ? b : b.subarray(off, off + want)); } catch (e) { cb(e); return; }
+      try { n = sockWrite(h, off === 0 && want === len ? b : b.subarray(off, off + want)); } catch (e) { cb(e); return; }
       this._bytesWritten += n;
       off += n;
       if (n < want) break;
@@ -214,12 +199,12 @@ class Socket extends Duplex {
   _flushPending() {
     const b = this._wb;
     if (b === null) { this._setIo(this._io & ~IO_WRITE); return; }
-    const h = this._h, len = b.length;
+    const h = this._wk, len = b.length;
     let off = this._wo;
     while (off < len) {
       const want = Math.min(len - off, WRITE_SIZE);
       let n;
-      try { n = op.tryWrite(h, b.subarray(off, off + want)); } catch (e) { const cb = this._wcb; this._wb = null; this._wcb = null; this._setIo(this._io & ~IO_WRITE); cb(e); return; }
+      try { n = sockWrite(h, b.subarray(off, off + want)); } catch (e) { const cb = this._wcb; this._wb = null; this._wcb = null; this._setIo(this._io & ~IO_WRITE); cb(e); return; }
       this._bytesWritten += n;
       off += n;
       if (n < want) break;
@@ -239,7 +224,7 @@ class Socket extends Duplex {
     if (this._timer) { clearTimeout(this._timer); this._timer = null; }
     if (this._wk >= 0) { ioUnwatch(this._wk); this._wk = -1; this._io = 0; }
     this._reading = false;
-    if (this._wcb !== null) { const w = this._wcb; this._wb = null; this._wcb = null; process.nextTick(w, Object.assign(new Error("Cannot call write after a stream was destroyed"), { code: "ERR_STREAM_DESTROYED" })); }
+    if (this._wcb !== null) { const w = this._wcb; this._wb = null; this._wcb = null; tick1(w, Object.assign(new Error("Cannot call write after a stream was destroyed"), { code: "ERR_STREAM_DESTROYED" })); }
     if (this._h !== null) { const h = this._h; this._h = null; try { op.close(h); } catch {} }
     cb(err);
   }
