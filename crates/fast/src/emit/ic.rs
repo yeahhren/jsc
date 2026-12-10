@@ -314,10 +314,6 @@ impl<'a, 'b> Emitter<'a, 'b> {
     }
 
     fn proto_guard(&mut self, l: &Layout, o: Value, cache: Value, slow: ir::Block) -> ir::Block {
-        let dict = self.b.ins().load(types::I64, TRUSTED, o, l.dict as i32);
-        let g1 = self.blk();
-        self.b.ins().brif(dict, slow, &[], g1, &[]);
-        self.b.switch_to_block(g1);
         let pr = self.b.ins().load(types::I64, TRUSTED, o, l.proto as i32);
         let want = self.b.ins().load(types::I64, TRUSTED, cache, PC_H2);
         let same = self.b.ins().icmp(IntCC::Equal, pr, want);
