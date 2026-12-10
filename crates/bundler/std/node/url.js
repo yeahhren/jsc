@@ -36,9 +36,57 @@ function received(v) {
   return "type " + typeof v + " (" + s + ")";
 }
 
+function invalidThis(type) {
+  const e = new TypeError(`Value of "this" must be of type ${type}`);
+  e.code = "ERR_INVALID_THIS";
+  return e;
+}
+
+function missingArgs(a, b) {
+  const e = new TypeError(b === undefined ? `The "${a}" argument must be specified` : `The "${a}" and "${b}" arguments must be specified`);
+  e.code = "ERR_MISSING_ARGS";
+  return e;
+}
+
 let attachParams;
 let resetParams;
-let setSearchFromParams;
+let paramsList;
+let isParams;
+let markDirty;
+const inspectSym = Symbol.for("nodejs.util.inspect.custom");
+
+class URLSearchParamsIterator {
+  #sp;
+  #kind;
+  #i = 0;
+  constructor(sp, kind) {
+    this.#sp = sp;
+    this.#kind = kind;
+  }
+  next() {
+    if (typeof this !== "object" || this === null || !(#sp in this)) throw invalidThis("URLSearchParamsIterator");
+    const l = paramsList(this.#sp);
+    const i = this.#i;
+    if (i >= l.length) return { value: undefined, done: true };
+    this.#i = i + 2;
+    const k = this.#kind;
+    return { value: k === 0 ? l[i] : k === 1 ? l[i + 1] : [l[i], l[i + 1]], done: false };
+  }
+  [inspectSym]() {
+    const l = paramsList(this.#sp);
+    const k = this.#kind;
+    const out = [];
+    for (let i = this.#i; i + 1 < l.length; i += 2) out.push(k === 0 ? l[i] : k === 1 ? l[i + 1] : [l[i], l[i + 1]]);
+    const strs = out.map((p) => __host.inspect(p));
+    const body = __host.inspect(out).includes("\n") ? "\n  " + strs.join(",\n  ") : " " + strs.join(", ");
+    return "URLSearchParams Iterator {" + body + " }";
+  }
+}
+const iterProto = URLSearchParamsIterator.prototype;
+delete iterProto.constructor;
+Object.setPrototypeOf(iterProto, Object.getPrototypeOf(Object.getPrototypeOf([][Symbol.iterator]())));
+Object.defineProperty(iterProto, "next", { enumerable: true });
+Object.defineProperty(iterProto, Symbol.toStringTag, { value: "URLSearchParams Iterator", writable: false, enumerable: false, configurable: true });
 
 class URLSearchParams {
   #l = [];
@@ -79,46 +127,57 @@ class URLSearchParams {
   static {
     attachParams = (sp, u) => { sp.#u = u; };
     resetParams = (sp, s) => { sp.#l = s ? spParse(s) : []; };
+    paramsList = (sp) => sp.#l;
+    isParams = (o) => typeof o === "object" && o !== null && #l in o;
   }
-  #update() {
-    if (this.#u !== null) setSearchFromParams(this.#u, spSerialize(this.#l));
+  get size() {
+    if (!isParams(this)) throw invalidThis("URLSearchParams");
+    return this.#l.length / 2;
   }
-  get size() { return this.#l.length / 2; }
   append(name, value) {
+    if (!isParams(this)) throw invalidThis("URLSearchParams");
+    if (arguments.length < 2) throw missingArgs("name", "value");
     this.#l.push(`${name}`.toWellFormed(), `${value}`.toWellFormed());
-    if (this.#u !== null) this.#update();
+    if (this.#u !== null) markDirty(this.#u);
   }
-  delete(name, value) {
+  delete(name, value = undefined) {
+    if (!isParams(this)) throw invalidThis("URLSearchParams");
+    if (arguments.length < 1) throw missingArgs("name");
     const l = this.#l;
     const k = `${name}`.toWellFormed();
-    if (value !== undefined) {
-      const v = `${value}`.toWellFormed();
-      for (let i = 0; i < l.length;) {
-        if (l[i] === k && l[i + 1] === v) l.splice(i, 2);
-        else i += 2;
+    const v = value === undefined ? undefined : `${value}`.toWellFormed();
+    let w = 0;
+    for (let i = 0; i < l.length; i += 2) {
+      if (l[i] === k && (v === undefined || l[i + 1] === v)) continue;
+      if (w !== i) {
+        l[w] = l[i];
+        l[w + 1] = l[i + 1];
       }
-    } else {
-      for (let i = 0; i < l.length;) {
-        if (l[i] === k) l.splice(i, 2);
-        else i += 2;
-      }
+      w += 2;
     }
-    if (this.#u !== null) this.#update();
+    l.length = w;
+    if (this.#u !== null) markDirty(this.#u);
   }
   get(name) {
+    if (!isParams(this)) throw invalidThis("URLSearchParams");
+    if (arguments.length < 1) throw missingArgs("name");
     const l = this.#l;
     const k = `${name}`.toWellFormed();
     for (let i = 0; i < l.length; i += 2) if (l[i] === k) return l[i + 1];
     return null;
   }
   getAll(name) {
+    if (!isParams(this)) throw invalidThis("URLSearchParams");
+    if (arguments.length < 1) throw missingArgs("name");
     const l = this.#l;
     const k = `${name}`.toWellFormed();
     const out = [];
     for (let i = 0; i < l.length; i += 2) if (l[i] === k) out.push(l[i + 1]);
     return out;
   }
-  has(name, value) {
+  has(name, value = undefined) {
+    if (!isParams(this)) throw invalidThis("URLSearchParams");
+    if (arguments.length < 1) throw missingArgs("name");
     const l = this.#l;
     const k = `${name}`.toWellFormed();
     if (value !== undefined) {
@@ -130,23 +189,31 @@ class URLSearchParams {
     return false;
   }
   set(name, value) {
+    if (!isParams(this)) throw invalidThis("URLSearchParams");
+    if (arguments.length < 2) throw missingArgs("name", "value");
     const l = this.#l;
     const k = `${name}`.toWellFormed();
     const v = `${value}`.toWellFormed();
     let found = false;
-    for (let i = 0; i < l.length;) {
+    let w = 0;
+    for (let i = 0; i < l.length; i += 2) {
       if (l[i] === k) {
-        if (!found) {
-          l[i + 1] = v;
-          found = true;
-          i += 2;
-        } else l.splice(i, 2);
-      } else i += 2;
+        if (found) continue;
+        found = true;
+        l[i + 1] = v;
+      }
+      if (w !== i) {
+        l[w] = l[i];
+        l[w + 1] = l[i + 1];
+      }
+      w += 2;
     }
+    l.length = w;
     if (!found) l.push(k, v);
-    if (this.#u !== null) this.#update();
+    if (this.#u !== null) markDirty(this.#u);
   }
   sort() {
+    if (!isParams(this)) throw invalidThis("URLSearchParams");
     const l = this.#l;
     const pairs = [];
     for (let i = 0; i < l.length; i += 2) pairs.push([l[i], l[i + 1]]);
@@ -155,9 +222,10 @@ class URLSearchParams {
       l[2 * i] = pairs[i][0];
       l[2 * i + 1] = pairs[i][1];
     }
-    if (this.#u !== null) this.#update();
+    if (this.#u !== null) markDirty(this.#u);
   }
   forEach(callback, thisArg = undefined) {
+    if (!isParams(this)) throw invalidThis("URLSearchParams");
     if (typeof callback !== "function") {
       const e = new TypeError('The "callback" argument must be of type function. Received ' + received(callback));
       e.code = "ERR_INVALID_ARG_TYPE";
@@ -172,25 +240,22 @@ class URLSearchParams {
     }
   }
   keys() {
-    const l = this.#l;
-    const out = [];
-    for (let i = 0; i < l.length; i += 2) out.push(l[i]);
-    return out[Symbol.iterator]();
+    if (!isParams(this)) throw invalidThis("URLSearchParams");
+    return new URLSearchParamsIterator(this, 0);
   }
   values() {
-    const l = this.#l;
-    const out = [];
-    for (let i = 0; i < l.length; i += 2) out.push(l[i + 1]);
-    return out[Symbol.iterator]();
+    if (!isParams(this)) throw invalidThis("URLSearchParams");
+    return new URLSearchParamsIterator(this, 1);
   }
   entries() {
-    const l = this.#l;
-    const out = [];
-    for (let i = 0; i < l.length; i += 2) out.push([l[i], l[i + 1]]);
-    return out[Symbol.iterator]();
+    if (!isParams(this)) throw invalidThis("URLSearchParams");
+    return new URLSearchParamsIterator(this, 2);
   }
-  toString() { return spSerialize(this.#l); }
-  [Symbol.for("nodejs.util.inspect.custom")]() {
+  toString() {
+    if (!isParams(this)) throw invalidThis("URLSearchParams");
+    return spSerialize(this.#l);
+  }
+  [inspectSym]() {
     const l = this.#l;
     if (l.length === 0) return "URLSearchParams {}";
     const parts = [];
@@ -202,40 +267,53 @@ class URLSearchParams {
 class URL {
   #c;
   #sp = null;
-  constructor(input, base) {
+  #dirty = false;
+  constructor(input, base = undefined) {
     if (input === INTERNAL) {
       this.#c = base;
       return;
     }
+    if (arguments.length === 0) throw missingArgs("url");
     const c = nParse(input, base);
     if (c === null) throw invalidUrl(`${input}`, base === undefined ? undefined : `${base}`);
     this.#c = c;
   }
   static {
-    setSearchFromParams = (u, s) => {
-      const c = nUpdate(u.#c[0], 8, s);
-      if (c !== null) u.#c = c;
-    };
+    markDirty = (u) => { u.#dirty = true; };
   }
-  static canParse(input, base) { return nCanParse(input, base); }
-  static parse(input, base) {
+  #flush() {
+    this.#dirty = false;
+    const c = nUpdate(this.#c[0], 8, spSerialize(paramsList(this.#sp)));
+    if (c !== null) this.#c = c;
+  }
+  static canParse(input, base = undefined) {
+    if (arguments.length === 0) throw missingArgs("url");
+    return nCanParse(input, base);
+  }
+  static parse(input, base = undefined) {
+    if (arguments.length === 0) throw missingArgs("url");
     const c = nParse(input, base);
     return c === null ? null : new URL(INTERNAL, c);
   }
   static createObjectURL() { throw new Error("URL.createObjectURL is not supported"); }
   static revokeObjectURL() {}
   #set(kind, v) {
+    if (this.#dirty) this.#flush();
     const c = nUpdate(this.#c[0], kind, v);
     if (c === null) return;
     const old = this.#c[8];
     this.#c = c;
     if (this.#sp !== null && c[8] !== old) resetParams(this.#sp, c[8]);
   }
-  get href() { return this.#c[0]; }
+  get href() {
+    if (this.#dirty) this.#flush();
+    return this.#c[0];
+  }
   set href(v) {
     v = `${v}`;
     const c = nParse(v);
     if (c === null) throw invalidUrl(v);
+    this.#dirty = false;
     this.#c = c;
     if (this.#sp !== null) resetParams(this.#sp, c[8]);
   }
@@ -264,7 +342,10 @@ class URL {
   set port(v) { this.#set(6, `${v}`); }
   get pathname() { return this.#c[7]; }
   set pathname(v) { this.#set(7, `${v}`); }
-  get search() { return this.#c[8]; }
+  get search() {
+    if (this.#dirty) this.#flush();
+    return this.#c[8];
+  }
   set search(v) { this.#set(8, `${v}`); }
   get searchParams() {
     if (this.#sp === null) {
@@ -275,8 +356,14 @@ class URL {
   }
   get hash() { return this.#c[9]; }
   set hash(v) { this.#set(9, `${v}`); }
-  toString() { return this.#c[0]; }
-  toJSON() { return this.#c[0]; }
+  toString() {
+    if (this.#dirty) this.#flush();
+    return this.#c[0];
+  }
+  toJSON() {
+    if (this.#dirty) this.#flush();
+    return this.#c[0];
+  }
   [Symbol.for("nodejs.util.inspect.custom")]() {
     const o = { href: this.href, origin: this.origin, protocol: this.protocol, username: this.username, password: this.password, host: this.host, hostname: this.hostname, port: this.port, pathname: this.pathname, search: this.search, searchParams: this.searchParams, hash: this.hash };
     return "URL " + __host.inspect(o);
