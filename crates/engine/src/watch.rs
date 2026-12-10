@@ -478,6 +478,34 @@ pub fn guard_obj(bit: u32, holder: &Obj, key: impl FnOnce() -> PropKey) -> Optio
     Some(o)
 }
 
+pub unsafe fn pin_value(holder: &Obj, key: &PropKey, slot: *mut usize) -> Option<Obj> {
+    if *slot != 0 && alive(*slot) {
+        release(*slot);
+    }
+    *slot = 0;
+    let (cond, o) = match data(holder).props.get(key)? {
+        PropRef::Stored(p) => match p.val()?.view() {
+            crate::value::View::Obj(o) => (Cond::Equals(key.clone(), p.bits()), *o),
+            _ => return None,
+        },
+        PropRef::Elem(_) => return None,
+    };
+    let id = install(vec![(*holder, cond)], Dep::Word(slot))?;
+    *slot = id;
+    Some(o)
+}
+
+pub unsafe fn pin_identity(holder: &Obj, key: &PropKey, want: &Obj, slot: *mut usize) -> bool {
+    match pin_value(holder, key, slot) {
+        Some(o) if o.0.word() == want.0.word() => true,
+        _ => {
+            release(*slot);
+            *slot = 0;
+            false
+        }
+    }
+}
+
 pub fn equals_now(o: &Obj, key: &PropKey) -> Option<Cond> {
     match data(o).props.get(key)? {
         PropRef::Stored(p) => Some(Cond::Equals(key.clone(), p.bits())),
