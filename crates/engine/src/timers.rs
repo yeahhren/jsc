@@ -25,10 +25,24 @@ pub struct Immediate {
 }
 
 pub struct Tick {
-    pub callback: Value,
-    pub args: Vec<Value>,
-    pub ctx: Value,
+    callback: Value,
+    inline: [Value; 3],
+    argc: u8,
+    spill: Vec<Value>,
+    ctx: Value,
 }
+
+impl Tick {
+    fn args(&self) -> &[Value] {
+        if self.argc as usize > self.inline.len() {
+            &self.spill
+        } else {
+            &self.inline[..self.argc as usize]
+        }
+    }
+}
+
+const TICK_SPARE: usize = 4096;
 
 pub struct Timers {
     pub pending: FxHashMap<u32, Timer>,
@@ -78,7 +92,9 @@ impl Trace for Timers {
         }
         for k in self.ticks.iter() {
             k.callback.trace(t);
-            k.args.trace(t);
+            for a in k.args() {
+                a.trace(t);
+            }
             k.ctx.trace(t);
         }
         for e in self.errors.iter() {
@@ -217,8 +233,44 @@ impl Vm {
     }
 
     pub fn enqueue_tick(&mut self, callback: Value, args: Vec<Value>) {
+        if args.len() <= 3 {
+            return self.enqueue_tick_with(callback, &args);
+        }
         let ctx = self.async_ctx.clone();
-        self.timers.ticks.push_back(Tick { callback, args, ctx });
+        let argc = args.len().min(255) as u8;
+        self.timers.ticks.push_back(Tick { callback, inline: [Value::Undefined, Value::Undefined, Value::Undefined], argc: argc.max(4), spill: args, ctx });
+    }
+
+    pub fn enqueue_tick_with(&mut self, callback: Value, args: &[Value]) {
+        let ctx = self.async_ctx.clone();
+        let mut inline = [Value::Undefined, Value::Undefined, Value::Undefined];
+        let (argc, spill) = if args.len() <= 3 {
+            inline[..args.len()].clone_from_slice(args);
+            (args.len() as u8, Vec::new())
+        } else {
+            (4, args.to_vec())
+        };
+        self.timers.ticks.push_back(Tick { callback, inline, argc, spill, ctx });
+    }
+
+    pub fn enqueue_tick0(&mut self, callback: Value) {
+        let ctx = self.async_ctx.clone();
+        self.timers.ticks.push_back(Tick { callback, inline: [Value::Undefined, Value::Undefined, Value::Undefined], argc: 0, spill: Vec::new(), ctx });
+    }
+
+    pub fn enqueue_tick1(&mut self, callback: Value, a: Value) {
+        let ctx = self.async_ctx.clone();
+        self.timers.ticks.push_back(Tick { callback, inline: [a, Value::Undefined, Value::Undefined], argc: 1, spill: Vec::new(), ctx });
+    }
+
+    pub fn enqueue_tick2(&mut self, callback: Value, a: Value, b: Value) {
+        let ctx = self.async_ctx.clone();
+        self.timers.ticks.push_back(Tick { callback, inline: [a, b, Value::Undefined], argc: 2, spill: Vec::new(), ctx });
+    }
+
+    pub fn enqueue_tick3(&mut self, callback: Value, a: Value, b: Value, c: Value) {
+        let ctx = self.async_ctx.clone();
+        self.timers.ticks.push_back(Tick { callback, inline: [a, b, c], argc: 3, spill: Vec::new(), ctx });
     }
 
     pub fn stash_error(&mut self, e: Value) {
@@ -233,14 +285,17 @@ impl Vm {
     }
 
     pub fn run_ticks(&mut self) -> bool {
-        while let Some(Tick { callback, args, ctx }) = self.timers.ticks.pop_front() {
-            let prev = std::mem::replace(&mut self.async_ctx, ctx);
-            let r = self.call(&callback, &Value::Undefined, &args);
+        while let Some(tick) = self.timers.ticks.pop_front() {
+            let prev = std::mem::replace(&mut self.async_ctx, tick.ctx.clone());
+            let r = self.call(&tick.callback, &Value::Undefined, tick.args());
             self.async_ctx = prev;
             if let Err(e) = r {
                 self.timers.errors.push_back(e);
                 return false;
             }
+        }
+        if self.timers.ticks.capacity() > TICK_SPARE {
+            self.timers.ticks.shrink_to(TICK_SPARE);
         }
         true
     }

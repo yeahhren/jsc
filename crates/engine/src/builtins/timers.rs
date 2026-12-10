@@ -64,9 +64,21 @@ pub fn host_init(vm: &mut Vm, host: &Obj) {
         if !callback.is_callable() {
             return Err(callback_error(vm, &callback));
         }
-        vm.enqueue_tick(callback, args.iter().skip(1).cloned().collect());
+        vm.enqueue_tick_with(callback, &args[1..]);
         Ok(Value::Undefined)
     });
+    for (name, n) in [("tick0", 0usize), ("tick1", 1), ("tick2", 2), ("tick3", 3)] {
+        vm.def_fn(host, name, n as u32 + 1, move |vm, _, args, _| {
+            let callback = arg(args, 0);
+            match n {
+                0 => vm.enqueue_tick0(callback),
+                1 => vm.enqueue_tick1(callback, arg(args, 1)),
+                2 => vm.enqueue_tick2(callback, arg(args, 1), arg(args, 2)),
+                _ => vm.enqueue_tick3(callback, arg(args, 1), arg(args, 2), arg(args, 3)),
+            }
+            Ok(Value::Undefined)
+        });
+    }
 }
 
 fn handle_method(vm: &mut Vm, proto: &Obj, name: &str, f: fn(&mut Vm, u32) -> Value) {
