@@ -333,3 +333,32 @@ pub fn code_layout_offsets() -> Option<(u32, u32)> {
     let ls = std::mem::offset_of!(crate::bytecode::FuncCode, layouts) + ptr * 8;
     Some((fl as u32, ls as u32))
 }
+
+#[derive(Clone, Copy)]
+pub struct EnvInline {
+    pub t: EnvTemplate,
+    pub code_fn_layout: u32,
+    pub code_layouts: u32,
+}
+
+pub fn env_inline_info() -> Option<EnvInline> {
+    thread_local! {
+        static INFO: std::cell::OnceCell<Option<EnvInline>> = const { std::cell::OnceCell::new() };
+    }
+    INFO.with(|c| {
+        *c.get_or_init(|| {
+            let t = env_template()?;
+            let (code_fn_layout, code_layouts) = code_layout_offsets()?;
+            let patched = [t.vars_ptr, t.vars_lencap, t.layout, t.parent];
+            if patched.iter().any(|o| o % 8 != 0) || t.inline != t.words * 8 {
+                return None;
+            }
+            for w in 0..t.words as usize {
+                if !patched.contains(&((w * 8) as u32)) && t.tmpl[w] != 0 {
+                    return None;
+                }
+            }
+            Some(EnvInline { t, code_fn_layout, code_layouts })
+        })
+    })
+}
