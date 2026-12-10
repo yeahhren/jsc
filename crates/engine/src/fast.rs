@@ -943,6 +943,36 @@ pub unsafe extern "C" fn ov_f_op(
     pc: u32,
     exc: *mut Value,
 ) -> u32 {
+    generic_op(vm, ctx, gf, base, depth, cap, pc, exc, 0)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ov_f_op_env(
+    vm: *mut Vm,
+    ctx: *const FastCtx,
+    gf: *mut GenFrame,
+    base: *mut Value,
+    depth: u32,
+    cap: u32,
+    pc: u32,
+    exc: *mut Value,
+    cur: usize,
+) -> u32 {
+    generic_op(vm, ctx, gf, base, depth, cap, pc, exc, cur)
+}
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn generic_op(
+    vm: *mut Vm,
+    ctx: *const FastCtx,
+    gf: *mut GenFrame,
+    base: *mut Value,
+    depth: u32,
+    cap: u32,
+    pc: u32,
+    exc: *mut Value,
+    cur: usize,
+) -> u32 {
     let vm = &mut *vm;
     let gf = &mut *gf;
     let c = &*ctx;
@@ -963,6 +993,9 @@ pub unsafe extern "C" fn ov_f_op(
         gf.live = 1;
     }
     let f = gf.frame.assume_init_mut();
+    if cur != 0 {
+        f.env = Some((*env_borrowed(cur)).clone());
+    }
     f.stack.set_len(depth as usize);
     f.pc = pc as usize;
     let r = crate::exec::step_slow(vm, f, &*c.code);
@@ -1005,6 +1038,7 @@ pub fn symbols() -> Vec<(&'static str, usize)> {
 fn symbols_core() -> Vec<(&'static str, usize)> {
     vec![
         ("ov_f_op", ov_f_op as *const () as usize),
+        ("ov_f_op_env", ov_f_op_env as *const () as usize),
         ("ov_f_restargs", ov_f_restargs as *const () as usize),
         ("ov_f_createargs", ov_f_createargs as *const () as usize),
         ("ov_f_derived_ret", ov_f_derived_ret as *const () as usize),

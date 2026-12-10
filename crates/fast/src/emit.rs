@@ -3156,7 +3156,12 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let cap = self.iconst32(self.plan.max_depth as i64);
         let p = self.iconst32(pc as i64);
         let exc = self.exc();
-        let st = self.call("ov_f_op", &[vm, ctx, gf, base, d, cap, p, exc]).unwrap();
+        let st = if self.env_mode {
+            let cur = self.b.use_var(self.cur_env);
+            self.call("ov_f_op_env", &[vm, ctx, gf, base, d, cap, p, exc, cur]).unwrap()
+        } else {
+            self.call("ov_f_op", &[vm, ctx, gf, base, d, cap, p, exc]).unwrap()
+        };
         self.check(st);
         self.stack.truncate(depth - pops);
         for _ in 0..pushes {
