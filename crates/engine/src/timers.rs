@@ -12,6 +12,7 @@ pub struct Timer {
     pub callback: Value,
     pub args: Vec<Value>,
     pub repeat: u32,
+    pub delay: u32,
     pub refed: bool,
     pub ctx: Value,
 }
@@ -138,7 +139,7 @@ impl Vm {
         let (id, seq) = t.bump();
         t.now = t.now.max(Instant::now());
         let due = t.now + Duration::from_millis(ms as u64);
-        t.pending.insert(id, Timer { due, seq, callback, args, repeat: if repeat { ms } else { 0 }, refed: true, ctx });
+        t.pending.insert(id, Timer { due, seq, callback, args, repeat: if repeat { ms } else { 0 }, delay: ms, refed: true, ctx });
         t.heap.push(Reverse((due, seq, id)));
         t.refed += 1;
         id
@@ -206,7 +207,7 @@ impl Vm {
         t.now = t.now.max(Instant::now());
         let now = t.now;
         if let Some(tm) = t.pending.get_mut(&id) {
-            let ms = if tm.repeat > 0 { tm.repeat } else { 1 };
+            let ms = tm.delay;
             tm.due = now + Duration::from_millis(ms as u64);
             tm.seq = seq;
             t.heap.push(Reverse((tm.due, seq, id)));
