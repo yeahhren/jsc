@@ -3775,9 +3775,17 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.ins().jump(join, &[]);
     }
 
-    fn inline_push(&mut self, l: &overture_engine::layout::Layout, base: usize, a: Value, payload: Value, join: ir::Block, fail: ir::Block) {
+    fn inline_push(&mut self, l: &overture_engine::layout::Layout, base: usize, a: Value, _payload: Value, join: ir::Block, fail: ir::Block) {
         let this = self.b.ins().iadd_imm_s(a, VSZ as i64);
         let arg = self.b.ins().iadd_imm_s(a, 2 * VSZ as i64);
+        let n1 = self.inline_append(l, this, arg, None, fail);
+        self.drop_range(base + 1, base + 3);
+        self.box_num(a, n1);
+        self.kill_after_push();
+        self.b.ins().jump(join, &[]);
+    }
+
+    pub(super) fn inline_append(&mut self, l: &overture_engine::layout::Layout, this: Value, arg: Value, key: Option<Value>, fail: ir::Block) -> Value {
         let steps: [ir::Block; 7] = std::array::from_fn(|_| self.blk());
         let isobj = self.tag_eq(this, 7);
         self.b.ins().brif(isobj, steps[0], &[], fail, &[]);
@@ -3806,7 +3814,19 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let lenf = self.b.ins().fcvt_from_sint(types::F64, elen);
         let same = self.b.ins().fcmp(FloatCC::Equal, lenf, n);
         let room = self.b.ins().icmp(IntCC::UnsignedLessThan, elen, ecap);
-        let ok = self.b.ins().band(same, room);
+        let ok = match key {
+            None => self.b.ins().band(same, room),
+            Some(k) => {
+                let at = self.b.ins().fcmp(FloatCC::Equal, k, lenf);
+                let inside = self.b.ins().fcmp(FloatCC::LessThan, lenf, n);
+                let fits = self.b.ins().bor(same, inside);
+                let sp = self.b.ins().load(types::I8, TRUSTED, o, l.sparse as i32);
+                let dense = self.b.ins().icmp_imm(IntCC::Equal, sp, 0);
+                let a1 = self.b.ins().band(at, fits);
+                let a2 = self.b.ins().band(room, dense);
+                self.b.ins().band(a1, a2)
+            }
+        };
         self.b.ins().brif(ok, steps[6], &[], fail, &[]);
         self.b.switch_to_block(steps[6]);
         let ep = self.b.ins().load(types::I64, TRUSTED, o, l.elems_ptr as i32);
@@ -3870,11 +3890,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let nl = self.b.ins().iadd_imm_s(elen, 1);
         self.b.ins().store(TRUSTED, nl, o, l.elems_len as i32);
         let n1 = self.b.ins().fcvt_from_sint(types::F64, nl);
-        self.b.ins().store(TRUSTED, n1, vp, 0);
-        self.drop_range(base + 1, base + 3);
-        self.box_num(a, n1);
-        self.kill_after_push();
-        self.b.ins().jump(join, &[]);
+        let n2 = if key.is_some() { self.b.ins().select(same, n1, n) } else { n1 };
+        self.b.ins().store(TRUSTED, n2, vp, 0);
+        n2
     }
 
     fn emit_intrinsic(&mut self, base: usize, argc: u32, a: Value, cache: Value, payload: Value, isobj: Value, join: ir::Block) {
@@ -4076,9 +4094,14 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.cur_pc = pc;
         let _ = self.site(true);
         self.cur_pc = saved;
-        let Some(Site::Addr(a)) = self.memo.get(&(1u8, pc)).copied() else { return None };
-        let c = self.call_fb(a);
-        let (intr, nobj) = (c.intr, c.nobj);
+        let (intr, nobj) = match self.memo.get(&(1u8, pc)).copied() {
+            Some(Site::Addr(a)) => {
+                let c = self.call_fb(a);
+                (c.intr as i64, c.nobj as u64)
+            }
+            _ => (0, 0),
+        };
+        let (intr, nobj) = if intr == 0 || nobj == 0 { self.tni_intrinsic(pc, argc).unwrap_or((intr, nobj)) } else { (intr, nobj) };
         let id = intr as i64;
         let ok = if argc == 1 { matches!(id, 1..=5 | 8..=12 | 16 | 17 | 40..=55) } else { matches!(id, 6 | 7 | 13..=15 | 60) };
         if !ok || nobj == 0 {
@@ -5990,13 +6013,11 @@ impl<'a, 'b> Emitter<'a, 'b> {
                     self.stack.truncate(n - 2);
                 }
             }
-            Op::Call(argc) if self.tni_site(pc, *argc).is_some() => {
+            Op::Call(argc) if self.tni_site(pc, *argc).is_some() && !(self.tier2 && self.stack[self.stack.len() - *argc as usize..].iter().all(|o| matches!(o, Opd::Num(_))) && self.fused_intr(pc, *argc).is_some()) => {
                 let n = self.stack.len();
                 let base = n - (*argc as usize + 2);
                 let site = self.tni_site(pc, *argc).unwrap();
                 self.emit_tni_call(pc, base, *argc, &site);
-                self.stack.truncate(base);
-                self.stack.push(Opd::Mem);
             }
             Op::Tni(id, argc) => self.emit_tni_op(*id, *argc),
             Op::ArgCount => self.emit_arg_count(),

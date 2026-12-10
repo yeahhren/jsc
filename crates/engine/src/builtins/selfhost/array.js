@@ -6,6 +6,14 @@
       const len = __ov_lengthOf(O);
       if (!__ov_isCallable(callbackfn)) __ov_throwTypeError('callback is not a function');
       let k = 0;
+      if (__ov_cbArity(callbackfn, 3) === 1) {
+        while (k < len) {
+          if (!__ov_hasDense(O, k)) return __ov_forEachFrom(O, len, callbackfn, thisArg, k);
+          __ov_call(callbackfn, thisArg, __ov_denseGet(O, k));
+          k = k + 1;
+        }
+        return void 0;
+      }
       while (k < len) {
         if (!__ov_hasDense(O, k)) return __ov_forEachFrom(O, len, callbackfn, thisArg, k);
         __ov_call(callbackfn, thisArg, __ov_denseGet(O, k), k, O);
@@ -19,6 +27,14 @@
       if (!__ov_isCallable(callbackfn)) __ov_throwTypeError('callback is not a function');
       const A = __ov_speciesCreate(O, len);
       let k = 0;
+      if (__ov_cbArity(callbackfn, 3) === 1) {
+        while (k < len) {
+          if (!__ov_hasDense(O, k)) return __ov_mapFrom(O, len, callbackfn, thisArg, A, k);
+          __ov_createDataProp(A, k, __ov_call(callbackfn, thisArg, __ov_denseGet(O, k)));
+          k = k + 1;
+        }
+        return A;
+      }
       while (k < len) {
         if (!__ov_hasDense(O, k)) return __ov_mapFrom(O, len, callbackfn, thisArg, A, k);
         __ov_createDataProp(A, k, __ov_call(callbackfn, thisArg, __ov_denseGet(O, k), k, O));
@@ -33,6 +49,18 @@
       const A = __ov_speciesCreate(O, 0);
       let k = 0;
       let to = 0;
+      if (__ov_cbArity(callbackfn, 3) === 1) {
+        while (k < len) {
+          if (!__ov_hasDense(O, k)) return __ov_filterFrom(O, len, callbackfn, thisArg, A, k, to);
+          const v = __ov_denseGet(O, k);
+          if (__ov_call(callbackfn, thisArg, v)) {
+            __ov_createDataProp(A, to, v);
+            to = to + 1;
+          }
+          k = k + 1;
+        }
+        return A;
+      }
       while (k < len) {
         if (!__ov_hasDense(O, k)) return __ov_filterFrom(O, len, callbackfn, thisArg, A, k, to);
         const v = __ov_denseGet(O, k);
@@ -49,6 +77,14 @@
       const len = __ov_lengthOf(O);
       if (!__ov_isCallable(callbackfn)) __ov_throwTypeError('callback is not a function');
       let k = 0;
+      if (__ov_cbArity(callbackfn, 3) === 1) {
+        while (k < len) {
+          if (!__ov_hasDense(O, k)) return __ov_someFrom(O, len, callbackfn, thisArg, k, true);
+          if (__ov_call(callbackfn, thisArg, __ov_denseGet(O, k))) return true;
+          k = k + 1;
+        }
+        return false;
+      }
       while (k < len) {
         if (!__ov_hasDense(O, k)) return __ov_someFrom(O, len, callbackfn, thisArg, k, true);
         if (__ov_call(callbackfn, thisArg, __ov_denseGet(O, k), k, O)) return true;
@@ -61,6 +97,14 @@
       const len = __ov_lengthOf(O);
       if (!__ov_isCallable(callbackfn)) __ov_throwTypeError('callback is not a function');
       let k = 0;
+      if (__ov_cbArity(callbackfn, 3) === 1) {
+        while (k < len) {
+          if (!__ov_hasDense(O, k)) return __ov_someFrom(O, len, callbackfn, thisArg, k, false);
+          if (!__ov_call(callbackfn, thisArg, __ov_denseGet(O, k))) return false;
+          k = k + 1;
+        }
+        return true;
+      }
       while (k < len) {
         if (!__ov_hasDense(O, k)) return __ov_someFrom(O, len, callbackfn, thisArg, k, false);
         if (!__ov_call(callbackfn, thisArg, __ov_denseGet(O, k), k, O)) return false;
@@ -73,6 +117,15 @@
       const len = __ov_lengthOf(O);
       if (!__ov_isCallable(predicate)) __ov_throwTypeError('callback is not a function');
       let k = 0;
+      if (__ov_cbArity(predicate, 3) === 1) {
+        while (k < len) {
+          if (!__ov_hasDense(O, k)) return __ov_findFrom(O, len, predicate, thisArg, k, false);
+          const v = __ov_denseGet(O, k);
+          if (__ov_call(predicate, thisArg, v)) return v;
+          k = k + 1;
+        }
+        return void 0;
+      }
       while (k < len) {
         if (!__ov_hasDense(O, k)) return __ov_findFrom(O, len, predicate, thisArg, k, false);
         const v = __ov_denseGet(O, k);
@@ -86,6 +139,14 @@
       const len = __ov_lengthOf(O);
       if (!__ov_isCallable(predicate)) __ov_throwTypeError('callback is not a function');
       let k = 0;
+      if (__ov_cbArity(predicate, 3) === 1) {
+        while (k < len) {
+          if (!__ov_hasDense(O, k)) return __ov_findFrom(O, len, predicate, thisArg, k, true);
+          if (__ov_call(predicate, thisArg, __ov_denseGet(O, k))) return k;
+          k = k + 1;
+        }
+        return -1;
+      }
       while (k < len) {
         if (!__ov_hasDense(O, k)) return __ov_findFrom(O, len, predicate, thisArg, k, true);
         if (__ov_call(predicate, thisArg, __ov_denseGet(O, k), k, O)) return k;
@@ -103,6 +164,14 @@
         const first = __ov_reduceStart(O, len);
         acc = __ov_denseGet(first, 0);
         k = __ov_denseGet(first, 1);
+      }
+      if (__ov_cbArity(callbackfn, 4) === 2) {
+        while (k < len) {
+          if (!__ov_hasDense(O, k)) return __ov_reduceFrom(O, len, callbackfn, acc, k);
+          acc = __ov_call(callbackfn, void 0, acc, __ov_denseGet(O, k));
+          k = k + 1;
+        }
+        return acc;
       }
       while (k < len) {
         if (!__ov_hasDense(O, k)) return __ov_reduceFrom(O, len, callbackfn, acc, k);

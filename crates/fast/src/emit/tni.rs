@@ -184,7 +184,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.ins().jump(done, &[nan.into()]);
     }
 
-    fn tni_body(&mut self, id: u32, base: usize, opds: &[Opd], a: Value, fail: ir::Block, join: ir::Block) {
+    fn tni_body(&mut self, id: u32, base: usize, opds: &[Opd], a: Value, fail: ir::Block, join: ir::Block, num: bool) {
         let d = tni::decl(id);
         let vm = self.vm;
         let mut args = vec![vm];
@@ -221,9 +221,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let nh: Vec<bool> = opds.iter().map(|o| matches!(o, Opd::Num(_) | Opd::Int(_) | Opd::Bool(_))).collect();
         if d.ret == Ty::F64 && fs.len() == d.params.len() {
             if let Some(r) = self.tni_inline_f64(d, &fs) {
-                self.box_num(a, r);
-                self.drop_call_args(base, &nh);
-                self.b.ins().jump(join, &[]);
+                self.tni_num_out(num, a, r, base, &nh, join);
                 return;
             }
             if d.lower == lower::CHAR_CODE_AT && d.recv == Ty::Str {
@@ -232,9 +230,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 self.tni_char_code_at(args[1], fs[0], done);
                 self.b.switch_to_block(done);
                 let r = self.b.block_params(done)[0];
-                self.box_num(a, r);
-                self.drop_call_args(base, &nh);
-                self.b.ins().jump(join, &[]);
+                self.tni_num_out(num, a, r, base, &nh, join);
                 return;
             }
         }
@@ -255,9 +251,25 @@ impl<'a, 'b> Emitter<'a, 'b> {
             em.store_tag(a, 0);
             em.drop_call_args(base, &nh2);
         });
+        if let (true, Ty::F64, Some(r)) = (num, d.ret, r) {
+            self.tni_num_out(true, a, r, base, &nh, join);
+            return;
+        }
         self.tni_store_result(d, a, r);
         self.drop_call_args(base, &nh);
         self.b.ins().jump(join, &[]);
+    }
+
+    fn tni_num_out(&mut self, num: bool, a: Value, r: Value, base: usize, nh: &[bool], join: ir::Block) {
+        if num {
+            self.store_tag(a, 0);
+            self.drop_call_args(base, nh);
+            self.b.ins().jump(join, &[r.into()]);
+        } else {
+            self.box_num(a, r);
+            self.drop_call_args(base, nh);
+            self.b.ins().jump(join, &[]);
+        }
     }
 
     pub(super) fn emit_tni_call(&mut self, pc: usize, base: usize, argc: u32, site: &TniSite) {
@@ -274,6 +286,10 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let tbl = self.b.ins().load(types::I64, TRUSTED, vm, overture_engine::fast::VM_TNI);
         let join = self.blk();
         let bail = self.spec && site.ns && site.cands.iter().all(|i| tni::decl(*i).holder == Holder::Math);
+        let num = bail && site.cands.iter().all(|i| tni::decl(*i).ret == Ty::F64);
+        if num {
+            self.b.append_block_param(join, types::F64);
+        }
         self.cold_on();
         let generic = self.blk();
         self.cold_off();
@@ -284,7 +300,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             let next = if k + 1 < site.cands.len() { self.blk() } else { generic };
             self.b.ins().brif(hit, yes, &[], next, &[]);
             self.b.switch_to_block(yes);
-            self.tni_body(id, base, &opds, a, generic, join);
+            self.tni_body(id, base, &opds, a, generic, join, num);
             if next != generic {
                 self.b.switch_to_block(next);
             }
@@ -297,6 +313,13 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.b.ins().jump(join, &[]);
         }
         self.b.switch_to_block(join);
+        self.stack.truncate(base);
+        if num {
+            let r = self.b.block_params(join)[0];
+            self.stack.push(Opd::Num(r));
+        } else {
+            self.stack.push(Opd::Mem);
+        }
     }
 
     pub(super) fn emit_tni_op(&mut self, id: u32, argc: u32) {
@@ -305,6 +328,10 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let base = n - argc as usize;
         if matches!(d.lower, lower::HAS_DENSE | lower::DENSE_GET) && argc == 2 && self.layout.is_some() {
             self.emit_tni_dense(id, base);
+            return;
+        }
+        if d.lower == lower::CREATE_DATA_PROP && argc == 3 && self.layout.is_some() {
+            self.emit_tni_append(id, base);
             return;
         }
         let opds: Vec<Opd> = self.stack[base..n].to_vec();
@@ -388,18 +415,10 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.b.ins().jump(join, &[one.into()]);
         }
         self.b.switch_to_block(typed);
-        let isd = self.b.ins().icmp_imm_s(IntCC::Equal, kind, 1);
-        let kd = self.blk();
-        self.b.ins().brif(isd, kd, &[], slow, &[]);
-        self.b.switch_to_block(kd);
-        let off = self.b.ins().imul_imm_s(ii, 8);
-        let addr = self.b.ins().iadd(ep, off);
-        let x = self.load_f64_nohole(addr, slow);
         if get {
-            self.box_num(oa, x);
-            self.b.ins().jump(join, &[]);
+            self.typed_read(ii, ep, kind, oa, slow, join, false);
         } else {
-            self.b.ins().jump(join, &[one.into()]);
+            self.tni_typed_has(ii, ep, kind, slow, join);
         }
         self.b.switch_to_block(slow);
         self.spill_key(base + 1);
@@ -431,6 +450,87 @@ impl<'a, 'b> Emitter<'a, 'b> {
             let b = self.b.block_params(join)[0];
             self.stack.push(Opd::Bool(b));
         }
+    }
+
+    fn tni_typed_has(&mut self, ii: Value, ep: Value, kind: Value, slow: ir::Block, join: ir::Block) {
+        let one = self.b.ins().iconst(types::I8, 1);
+        let kd = self.blk();
+        let kn = self.blk();
+        let ki = self.blk();
+        let kb = self.blk();
+        let isd = self.b.ins().icmp_imm_s(IntCC::Equal, kind, 1);
+        self.b.ins().brif(isd, kd, &[], kn, &[]);
+        self.b.switch_to_block(kd);
+        let off = self.b.ins().imul_imm_s(ii, 8);
+        let addr = self.b.ins().iadd(ep, off);
+        let bits = self.b.ins().load(types::I64, TRUSTED, addr, 0);
+        let hole = self.b.ins().icmp_imm_s(IntCC::Equal, bits, overture_engine::elems::HOLE_BITS as i64);
+        self.b.ins().brif(hole, slow, &[], join, &[one.into()]);
+        self.b.switch_to_block(kn);
+        let isi = self.b.ins().icmp_imm_s(IntCC::Equal, kind, 3);
+        self.b.ins().brif(isi, ki, &[], kb, &[]);
+        self.b.switch_to_block(ki);
+        let off = self.b.ins().imul_imm_s(ii, 4);
+        let addr = self.b.ins().iadd(ep, off);
+        let xi = self.b.ins().load(types::I32, TRUSTED, addr, 0);
+        let hole = self.b.ins().icmp_imm_s(IntCC::Equal, xi, overture_engine::elems::HOLE_INT as i64);
+        self.b.ins().brif(hole, slow, &[], join, &[one.into()]);
+        self.b.switch_to_block(kb);
+        let addr = self.b.ins().iadd(ep, ii);
+        let bx = self.b.ins().load(types::I8, TRUSTED, addr, 0);
+        let hole = self.b.ins().icmp_imm_s(IntCC::Equal, bx, overture_engine::elems::HOLE_BOOL as i64);
+        self.b.ins().brif(hole, slow, &[], join, &[one.into()]);
+    }
+
+    fn emit_tni_append(&mut self, id: u32, base: usize) {
+        let d = tni::decl(id);
+        let l = self.layout.expect("layout");
+        self.materialize(base);
+        self.materialize(base + 2);
+        let slow = self.blk();
+        let join = self.blk();
+        let oa = self.pos(base);
+        let key = self.num_key(base + 1, slow);
+        let kf = match key {
+            Key::I(x) => self.int_to_f64(x),
+            Key::F(x) | Key::G(x) => x,
+        };
+        let skip: Vec<bool> = self.stack[base..base + 3].iter().map(|o| matches!(o, Opd::Num(_) | Opd::Int(_) | Opd::Bool(_))).collect();
+        let arg = self.pos(base + 2);
+        let _ = self.inline_append(&l, oa, arg, Some(kf), slow);
+        for (k, s) in skip.iter().enumerate() {
+            if !*s {
+                let p = self.pos(base + k);
+                self.drop_at(p);
+            }
+        }
+        self.store_word_imm(oa, overture_engine::value::UNDEFINED_BITS);
+        self.kill_after_push();
+        self.b.ins().jump(join, &[]);
+        self.b.switch_to_block(slow);
+        self.spill_key(base + 1);
+        self.tni_private_call(d, base, 3, &skip, oa);
+        self.b.ins().jump(join, &[]);
+        self.b.switch_to_block(join);
+        self.stack.truncate(base);
+        self.stack.push(Opd::Mem);
+    }
+
+    pub(super) fn tni_intrinsic(&self, pc: usize, argc: u32) -> Option<(i64, u64)> {
+        let site = self.tni_site(pc, argc)?;
+        if !site.ns {
+            return None;
+        }
+        let mut found = None;
+        for id in &site.cands {
+            if tni::decl(*id).holder != Holder::Math {
+                return None;
+            }
+            if let Some((k, w)) = tni::intrinsic(*id) {
+                found = Some((k as i64, w));
+            }
+        }
+        found
     }
 
     pub(super) fn emit_arg_count(&mut self) {

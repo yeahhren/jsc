@@ -1344,7 +1344,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.ins().iadd(ep, off)
     }
 
-    fn typed_read(&mut self, ii: Value, ep: Value, kind: Value, a: Value, slow: ir::Block, join: ir::Block, wn: bool) {
+    pub(super) fn typed_read(&mut self, ii: Value, ep: Value, kind: Value, a: Value, slow: ir::Block, join: ir::Block, wn: bool) {
         let kd = self.blk();
         let kb = self.blk();
         let isd = self.b.ins().icmp_imm(IntCC::Equal, kind, 1);

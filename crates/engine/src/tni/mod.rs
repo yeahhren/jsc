@@ -132,6 +132,7 @@ pub mod lower {
     pub const DENSE_GET: u16 = 41;
     pub const IS_CALLABLE: u16 = 42;
     pub const SAME_VALUE_ZERO: u16 = 43;
+    pub const CREATE_DATA_PROP: u16 = 44;
 }
 
 pub fn decl(id: u32) -> &'static Decl {
@@ -205,13 +206,27 @@ pub fn install(vm: &mut Vm) {
     }
     assert!(TABLE.len() <= EMPTY.len());
     let mut words = vec![NO_ENTRY; TABLE.len()];
+    let mut intrs = vec![(0u8, NO_ENTRY); TABLE.len()];
     for (i, d) in TABLE.iter().enumerate() {
         let Some(h) = holder_obj(vm, d.holder) else { continue };
         let Some(f) = native_fn(&h, d.name) else { continue };
         words[i] = Value::Obj(f.clone()).to_bits();
+        if let Class::Function(k) = &f.borrow().class {
+            if let FuncKind::Native(n) = &**k {
+                intrs[i] = (n.intr.get(), words[i]);
+            }
+        }
         vm.intr.protos.insert(d.sym, f);
     }
+    let _ = INTRS.set(intrs.into_boxed_slice());
     vm.tni = Box::leak(words.into_boxed_slice()).as_ptr();
+}
+
+static INTRS: std::sync::OnceLock<Box<[(u8, u64)]>> = std::sync::OnceLock::new();
+
+pub fn intrinsic(id: u32) -> Option<(u8, u64)> {
+    let (k, w) = *INTRS.get()?.get(id as usize)?;
+    (k != 0 && w != NO_ENTRY).then_some((k, w))
 }
 
 pub(crate) fn original(vm: &Vm, id: usize) -> Option<Obj> {

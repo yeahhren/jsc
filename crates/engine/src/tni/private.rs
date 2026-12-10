@@ -2,7 +2,7 @@ use super::{mkdecl, finish, lower as l, Decl, Eff, Entry, Generic, Holder, Ty};
 use crate::builtins::array::{define_index, get_index, has_index, index_key, length_of, species_create_ex};
 use crate::convert::same_value_zero;
 use crate::native::arg;
-use crate::object::{Class, Obj};
+use crate::object::{Class, FuncKind, Obj};
 use crate::property::{PropKey, Slot, CONFIGURABLE, HIDDEN};
 use crate::value::{JsResult, Value, View};
 use crate::vm::Vm;
@@ -45,6 +45,21 @@ fn len_of(vm: &mut Vm, a: &[Value]) -> JsResult<Value> {
 
 fn is_callable(_: &mut Vm, a: &[Value]) -> JsResult<Value> {
     Ok(Value::Bool(arg(a, 0).is_callable()))
+}
+
+fn cb_arity(_: &mut Vm, a: &[Value]) -> JsResult<Value> {
+    let f = arg(a, 0);
+    let max = num_of(&arg(a, 1));
+    if let View::Obj(o) = f.view() {
+        if let Class::Function(k) = &o.borrow().class {
+            if let FuncKind::Closure(c) = &**k {
+                if c.code.simple_params && c.code.args_slot.is_none() {
+                    return Ok(Value::Num((c.code.param_count as f64).min(max)));
+                }
+            }
+        }
+    }
+    Ok(Value::Num(max))
 }
 
 fn throw_type_error(vm: &mut Vm, a: &[Value]) -> JsResult<Value> {
@@ -110,11 +125,17 @@ pub fn define_fast(o: &Obj, k: f64, v: Value) -> Result<(), Value> {
         return Err(v);
     }
     let i = k as usize;
+    if i as f64 != k {
+        return Err(v);
+    }
     if d.props.array_len().is_some_and(|n| n as usize == i) {
         if d.props.array_push(v.clone()) {
             return Ok(());
         }
         return Err(v);
+    }
+    if d.props.array_len().is_some_and(|n| (n as usize) > i) {
+        return d.props.array_store_hole(i, v);
     }
     d.props.array_store_hole(i, v)
 }
@@ -377,6 +398,7 @@ wrappers! {
     ov_tni_p_to_object = to_object, [a];
     ov_tni_p_length_of = len_of, [a];
     ov_tni_p_is_callable = is_callable, [a];
+    ov_tni_p_cb_arity = cb_arity, [a, b];
     ov_tni_p_throw_type_error = throw_type_error, [a];
     ov_tni_p_has_dense = has_dense, [a, b];
     ov_tni_p_dense_get = dense_get, [a, b];
@@ -410,12 +432,13 @@ table! {
     ov_tni_p_to_object, "__ov_toObject", to_object, [Any], Any, T, l::NONE;
     ov_tni_p_length_of, "__ov_lengthOf", len_of, [Any], Any, J, l::NONE;
     ov_tni_p_is_callable, "__ov_isCallable", is_callable, [Any], Any, P, l::IS_CALLABLE;
+    ov_tni_p_cb_arity, "__ov_cbArity", cb_arity, [Any, Any], Any, P, l::NONE;
     ov_tni_p_throw_type_error, "__ov_throwTypeError", throw_type_error, [Any], Any, T, l::NONE;
     ov_tni_p_has_dense, "__ov_hasDense", has_dense, [Any, Any], Any, R, l::HAS_DENSE;
     ov_tni_p_dense_get, "__ov_denseGet", dense_get, [Any, Any], Any, R, l::DENSE_GET;
     ov_tni_p_has_property, "__ov_hasProperty", has_property, [Any, Any], Any, J, l::NONE;
     ov_tni_p_get, "__ov_get", get, [Any, Any], Any, J, l::NONE;
-    ov_tni_p_create_data_prop, "__ov_createDataProp", create_data_prop, [Any, Any, Any], Any, J, l::NONE;
+    ov_tni_p_create_data_prop, "__ov_createDataProp", create_data_prop, [Any, Any, Any], Any, J, l::CREATE_DATA_PROP;
     ov_tni_p_species_create, "__ov_speciesCreate", species_create, [Any, Any], Any, J, l::NONE;
     ov_tni_p_new_array, "__ov_newArray", new_array, [Any], Any, T, l::NONE;
     ov_tni_p_to_integer, "__ov_toIntegerOrInfinity", to_integer, [Any], Any, J, l::NONE;
