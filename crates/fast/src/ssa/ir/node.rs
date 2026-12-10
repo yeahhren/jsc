@@ -149,6 +149,7 @@ pub enum Kind {
     Intrinsic(u8),
     CheckNotEmpty,
     ForcePoint,
+    Reprofile,
     Retain,
     Release,
     Tick,
@@ -174,6 +175,7 @@ impl Kind {
             | Kind::PutByOffset { .. }
             | Kind::CheckCallee(_)
             | Kind::ForcePoint
+            | Kind::Reprofile
             | Kind::Retain
             | Kind::Release
             | Kind::Tick => Repr::None,

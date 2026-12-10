@@ -92,6 +92,7 @@ pub struct Lower<'a, 'b> {
     xfer: StackSlot,
     undef_ss: StackSlot,
     gen: Option<StackSlot>,
+    cx: Option<StackSlot>,
     vals: Vec<Option<Value>>,
     bools: HashMap<NodeId, Value>,
     blocks: Vec<Option<ir::Block>>,
@@ -180,6 +181,7 @@ impl<'a, 'b> Lower<'a, 'b> {
             xfer,
             undef_ss,
             gen,
+            cx: None,
             vals: vec![None; g.nodes.len()],
             bools: HashMap::new(),
             blocks: vec![None; g.blocks.len()],
@@ -1006,6 +1008,89 @@ impl<'a, 'b> Lower<'a, 'b> {
         self.b.block_params(join)[0]
     }
 
+    fn direct_call(&mut self, kids: &[Edge], argc: u32, site: u64) -> Value {
+        use overture_engine::fast::{CC_CODE, CC_ENV, CC_FF, CC_OBJ, CC_REALM, VM_DEPTH, VM_MAX_DEPTH, VM_REALM};
+        let vm = self.vm;
+        let join = self.b.create_block();
+        self.b.append_block_param(join, types::I32);
+        let slow = self.b.create_block();
+        self.b.set_cold_block(slow);
+        let cache = self.i64c(site as i64);
+        let f = self.val(kids[0]);
+        let isobj = self.tag_is(f, T_OBJ);
+        self.brto(isobj, slow);
+        let cobj = self.b.ins().load(types::I64, T, cache, CC_OBJ);
+        let same = self.b.ins().icmp(IntCC::Equal, f, cobj);
+        self.brto(same, slow);
+        let realm = self.b.ins().load(types::I32, T, vm, VM_REALM);
+        let crealm = self.b.ins().load(types::I32, T, cache, CC_REALM);
+        let sr = self.b.ins().icmp(IntCC::Equal, realm, crealm);
+        let depth = self.b.ins().load(types::I64, T, vm, VM_DEPTH);
+        let max = self.b.ins().load(types::I64, T, vm, VM_MAX_DEPTH);
+        let room = self.b.ins().icmp(IntCC::UnsignedLessThan, depth, max);
+        let ok = self.b.ins().band(sr, room);
+        self.brto(ok, slow);
+        let d1 = self.b.ins().iadd_imm(depth, 1);
+        self.b.ins().store(T, d1, vm, VM_DEPTH);
+        let cs = match self.cx {
+            Some(s) => s,
+            None => {
+                let s = slot(&mut self.b, 6);
+                self.cx = Some(s);
+                s
+            }
+        };
+        let cx = self.addr(cs, 0);
+        self.st(f, cx, 40);
+        let code = self.b.ins().load(types::I64, T, cache, CC_CODE);
+        self.st(code, cx, 0);
+        let env = self.b.ins().load(types::I64, T, cache, CC_ENV);
+        self.st(env, cx, 8);
+        let this = self.w(1);
+        self.st(this, cx, 16);
+        let keep = self.b.ins().iadd_imm(cx, 40);
+        self.st(keep, cx, 24);
+        let zero = self.i64c(0);
+        self.st(zero, cx, 32);
+        let ff = self.b.ins().load(types::I64, T, cache, CC_FF);
+        let args = self.w(2);
+        let ac = self.i32c(argc as i64);
+        let out = self.w(0);
+        let sig = self.b.import_signature(crate::emit::fast_sig(self.b.func.signature.call_conv));
+        let c = self.b.ins().call_indirect(sig, ff, &[vm, cx, args, ac, out]);
+        let st = self.b.inst_results(c)[0];
+        self.b.ins().store(T, depth, vm, VM_DEPTH);
+        let good = self.b.create_block();
+        let bad = self.b.create_block();
+        self.b.set_cold_block(bad);
+        self.b.ins().brif(st, bad, &[], good, &[]);
+        self.b.switch_to_block(bad);
+        let out = self.w(0);
+        let r = self.ld(out, 0);
+        let e = self.exc_addr();
+        self.st(r, e, 0);
+        self.st(f, out, 0);
+        let one = self.i32c(1);
+        self.b.ins().jump(join, &[one.into()]);
+        self.b.switch_to_block(good);
+        for k in kids {
+            if self.g.may_rc(k.node()) {
+                let v = self.val(*k);
+                self.release(v);
+            }
+        }
+        let z = self.i32c(0);
+        self.b.ins().jump(join, &[z.into()]);
+        self.b.switch_to_block(slow);
+        let d = self.w(0);
+        let e = self.exc_addr();
+        let ac = self.i32c(argc as i64);
+        let st = self.call("ov_f_call_cached", &[vm, ac, d, e, cache]).unwrap();
+        self.b.ins().jump(join, &[st.into()]);
+        self.b.switch_to_block(join);
+        self.b.block_params(join)[0]
+    }
+
     fn canon(&mut self, w: Value) -> Value {
         let big = self.b.ins().icmp_imm(IntCC::UnsignedGreaterThanOrEqual, w, NUM_LIMIT as i64);
         let c = self.i64c(overture_engine::value::CANON_NAN as i64);
@@ -1242,6 +1327,12 @@ impl<'a, 'b> Lower<'a, 'b> {
         let done = self.b.create_block();
         self.b.ins().brif(hit, call, &[], done, &[]);
         self.b.switch_to_block(call);
+        self.deny_call(owner, pc);
+        self.b.ins().jump(done, &[]);
+        self.b.switch_to_block(done);
+    }
+
+    fn deny_call(&mut self, owner: usize, pc: u32) {
         let mut sig = ir::Signature::new(self.b.func.signature.call_conv);
         sig.params.push(ir::AbiParam::new(types::I64));
         sig.params.push(ir::AbiParam::new(types::I32));
@@ -1252,8 +1343,6 @@ impl<'a, 'b> Lower<'a, 'b> {
         let pcv = self.i32c(pc as i64);
         let osr = self.i32c(self.g.osr.is_some() as i64);
         self.b.ins().call_indirect(sr, fp, &[ow, pcv, osr]);
-        self.b.ins().jump(done, &[]);
-        self.b.switch_to_block(done);
     }
 
     fn optr(&mut self, e: Edge) -> Value {
@@ -1994,12 +2083,9 @@ impl<'a, 'b> Lower<'a, 'b> {
             }
             Kind::Call { argc, site } => {
                 self.put(&node.kids, 0);
-                let d = self.w(0);
-                let e = self.exc_addr();
-                let ac = self.i32c(*argc as i64);
-                let s = self.i64c(*site as i64);
-                let st = self.call("ov_f_call_cached", &[vm, ac, d, e, s]).unwrap();
-                self.check(st, n, Some((0, node.kids.len())));
+                let kids = node.kids.clone();
+                let st = self.direct_call(&kids, *argc, *site);
+                self.check(st, n, Some((0, kids.len())));
                 let d = self.w(0);
                 Some(self.ld(d, 0))
             }
@@ -2180,6 +2266,12 @@ impl<'a, 'b> Lower<'a, 'b> {
                 let a = self.val(node.kids[0]);
                 let bad = self.b.ins().icmp_imm(IntCC::Equal, a, EMPTY_BITS as i64);
                 self.exit_if(bad, n);
+                None
+            }
+            Kind::Reprofile => {
+                if let Some((owner, _)) = self.counts {
+                    self.deny_call(owner, node.pc | crate::ssa::build::REACHED);
+                }
                 None
             }
             Kind::ForcePoint => {

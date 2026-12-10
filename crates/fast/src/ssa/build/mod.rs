@@ -81,6 +81,8 @@ pub fn literal_width(code: &FuncCode, plan: &Plan, pc: usize) -> usize {
     n.min(64)
 }
 
+pub const REACHED: u32 = 1 << 31;
+
 pub fn build(code: &FuncCode, plan: &Plan, sites: &SiteAddrs, osr: Option<usize>, deny: HashSet<u32>) -> R<Graph> {
     if plan.env_mode {
         return unsupported("env mode");
@@ -504,6 +506,16 @@ impl<'a> Builder<'a> {
         self.stack.pop();
         self.stack.push(v);
         true
+    }
+
+    fn unreached(&self, pc: usize, site: u64) -> bool {
+        let o = overture_base::options();
+        if self.g.osr.is_none() || !o.ssa_unreached || o.ssa_exit_limit == 0 || site == 0 || self.deny.contains(&(pc as u32 | REACHED)) {
+            return false;
+        }
+        let c = unsafe { &*(site as *const overture_engine::fast::CallCache) };
+        let (obj, nobj, pad) = unsafe { (std::ptr::read_volatile(&c.obj), std::ptr::read_volatile(&c.nobj), std::ptr::read_volatile(&c.pad)) };
+        obj == 0 && nobj == 0 && pad == 0
     }
 
     fn spec_local(&self, l: usize) -> bool {
@@ -941,6 +953,11 @@ impl<'a> Builder<'a> {
             }
             Op::Call(argc) => {
                 let site = self.site(&self.sites.calls, self.rank[pc].0, "call")?;
+                if self.unreached(pc, site) {
+                    self.emit(pc, Kind::Reprofile, vec![]);
+                    self.exit_here(pc);
+                    return Ok(true);
+                }
                 if self.inline_props && *argc == 1 {
                     let id = unsafe { std::ptr::read_volatile((site as usize + overture_engine::fast::CC_INTR as usize) as *const u32) };
                     let nobj = unsafe { std::ptr::read_volatile((site as usize + overture_engine::fast::CC_NOBJ as usize) as *const u64) };

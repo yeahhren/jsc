@@ -28,7 +28,9 @@ pub extern "C" fn ov_ssa_deny(owner: u64, pc: u32, osr: u32) {
         if !e.pcs.insert(pc) {
             return;
         }
-        e.jettisons += 1;
+        if pc & crate::ssa::build::REACHED == 0 {
+            e.jettisons += 1;
+        }
     }
     if overture_base::log::enabled(overture_base::log::Level::Debug, "ssa") {
         let name = unsafe { (*(owner as *const FuncCode)).name.to_string() };
