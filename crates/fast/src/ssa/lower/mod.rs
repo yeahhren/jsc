@@ -1,3 +1,5 @@
+mod heap;
+
 use crate::plan::Plan;
 use crate::ssa::ir::*;
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
@@ -253,7 +255,7 @@ impl<'a, 'b> Lower<'a, 'b> {
         self.b.ins().icmp_imm(IntCC::UnsignedGreaterThanOrEqual, v, NUM_LIMIT as i64)
     }
 
-    fn box_f64(&mut self, x: Value) -> Value {
+    fn box_num(&mut self, x: Value) -> Value {
         self.b.ins().bitcast(types::I64, MemFlagsData::new(), x)
     }
 
@@ -288,9 +290,7 @@ impl<'a, 'b> Lower<'a, 'b> {
         self.b.ins().brif(c, yes, &[], cont, &[]);
         self.b.switch_to_block(yes);
         let p = self.b.ins().band_imm(v, PTR_MASK as i64);
-        let rc = self.b.ins().load(types::I64, self.heap, p, 0);
-        let n = self.b.ins().iadd_imm(rc, 1);
-        self.b.ins().store(self.heap, n, p, 0);
+        heap::retain_ptr(&mut self.b, p);
         self.b.ins().jump(cont, &[]);
         self.b.switch_to_block(cont);
     }
@@ -306,13 +306,7 @@ impl<'a, 'b> Lower<'a, 'b> {
         self.b.ins().brif(c, yes, &[], cont, &[]);
         self.b.switch_to_block(yes);
         let p = self.b.ins().band_imm(v, PTR_MASK as i64);
-        let rc = self.b.ins().load(types::I64, self.heap, p, 0);
-        let one = self.b.ins().icmp_imm(IntCC::Equal, rc, 1);
-        self.b.ins().brif(one, last, &[], dec, &[]);
-        self.b.switch_to_block(dec);
-        let n = self.b.ins().iadd_imm(rc, -1);
-        self.b.ins().store(self.heap, n, p, 0);
-        self.b.ins().jump(cont, &[]);
+        heap::release_ptr(&mut self.b, p, last, dec, cont);
         self.b.switch_to_block(last);
         let tmp = self.tmp;
         let a0 = self.addr(tmp, 0);
@@ -323,12 +317,8 @@ impl<'a, 'b> Lower<'a, 'b> {
     }
 
     fn obj_ptr(&mut self, w: Value) -> Value {
-        let idx = self.b.ins().ireduce(types::I32, w);
-        let idx = self.b.ins().uextend(types::I64, idx);
-        let off = self.b.ins().ishl_imm(idx, 3);
-        let base = self.b.ins().load(types::I64, self.meta, self.vm, overture_engine::fast::VM_HANDLES);
-        let a = self.b.ins().iadd(base, off);
-        self.b.ins().load(types::I64, self.meta, a, 0)
+        let vm = self.vm;
+        heap::obj_ptr(&mut self.b, vm, w)
     }
 
     fn tag_is(&mut self, v: Value, tag: u64) -> Value {
@@ -700,7 +690,7 @@ impl<'a, 'b> Lower<'a, 'b> {
         self.b.switch_to_block(ki);
         let xi = self.b.ins().fcvt_to_sint_sat(types::I32, x);
         let back = self.b.ins().fcvt_from_sint(types::F64, xi);
-        let bb = self.box_f64(back);
+        let bb = self.box_num(back);
         let exact = self.b.ins().icmp(IntCC::Equal, bb, xw);
         let nm = self.b.ins().icmp_imm(IntCC::NotEqual, xi, i32::MIN as i64);
         let iok = self.b.ins().band(exact, nm);
@@ -720,7 +710,7 @@ impl<'a, 'b> Lower<'a, 'b> {
         self.b.ins().store(m, nl, o, l.elems_len as i32);
         let n1 = self.b.ins().fcvt_from_sint(types::F64, nl);
         self.b.ins().store(self.heap, n1, vp, 0);
-        let n1w = self.box_f64(n1);
+        let n1w = self.box_num(n1);
         self.b.ins().jump(join, &[n1w.into()]);
         self.b.switch_to_block(grow);
         let (d0, d1) = (self.w(0), self.w(1));
@@ -1155,7 +1145,9 @@ impl<'a, 'b> Lower<'a, 'b> {
                 if let Some(m) = self.lay.mem_of[k] {
                     self.st(v, fa, (m * 8) as i32);
                 } else if let Some(x) = self.lay.xfer_of[k] {
-                    self.st(v, xa, (x * 8) as i32);
+                    let sa = self.b.ins().iadd_imm(xa, (x * 8) as i64);
+                    let xv = self.f(v);
+                    heap::box_f64(&mut self.b, sa, xv);
                 }
             } else {
                 let off = ((self.lay.nmem + k - nl) * 8) as i32;
@@ -1326,7 +1318,7 @@ impl<'a, 'b> Lower<'a, 'b> {
         let sp = self.b.ins().band_imm(a, PTR_MASK as i64);
         let len = self.b.ins().load(types::I32, T, sp, 8);
         let lf = self.b.ins().fcvt_from_uint(types::F64, len);
-        let lw = self.box_f64(lf);
+        let lw = self.box_num(lf);
         self.b.ins().jump(join, &[lw.into()]);
         self.b.switch_to_block(objb);
         let o = self.obj_ptr(a);
@@ -1403,7 +1395,7 @@ impl<'a, 'b> Lower<'a, 'b> {
         let hole = self.b.ins().icmp_imm(IntCC::Equal, xi, HOLE_INT as i64);
         self.exit_if(hole, n);
         let xf = self.b.ins().fcvt_from_sint(types::F64, xi);
-        let xw = self.box_f64(xf);
+        let xw = self.box_num(xf);
         self.b.ins().jump(join, &[xw.into()]);
         self.b.switch_to_block(join);
         self.b.block_params(join)[0]
@@ -1484,6 +1476,80 @@ impl<'a, 'b> Lower<'a, 'b> {
         let r = self.call("ov_f_truthy_ref", &[a]).unwrap();
         let t = self.b.ins().icmp_imm(IntCC::NotEqual, r, 0);
         self.b.ins().jump(join, &[t.into()]);
+        self.b.switch_to_block(join);
+        self.b.block_params(join)[0]
+    }
+
+    fn to_i32(&mut self, x: Value, slow: ir::Block) -> Value {
+        let wi = self.b.ins().fcvt_to_sint_sat(types::I64, x);
+        let lo = self.b.ins().icmp_imm(IntCC::Equal, wi, i64::MIN);
+        let hi = self.b.ins().icmp_imm(IntCC::Equal, wi, i64::MAX);
+        let out = self.b.ins().bor(lo, hi);
+        let ok = self.b.create_block();
+        self.b.ins().brif(out, slow, &[], ok, &[]);
+        self.b.switch_to_block(ok);
+        self.b.ins().ireduce(types::I32, wi)
+    }
+
+    fn int_op(&mut self, c: u8, x: Value, y: Value) -> Value {
+        let join = self.b.create_block();
+        self.b.append_block_param(join, types::F64);
+        let slow = self.b.create_block();
+        self.b.set_cold_block(slow);
+        if c == 4 {
+            let xi = self.b.ins().fcvt_to_sint_sat(types::I32, x);
+            let yi = self.b.ins().fcvt_to_sint_sat(types::I32, y);
+            let xb = self.b.ins().fcvt_from_sint(types::F64, xi);
+            let yb = self.b.ins().fcvt_from_sint(types::F64, yi);
+            let xbw = self.box_num(xb);
+            let ybw = self.box_num(yb);
+            let xw = self.box_num(x);
+            let yw = self.box_num(y);
+            let ex = self.b.ins().icmp(IntCC::Equal, xbw, xw);
+            let ey = self.b.ins().icmp(IntCC::Equal, ybw, yw);
+            let nn = self.b.ins().icmp_imm(IntCC::SignedGreaterThanOrEqual, xi, 0);
+            let yp = self.b.ins().icmp_imm(IntCC::SignedGreaterThan, yi, 0);
+            let a1 = self.b.ins().band(ex, ey);
+            let a2 = self.b.ins().band(nn, yp);
+            let ok = self.b.ins().band(a1, a2);
+            let fast = self.b.create_block();
+            self.b.ins().brif(ok, fast, &[], slow, &[]);
+            self.b.switch_to_block(fast);
+            let r = self.b.ins().srem(xi, yi);
+            let rf = self.b.ins().fcvt_from_sint(types::F64, r);
+            self.b.ins().jump(join, &[rf.into()]);
+        } else {
+            let a = self.to_i32(x, slow);
+            let b = self.to_i32(y, slow);
+            let r = match c {
+                6 => self.b.ins().band(a, b),
+                7 => self.b.ins().bor(a, b),
+                8 => self.b.ins().bxor(a, b),
+                9 => {
+                    let s = self.b.ins().band_imm(b, 31);
+                    self.b.ins().ishl(a, s)
+                }
+                10 => {
+                    let s = self.b.ins().band_imm(b, 31);
+                    self.b.ins().sshr(a, s)
+                }
+                _ => {
+                    let s = self.b.ins().band_imm(b, 31);
+                    self.b.ins().ushr(a, s)
+                }
+            };
+            let rf = if c == 11 {
+                let u = self.b.ins().uextend(types::I64, r);
+                self.b.ins().fcvt_from_sint(types::F64, u)
+            } else {
+                self.b.ins().fcvt_from_sint(types::F64, r)
+            };
+            self.b.ins().jump(join, &[rf.into()]);
+        }
+        self.b.switch_to_block(slow);
+        let code = self.i32c(c as i64);
+        let r = self.call("ov_f_numop", &[code, x, y]).unwrap();
+        self.b.ins().jump(join, &[r.into()]);
         self.b.switch_to_block(join);
         self.b.block_params(join)[0]
     }
@@ -1578,8 +1644,9 @@ impl<'a, 'b> Lower<'a, 'b> {
                     if let Some(m) = self.lay.mem_of[k] {
                         Some(self.b.ins().load(types::I64, T, fr, (m * 8) as i32))
                     } else if let Some(x) = self.lay.xfer_of[k] {
-                        let f = self.b.ins().load(types::F64, T, xf, (x * 8) as i32);
-                        let w = self.box_f64(f);
+                        let sa = self.b.ins().iadd_imm(xf, (x * 8) as i64);
+                        let f = heap::unbox_f64(&mut self.b, sa);
+                        let w = self.box_num(f);
                         Some(self.canon(w))
                     } else {
                         Some(self.i64c(UNDEFINED_BITS as i64))
@@ -1629,8 +1696,59 @@ impl<'a, 'b> Lower<'a, 'b> {
             Kind::NumBinop(c) => {
                 let (a, b) = (self.val(node.kids[0]), self.val(node.kids[1]));
                 let (x, y) = (self.f(a), self.f(b));
-                let r = self.fop(*c, x, y);
+                let r = if *c == 4 || (6..=11).contains(c) { self.int_op(*c, x, y) } else { self.fop(*c, x, y) };
                 Some(self.i(r))
+            }
+            Kind::CharCodeAt => {
+                let s = self.val(node.kids[0]);
+                let xw = self.val(node.kids[1]);
+                let x = self.f(xw);
+                let nstr = self.b.ins().ushr_imm(s, TAG_SHIFT as i64);
+                let bad = self.b.ins().icmp_imm(IntCC::NotEqual, nstr, T_STR as i64);
+                self.exit_if(bad, n);
+                let hp = self.b.ins().band_imm(s, PTR_MASK as i64);
+                let len32 = self.b.ins().load(types::I32, self.heap, hp, 8);
+                let len = self.b.ins().uextend(types::I64, len32);
+                let ptr = self.b.ins().load(types::I64, self.heap, hp, 16);
+                let xi = self.b.ins().fcvt_to_sint_sat(types::I64, x);
+                let inside = self.b.ins().icmp(IntCC::UnsignedLessThan, xi, len);
+                let fin = self.b.create_block();
+                self.b.append_block_param(fin, types::F64);
+                let read = self.b.create_block();
+                let outside = self.b.create_block();
+                self.b.ins().brif(inside, read, &[], outside, &[]);
+                self.b.switch_to_block(read);
+                let off = self.b.ins().ishl_imm(xi, 1);
+                let addr = self.b.ins().iadd(ptr, off);
+                let unit = self.b.ins().load(types::I16, self.heap, addr, 16);
+                let wide = self.b.ins().uextend(types::I64, unit);
+                let r = self.b.ins().fcvt_from_uint(types::F64, wide);
+                self.b.ins().jump(fin, &[r.into()]);
+                self.b.switch_to_block(outside);
+                let nan = self.b.ins().f64const(f64::NAN);
+                self.b.ins().jump(fin, &[nan.into()]);
+                self.b.switch_to_block(fin);
+                let r = self.b.block_params(fin)[0];
+                let w = self.box_num(r);
+                Some(self.canon(w))
+            }
+            Kind::FromCharCode => {
+                let xw = self.val(node.kids[0]);
+                let x = self.f(xw);
+                let xi = self.b.ins().fcvt_to_sint_sat(types::I64, x);
+                let back = self.b.ins().fcvt_from_sint(types::F64, xi);
+                let exact = self.b.ins().fcmp(FloatCC::Equal, back, x);
+                let small = self.b.ins().icmp_imm(IntCC::UnsignedLessThan, xi, 256);
+                let ok = self.b.ins().band(exact, small);
+                let bad = self.b.ins().icmp_imm(IntCC::Equal, ok, 0);
+                self.exit_if(bad, n);
+                let vm = self.vm;
+                let table = self.b.ins().load(types::I64, self.meta, vm, overture_engine::fast::VM_SINGLES);
+                let off = self.b.ins().ishl_imm(xi, 3);
+                let src = self.b.ins().iadd(table, off);
+                let w = self.b.ins().load(types::I64, self.meta, src, 0);
+                self.retain(w);
+                Some(w)
             }
             Kind::Binop(c) => {
                 let (a, b) = (self.val(node.kids[0]), self.val(node.kids[1]));
@@ -2004,7 +2122,7 @@ impl<'a, 'b> Lower<'a, 'b> {
                     None => None,
                 };
                 let r = self.intr_calc(*id as i64, x, y);
-                let rb = self.box_f64(r);
+                let rb = self.box_num(r);
                 let rb = self.canon(rb);
                 Some(rb)
             }

@@ -285,7 +285,7 @@ impl Worker {
     }
 
     fn run(&mut self, attempts: Vec<Attempt>, owner: usize, cancel: &AtomicBool) -> (std::result::Result<Output, String>, Option<Arc<Feedback>>) {
-        if attempts.iter().any(|a| a.osr.is_some()) {
+        if attempts.len() == 1 && attempts[0].osr.is_some() {
             for a in attempts.iter() {
                 if let Some(f) = self.ssa_osr(a, owner) {
                     return (Ok(Output::Quick(f)), Some(a.sites.fb.clone()));

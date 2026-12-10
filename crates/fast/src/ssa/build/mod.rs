@@ -834,7 +834,8 @@ impl<'a> Builder<'a> {
                 let both = self.known_number(a) && self.known_number(b);
                 let one = self.known_number(a) || self.known_number(b);
                 let arith = overture_base::options().ssa_spec && ((1..=3).contains(&c) || (c == 0 && one));
-                if c <= 3 && (both || arith || self.hint_num(pc)) {
+                let intop = c == 4 || (6..=11).contains(&c);
+                if (c <= 3 && (both || arith || self.hint_num(pc))) || (intop && overture_base::options().ssa_spec && (both || self.hint_num(pc))) {
                     self.check_num(pc, a);
                     self.check_num(pc, b);
                     let kids = self.popn(2)?;
@@ -924,6 +925,21 @@ impl<'a> Builder<'a> {
                     let id = unsafe { std::ptr::read_volatile((site as usize + overture_engine::fast::CC_INTR as usize) as *const u32) };
                     let nobj = unsafe { std::ptr::read_volatile((site as usize + overture_engine::fast::CC_NOBJ as usize) as *const u64) };
                     let x = self.peek(0);
+                    if site != 0 && (id == 30 || id == 31) && nobj != 0 {
+                        self.check_num(pc, x);
+                        let f = self.peek(2);
+                        self.emit(pc, Kind::CheckCallee(nobj), vec![f]);
+                        let this = self.peek(1);
+                        let x = self.peek(0);
+                        let r = if id == 30 {
+                            self.emit(pc, Kind::CharCodeAt, vec![this, x])
+                        } else {
+                            self.emit(pc, Kind::FromCharCode, vec![x])
+                        };
+                        self.popn(3)?;
+                        self.push(r);
+                        return Ok(false);
+                    }
                     if site != 0 && id == 32 && nobj != 0 && self.known_number(x) {
                         let f = self.peek(2);
                         self.emit(pc, Kind::CheckCallee(nobj), vec![f]);

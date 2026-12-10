@@ -135,6 +135,8 @@ pub enum Kind {
     HofGuard(u32),
     HofElem,
     PushNum,
+    CharCodeAt,
+    FromCharCode,
     CheckNum,
     CheckShape { shape: u64, named: bool },
     GetByOffset { idx: u32, holder: u64, hshape: u64, num: bool },
@@ -216,6 +218,8 @@ impl Kind {
                 | Kind::LoadGlobal { .. }
                 | Kind::CheckCallee(_)
                 | Kind::PushNum
+                | Kind::CharCodeAt
+                | Kind::FromCharCode
         )
     }
 
@@ -271,7 +275,8 @@ impl Kind {
         match self {
             Kind::Const(b) => SpecType::of_bits(*b),
             Kind::NumBinop(_) | Kind::CheckNum | Kind::GetLength | Kind::Intrinsic(_) => SpecType::NUMBER,
-            Kind::GetByOffset { num: true, .. } | Kind::PushNum => SpecType::NUMBER,
+            Kind::GetByOffset { num: true, .. } | Kind::PushNum | Kind::CharCodeAt => SpecType::NUMBER,
+            Kind::FromCharCode => SpecType::STRING,
             Kind::NumCmp(_) | Kind::Cmp(_) | Kind::Not => SpecType::BOOL,
             Kind::NewObject(_) => SpecType::OBJ_ORDINARY,
             Kind::NewArray => SpecType::ARRAY,
