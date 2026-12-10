@@ -31,7 +31,7 @@ unsafe impl Send for Handle {}
 
 pub struct Sampler {
     stop: Arc<AtomicBool>,
-    join: Option<std::thread::JoinHandle<(HashMap<u64, u32>, HashMap<u64, u32>, HashMap<[u64; 8], u32>)>>,
+    join: Option<std::thread::JoinHandle<(HashMap<u64, u32>, HashMap<u64, u32>, HashMap<[u64; 40], u32>)>>,
 }
 
 pub fn start() -> Option<Sampler> {
@@ -52,7 +52,7 @@ pub fn start() -> Option<Sampler> {
         let target = target;
         let mut counts: HashMap<u64, u32> = HashMap::new();
         let mut callers: HashMap<u64, u32> = HashMap::new();
-        let mut chains: HashMap<[u64; 8], u32> = HashMap::new();
+        let mut chains: HashMap<[u64; 40], u32> = HashMap::new();
         unsafe {
             SymSetOptions(0x2 | 0x10);
             SymInitialize(GetCurrentProcess(), std::ptr::null(), 1);
@@ -62,7 +62,7 @@ pub fn start() -> Option<Sampler> {
             std::thread::sleep(std::time::Duration::from_micros(500));
             let mut rip = 0u64;
             let mut caller = 0u64;
-            let mut chain = [0u64; 8];
+            let mut chain = [0u64; 40];
             unsafe {
                 if SuspendThread(target.0) == u32::MAX {
                     continue;
@@ -101,7 +101,7 @@ pub fn start() -> Option<Sampler> {
                     fr[48..56].copy_from_slice(&rsp.to_le_bytes());
                     fr[60..64].copy_from_slice(&3u32.to_le_bytes());
                     chain[0] = rip;
-                    for k in 1..8 {
+                    for k in 1..40 {
                         let ok = StackWalk64(0x8664, GetCurrentProcess(), target.0, fr.as_mut_ptr(), ctx.0.as_mut_ptr() as *mut c_void, std::ptr::null(), SymFunctionTableAccess64, SymGetModuleBase64, std::ptr::null());
                         if ok == 0 {
                             break;
@@ -200,21 +200,40 @@ impl Sampler {
                 if SymFromAddr(p, addr, &mut disp, buf.as_mut_ptr()) != 0 {
                     let len = u32::from_le_bytes(buf[76..80].try_into().unwrap()) as usize;
                     let n = String::from_utf8_lossy(&buf[84..84 + len.min(512)]).to_string();
-                    n.chars().take(50).collect()
+                    n.chars().take(90).collect()
                 } else {
                     format!("{:#x}", addr >> 12 << 12)
                 }
             };
             let mut agg: HashMap<String, u32> = HashMap::new();
+            let mut incl: HashMap<String, u32> = HashMap::new();
+            let mut busy = 0u32;
+            let mut cache: HashMap<u64, String> = HashMap::new();
             for (ch, n) in &chains {
-                let names: Vec<String> = ch.iter().take_while(|a| **a != 0).map(|a| name_of(*a)).collect();
-                if names[0].contains("WaitForAlert") || names[0].contains("NtDeviceIoControl") {
-                    *agg.entry(names.join(" < ")).or_insert(0) += n;
+                let names: Vec<String> = ch.iter().take_while(|a| **a != 0).map(|a| cache.entry(*a).or_insert_with(|| name_of(*a)).clone()).collect();
+                if names[0].contains("WaitForAlert") {
+                    continue;
                 }
+                busy += n;
+                let mut seen: std::collections::HashSet<&String> = std::collections::HashSet::new();
+                for nm in &names {
+                    if seen.insert(nm) {
+                        *incl.entry(nm.clone()).or_insert(0) += n;
+                    }
+                }
+                if names[0].contains("NtDeviceIoControl") {
+                    *agg.entry(names.iter().take(8).cloned().collect::<Vec<_>>().join(" < ")).or_insert(0) += n;
+                }
+            }
+            let mut iv: Vec<_> = incl.into_iter().collect();
+            iv.sort_by(|a, b| b.1.cmp(&a.1));
+            eprintln!("--- inclusive (busy samples {busy})");
+            for (k, n) in iv.iter().take(70) {
+                eprintln!("  incl {:5.1}%  {}", *n as f64 * 100.0 / busy.max(1) as f64, k);
             }
             let mut av: Vec<_> = agg.into_iter().collect();
             av.sort_by(|a, b| b.1.cmp(&a.1));
-            for (k, n) in av.iter().take(14) {
+            for (k, n) in av.iter().take(6) {
                 eprintln!("  chain {:5}  {}", n, k);
             }
         }
