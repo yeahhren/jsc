@@ -11,7 +11,23 @@ pub struct IterRecord {
 }
 
 impl Vm {
+    fn array_iter_method(&self, o: &Obj) -> Option<Obj> {
+        let ap = &self.intr.array_proto;
+        {
+            let d = o.borrow();
+            if !matches!(d.class, crate::object::Class::Array) || d.props.has_dict() || d.props.named_count() != 1 || !d.proto.as_ref().is_some_and(|p| p.ptr_eq(ap)) {
+                return None;
+            }
+        }
+        crate::watch::guard_obj(crate::watch::P_ARRAY_ITER, ap, || PropKey::Sym(self.sym.iterator.clone()))
+    }
+
     pub fn get_iterator(&mut self, v: &Value) -> JsResult<IterRecord> {
+        if let View::Obj(o) = v.view() {
+            if let Some(m) = self.array_iter_method(o) {
+                return self.iterator_from_method(v, &Value::Obj(m));
+            }
+        }
         let key = PropKey::Sym(self.sym.iterator.clone());
         let method = self.get_v(v, &key)?;
         if !method.is_callable() {

@@ -615,17 +615,40 @@ fn mark(obj: &Obj, name: &str, f: Fast) {
 
 pub const HOF_NAMES: [&str; 8] = ["map", "filter", "forEach", "reduce", "some", "every", "find", "findIndex"];
 
+thread_local! {
+    static HOF_FNS: std::cell::RefCell<[(u64, u64); 8]> = const { std::cell::RefCell::new([(0, 0); 8]) };
+}
+
 pub fn hof_guard(vm: &mut Vm, recv: &Value, id: u32) -> bool {
     let Some(name) = HOF_NAMES.get(id as usize) else { return false };
     let View::Obj(o) = recv.view() else { return false };
     if !unsafe { plain_array(vm as *mut Vm, o) } {
         return false;
     }
-    let Some(want) = vm.intr.protos.get(hof_key(id)) else { return false };
     let ap = &vm.intr.array_proto;
     if !ap.borrow().props.no_indexed() || !vm.intr.object_proto.borrow().props.no_indexed() {
         return false;
     }
+    if let Some(f) = crate::watch::guard_obj(crate::watch::P_HOF + id, ap, || PropKey::from(*name)) {
+        let ok = HOF_FNS.with(|h| {
+            let mut h = h.borrow_mut();
+            let slot = &mut h[id as usize];
+            if slot.0 != ap.0.word() {
+                *slot = (ap.0.word(), vm.intr.protos.get(hof_key(id)).map_or(0, |w| w.0.word()));
+            }
+            slot.1 == f.0.word()
+        });
+        if !ok {
+            return false;
+        }
+        if id >= 2 {
+            return true;
+        }
+        if let (Some(c), Some(ctor)) = (crate::watch::guard_obj(crate::watch::P_ARRAY_CTOR, ap, || PropKey::from("constructor")), vm.intr.ctors.get("Array")) {
+            return c.ptr_eq(ctor);
+        }
+    }
+    let Some(want) = vm.intr.protos.get(hof_key(id)) else { return false };
     let Some(p) = ap.get_own(&PropKey::from(*name)) else { return false };
     let Slot::Data(fv) = p.into_slot() else { return false };
     match fv.view() {
