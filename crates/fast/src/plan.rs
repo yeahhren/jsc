@@ -153,6 +153,8 @@ pub fn effect(op: &Op) -> Option<(usize, usize)> {
         HofGuard(..) => (0, 0),
         HofElem(_) => (2, 1),
         ForOfNext(_) => (2, 3),
+        ForInStart => (1, 1),
+        ForInNext(_) => (1, 2),
         VecLoop(k, _) => ((*k & 0xff) as usize, ((*k >> 8) & 0xff) as usize),
         TryStart(_) | TryEnd => (0, 0),
         Gosub(_) | UnstashRet => (0, 1),
@@ -287,6 +289,7 @@ pub fn is_leader_boundary(op: &Op) -> bool {
             | Op::HofGuard(..)
             | Op::HofElem(_)
             | Op::ForOfNext(_)
+            | Op::ForInNext(_)
             | Op::VecLoop(..)
             | Op::TryStart(_)
             | Op::Gosub(_)
@@ -303,6 +306,7 @@ pub fn target_of(op: &Op) -> Option<u32> {
         | Op::HofGuard(_, t)
         | Op::HofElem(t)
         | Op::ForOfNext(t)
+        | Op::ForInNext(t)
         | Op::VecLoop(_, t)
         | Op::TryStart(t)
         | Op::Gosub(t)
@@ -443,6 +447,10 @@ pub fn build_with(code: &FuncCode, hints: &[u8]) -> Option<Plan> {
             }
             Op::ForOfNext(t) => {
                 succs.push((*t as usize, nd as i32 - 3));
+                succs.push((fall, nd as i32));
+            }
+            Op::ForInNext(t) => {
+                succs.push((*t as usize, nd as i32 - 2));
                 succs.push((fall, nd as i32));
             }
             Op::VecLoop(k, t) => {

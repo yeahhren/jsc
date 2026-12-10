@@ -1,4 +1,5 @@
 use crate::property::PropKey;
+use crate::string::JsStr;
 use rustc_hash::FxHashMap;
 use std::cell::{OnceCell, RefCell};
 use std::rc::Rc;
@@ -14,10 +15,11 @@ pub struct Shape {
     keys: Vec<PropKey>,
     table: OnceCell<FxHashMap<PropKey, u32>>,
     next: RefCell<FxHashMap<PropKey, Rc<Shape>>>,
+    strs: OnceCell<Rc<[JsStr]>>,
 }
 
 thread_local! {
-    static ROOT: Rc<Shape> = Rc::new(Shape { cacheable: true, keys: Vec::new(), table: OnceCell::new(), next: RefCell::new(FxHashMap::default()) });
+    static ROOT: Rc<Shape> = Rc::new(Shape { cacheable: true, keys: Vec::new(), table: OnceCell::new(), next: RefCell::new(FxHashMap::default()), strs: OnceCell::new() });
 }
 
 impl Shape {
@@ -30,7 +32,7 @@ impl Shape {
     }
 
     pub fn unique(&self) -> Rc<Shape> {
-        Rc::new(Shape { cacheable: true, keys: self.keys.clone(), table: OnceCell::new(), next: RefCell::new(FxHashMap::default()) })
+        Rc::new(Shape { cacheable: true, keys: self.keys.clone(), table: OnceCell::new(), next: RefCell::new(FxHashMap::default()), strs: OnceCell::new() })
     }
 
     pub fn cacheable(&self) -> bool {
@@ -39,6 +41,20 @@ impl Shape {
 
     pub fn keys(&self) -> &[PropKey] {
         &self.keys
+    }
+
+    pub fn string_keys(&self) -> Rc<[JsStr]> {
+        self.strs
+            .get_or_init(|| {
+                self.keys
+                    .iter()
+                    .filter_map(|k| match k {
+                        PropKey::Str(s) => Some(s.clone()),
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .clone()
     }
 
     pub fn find(&self, key: &PropKey) -> Option<usize> {
@@ -59,7 +75,7 @@ impl Shape {
         let mut next = self.next.borrow_mut();
         let cap = if self.keys.is_empty() { MAX_ROOT_CHILDREN } else { MAX_CHILDREN };
         let linked = next.len() < cap && self.cacheable;
-        let child = Rc::new(Shape { cacheable: linked, keys, table: OnceCell::new(), next: RefCell::new(FxHashMap::default()) });
+        let child = Rc::new(Shape { cacheable: linked, keys, table: OnceCell::new(), next: RefCell::new(FxHashMap::default()), strs: OnceCell::new() });
         if linked {
             next.insert(key.clone(), child.clone());
         }

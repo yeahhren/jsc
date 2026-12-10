@@ -871,6 +871,30 @@ pub unsafe extern "C" fn ov_f_unwind(slots: *mut Value, n: u32, exc: *mut Value,
     ov_f_cleanup(slots, n);
 }
 
+#[no_mangle]
+pub unsafe extern "C" fn ov_f_forin_start(vm: *mut Vm, a: *mut Value, exc: *mut Value) -> u32 {
+    let v = take(a);
+    done((*vm).for_in_start(&v), a, exc)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ov_f_forin_next(vm: *mut Vm, it: *mut Value, dst: *mut Value, exc: *mut Value) -> u32 {
+    match (*vm).for_in_next(&*it) {
+        Ok(Some(k)) => {
+            std::ptr::write(dst, k);
+            0
+        }
+        Ok(None) => {
+            drop(take(it));
+            2
+        }
+        Err(e) => {
+            std::ptr::write(exc, e);
+            1
+        }
+    }
+}
+
 #[repr(C)]
 pub struct GenFrame {
     pub live: u8,
@@ -997,6 +1021,8 @@ fn symbols_core() -> Vec<(&'static str, usize)> {
         ("ov_f_guardprop", ov_f_guardprop as usize),
         ("ov_f_cleanup", ov_f_cleanup as usize),
         ("ov_f_unwind", ov_f_unwind as usize),
+        ("ov_f_forin_start", ov_f_forin_start as usize),
+        ("ov_f_forin_next", ov_f_forin_next as usize),
     ]
 }
 

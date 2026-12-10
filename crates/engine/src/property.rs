@@ -630,6 +630,34 @@ impl PropMap {
         self.shape.as_ref().map_or(0, shape_raw)
     }
 
+    pub fn enum_string_keys(&self, data_only: bool) -> Option<Rc<[JsStr]>> {
+        if self.dict.is_some() || self.sparse || !self.elems.is_empty() {
+            return None;
+        }
+        let Some(shape) = self.shape.as_ref() else { return Some(Rc::from([])) };
+        for (k, p) in shape.keys().iter().zip(self.vals.iter()) {
+            if let PropKey::Str(_) = k {
+                if p.flags & ENUMERABLE == 0 || (data_only && p.is_accessor()) {
+                    return None;
+                }
+            }
+        }
+        Some(shape.string_keys())
+    }
+
+    pub fn has_enum_string_keys(&self) -> bool {
+        if self.dict.is_some() || self.sparse || !self.elems.is_empty() {
+            return true;
+        }
+        let Some(shape) = self.shape.as_ref() else { return false };
+        shape.keys().iter().zip(self.vals.iter()).any(|(k, p)| !k.is_symbol() && p.flags & ENUMERABLE != 0)
+    }
+
+    pub fn string_vals(&self) -> impl Iterator<Item = &Prop> + '_ {
+        let keys: &[PropKey] = self.shape.as_ref().map_or(&[], |s| s.keys());
+        keys.iter().zip(self.vals.iter()).filter(|(k, _)| matches!(k, PropKey::Str(_))).map(|(_, p)| p)
+    }
+
     pub fn has_dict(&self) -> bool {
         self.dict.is_some()
     }

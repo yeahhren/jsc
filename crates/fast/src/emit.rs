@@ -4557,6 +4557,37 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 self.b.switch_to_block(cont);
                 self.stack.push(Opd::Mem);
             }
+            Op::ForInStart => {
+                let n = self.stack.len();
+                self.materialize(n - 1);
+                let a = self.pos(n - 1);
+                let (vm, exc) = (self.vm, self.exc());
+                let st = self.call("ov_f_forin_start", &[vm, a, exc]).unwrap();
+                let cont = self.blk();
+                self.b.ins().brif(st, self.unwind, &[], cont, &[]);
+                self.b.switch_to_block(cont);
+                self.stack[n - 1] = Opd::Mem;
+            }
+            Op::ForInNext(t) => {
+                self.materialize_all();
+                let n = self.stack.len();
+                let it = self.pos(n - 1);
+                let dst = self.pos(n);
+                let (vm, exc) = (self.vm, self.exc());
+                let st = self.call("ov_f_forin_next", &[vm, it, dst, exc]).unwrap();
+                let done = self.b.ins().icmp_imm(IntCC::Equal, st, 2);
+                let donep = self.blk();
+                let chk = self.blk();
+                let cont = self.blk();
+                self.b.ins().brif(done, donep, &[], chk, &[]);
+                self.b.switch_to_block(chk);
+                self.b.ins().brif(st, self.unwind, &[], cont, &[]);
+                self.b.switch_to_block(donep);
+                let tb = self.target(*t);
+                self.b.ins().jump(tb, &[]);
+                self.b.switch_to_block(cont);
+                self.stack.push(Opd::Mem);
+            }
             Op::HofElem(t) => {
                 let n = self.stack.len();
                 let borrowed = match self.stack[n - 2] {

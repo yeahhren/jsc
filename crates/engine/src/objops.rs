@@ -10,6 +10,26 @@ pub struct ForInState {
     pub obj: Obj,
     pub keys: Vec<JsStr>,
     pub index: usize,
+    pub cached: Option<std::rc::Rc<[JsStr]>>,
+    pub shape: usize,
+}
+
+fn forin_cached(o: &Obj) -> Option<(std::rc::Rc<[JsStr]>, usize)> {
+    let (keys, shape, mut proto) = {
+        let d = o.borrow();
+        if !matches!(d.class, Class::Ordinary) {
+            return None;
+        }
+        (d.props.enum_string_keys(false)?, d.props.shape_word(), d.proto)
+    };
+    while let Some(p) = proto {
+        let d = p.borrow();
+        if !matches!(d.class, Class::Ordinary) || d.props.has_enum_string_keys() {
+            return None;
+        }
+        proto = d.proto;
+    }
+    Some((keys, shape))
 }
 
 impl Vm {
@@ -88,6 +108,12 @@ impl Vm {
     }
 
     pub fn for_in_start(&mut self, v: &Value) -> JsResult<Value> {
+        if let View::Obj(o) = v.view() {
+            if let Some((cached, shape)) = forin_cached(o) {
+                let state = ForInState { obj: *o, keys: Vec::new(), index: 0, cached: Some(cached), shape };
+                return Ok(Value::Obj(Obj::new(None, Class::Host(Box::new(state)))));
+            }
+        }
         let mut keys: Vec<JsStr> = Vec::new();
         let obj = if v.is_nullish() { self.new_object() } else { self.to_object(v)? };
         if !v.is_nullish() {
@@ -119,7 +145,7 @@ impl Vm {
                 cur = self.get_prototype_of(&o)?;
             }
         }
-        let state = ForInState { obj, keys, index: 0 };
+        let state = ForInState { obj, keys, index: 0, cached: None, shape: 0 };
         Ok(Value::Obj(Obj::new(None, Class::Host(Box::new(state)))))
     }
 
@@ -136,7 +162,21 @@ impl Vm {
                 let Some(st) = h.downcast_mut::<ForInState>() else {
                     return Ok(None);
                 };
-                if st.index >= st.keys.len() {
+                if let Some(c) = &st.cached {
+                    if st.index >= c.len() {
+                        return Ok(None);
+                    }
+                    let k = c[st.index].clone();
+                    st.index += 1;
+                    let same = {
+                        let od = st.obj.borrow();
+                        !od.props.has_dict() && od.props.shape_word() == st.shape
+                    };
+                    if same {
+                        return Ok(Some(Value::Str(k)));
+                    }
+                    Some((st.obj.clone(), k))
+                } else if st.index >= st.keys.len() {
                     None
                 } else {
                     let k = st.keys[st.index].clone();

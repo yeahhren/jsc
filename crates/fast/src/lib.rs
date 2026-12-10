@@ -92,6 +92,8 @@ pub const HELPERS: &[(&str, &str, bool)] = &[
     ("ov_f_overflow", "p", false),
     ("ov_f_guardfn", "ppp", true),
     ("ov_f_guardprop", "ppip", true),
+    ("ov_f_forin_start", "ppp", true),
+    ("ov_f_forin_next", "pppp", true),
 ];
 
 fn helper_sig(cc: CallConv, params: &str, ret: bool) -> Signature {

@@ -86,7 +86,7 @@ pub fn run(prog: &Prog, idx: usize) -> Option<Expanded> {
     if !matches!(code.kind, ClosureKind::Normal | ClosureKind::Method | ClosureKind::Arrow) || !prog.definable[idx] {
         return None;
     }
-    if code.ops.iter().any(|o| matches!(o, Op::Gosub(_) | Op::Ret | Op::StashRet | Op::UnstashRet)) {
+    if code.ops.iter().any(|o| matches!(o, Op::Gosub(_) | Op::Ret | Op::StashRet | Op::UnstashRet | Op::ForInStart | Op::ForInNext(_))) {
         return None;
     }
     let p = prog.plan(idx)?;

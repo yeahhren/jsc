@@ -105,7 +105,27 @@ fn define_properties(vm: &mut Vm, o: &Obj, props: &Value) -> JsResult<()> {
     Ok(())
 }
 
+fn enumerable_own_fast(vm: &mut Vm, o: &Obj, kind: &Kind) -> Option<Vec<Value>> {
+    let d = o.borrow();
+    if !matches!(d.class, Class::Ordinary) {
+        return None;
+    }
+    let keys = d.props.enum_string_keys(!matches!(kind, Kind::Keys))?;
+    Some(match kind {
+        Kind::Keys => keys.iter().map(|k| Value::Str(k.clone())).collect(),
+        Kind::Values => d.props.string_vals().map(|p| p.val().cloned().unwrap_or(Value::Undefined)).collect(),
+        Kind::Entries => {
+            let vals: Vec<Value> = d.props.string_vals().map(|p| p.val().cloned().unwrap_or(Value::Undefined)).collect();
+            drop(d);
+            keys.iter().zip(vals).map(|(k, v)| Value::Obj(vm.new_array(vec![Value::Str(k.clone()), v]))).collect()
+        }
+    })
+}
+
 fn enumerable_own(vm: &mut Vm, o: &Obj, kind: Kind) -> JsResult<Vec<Value>> {
+    if let Some(v) = enumerable_own_fast(vm, o, &kind) {
+        return Ok(v);
+    }
     let mut out = Vec::new();
     for key in vm.own_keys(o)? {
         if key.is_symbol() {

@@ -1007,6 +1007,7 @@ pub(super) fn set_target(op: &mut Op, t: u32) {
         | Op::HofGuard(_, x)
         | Op::HofElem(x)
         | Op::ForOfNext(x)
+        | Op::ForInNext(x)
         | Op::VecLoop(_, x)
         | Op::TryStart(x)
         | Op::Gosub(x)
