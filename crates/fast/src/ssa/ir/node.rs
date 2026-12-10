@@ -115,7 +115,7 @@ pub enum Kind {
     Truthy,
     IsNullish,
     IsUndef,
-    GuardCode(u64),
+    GuardCode(u64, u64),
     GuardProp(u32),
     GetGlobal { idx: u32, site: u64 },
     SetGlobal(u32),
@@ -167,7 +167,7 @@ pub enum Own {
 impl Kind {
     pub fn repr(&self) -> Repr {
         match self {
-            Kind::Truthy | Kind::IsNullish | Kind::IsUndef | Kind::GuardCode(_) | Kind::GuardProp(_) | Kind::VecLoop(_) | Kind::HofGuard(_) | Kind::HofElem => Repr::Bool,
+            Kind::Truthy | Kind::IsNullish | Kind::IsUndef | Kind::GuardCode(..) | Kind::GuardProp(_) | Kind::VecLoop(_) | Kind::HofGuard(_) | Kind::HofElem => Repr::Bool,
             Kind::SetGlobal(_)
             | Kind::InitProp { .. }
             | Kind::ArrayPush

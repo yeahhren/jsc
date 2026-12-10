@@ -13,19 +13,15 @@ fn dominates(idom: &[Option<BlockId>], a: BlockId, mut b: BlockId) -> bool {
     }
 }
 
-fn hoistable(kind: &Kind, written: &HashSet<u32>) -> bool {
+use super::gvn::{effect, killed, Effect};
+
+fn hoistable(kind: &Kind, effects: &[Effect]) -> bool {
     match kind {
-        Kind::CheckShape { .. } | Kind::GetLength | Kind::CheckNum | Kind::CheckInt | Kind::LoadGlobal { .. } | Kind::CheckCallee(_) => true,
-        Kind::GetByOffset { idx, holder, .. } => *holder == 0 && !written.contains(idx),
+        Kind::CheckShape { .. } | Kind::GetLength | Kind::CheckNum | Kind::CheckInt | Kind::LoadGlobal { .. } | Kind::CheckCallee(_) | Kind::GetByOffset { .. } => {
+            !effects.iter().any(|e| killed(e, kind))
+        }
         _ => false,
     }
-}
-
-fn clobbers(kind: &Kind) -> bool {
-    if matches!(kind, Kind::Tick) {
-        return false;
-    }
-    kind.writes_heap() || kind.may_throw()
 }
 
 pub fn run(g: &mut Graph) {
@@ -63,16 +59,18 @@ pub fn run(g: &mut Graph) {
                 }
             }
         }
-        let mut written = HashSet::new();
+        let mut effects = Vec::new();
         let mut ok = true;
         for &b in &body {
             for &n in &g.blocks[b.idx()].insts {
                 let k = &g.nodes[n.idx()].kind;
-                if let Kind::PutByOffset { idx, .. } = k {
-                    written.insert(*idx);
+                if matches!(k, Kind::Tick) {
+                    continue;
                 }
-                if clobbers(k) {
-                    ok = false;
+                match effect(k) {
+                    Effect::None => {}
+                    Effect::All => ok = false,
+                    e => effects.push(e),
                 }
             }
         }
@@ -82,7 +80,7 @@ pub fn run(g: &mut Graph) {
             let insts = g.blocks[b.idx()].insts.clone();
             for n in insts {
                 let node = &g.nodes[n.idx()];
-                if node.dead || !hoistable(&node.kind, &written) || (!ok && !matches!(node.kind, Kind::CheckNum | Kind::CheckInt)) {
+                if node.dead || !hoistable(&node.kind, &effects) || (!ok && !matches!(node.kind, Kind::CheckNum | Kind::CheckInt)) {
                     continue;
                 }
                 if node.kids.iter().any(|e| body.contains(&g.nodes[e.node().idx()].block)) {

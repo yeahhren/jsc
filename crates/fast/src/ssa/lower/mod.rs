@@ -108,6 +108,7 @@ pub struct Lower<'a, 'b> {
     casts: HashMap<Value, Value>,
     ints: HashMap<NodeId, Value>,
     floats: HashMap<NodeId, Value>,
+    bounded: std::collections::HashSet<NodeId>,
     force: u64,
     srcloc: bool,
 }
@@ -201,6 +202,7 @@ impl<'a, 'b> Lower<'a, 'b> {
             casts: HashMap::new(),
             ints: HashMap::new(),
             floats: HashMap::new(),
+            bounded: std::collections::HashSet::new(),
             force: o.ssa_force_exit as u64,
             srcloc: crate::pcmap::enabled(),
         }
@@ -2013,14 +2015,41 @@ impl<'a, 'b> Lower<'a, 'b> {
                 let a = self.val(node.kids[0]);
                 Some(self.b.ins().icmp_imm(IntCC::Equal, a, UNDEFINED_BITS as i64))
             }
-            Kind::GuardCode(want) => {
+            Kind::GuardCode(want, site) => {
                 let a = self.val(node.kids[0]);
+                let join = self.b.create_block();
+                self.b.append_block_param(join, types::I8);
+                let slow = self.b.create_block();
+                if *site != 0 {
+                    self.b.set_cold_block(slow);
+                    use overture_engine::fast::{CC_CODE, CC_OBJ, CC_REALM, VM_REALM};
+                    let s = self.i64c(*site as i64);
+                    let cobj = self.b.ins().load(types::I64, T, s, CC_OBJ);
+                    let same = self.b.ins().icmp(IntCC::Equal, a, cobj);
+                    let isobj = self.tag_is(a, T_OBJ);
+                    let realm = self.b.ins().load(types::I32, T, vm, VM_REALM);
+                    let crealm = self.b.ins().load(types::I32, T, s, CC_REALM);
+                    let sr = self.b.ins().icmp(IntCC::Equal, realm, crealm);
+                    let cc = self.b.ins().load(types::I64, T, s, CC_CODE);
+                    let sf = self.b.ins().icmp_imm(IntCC::Equal, cc, *want as i64);
+                    let c1 = self.b.ins().band(same, isobj);
+                    let c2 = self.b.ins().band(sr, sf);
+                    let ok = self.b.ins().band(c1, c2);
+                    let one = self.b.ins().iconst(types::I8, 1);
+                    self.b.ins().brif(ok, join, &[one.into()], slow, &[]);
+                } else {
+                    self.b.ins().jump(slow, &[]);
+                }
+                self.b.switch_to_block(slow);
                 let tmp = self.tmp;
                 let t = self.addr(tmp, 0);
                 self.st(a, t, 0);
                 let wv = self.i64c(*want as i64);
                 let r = self.call("ov_f_guardcode", &[vm, t, wv]).unwrap();
-                Some(self.b.ins().icmp_imm(IntCC::NotEqual, r, 0))
+                let rb = self.b.ins().icmp_imm(IntCC::NotEqual, r, 0);
+                self.b.ins().jump(join, &[rb.into()]);
+                self.b.switch_to_block(join);
+                Some(self.b.block_params(join)[0])
             }
             Kind::GuardProp(idx) => {
                 let a = self.val(node.kids[0]);
@@ -2432,6 +2461,9 @@ impl<'a, 'b> Lower<'a, 'b> {
         let r = match c {
             0 => self.b.ins().iadd(a, b),
             1 => self.b.ins().isub(a, b),
+            _ if [ka, kb].iter().any(|e| self.g.konst(e.node()).is_some_and(|k| (1.0..=1024.0).contains(&f64::from_bits(k)) && f64::from_bits(k).fract() == 0.0)) => {
+                self.b.ins().imul(a, b)
+            }
             _ => {
                 let r = self.b.ins().imul(a, b);
                 let hi = self.b.ins().smulhi(a, b);
@@ -2446,9 +2478,11 @@ impl<'a, 'b> Lower<'a, 'b> {
                 r
             }
         };
-        let t = self.b.ins().iadd_imm(r, 1i64 << 53);
-        let out = self.b.ins().icmp_imm(IntCC::UnsignedGreaterThanOrEqual, t, 1i64 << 54);
-        self.exit_if(out, n);
+        if !self.bounded.contains(&n) {
+            let t = self.b.ins().iadd_imm(r, 1i64 << 53);
+            let out = self.b.ins().icmp_imm(IntCC::UnsignedGreaterThanOrEqual, t, 1i64 << 54);
+            self.exit_if(out, n);
+        }
         self.set_int(n, r)
     }
 
@@ -2537,6 +2571,7 @@ impl<'a, 'b> Lower<'a, 'b> {
     }
 
     pub fn run(&mut self) {
+        self.bounded = crate::ssa::passes::types::bounded_steps(self.g);
         let entry = self.b.create_block();
         self.b.append_block_params_for_function_params(entry);
         self.b.switch_to_block(entry);

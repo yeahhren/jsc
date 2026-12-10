@@ -149,6 +149,67 @@ fn wants_int(g: &Graph, inc: &std::collections::HashMap<NodeId, Vec<NodeId>>) ->
     want
 }
 
+fn dominates(idom: &[Option<BlockId>], a: BlockId, mut b: BlockId) -> bool {
+    loop {
+        if a == b {
+            return true;
+        }
+        match idom[b.idx()] {
+            Some(p) if p != b => b = p,
+            _ => return false,
+        }
+    }
+}
+
+fn integral(g: &Graph, n: NodeId) -> bool {
+    let t = g.ty(n);
+    !t.is_none() && t.within(SpecType::INTEGRAL)
+}
+
+pub fn bounded_steps(g: &Graph) -> std::collections::HashSet<NodeId> {
+    let mut out = std::collections::HashSet::new();
+    let (_, idom) = g.idom();
+    let mut facts: Vec<(BlockId, NodeId, u8)> = Vec::new();
+    for h in g.live_blocks() {
+        let Term::Branch { cond, t, .. } = &g.blocks[h.idx()].term else { continue };
+        if g.blocks[t.block.idx()].preds.len() != 1 {
+            continue;
+        }
+        let mut c = cond.node();
+        if g.kind(c) == &Kind::Truthy {
+            c = g.node(c).kids[0].node();
+        }
+        let Kind::NumCmp(op) = g.kind(c) else { continue };
+        let (a, b) = (g.node(c).kids[0].node(), g.node(c).kids[1].node());
+        match op {
+            4 if integral(g, b) => facts.push((t.block, a, 0)),
+            6 if integral(g, b) => facts.push((t.block, a, 1)),
+            _ => {}
+        }
+    }
+    if facts.is_empty() {
+        return out;
+    }
+    for b in g.live_blocks() {
+        for &n in &g.blocks[b.idx()].insts {
+            let node = g.node(n);
+            let Kind::NumBinop(c @ 0..=1) = node.kind else { continue };
+            if node.fs.is_none() {
+                continue;
+            }
+            let (x, y) = (node.kids[0].node(), node.kids[1].node());
+            let one = g.konst(y) == Some(1.0f64.to_bits());
+            if !one {
+                continue;
+            }
+            if facts.iter().any(|&(tb, a, dir)| a == x && dir == c && dominates(&idom, tb, b)) {
+                out.insert(n);
+            }
+        }
+    }
+    out
+}
+
 pub fn strip_int_states(g: &mut Graph) {
     let inc = incoming(g);
     let want = wants_int(g, &inc);
@@ -166,24 +227,42 @@ pub fn strip_int_states(g: &mut Graph) {
 }
 
 pub fn relax_int_checks(g: &mut Graph) -> bool {
-    let mut users: Vec<Vec<Option<NodeId>>> = vec![Vec::new(); g.nodes.len()];
+    let mut gain = vec![false; g.nodes.len()];
     for b in g.live_blocks() {
         for &n in &g.blocks[b.idx()].insts {
-            for e in &g.nodes[n.idx()].kids {
-                users[e.node().idx()].push(None);
+            let node = &g.nodes[n.idx()];
+            match &node.kind {
+                Kind::LoadElem | Kind::LoadElemObj | Kind::GetElem | Kind::SetElem | Kind::CharCodeAt => {
+                    gain[node.kids[1].node().idx()] = true;
+                }
+                Kind::NumBinop(0..=2) if node.fs.is_some() => {
+                    for e in &node.kids {
+                        gain[e.node().idx()] = true;
+                    }
+                }
+                Kind::NumBinop(c) if *c >= 4 && *c != 5 => {
+                    for e in &node.kids {
+                        gain[e.node().idx()] = true;
+                    }
+                }
+                Kind::NumCmp(_) => {
+                    let (x, y) = (node.kids[0].node(), node.kids[1].node());
+                    if integral(g, y) {
+                        gain[x.idx()] = true;
+                    }
+                    if integral(g, x) {
+                        gain[y.idx()] = true;
+                    }
+                }
+                _ => {}
             }
         }
-        let term = &g.blocks[b.idx()].term;
-        if let Term::Branch { cond, .. } = term {
-            users[cond.node().idx()].push(None);
-        }
-        if let Term::Return(e) | Term::Throw { v: e, .. } = term {
-            users[e.node().idx()].push(None);
-        }
-        for t in term.targets() {
+        for t in g.blocks[b.idx()].term.targets() {
             let ps = &g.blocks[t.block.idx()].params;
             for (k, a) in t.args.iter().enumerate() {
-                users[a.node().idx()].push(ps.get(k).copied());
+                if ps.get(k).is_some_and(|p| integral(g, *p)) {
+                    gain[a.node().idx()] = true;
+                }
             }
         }
     }
@@ -192,13 +271,7 @@ pub fn relax_int_checks(g: &mut Graph) -> bool {
         if g.nodes[i].dead || g.nodes[i].kind != Kind::CheckInt {
             continue;
         }
-        let gain = users[i].iter().any(|u| match u {
-            None => true,
-            Some(p) => {
-                let t = g.ty(*p);
-                !t.is_none() && t.within(SpecType::INTEGRAL)
-            }
-        });
+        let gain = gain[i];
         if !gain {
             g.nodes[i].kind = Kind::CheckNum;
             any = true;

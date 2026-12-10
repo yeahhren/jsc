@@ -625,7 +625,11 @@ impl<'a> Builder<'a> {
                 return;
             }
         }
-        let r = Edge::of(self.emit(pc, Kind::CheckNum, vec![v]));
+        let int = overture_base::options().ssa_int
+            && self.spec
+            && !self.deny.contains(&(pc as u32 | INT_DENY))
+            && matches!(self.g.kind(vn), Kind::Arg(_) | Kind::OsrLoad(_));
+        let r = Edge::of(self.emit(pc, if int { Kind::CheckInt } else { Kind::CheckNum }, vec![v]));
         for e in self.locals.iter_mut().chain(self.stack.iter_mut()) {
             if e.node() == v.node() {
                 *e = r;
@@ -1114,14 +1118,20 @@ impl<'a> Builder<'a> {
             Op::GuardCall(tidx, argc, slow) => {
                 let want = *self.sites.codes.get(*tidx as usize).ok_or("guard target missing")? as u64;
                 let callee = self.peek(*argc as usize + 1);
-                let cond = self.emit(pc, Kind::GuardCode(want), vec![callee]);
+                let s = *slow as usize;
+                let site = if matches!(self.code.ops.get(s), Some(Op::Call(_))) {
+                    self.sites.calls.get(self.rank[s].0).copied().unwrap_or(0) as u64
+                } else {
+                    0
+                };
+                let cond = self.emit(pc, Kind::GuardCode(want, site), vec![callee]);
                 let st = self.target(*slow as usize)?;
                 return self.fall(pc, cond, st);
             }
             Op::GuardFn(tidx, slow) | Op::GuardProp(tidx, slow) => {
                 let v = self.peek(0);
                 let kind = if matches!(op, Op::GuardFn(..)) {
-                    Kind::GuardCode(*self.sites.codes.get(*tidx as usize).ok_or("guard target missing")? as u64)
+                    Kind::GuardCode(*self.sites.codes.get(*tidx as usize).ok_or("guard target missing")? as u64, 0)
                 } else {
                     Kind::GuardProp(*tidx)
                 };

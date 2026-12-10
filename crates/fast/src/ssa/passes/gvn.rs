@@ -31,8 +31,30 @@ fn class(k: &Kind) -> Class {
     }
 }
 
-fn clobbers(k: &Kind) -> bool {
-    k.writes_heap() || k.may_throw()
+pub enum Effect {
+    None,
+    Slot(u32),
+    Elems,
+    All,
+}
+
+pub fn effect(k: &Kind) -> Effect {
+    match k {
+        Kind::PutByOffset { idx, .. } => Effect::Slot(*idx),
+        Kind::PushNum => Effect::Elems,
+        Kind::NewObject(_) | Kind::NewArray | Kind::Closure(_) => Effect::None,
+        _ if k.writes_heap() || k.may_throw() => Effect::All,
+        _ => Effect::None,
+    }
+}
+
+pub fn killed(e: &Effect, k: &Kind) -> bool {
+    match e {
+        Effect::None => false,
+        Effect::All => true,
+        Effect::Slot(i) => matches!(k, Kind::GetByOffset { idx, .. } if idx == i),
+        Effect::Elems => matches!(k, Kind::GetLength | Kind::LoadElem | Kind::LoadElemObj | Kind::GetByOffset { idx: 0, .. }),
+    }
 }
 
 type Key = (Kind, Vec<NodeId>, bool);
@@ -82,12 +104,11 @@ pub fn run(g: &mut Graph) {
                 }
                 tab.insert(key, n);
             }
-            let k = &g.nodes[n.idx()].kind;
-            if clobbers(k) {
-                heap.clear();
-            } else if let Kind::PutByOffset { idx, .. } = k {
-                let idx = *idx;
-                heap.retain(|key, _| !matches!(key.0, Kind::GetByOffset { idx: i, .. } if i == idx));
+            let e = effect(&g.nodes[n.idx()].kind);
+            match e {
+                Effect::None => {}
+                Effect::All => heap.clear(),
+                _ => heap.retain(|key, _| !killed(&e, &key.0)),
             }
             keep.push(n);
         }
