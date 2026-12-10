@@ -444,6 +444,7 @@ pub unsafe extern "C" fn ov_f_setprop_ic(vm: *mut Vm, ctx: *const FastCtx, idx: 
     let o = take(base);
     let v = take(base.add(1));
     let mut before = 0;
+    let mut own = false;
     if let View::Obj(ob) = (&o).view() {
         let d = &*ob.0.data.as_ptr();
         before = d.props.shape_addr();
@@ -454,13 +455,14 @@ pub unsafe extern "C" fn ov_f_setprop_ic(vm: *mut Vm, ctx: *const FastCtx, idx: 
                         c.kind = KIND_OWN_WRITE;
                         c.shape = before;
                         c.idx = i as u32;
+                        own = true;
                     }
                 }
             }
         }
     }
     let r = crate::exec::put_value(&mut *vm, &o, &key, v.clone(), cd.strict).map(|_| v);
-    if r.is_ok() && c.kind != KIND_OWN_WRITE {
+    if r.is_ok() && !own {
         if let View::Obj(ob) = (&o).view() {
             fill_add_checked(&*vm, ob, &key, before, c);
         }

@@ -5,6 +5,7 @@ use std::rc::Rc;
 
 const LINEAR_LIMIT: usize = 8;
 const MAX_CHILDREN: usize = 256;
+const MAX_ROOT_CHILDREN: usize = 16384;
 
 pub const MAX_SHAPED: usize = 128;
 
@@ -52,7 +53,8 @@ impl Shape {
         keys.extend(self.keys.iter().cloned());
         keys.push(key.clone());
         let mut next = self.next.borrow_mut();
-        let linked = next.len() < MAX_CHILDREN && self.cacheable;
+        let cap = if self.keys.is_empty() { MAX_ROOT_CHILDREN } else { MAX_CHILDREN };
+        let linked = next.len() < cap && self.cacheable;
         let child = Rc::new(Shape { cacheable: linked, keys, table: OnceCell::new(), next: RefCell::new(FxHashMap::default()) });
         if linked {
             next.insert(key.clone(), child.clone());
