@@ -11,6 +11,8 @@ const badNameOp = __host.fn("http.badName");
 const badValueOp = __host.fn("http.badValue");
 const utf8LenOp = __host.fn("http.utf8len");
 const snapHeadersOp = __host.fn("http.snapHeaders");
+const httpHeadersOp = __host.httpHeaders, httpRawHeadersOp = __host.httpRawHeaders;
+function ownValue(o, k, v) { Object.defineProperty(o, k, { value: v, writable: true, configurable: true, enumerable: true }); }
 function validateHeaderName(n) {
   if (typeof n !== "string" || badNameOp(n)) throw Object.assign(new TypeError('Header name must be a valid HTTP token ["' + n + '"]'), { code: "ERR_INVALID_HTTP_TOKEN" });
 }
@@ -143,16 +145,6 @@ class Parser {
   }
 }
 
-let dateAt = 0, dateStr = "";
-function httpDate() {
-  const now = Date.now();
-  if (now - dateAt >= 1000) { dateAt = now; dateStr = new Date(now).toUTCString(); }
-  return dateStr;
-}
-function sockWrite(sock, data) {
-  if (!sock._writeNow(data)) sock.write(data);
-}
-
 function hasEndListeners(r) {
   const e = r._events;
   return e !== undefined && (e.end !== undefined || e.close !== undefined || e.data !== undefined || e.readable !== undefined);
@@ -184,6 +176,10 @@ class IncomingMessage extends Readable {
   }
   set _readableState(v) { this._rsDone = true; Object.defineProperty(this, "_readableState", { value: v, writable: true, configurable: true, enumerable: true }); }
   get connection() { return this.socket; }
+  get headers() { const c = this._hcap; const h = c === null ? {} : httpHeadersOp(c); ownValue(this, "headers", h); return h; }
+  set headers(v) { ownValue(this, "headers", v); }
+  get rawHeaders() { const c = this._hcap; const r = c === null ? [] : httpRawHeadersOp(c); ownValue(this, "rawHeaders", r); return r; }
+  set rawHeaders(v) { ownValue(this, "rawHeaders", v); }
   _flushEnd() { if (this._deferEnd) { this._deferEnd = false; this.push(null); } }
   _dumpDeferred() {
     if (!this._deferEnd) return;
@@ -233,6 +229,8 @@ class IncomingMessage extends Readable {
   }
 }
 IncomingMessage.prototype.statusCode = null;
+IncomingMessage.prototype._hcap = null;
+IncomingMessage.prototype.upgrade = false;
 IncomingMessage.prototype.statusMessage = null;
 IncomingMessage.prototype.aborted = false;
 
@@ -342,6 +340,26 @@ class OutgoingMessage extends Writable {
 }
 OutgoingMessage.prototype._hsnap = null;
 
+const F_DATE = 1, F_KA = 2, F_CLOSE = 4, F_CL = 8, F_TE = 16, F_FRAME = 32, F_NOBODY = 64, F_LAST = 128;
+const B_HTTP10 = 1, B_CLOSE = 2, B_KEEPALIVE = 4, B_UPGRADE = 8, B_EXPECT = 16, B_BODY = 32, B_CONNECT = 64, B_HOST = 128, B_EXPECT_OTHER = 256;
+const EV_HEAD = 16, EV_BODY = 32, EV_END = 64, EV_ERROR = 128, EV_UPGRADE = 256;
+const httpEndOp = __host.httpEnd;
+const tick1 = __host.tick1;
+
+function finishNT1(res) { tick1(finishNT2, res); }
+function finishNT2(res) {
+  const st = res._conn;
+  if (st !== null && st.cur === res) advance(st, res);
+  if (!res._closed) tick1(emitCloseNT, res);
+  res.emit("finish");
+}
+function emitCloseNT(res) {
+  if (res._closed) return;
+  res._closed = true;
+  res.destroyed = true;
+  res.emit("close");
+}
+
 class ServerResponse extends OutgoingMessage {
   constructor(req, server) {
     super();
@@ -352,9 +370,12 @@ class ServerResponse extends OutgoingMessage {
     this.socket = req.socket;
     this._noBody = req.method === "HEAD";
     this._http10 = req.httpVersionMinor === 0 && req.httpVersionMajor === 1;
-    this._keepAlive = true;
+    this._keepAlive = !this._http10;
+    if (this._http10) this.useChunkedEncodingByDefault = false;
+    this._hflags = 0; this._hlines = null; this._headFlushed = false; this._held = null; this._heldEnd = false; this._conn = null; this._closed = false;
   }
   assignSocket(s) { this.socket = s; }
+  detachSocket() { this.socket = null; }
   writeHead(status, reason, headers) {
     if (this._headerSent) throw Object.assign(new Error("Cannot write headers after they are sent to the client"), { code: "ERR_HTTP_HEADERS_SENT" });
     if (typeof reason !== "string") { headers = reason; reason = undefined; }
@@ -371,123 +392,223 @@ class ServerResponse extends OutgoingMessage {
         for (const k of Object.keys(headers)) this.setHeader(k, headers[k]);
       }
     }
+    this._storeHeader(false);
     return this;
   }
-  writeContinue() { this._writeRaw("HTTP/1.1 100 Continue\r\n\r\n"); }
-  writeProcessing() { this._writeRaw("HTTP/1.1 102 Processing\r\n\r\n"); }
+  writeContinue(cb) { this._writeRaw("HTTP/1.1 100 Continue\r\n\r\n", cb); }
+  writeProcessing(cb) { this._writeRaw("HTTP/1.1 102 Processing\r\n\r\n", cb); }
   writeEarlyHints() {}
   _autoLength(len) { if (!this._noBody && !this._headerSent && this.statusCode >= 200 && this.statusCode !== 204 && this.statusCode !== 304) this.setHeader("Content-Length", len); }
-  _headText() {
-    if (this._hsnap !== null) this._mat();
-    this._headerSent = true;
+  _storeHeader(known) {
     const code = this.statusCode;
-    const noBodyStatus = code === 204 || code === 304 || (code >= 100 && code < 200);
-    if (noBodyStatus) this._noBody = true;
-    const hs = this._headers;
-    const hasLen = hs.has("content-length");
-    const hasTE = hs.has("transfer-encoding");
-    if (!this._noBody && !hasLen && !hasTE) {
-      if (this._http10) this._keepAlive = false; else this._chunked = true;
-    } else if (hasTE) this._chunked = /chunked/i.test(String(this.getHeader("transfer-encoding")));
-    const ch = hs.get("connection");
-    const connHdr = ch === undefined ? undefined : ch[1];
-    const reqConn = this.req.headers.connection;
-    if ((reqConn !== undefined && String(reqConn).toLowerCase() === "close") || (this._http10 && (reqConn === undefined || String(reqConn).toLowerCase() !== "keep-alive")) || this._server._closing) this._keepAlive = false;
-    if (connHdr !== undefined && /close/i.test(String(connHdr))) this._keepAlive = false;
-    let extra = "";
-    if (this.sendDate && !hs.has("date")) extra += "Date: " + httpDate() + "\r\n";
-    if (connHdr === undefined) extra += this._keepAlive ? "Connection: keep-alive\r\n" : "Connection: close\r\n";
-    if (this._chunked && !hasTE) extra += "Transfer-Encoding: chunked\r\n";
-    const text = this.statusMessage || STATUS_CODES[code] || "unknown";
-    return "HTTP/1.1 " + code + " " + text + "\r\n" + this._headerLines(extra) + "\r\n";
+    if (code === 204 || code === 304 || (code >= 100 && code < 200)) this._noBody = true;
+    let lines, st = 0, teChunked = false, connClose = false;
+    const snap = this._hsnap;
+    if (snap !== null && (snap[1] & 6) === 0) {
+      lines = snap[0];
+      st = snap[1];
+    } else if (snap === null && this._headers.size === 0) {
+      lines = null;
+    } else {
+      if (snap !== null) this._mat();
+      lines = [];
+      this._headers.forEach((e, k) => {
+        const name = e[0], v = e[1];
+        if (Array.isArray(v)) for (let i = 0; i < v.length; i++) lines.push(name, v[i]);
+        else lines.push(name, v);
+        if (k === "content-length") st |= 1;
+        else if (k === "transfer-encoding") { st |= 2; if (/chunked/i.test(String(v))) teChunked = true; }
+        else if (k === "connection") { st |= 4; if (/close/i.test(String(v))) connClose = true; }
+        else if (k === "date") st |= 8;
+      });
+    }
+    let f = 0;
+    if (this.sendDate && (st & 8) === 0) f |= F_DATE;
+    if (this._server._closing) this._keepAlive = false;
+    if ((st & 4) === 0) {
+      if (this._keepAlive && ((st & 1) !== 0 || this.useChunkedEncodingByDefault)) f |= F_KA;
+      else { f |= F_CLOSE; this._keepAlive = false; }
+    } else if (connClose) this._keepAlive = false;
+    const hasBody = !this._noBody;
+    if ((st & 3) === 0) {
+      if (!hasBody) {}
+      else if (!this.useChunkedEncodingByDefault) this._keepAlive = false;
+      else if (known) f |= F_CL;
+      else { f |= F_TE; this._chunked = true; }
+    } else if ((st & 2) !== 0 && hasBody) this._chunked = teChunked;
+    if (!hasBody) f |= F_NOBODY;
+    else if (this._chunked && (f & F_TE) === 0) f |= F_FRAME;
+    this._hflags = f;
+    this._hlines = lines;
+    this._headerSent = true;
   }
+  _kaSecs() { const t = this._server.keepAliveTimeout; return t ? Math.floor(t / 1000) : -1; }
   _sendHead() {
-    if (this._headerSent) return;
-    this._writeRaw(this._headText());
+    if (!this._headerSent) this._storeHeader(false);
+    if (this._headFlushed) return;
+    this._headFlushed = true;
+    this._writeRaw(httpEndOp(-1, this.statusCode, this.statusMessage, this._hlines, null, this._hflags & ~(F_LAST | F_CL), this._kaSecs()));
+  }
+  _write(chunk, enc, cb) {
+    if (this._headFlushed) { super._write(chunk, enc, cb); return; }
+    if (!this._headerSent) this._storeHeader(false);
+    this._headFlushed = true;
+    const b = this._noBody ? null : typeof chunk === "string" ? Buffer.from(chunk, enc) : chunk;
+    this._writeRaw(httpEndOp(-1, this.statusCode, this.statusMessage, this._hlines, b, this._hflags & ~(F_LAST | F_CL), this._kaSecs()), cb);
+  }
+  _writeRaw(data, cb) {
+    if (this._held !== null) { this._held.push(data, cb); return; }
+    const s = this.socket;
+    if (s !== null && !s.destroyed && !s.writableEnded) { if (cb) s.write(data, cb); else s.write(data); } else if (cb) cb();
+  }
+  _final(cb) {
+    this._sendHead();
+    const done = () => { this.finished = true; cb(); this._afterFinish(); };
+    if (this._chunked && !this._noBody) this._writeRaw("0\r\n\r\n", done); else done();
+  }
+  _afterFinish() {
+    const st = this._conn;
+    if (st !== null && st.cur === this) advance(st, this);
+    if (!this._closed) this.once("finish", () => tick1(emitCloseNT, this));
   }
   end(chunk, enc, cb) {
     if (typeof chunk === "function") { cb = chunk; chunk = null; enc = null; }
     else if (typeof enc === "function") { cb = enc; enc = null; }
-    const lazy = this._lw === 1;
-    const s = lazy ? null : this._writableState;
-    const sock = this.socket;
-    if (this._headerSent || (!lazy && (s.ending || s.writing || s.corked || s.destroyed || s.queue.length !== 0)) || sock === null || sock.destroyed || typeof sock._writeNow !== "function") return super.end(chunk, enc, cb);
-    let snap = this._hsnap;
-    if (snap !== null && snap[1] !== 0) { this._mat(); snap = null; }
-    const hs = this._headers;
-    const isStr = typeof chunk === "string";
-    const fcode = this.statusCode;
-    if (!this._noBody && fcode >= 200 && fcode !== 204 && fcode !== 304 && this.sendDate && (chunk == null || (isStr ? !enc || enc === "utf8" || enc === "utf-8" : chunk instanceof Uint8Array)) && (hs === EMPTY_MAP || !(hs.has("content-length") || hs.has("transfer-encoding") || hs.has("connection") || hs.has("date")))) {
-      const len = chunk == null ? 0 : isStr ? utf8LenOp(chunk) : chunk.length;
-      const reqConn = this.req.headers.connection;
-      let ka = this._keepAlive;
-      if ((reqConn !== undefined && String(reqConn).toLowerCase() === "close") || (this._http10 && (reqConn === undefined || String(reqConn).toLowerCase() !== "keep-alive")) || this._server._closing) ka = false;
-      this._keepAlive = ka;
-      this._headerSent = true;
-      this._fastLen = len;
-      const lines = snap !== null ? snap[0] : hs === EMPTY_MAP ? "" : this._headerLines("");
-      const head = "HTTP/1.1 " + fcode + " " + (this.statusMessage || STATUS_CODES[fcode] || "unknown") + "\r\n" + lines + "Content-Length: " + len + "\r\nDate: " + httpDate() + (ka ? "\r\nConnection: keep-alive\r\n\r\n" : "\r\nConnection: close\r\n\r\n");
-      if (len === 0) sockWrite(sock, head);
-      else if (isStr) sockWrite(sock, head + chunk);
-      else if (len < 16384) sockWrite(sock, Buffer.concat([Buffer.from(head), chunk]));
-      else { sockWrite(sock, head); sockWrite(sock, chunk); }
-      if (lazy) this._lw = 2; else { s.ending = true; s.finalCalled = true; s.finished = true; }
-      this.writable = false;
-      this.finished = true;
+    if (this.finished) {
       if (typeof cb === "function") this.once("finish", cb);
-      this._afterFinish();
-      process.nextTick(() => this.emit("finish"));
       return this;
     }
-    if (snap !== null) this._mat();
-    if ((chunk != null && (isStr ? enc && enc !== "utf8" && enc !== "utf-8" : !(chunk instanceof Uint8Array))) || this._headers.has("transfer-encoding")) return super.end(chunk, enc, cb);
-    const code = this.statusCode;
-    const bodyless = this._noBody || code === 204 || code === 304 || (code >= 100 && code < 200);
-    if (!bodyless && !this._headers.has("content-length")) {
-      if (code < 200) return super.end(chunk, enc, cb);
-      this.setHeader("Content-Length", chunk == null ? 0 : isStr ? utf8LenOp(chunk) : chunk.length);
+    const lazy = this._lw === 1;
+    const s = lazy ? null : this._writableState;
+    if (this._headFlushed || (!lazy && (s.ending || s.writing || s.corked || s.destroyed || s.queue.length !== 0))) return super.end(chunk, enc, cb);
+    if (chunk != null) {
+      if (typeof chunk === "string") { if (enc && enc !== "utf8" && enc !== "utf-8") chunk = Buffer.from(chunk, enc); }
+      else if (!(chunk instanceof Uint8Array)) return super.end(chunk, enc, cb);
     }
-    const head = this._headText();
-    if (bodyless || chunk == null || chunk.length === 0) sockWrite(sock, head);
-    else if (isStr) sockWrite(sock, head + chunk);
-    else if (chunk.length < 16384) sockWrite(sock, Buffer.concat([Buffer.from(head), chunk]));
-    else { sockWrite(sock, head); sockWrite(sock, chunk); }
-    if (lazy) this._lw = 2; else { s.ending = true; s.finalCalled = true; s.finished = true; }
-    this.writable = false;
+    if (!this._headerSent) this._storeHeader(true);
+    this._headFlushed = true;
+    const flags = this._hflags | F_LAST;
+    const ka = this._kaSecs();
     this.finished = true;
+    this.writable = false;
+    if (lazy) this._lw = 2; else { s.ending = true; s.finalCalled = true; s.finished = true; }
     if (typeof cb === "function") this.once("finish", cb);
-    this._afterFinish();
-    process.nextTick(() => this.emit("finish"));
+    const ev = this._events;
+    if (ev !== undefined && ev.prefinish !== undefined) this.emit("prefinish");
+    if (this._held !== null) {
+      this._held.push(httpEndOp(-1, this.statusCode, this.statusMessage, this._hlines, chunk, flags, ka), null);
+      this._heldEnd = true;
+      return this;
+    }
+    const sock = this.socket;
+    if (sock !== null && !sock.destroyed && !sock.writableEnded) {
+      const st = this._conn;
+      if (st !== null && st.native && sock._wk >= 0 && sock._wb === null && sock.writableLength === 0) {
+        let r;
+        try { r = httpEndOp(sock._wk, this.statusCode, this.statusMessage, this._hlines, chunk, flags, ka); }
+        catch (e) { sock.destroy(e); r = 0; }
+        if (typeof r === "number") sock._bytesWritten += r;
+        else { sock._bytesWritten += r[0]; sock.write(r[1]); }
+      } else sock.write(httpEndOp(-1, this.statusCode, this.statusMessage, this._hlines, chunk, flags, ka));
+    }
+    tick1(finishNT1, this);
     return this;
   }
-  _afterFinish() {
-    const rq = this.req;
-    if (rq._deferEnd) rq._dumpDeferred();
-    const f = this._done;
-    if (f !== undefined) { this._done = undefined; f(this._keepAlive); }
-  }
 }
+ServerResponse.prototype._hflags = 0;
+ServerResponse.prototype._hlines = null;
+ServerResponse.prototype._headFlushed = false;
+ServerResponse.prototype._held = null;
+ServerResponse.prototype._heldEnd = false;
+ServerResponse.prototype._conn = null;
+ServerResponse.prototype._closed = false;
 
 const eeInit = EventEmitter.init;
 const IM_PROTO = IncomingMessage.prototype;
 const SR_PROTO = ServerResponse.prototype;
-function newIncoming(sock) {
-  if (EventEmitter.init !== eeInit) return new IncomingMessage(sock);
+function newIncoming(sock, method, url, bits, cap) {
+  const v10 = (bits & B_HTTP10) !== 0;
+  if (EventEmitter.init !== eeInit) {
+    const r = new IncomingMessage(sock);
+    delete r.headers; delete r.rawHeaders;
+    r._hcap = cap;
+    r.method = method; r.url = url;
+    if (v10) { r.httpVersion = "1.0"; r.httpVersionMinor = 0; }
+    return r;
+  }
   return {
     __proto__: IM_PROTO, _events: { __proto__: null }, _eventsCount: 0, _maxListeners: undefined, readable: true,
-    socket: sock, httpVersion: "1.1", httpVersionMajor: 1, httpVersionMinor: 1, complete: false, headers: {}, rawHeaders: [],
-    url: "", method: null, _deferEnd: false, _bodied: false, _rsDone: false, _deadEnd: false,
+    socket: sock, httpVersion: v10 ? "1.0" : "1.1", httpVersionMajor: 1, httpVersionMinor: v10 ? 0 : 1, complete: false, _hcap: cap,
+    url, method, _deferEnd: false, _bodied: false, _rsDone: false, _deadEnd: false, _res: undefined,
   };
 }
-function newServerResponse(req, server) {
-  if (EventEmitter.init !== eeInit) return new ServerResponse(req, server);
+function newServerResponse(req, server, bits, st) {
+  const v10 = (bits & B_HTTP10) !== 0;
+  const ka = v10 ? (bits & B_KEEPALIVE) !== 0 : (bits & B_CLOSE) === 0;
+  if (EventEmitter.init !== eeInit) {
+    const r = new ServerResponse(req, server);
+    r._keepAlive = ka; r._conn = st;
+    return r;
+  }
   return {
     __proto__: SR_PROTO, _events: { __proto__: null }, _eventsCount: 0, _maxListeners: undefined, writable: true,
-    _lw: 1, _headers: EMPTY_MAP, _fastLen: -1, _headerSent: false, _chunked: false, finished: false, socket: req.socket,
-    _ended: false, sendDate: true, useChunkedEncodingByDefault: true, req, _server: server, statusCode: 200, statusMessage: undefined,
-    _noBody: req.method === "HEAD", _http10: req.httpVersionMinor === 0 && req.httpVersionMajor === 1, _keepAlive: true,
+    _lw: 1, _headers: EMPTY_MAP, _fastLen: -1, _headerSent: false, _chunked: false, finished: false, socket: null,
+    _ended: false, sendDate: true, useChunkedEncodingByDefault: !v10, req, _server: server, statusCode: 200, statusMessage: undefined,
+    _noBody: req.method === "HEAD", _http10: v10, _keepAlive: ka, _hflags: 0, _hlines: null, _headFlushed: false, _held: null, _heldEnd: false, _conn: st, _closed: false,
   };
 }
+
+function connBits(info) {
+  let bits = info.major === 1 && info.minor === 0 ? B_HTTP10 : 0;
+  const h = info.headers;
+  for (let i = 0; i < h.length; i += 2) {
+    const k = info.lower[i >> 1], v = String(h[i + 1]);
+    if (k === "connection") { if (/(^|,)\s*close\s*(,|$)/i.test(v)) bits |= B_CLOSE; if (/(^|,)\s*keep-alive\s*(,|$)/i.test(v)) bits |= B_KEEPALIVE; }
+    else if (k === "host") bits |= B_HOST;
+    else if (k === "expect") bits |= /100-continue/i.test(v) ? B_EXPECT : B_EXPECT_OTHER;
+  }
+  if (info.upgrade) bits |= B_UPGRADE;
+  if (info.method === "CONNECT") bits |= B_CONNECT | B_UPGRADE;
+  return bits;
+}
+
+function destroySoon(sock) {
+  if (sock.writable) sock.end();
+  if (sock.writableFinished) sock.destroy();
+  else sock.once("finish", () => sock.destroy());
+}
+
+function advance(st, res) {
+  st.cur = null;
+  st.inflight--;
+  const rq = res.req;
+  if (rq._deferEnd) rq._dumpDeferred();
+  res.socket = null;
+  const sock = st.sock;
+  if (!res._keepAlive) { st.dead = true; destroySoon(sock); return; }
+  const next = st.queue.length !== 0 ? st.queue.shift() : undefined;
+  if (next !== undefined) { assign(st, next); return; }
+  sock._idle = true;
+  const server = st.server;
+  if (server._closing) { sock.destroy(); return; }
+  if (server.keepAliveTimeout && !sock.destroyed) sock.setTimeout(server.keepAliveTimeout);
+}
+
+function assign(st, res) {
+  st.cur = res;
+  res.socket = st.sock;
+  const parts = res._held;
+  res._held = null;
+  for (let i = 0; i < parts.length; i += 2) res._writeRaw(parts[i], parts[i + 1]);
+  if (res._heldEnd) { res._heldEnd = false; tick1(finishNT1, res); }
+}
+
+const PARSE_MESSAGES = {
+  HPE_INVALID_METHOD: "Parse Error: Invalid method encountered", HPE_INVALID_URL: "Parse Error: Invalid URL", HPE_INVALID_CONSTANT: "Parse Error: Expected HTTP/",
+  HPE_INVALID_VERSION: "Parse Error: Invalid HTTP version", HPE_INVALID_HEADER_TOKEN: "Parse Error: Invalid header value char", HPE_LF_EXPECTED: "Parse Error: Missing expected LF after header value",
+  HPE_HEADER_OVERFLOW: "Parse Error: Header overflow", HPE_INVALID_CONTENT_LENGTH: "Parse Error: Invalid character in Content-Length", HPE_UNEXPECTED_CONTENT_LENGTH: "Parse Error: Content-Length can't be present with Transfer-Encoding",
+  HPE_INVALID_TRANSFER_ENCODING: "Parse Error: Request has invalid `Transfer-Encoding`", HPE_INVALID_CHUNK_SIZE: "Parse Error: Invalid character in chunk size",
+};
 
 class Agent extends EventEmitter {
   constructor(options = {}) {
@@ -789,12 +910,186 @@ class ClientRequest extends OutgoingMessage {
   setSocketKeepAlive() {}
 }
 
+function noop() {}
+
+class HttpConn {
+  constructor(server, sock) {
+    this.server = server; this.sock = sock; this.cur = null; this.queue = []; this.inflight = 0; this.req = null; this.native = false; this.dead = false;
+    this.onEnd = () => onSockEnd(this);
+    this.onClose = () => onSockClose(this);
+    this.onTimeout = () => onSockTimeout(this);
+  }
+}
+
+function headCommon(st, req, bits) {
+  const server = st.server, sock = st.sock;
+  const res = newServerResponse(req, server, bits, st);
+  req._res = res;
+  st.req = req;
+  st.inflight++;
+  sock._idle = false;
+  if (st.cur === null) { st.cur = res; res.socket = sock; } else { res._held = []; st.queue.push(res); }
+  if (st.native && sock._wb !== null) { sock._rawPause(); sock._whenFlushed(() => { if (!sock.destroyed && !st.dead) sock._rawResume(); }); }
+  if ((bits & (B_HTTP10 | B_HOST)) === 0 && server.requireHostHeader !== false) { res.writeHead(400, ["Connection", "close"]); res.end(); return; }
+  if ((bits & (B_EXPECT | B_EXPECT_OTHER)) !== 0 && (bits & B_HTTP10) === 0) {
+    if ((bits & B_EXPECT) !== 0) {
+      if (server.listenerCount("checkContinue") > 0) { server.emit("checkContinue", req, res); return; }
+      res.writeContinue();
+    } else {
+      if (server.listenerCount("checkExpectation") > 0) server.emit("checkExpectation", req, res);
+      else { res.writeHead(417); res.end(); }
+      return;
+    }
+  }
+  const evs = server._events;
+  const l = evs === undefined ? undefined : evs.request;
+  if (typeof l === "function") l.call(server, req, res); else server.emit("request", req, res);
+}
+
+function onBodyChunk(st, chunk) {
+  const req = st.req;
+  if (req === null) return;
+  req._bodied = true;
+  if (!req.push(chunk)) {
+    const sock = st.sock;
+    if (st.native) sock._rawPause(); else sock._rawPaused = true;
+    req._resume = () => sock._rawResume();
+  }
+}
+
+function onBodyEnd(st) {
+  const req = st.req;
+  if (req === null) return;
+  req.complete = true;
+  if (req._bodied || req._rsDone || hasEndListeners(req)) { req.push(null); return; }
+  req._deferEnd = true;
+  const rs = req._res;
+  if (rs !== undefined && rs.finished && st.cur !== rs) req._dumpDeferred();
+}
+
+function parseError(st, code) {
+  const e = Object.assign(new Error(PARSE_MESSAGES[code] || "Parse Error: " + code), { code });
+  const server = st.server, sock = st.sock;
+  st.dead = true;
+  if (server.listenerCount("clientError")) { server.emit("clientError", e, sock); return; }
+  const cur = st.cur;
+  if (sock.writable && (cur === null || !cur._headFlushed)) sock.write(code === "HPE_HEADER_OVERFLOW" ? "HTTP/1.1 431 Request Header Fields Too Large\r\nConnection: close\r\n\r\n" : "HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n");
+  sock.destroy();
+}
+
+function detachConn(st) {
+  const sock = st.sock;
+  st.dead = true;
+  sock.removeListener("end", st.onEnd);
+  sock.removeListener("close", st.onClose);
+  sock.removeListener("timeout", st.onTimeout);
+  sock.removeListener("error", noop);
+  sock.setTimeout(0);
+  sock._httpOff();
+  sock._raw = null;
+}
+
+function onUpgradeHead(st, req, bits, rest) {
+  const server = st.server, sock = st.sock;
+  req.upgrade = true;
+  const connect = (bits & B_CONNECT) !== 0;
+  const ev = connect ? "connect" : "upgrade";
+  if (server.listenerCount(ev) > 0) {
+    detachConn(st);
+    server.emit(ev, req, sock, rest);
+    return;
+  }
+  if (connect) { sock.destroy(); return; }
+  req.upgrade = false;
+  if (st.native) {
+    st.native = false;
+    sock._httpOff();
+    const parser = makeParser(st);
+    headCommon(st, req, bits & ~B_UPGRADE);
+    onBodyEnd(st);
+    if (rest.length) parser.feed(rest);
+    sock._setRaw((d) => parser.feed(d));
+    return;
+  }
+  headCommon(st, req, bits & ~B_UPGRADE);
+  onBodyEnd(st);
+}
+
+function onNativeHttp(st, f, a, b, c, d, e) {
+  if (st.dead) return;
+  if (f === EV_HEAD) {
+    const req = newIncoming(st.sock, a, b, c, d);
+    headCommon(st, req, c);
+    if ((c & B_BODY) === 0 && !st.dead) onBodyEnd(st);
+    return;
+  }
+  if ((f & EV_BODY) !== 0) { onBodyChunk(st, a); if ((f & EV_END) !== 0) onBodyEnd(st); return; }
+  if (f === EV_END) { onBodyEnd(st); return; }
+  if (f === EV_UPGRADE) { onUpgradeHead(st, newIncoming(st.sock, a, b, c, d), c, e); return; }
+  if (f === EV_ERROR) parseError(st, a);
+}
+
+function makeParser(st) {
+  const sock = st.sock;
+  let upBits = 0;
+  const parser = new Parser("request", {
+    onHead(info) {
+      if (st.dead) return true;
+      const bits = connBits(info);
+      const req = newIncoming(sock, info.method, info.url, bits, null);
+      req.httpVersionMajor = info.major; req.httpVersionMinor = info.minor; req.httpVersion = info.major + "." + info.minor;
+      req._setHeaders(info.headers, info.lower);
+      if (info.upgrade) { st.req = req; upBits = bits; return false; }
+      headCommon(st, req, bits);
+      return false;
+    },
+    onBody(chunk) { onBodyChunk(st, chunk); },
+    onEnd() { onBodyEnd(st); },
+    onUpgrade(rest) { onUpgradeHead(st, st.req, upBits, rest); },
+    onError(e) { parseError(st, e.code); },
+  });
+  return parser;
+}
+
+function onSockEnd(st) {
+  const sock = st.sock;
+  if (st.inflight > 0) {
+    const reqs = [];
+    if (st.cur !== null) reqs.push(st.cur.req);
+    for (const r of st.queue) reqs.push(r.req);
+    for (const r of reqs) if (!r.complete) { r.aborted = true; r.emit("aborted"); }
+  }
+  if (sock.writable) sock.end();
+}
+
+function onSockClose(st) {
+  st.dead = true;
+  const req = st.req;
+  if (req !== null && !req.complete) { req.aborted = true; req.destroy(); }
+  const pending = [];
+  if (st.cur !== null) pending.push(st.cur);
+  for (const r of st.queue) pending.push(r);
+  for (const r of pending) if (!r.finished) emitCloseNT(r);
+}
+
+function onSockTimeout(st) {
+  const server = st.server, sock = st.sock;
+  if (st.inflight > 0 && !server.timeout) return;
+  const req = st.req !== null && !st.req.complete ? st.req : null;
+  const reqT = req !== null && req.emit("timeout", sock);
+  const res = st.cur;
+  const resT = res !== null && res.emit("timeout", sock);
+  const srvT = server.emit("timeout", sock);
+  if (!reqT && !resT && !srvT) sock.destroy();
+}
+
 class Server extends net.Server {
   constructor(options, listener) {
     if (typeof options === "function") { listener = options; options = {}; }
     super({ allowHalfOpen: true });
     this._http = options || {};
     this.timeout = 0; this.keepAliveTimeout = 5000; this.headersTimeout = 60000; this.requestTimeout = 300000; this.maxHeadersCount = null;
+    this.requireHostHeader = this._http.requireHostHeader !== false;
     if (listener) this.on("request", listener);
     this.on("connection", (s) => this._onConnection(s));
   }
@@ -803,68 +1098,15 @@ class Server extends net.Server {
   closeIdleConnections() { for (const s of this._conns) if (s._idle) s.destroy(); }
   close(cb) { this._closing = true; this.closeIdleConnections(); return super.close(cb); }
   _onConnection(sock) {
-    const server = this;
-    let req = null, res = null;
-    const queue = [];
-    let busy = false;
+    const st = new HttpConn(this, sock);
     sock._idle = true;
-    const next = () => {
-      if (busy || !queue.length) return;
-      busy = true;
-      sock._idle = false;
-      const pair = queue.shift();
-      const rq = pair[0], rs = pair[1];
-      rs._done = (keep) => {
-        busy = false;
-        if (!keep) { sock.end(); return; }
-        sock._idle = queue.length === 0;
-        if (server._closing && sock._idle) sock.destroy();
-        next();
-      };
-      rs._onClose = () => { if (busy && !rs.finished) { busy = false; } };
-      const expect = rq.headers.expect;
-      if (expect !== undefined && /100-continue/i.test(expect) && server.listenerCount("checkContinue")) server.emit("checkContinue", rq, rs);
-      else {
-        const evs = server._events;
-        const l = evs === undefined ? undefined : evs.request;
-        if (typeof l === "function") l.call(server, rq, rs); else server.emit("request", rq, rs);
-      }
-    };
-    const parser = new Parser("request", {
-      onHead(info) {
-        req = newIncoming(sock);
-        req.httpVersionMajor = info.major; req.httpVersionMinor = info.minor; req.httpVersion = info.major + "." + info.minor;
-        req.method = info.method; req.url = info.url;
-        req._setHeaders(info.headers, info.lower);
-        if (info.upgrade) return false;
-        res = newServerResponse(req, server);
-        req.res = res;
-        queue.push([req, res]);
-        next();
-        return false;
-      },
-      onBody(chunk) { req._bodied = true; if (!req.push(chunk)) { sock._rawPaused = true; req._resume = () => sock._rawResume(); } },
-      onEnd() {
-        req.complete = true;
-        if (req._bodied || req._rsDone || hasEndListeners(req)) { req.push(null); return; }
-        req._deferEnd = true;
-        const rs = req.res;
-        if (rs !== undefined && rs.finished) req._dumpDeferred();
-      },
-      onUpgrade(rest) {
-        if (server.listenerCount("upgrade")) { sock._raw = null; sock.removeAllListeners("data"); server.emit("upgrade", req, sock, rest); }
-        else sock.destroy();
-      },
-      onError(e) {
-        if (server.listenerCount("clientError")) server.emit("clientError", e, sock);
-        else if (!sock.destroyed) { sock.end("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n"); sock.destroy(); }
-      },
-    });
-    sock.on("end", () => { if (!busy) sock.end(); });
-    sock.on("error", () => {});
-    sock.on("close", () => { if (req && !req.complete) { req.aborted = true; req.destroy(); } if (res && !res.finished) { if (res._onClose) res._onClose(); res.emit("close"); } });
-    if (server.timeout) sock.setTimeout(server.timeout, () => { if (!server.emit("timeout", sock)) sock.destroy(); });
-    else sock.setTimeout(server.keepAliveTimeout + 60000, () => { if (sock._idle) sock.destroy(); });
+    sock.on("end", st.onEnd);
+    sock.on("error", noop);
+    sock.on("close", st.onClose);
+    sock.on("timeout", st.onTimeout);
+    sock.setTimeout(this.timeout || this.headersTimeout || 60000);
+    if (typeof sock._setHttp === "function" && sock._setHttp((f, a, b, c, d, e) => onNativeHttp(st, f, a, b, c, d, e))) { st.native = true; return; }
+    const parser = makeParser(st);
     if (typeof sock._setRaw === "function") sock._setRaw((d) => parser.feed(d));
     else sock.on("data", (d) => parser.feed(d));
   }

@@ -234,7 +234,7 @@ impl Vm {
         }
         if flags & F_KA != 0 {
             out.extend_from_slice(b"Connection: keep-alive\r\n");
-            if ka >= 1.0 {
+            if ka >= 0.0 {
                 out.extend_from_slice(b"Keep-Alive: timeout=");
                 push_num(out, ka as u64);
                 out.extend_from_slice(b"\r\n");
