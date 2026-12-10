@@ -10,6 +10,8 @@ pub const B_BODY: u32 = 32;
 pub const B_CONNECT: u32 = 64;
 pub const B_HOST: u32 = 128;
 pub const B_EXPECT_OTHER: u32 = 256;
+pub const B_HTTP20: u32 = 512;
+pub const B_HTTP09: u32 = 1024;
 
 pub const METHODS: [&str; 35] = [
     "ACL", "BIND", "CHECKOUT", "CONNECT", "COPY", "DELETE", "GET", "HEAD", "LINK", "LOCK", "M-SEARCH", "MERGE", "MKACTIVITY", "MKCALENDAR", "MKCOL", "MOVE", "NOTIFY", "OPTIONS", "PATCH", "POST", "PROPFIND", "PROPPATCH", "PURGE", "PUT", "QUERY", "REBIND", "REPORT", "SEARCH", "SOURCE", "SUBSCRIBE", "TRACE", "UNBIND", "UNLINK", "UNLOCK", "UNSUBSCRIBE",
@@ -135,9 +137,11 @@ pub fn parse_head(b: &[u8], fields: &mut Vec<(Span, Span)>) -> Parsed {
     let v = t_end + 1;
     const V11: &[u8] = b"HTTP/1.1\r\n";
     const V10: &[u8] = b"HTTP/1.0\r\n";
+    const V20: &[u8] = b"HTTP/2.0\r\n";
+    const V09: &[u8] = b"HTTP/0.9\r\n";
     let avail = &b[v..];
     let take = avail.len().min(V11.len());
-    if avail[..take] != V11[..take] && avail[..take] != V10[..take] {
+    if avail[..take] != V11[..take] && avail[..take] != V10[..take] && avail[..take] != V20[..take] && avail[..take] != V09[..take] {
         if avail.len() >= 5 && &avail[..5] != b"HTTP/" {
             return Parsed::Error("HPE_INVALID_CONSTANT");
         }
@@ -151,7 +155,12 @@ pub fn parse_head(b: &[u8], fields: &mut Vec<(Span, Span)>) -> Parsed {
     if avail.len() < V11.len() {
         return partial(b.len());
     }
-    let mut bits = if avail[7] == b'0' { B_HTTP10 } else { 0 };
+    let mut bits = match (avail[5], avail[7]) {
+        (b'1', b'0') => B_HTTP10,
+        (b'2', _) => B_HTTP20,
+        (b'0', _) => B_HTTP09,
+        _ => 0,
+    };
     let mut i = v + V11.len();
     let mut content_length: Option<u64> = None;
     let mut chunked = false;

@@ -341,7 +341,8 @@ class OutgoingMessage extends Writable {
 OutgoingMessage.prototype._hsnap = null;
 
 const F_DATE = 1, F_KA = 2, F_CLOSE = 4, F_CL = 8, F_TE = 16, F_FRAME = 32, F_NOBODY = 64, F_LAST = 128;
-const B_HTTP10 = 1, B_CLOSE = 2, B_KEEPALIVE = 4, B_UPGRADE = 8, B_EXPECT = 16, B_BODY = 32, B_CONNECT = 64, B_HOST = 128, B_EXPECT_OTHER = 256;
+const B_HTTP10 = 1, B_CLOSE = 2, B_KEEPALIVE = 4, B_UPGRADE = 8, B_EXPECT = 16, B_BODY = 32, B_CONNECT = 64, B_HOST = 128, B_EXPECT_OTHER = 256, B_HTTP20 = 512, B_HTTP09 = 1024;
+const B_LEGACY = B_HTTP10 | B_HTTP20 | B_HTTP09;
 const EV_HEAD = 16, EV_BODY = 32, EV_END = 64, EV_ERROR = 128, EV_UPGRADE = 256;
 const httpEndOp = __host.httpEnd;
 const tick1 = __host.tick1;
@@ -356,7 +357,6 @@ function finishNT2(res) {
 function emitCloseNT(res) {
   if (res._closed) return;
   res._closed = true;
-  res.destroyed = true;
   res.emit("close");
 }
 
@@ -527,27 +527,32 @@ const eeInit = EventEmitter.init;
 const IM_PROTO = IncomingMessage.prototype;
 const SR_PROTO = ServerResponse.prototype;
 function newIncoming(sock, method, url, bits, cap) {
-  const v10 = (bits & B_HTTP10) !== 0;
+  let major = 1, minor = 1, ver = "1.1";
+  if ((bits & B_LEGACY) !== 0) {
+    if ((bits & B_HTTP10) !== 0) { minor = 0; ver = "1.0"; }
+    else if ((bits & B_HTTP20) !== 0) { major = 2; minor = 0; ver = "2.0"; }
+    else { major = 0; minor = 9; ver = "0.9"; }
+  }
   if (EventEmitter.init !== eeInit) {
     const r = new IncomingMessage(sock);
     delete r.headers; delete r.rawHeaders;
     r._hcap = cap;
     r.method = method; r.url = url;
-    if (v10) { r.httpVersion = "1.0"; r.httpVersionMinor = 0; }
+    r.httpVersion = ver; r.httpVersionMajor = major; r.httpVersionMinor = minor;
     return r;
   }
   return {
     __proto__: IM_PROTO, _events: { __proto__: null }, _eventsCount: 0, _maxListeners: undefined, readable: true,
-    socket: sock, httpVersion: v10 ? "1.0" : "1.1", httpVersionMajor: 1, httpVersionMinor: v10 ? 0 : 1, complete: false, _hcap: cap,
+    socket: sock, httpVersion: ver, httpVersionMajor: major, httpVersionMinor: minor, complete: false, _hcap: cap,
     url, method, _deferEnd: false, _bodied: false, _rsDone: false, _deadEnd: false, _res: undefined,
   };
 }
 function newServerResponse(req, server, bits, st) {
-  const v10 = (bits & B_HTTP10) !== 0;
+  const v10 = (bits & B_LEGACY) !== 0;
   const ka = v10 ? (bits & B_KEEPALIVE) !== 0 : (bits & B_CLOSE) === 0;
   if (EventEmitter.init !== eeInit) {
     const r = new ServerResponse(req, server);
-    r._keepAlive = ka; r._conn = st;
+    r._keepAlive = ka; r._conn = st; r.useChunkedEncodingByDefault = !v10;
     return r;
   }
   return {
@@ -559,7 +564,7 @@ function newServerResponse(req, server, bits, st) {
 }
 
 function connBits(info) {
-  let bits = info.major === 1 && info.minor === 0 ? B_HTTP10 : 0;
+  let bits = info.major === 1 && info.minor === 0 ? B_HTTP10 : info.major === 2 ? B_HTTP20 : info.major === 0 ? B_HTTP09 : 0;
   const h = info.headers;
   for (let i = 0; i < h.length; i += 2) {
     const k = info.lower[i >> 1], v = String(h[i + 1]);
@@ -930,8 +935,8 @@ function headCommon(st, req, bits) {
   sock._idle = false;
   if (st.cur === null) { st.cur = res; res.socket = sock; } else { res._held = []; st.queue.push(res); }
   if (st.native && sock._wb !== null) { sock._rawPause(); sock._whenFlushed(() => { if (!sock.destroyed && !st.dead) sock._rawResume(); }); }
-  if ((bits & (B_HTTP10 | B_HOST)) === 0 && server.requireHostHeader !== false) { res.writeHead(400, ["Connection", "close"]); res.end(); return; }
-  if ((bits & (B_EXPECT | B_EXPECT_OTHER)) !== 0 && (bits & B_HTTP10) === 0) {
+  if ((bits & (B_LEGACY | B_HOST)) === 0 && server.requireHostHeader !== false) { res.writeHead(400, ["Connection", "close"]); res.end(); return; }
+  if ((bits & (B_EXPECT | B_EXPECT_OTHER)) !== 0 && (bits & B_LEGACY) === 0) {
     if ((bits & B_EXPECT) !== 0) {
       if (server.listenerCount("checkContinue") > 0) { server.emit("checkContinue", req, res); return; }
       res.writeContinue();

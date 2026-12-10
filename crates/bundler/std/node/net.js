@@ -1,6 +1,7 @@
 "use strict";
 const H = __host;
 const { Duplex } = require("node:stream");
+require("node:buffer");
 const EventEmitter = require("node:events");
 
 const READ_SIZE = 65536;
@@ -41,6 +42,7 @@ function normalizeArgs(args) {
   return [opts, cb];
 }
 
+function emitSockClose(s, hadError) { s.emit("close", hadError); }
 function onReadableStreamEnd() {
   if (this.allowHalfOpen) return;
   this.write = writeAfterFIN;
@@ -58,7 +60,7 @@ function writeAfterFIN(chunk, encoding, cb) {
 
 class Socket extends Duplex {
   constructor(options = {}) {
-    super(options._handle !== undefined ? { allowHalfOpen: true, autoDestroy: true, emitClose: true } : { ...options, allowHalfOpen: true, autoDestroy: true, emitClose: true });
+    super(options._handle !== undefined ? { allowHalfOpen: true, autoDestroy: true, emitClose: false } : { ...options, allowHalfOpen: true, autoDestroy: true, emitClose: false });
     this._h = null;
     this._raw = null;
     this._rawPaused = false;
@@ -268,6 +270,7 @@ class Socket extends Duplex {
     if (this._wcb !== null) { const w = this._wcb; this._wb = null; this._wcb = null; tick1(w, Object.assign(new Error("Cannot call write after a stream was destroyed"), { code: "ERR_STREAM_DESTROYED" })); }
     if (this._h !== null) { const h = this._h; this._h = null; try { op.close(h); } catch {} }
     cb(err);
+    setImmediate(emitSockClose, this, !!err);
   }
   _touch() {
     if (this._timeout > 0) {

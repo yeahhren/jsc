@@ -323,6 +323,12 @@ impl Vm {
     }
 
     fn http_dispatch(&mut self, key: u32, gen: u32, cb: &Value, ctx: &Value, n: usize) -> JsResult<()> {
+        self.http_dispatch_inner(key, gen, cb, ctx, n)?;
+        self.run_jobs();
+        self.take_stashed_error()
+    }
+
+    fn http_dispatch_inner(&mut self, key: u32, gen: u32, cb: &Value, ctx: &Value, n: usize) -> JsResult<()> {
         let Some(mut st) = self.host.io.watches.get_mut(key as usize).and_then(|w| w.http.take()) else {
             return Ok(());
         };

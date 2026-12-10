@@ -40,8 +40,7 @@ impl Vm {
         let r = self.call(cb, &Value::Undefined, args);
         self.async_ctx = prev;
         r?;
-        self.run_jobs();
-        self.take_stashed_error()
+        Ok(())
     }
 
     fn http_buf(&mut self, b: &[u8]) -> Value {
