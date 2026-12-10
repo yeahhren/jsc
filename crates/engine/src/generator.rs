@@ -57,6 +57,61 @@ pub fn is_generator(v: &Value) -> bool {
     }
 }
 
+pub fn step_fast(vm: &mut Vm, iter: &Value, next_fn: &Value) -> Option<JsResult<Option<Value>>> {
+    let (View::Obj(o), View::Obj(nf)) = (iter.view(), next_fn.view()) else { return None };
+    if !vm.intr.protos.get("Generator.next")?.ptr_eq(nf) {
+        return None;
+    }
+    let (status, frame) = with_state(o, |s| (s.status, s.frame.take()))?;
+    match status {
+        GenStatus::Running => {
+            with_state(o, |s| s.frame = frame);
+            return Some(vm.type_error("Generator is already running"));
+        }
+        GenStatus::Done => return Some(Ok(None)),
+        _ => {}
+    }
+    let mut frame = frame.expect("suspended generator frame");
+    with_state(o, |s| s.status = GenStatus::Running);
+    let started = status != GenStatus::Start;
+    let r = resume(vm, &mut frame, Resume::Next(Value::Undefined), started);
+    Some(match r {
+        Ok(Flow::Yield(v)) => {
+            with_state(o, |s| {
+                s.status = GenStatus::Suspended;
+                s.frame = Some(frame);
+            });
+            Ok(Some(v))
+        }
+        Ok(Flow::YieldResult(r)) => {
+            with_state(o, |s| {
+                s.status = GenStatus::Suspended;
+                s.frame = Some(frame);
+            });
+            match r.view() {
+                View::Obj(ro) => match vm.get_str(ro, "done") {
+                    Ok(d) if d.to_boolean() => Ok(None),
+                    Ok(_) => vm.get_str(ro, "value").map(Some),
+                    Err(e) => Err(e),
+                },
+                _ => vm.type_error("Iterator result is not an object"),
+            }
+        }
+        Ok(Flow::Return(_)) => {
+            with_state(o, |s| s.status = GenStatus::Done);
+            Ok(None)
+        }
+        Ok(_) => {
+            with_state(o, |s| s.status = GenStatus::Done);
+            vm.type_error("unexpected suspension in generator")
+        }
+        Err(e) => {
+            with_state(o, |s| s.status = GenStatus::Done);
+            Err(e)
+        }
+    })
+}
+
 pub fn generator_resume(vm: &mut Vm, this: &Value, mode: Resume) -> JsResult<Value> {
     let View::Obj(o) = this.view() else {
         return vm.type_error("next method called on incompatible receiver");

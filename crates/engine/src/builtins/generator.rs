@@ -25,6 +25,13 @@ pub fn init(vm: &mut Vm) {
     vm.def_fn(&gen_proto, "return", 1, |vm, this, args, _| generator_resume(vm, this, Resume::Return(arg(args, 0))));
     vm.def_fn(&gen_proto, "throw", 1, |vm, this, args, _| generator_resume(vm, this, Resume::Throw(arg(args, 0))));
     tag(vm, &gen_proto, "Generator");
+    if let Some(p) = gen_proto.get_own(&PropKey::name("next")) {
+        if let crate::property::Slot::Data(v) = p.into_slot() {
+            if let crate::value::View::Obj(f) = v.view() {
+                vm.intr.protos.insert("Generator.next", f.clone());
+            }
+        }
+    }
     vm.intr.protos.insert("Generator.prototype", gen_proto.clone());
 
     let gen_fn = function_prototype(vm, "GeneratorFunction.prototype", "GeneratorFunction");
