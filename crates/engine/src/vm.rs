@@ -37,6 +37,7 @@ pub struct Intrinsics {
     pub regexp_exec: Option<Obj>,
     pub collection_next: Vec<Obj>,
     pub iter_fast: Option<[Obj; 4]>,
+    pub promise: crate::promise::PromiseIntr,
 }
 
 pub struct WellKnown {
@@ -106,7 +107,7 @@ pub struct Vm {
     pub global_lex: FxHashMap<JsStr, LexBinding>,
     pub realms: Vec<Option<RealmState>>,
     pub symbol_registry: FxHashMap<JsStr, Symbol>,
-    pub jobs: VecDeque<(Value, Job)>,
+    pub jobs: VecDeque<(Value, crate::promise::Micro)>,
     pub async_ctx: Value,
     pub template_cache: FxHashMap<(usize, u32), Obj>,
     pub cycle_guard: Vec<usize>,
@@ -172,6 +173,7 @@ pub fn blank_realm() -> RealmState {
         regexp_exec: None,
         collection_next: Vec::new(),
         iter_fast: None,
+        promise: Default::default(),
         object_proto: object_proto.clone(),
         function_proto,
     };
@@ -299,9 +301,9 @@ impl Vm {
             if !self.timers.ticks.is_empty() && !self.run_ticks() {
                 return;
             }
-            while let Some((ctx, job)) = self.jobs.pop_front() {
+            while let Some((ctx, m)) = self.jobs.pop_front() {
                 let prev = std::mem::replace(&mut self.async_ctx, ctx);
-                let _ = job.run(self);
+                let _ = self.run_micro(m);
                 self.async_ctx = prev;
             }
             if self.timers.ticks.is_empty() {
@@ -312,11 +314,16 @@ impl Vm {
 
     pub fn enqueue(&mut self, job: Job) {
         let ctx = self.async_ctx.clone();
-        self.jobs.push_back((ctx, job));
+        self.jobs.push_back((ctx, crate::promise::Micro::Boxed(job)));
     }
 
     pub fn enqueue_in(&mut self, ctx: Value, job: Job) {
-        self.jobs.push_back((ctx, job));
+        self.jobs.push_back((ctx, crate::promise::Micro::Boxed(job)));
+    }
+
+    pub fn enqueue_micro(&mut self, m: crate::promise::Micro) {
+        let ctx = self.async_ctx.clone();
+        self.jobs.push_back((ctx, m));
     }
 }
 

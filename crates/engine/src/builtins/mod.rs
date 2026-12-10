@@ -27,7 +27,7 @@ pub mod math;
 mod number;
 pub(crate) mod object;
 mod prelude;
-mod promise;
+pub(crate) mod promise;
 mod proxy;
 mod reflect;
 mod regexp;
@@ -150,6 +150,7 @@ pub fn init(vm: &mut Vm) {
     prelude::init(vm);
     fastnative::install(vm);
     regexp::protect(vm);
+    promise::protect(vm);
 }
 
 #[cfg(feature = "intl")]

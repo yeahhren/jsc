@@ -165,6 +165,7 @@ impl Trace for Class {
             Class::Proxy(p) => p.trace(t),
             Class::TypedArray(v) | Class::DataView(v) => v.buffer.trace(t),
             Class::Host(h) => HostData::trace(&**h, t),
+            Class::Promise(p) => p.trace(t),
             Class::Ordinary
             | Class::Array
             | Class::Error(_)

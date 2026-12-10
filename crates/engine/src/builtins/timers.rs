@@ -137,12 +137,7 @@ pub fn init(vm: &mut Vm) {
         if !cb.is_callable() {
             return Err(callback_error(vm, &cb));
         }
-        vm.enqueue(crate::gc::capture::job(cb, |vm, cb| {
-            if let Err(e) = vm.call(&cb, &Value::Undefined, &[]) {
-                vm.stash_error(e);
-            }
-            Ok(())
-        }));
+        vm.enqueue_micro(crate::promise::Micro::Call(cb));
         Ok(Value::Undefined)
     });
     install_global(vm, "queueMicrotask", Value::Obj(queue));

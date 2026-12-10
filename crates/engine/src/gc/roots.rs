@@ -41,6 +41,7 @@ impl Trace for Intrinsics {
         for o in &self.collection_next {
             o.trace(t);
         }
+        self.promise.trace(t);
     }
 }
 

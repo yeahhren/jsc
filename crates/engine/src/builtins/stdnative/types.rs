@@ -119,7 +119,7 @@ fn check(v: &Value, k: usize) -> bool {
         4 => host(&|h| crate::builtins::collections::host_weak_kind(h) == 1),
         5 => host(&|h| crate::builtins::collections::host_weak_kind(h) == 2),
         39 => host(&|h| crate::builtins::collections::host_weak_kind(h) == 3),
-        6 => host(&|h| h.is::<crate::promise::PromiseData>()),
+        6 => matches!(c, Class::Promise(_)),
         7 => matches!(c, Class::TypedArray(_)),
         8 => ta(c, Kind::Uint8),
         9 => ta(c, Kind::Uint8C),

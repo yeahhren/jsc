@@ -488,6 +488,10 @@ pub unsafe extern "C" fn ov_f_setprop_ic(vm: *mut Vm, ctx: *const FastCtx, idx: 
     let mut own = false;
     if let View::Obj(ob) = (&o).view() {
         let d = &*ob.0.data.as_ptr();
+        if d.props.watch != 0 {
+            let r = crate::exec::put_value(&mut *vm, &o, &key, v.clone(), cd.strict).map(|_| v);
+            return done(r, base, exc);
+        }
         before = d.props.shape_addr();
         if before != 0 && named_ok(&d.class) && !matches!(key, PropKey::Index(_)) {
             if let Some(i) = d.props.find_named(&key) {

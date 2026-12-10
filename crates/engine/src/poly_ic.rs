@@ -204,7 +204,7 @@ pub unsafe fn classify(vm: &Vm, recv: &Value, key: &PropKey, op: Op) -> Option<E
         View::Obj(o) => {
             let d = dat(o);
             let sa = d.props.shape_addr();
-            if sa == 0 || !ok_class(&d.class) {
+            if sa == 0 || !ok_class(&d.class) || (op == Op::Set && d.props.watch != 0) {
                 return None;
             }
             if op == Op::Get && is_length(key) && matches!(d.class, Class::TypedArray(_)) {

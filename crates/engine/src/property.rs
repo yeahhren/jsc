@@ -359,7 +359,7 @@ pub struct PropMap {
     pub plain: bool,
     pub named: bool,
     pub array: bool,
-    pub watch: bool,
+    pub watch: u8,
     gen: u32,
 }
 
@@ -373,6 +373,20 @@ fn next_gen() -> u32 {
         g.set(n);
         n
     })
+}
+
+pub const WATCH_REGEXP: u8 = 1;
+pub const WATCH_PROMISE: u8 = 2;
+
+#[cold]
+#[inline(never)]
+pub fn touch_watch(bits: u8) {
+    if bits & WATCH_REGEXP != 0 {
+        crate::regexp::touch();
+    }
+    if bits & WATCH_PROMISE != 0 {
+        crate::promise::touch();
+    }
 }
 
 pub const RC_HDR: usize = 2 * std::mem::size_of::<usize>();
@@ -685,8 +699,8 @@ impl PropMap {
     }
 
     pub fn val_at_mut(&mut self, i: usize) -> Option<&mut Prop> {
-        if self.watch {
-            crate::regexp::touch();
+        if self.watch != 0 {
+            touch_watch(self.watch);
         }
         self.vals.get_mut(i)
     }
@@ -699,8 +713,8 @@ impl PropMap {
     }
 
     pub unsafe fn push_with_shape(&mut self, to: usize, prop: Prop) {
-        if self.watch {
-            crate::regexp::touch();
+        if self.watch != 0 {
+            touch_watch(self.watch);
         }
         let p = (to + RC_HDR) as *const Shape;
         Rc::increment_strong_count(p);
@@ -772,8 +786,8 @@ impl PropMap {
     }
 
     pub fn get_mut(&mut self, key: &PropKey) -> Option<&mut Prop> {
-        if self.watch {
-            crate::regexp::touch();
+        if self.watch != 0 {
+            touch_watch(self.watch);
         }
         if matches!(key, PropKey::Index(_)) {
             self.spill();
@@ -864,8 +878,8 @@ impl PropMap {
     }
 
     fn insert_stored(&mut self, key: PropKey, prop: Prop) -> Option<Prop> {
-        if self.watch {
-            crate::regexp::touch();
+        if self.watch != 0 {
+            touch_watch(self.watch);
         }
         if prop.flags & WRITABLE == 0 {
             self.has_ro = true;
@@ -901,8 +915,8 @@ impl PropMap {
     }
 
     pub fn shift_remove(&mut self, key: &PropKey) -> Option<Prop> {
-        if self.watch {
-            crate::regexp::touch();
+        if self.watch != 0 {
+            touch_watch(self.watch);
         }
         if let PropKey::Index(i) = key {
             if !self.sparse {
@@ -927,12 +941,12 @@ impl PropMap {
         self.dict.as_mut()?.shift_remove(key)
     }
 
-    pub fn watch_unique(&mut self) {
+    pub fn watch_unique(&mut self, bit: u8) {
         if let Some(s) = self.shape.take() {
             self.shape = Some(s.unique());
             std::mem::forget(s);
         }
-        self.watch = true;
+        self.watch |= bit;
     }
 
     pub fn force_dict(&mut self) {
@@ -993,8 +1007,8 @@ impl PropMap {
     }
 
     pub fn values_mut(&mut self) -> Box<dyn Iterator<Item = &mut Prop> + '_> {
-        if self.watch {
-            crate::regexp::touch();
+        if self.watch != 0 {
+            touch_watch(self.watch);
         }
         self.spill();
         self.has_ro = true;

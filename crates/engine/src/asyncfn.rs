@@ -1,9 +1,9 @@
 use crate::interp::{resume, run, Flow, Frame, Resume};
 use crate::iter::IterRecord;
 use crate::object::Obj;
-use crate::gc::capture::{job, HandlerFn};
+use crate::gc::capture::HandlerFn;
 use crate::gc::trace::{Trace, Tracer};
-use crate::promise::{Handler, NativeHandler};
+use crate::promise::{Handler, NativeHandler, Reaction, Target};
 use crate::property::PropKey;
 use crate::value::{JsResult, Value};
 use crate::vm::Vm;
@@ -12,22 +12,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 pub fn await_value(vm: &mut Vm, v: Value, on_ok: NativeHandler, on_err: NativeHandler) {
-    vm.temp_roots.push(on_ok.clone());
-    vm.temp_roots.push(on_err.clone());
-    let promise = match vm.intrinsic_promise_ctor() {
-        Some(ctor) => vm.promise_resolve(&ctor, v),
-        None => {
-            let p = vm.new_promise();
-            vm.resolve_promise(&p, v);
-            Ok(Value::Obj(p))
-        }
-    };
-    vm.temp_roots.truncate(vm.temp_roots.len() - 2);
-    match promise {
-        Ok(p) if p.is_object() => vm.perform_then(p.as_object().unwrap(), Handler::Native(on_ok), Handler::Native(on_err), None),
-        Ok(_) => {}
-        Err(e) => vm.enqueue(job((on_err, e), |vm, (on_err, e)| on_err.call(vm, e).map(|_| ()))),
-    }
+    vm.await_reaction(v, Reaction::Then(Handler::Native(on_ok), Handler::Native(on_err), Target::None));
 }
 
 struct AsyncCo {
@@ -200,37 +185,7 @@ fn step(vm: &mut Vm, co: &AsyncCo, mut frame: Frame, mode: Option<Resume>) -> Op
 }
 
 fn suspend(vm: &mut Vm, co: Rc<AsyncCo>, v: Value) {
-    let h: NativeHandler = co;
-    if !v.is_object() {
-        let ctx = vm.async_ctx.clone();
-        vm.enqueue_in(ctx, job((h, v), |vm, (h, v)| {
-            vm.temp_roots.push(h.clone());
-            let r = h.resume(vm, v, false);
-            vm.temp_roots.pop();
-            r.map(|_| ())
-        }));
-        return;
-    }
-    vm.temp_roots.push(h.clone());
-    let promise = match vm.intrinsic_promise_ctor() {
-        Some(ctor) => vm.promise_resolve(&ctor, v),
-        None => {
-            let p = vm.new_promise();
-            vm.resolve_promise(&p, v);
-            Ok(Value::Obj(p))
-        }
-    };
-    vm.temp_roots.pop();
-    match promise {
-        Ok(p) if p.is_object() => vm.perform_then(p.as_object().unwrap(), Handler::Resume(h.clone()), Handler::Resume(h), None),
-        Ok(_) => {}
-        Err(e) => vm.enqueue(job((h, e), |vm, (h, e)| {
-            vm.temp_roots.push(h.clone());
-            let r = h.resume(vm, e, true);
-            vm.temp_roots.pop();
-            r.map(|_| ())
-        })),
-    }
+    vm.await_reaction(v, Reaction::Await(co));
 }
 
 pub fn start_async(vm: &mut Vm, frame: Frame) -> JsResult<Value> {

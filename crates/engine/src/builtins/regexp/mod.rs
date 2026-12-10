@@ -630,6 +630,6 @@ pub fn init(vm: &mut Vm) {
 pub fn protect(vm: &mut Vm) {
     let ctor = vm.intr.ctors.get("RegExp").cloned();
     for o in vm.intr.regexp_proto.iter().chain(ctor.iter()) {
-        o.borrow_mut().props.watch_unique();
+        o.borrow_mut().props.watch_unique(crate::property::WATCH_REGEXP);
     }
 }

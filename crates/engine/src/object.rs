@@ -102,6 +102,7 @@ pub enum Class {
     TypedArray(Box<crate::builtins::arraybuffer::ViewData>),
     DataView(Box<crate::builtins::arraybuffer::ViewData>),
     Host(Box<dyn crate::gc::trace::HostData>),
+    Promise(Box<crate::promise::PromiseData>),
 }
 
 #[repr(C)]
