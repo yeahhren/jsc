@@ -322,7 +322,7 @@ pub struct GlobalSnap {
 
 impl IcSnap {
     pub unsafe fn read(a: usize) -> Self {
-        let c = &*(a as *const overture_engine::fast_ic::PropCache);
+        let c = &overture_engine::poly_ic::mono_view(&*(a as *const overture_engine::fast_ic::PropCache));
         IcSnap { shape: c.shape, to: c.to, holder: c.holder, hshape: c.hshape, h2shape: c.h2shape, idx: c.idx, kind: c.kind, h2: c.h2, chain: c.chain }
     }
 }

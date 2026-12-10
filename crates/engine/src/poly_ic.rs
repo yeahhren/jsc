@@ -401,6 +401,18 @@ unsafe fn site<'a>(c: &mut PropCache, key: &PropKey) -> &'a mut Site {
     &mut *(c.poly as *mut Site)
 }
 
+pub unsafe fn mono_view(c: &PropCache) -> PropCache {
+    if c.kind == 0 && c.poly != 0 {
+        let t = &*(c.poly as *const Site);
+        if t.sampling > 0 {
+            let mut s = t.saved;
+            s.poly = c.poly;
+            return s;
+        }
+    }
+    *c
+}
+
 fn projectable(e: &Ent) -> bool {
     match e.kind {
         G_DATA => e.depth <= 1,
