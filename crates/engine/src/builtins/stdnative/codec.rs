@@ -275,26 +275,39 @@ pub fn utf8_decode(bytes: &[u8]) -> JsStr {
         return JsStr::from_latin1(bytes);
     }
     if let Ok(s) = std::str::from_utf8(bytes) {
-        let n = bytes.iter().filter(|&&b| (b as i8) >= -0x40).count() + bytes.iter().filter(|&&b| b >= 0xF0).count();
-        return JsStr::build(n, |d| {
-            let mut i = 0;
-            for c in s.chars() {
-                let c = c as u32;
-                if c < 0x10000 {
-                    d[i] = c as u16;
-                    i += 1;
-                } else {
-                    let c = c - 0x10000;
-                    d[i] = 0xD800 | (c >> 10) as u16;
-                    d[i + 1] = 0xDC00 | (c & 0x3FF) as u16;
-                    i += 2;
-                }
-            }
-        });
+        return str_to_js(s);
     }
     let mut out: Vec<u16> = Vec::with_capacity(bytes.len());
     utf8_decode_into(bytes, &mut out);
     JsStr::new(out)
+}
+
+pub fn str_to_js(s: &str) -> JsStr {
+    let bytes = s.as_bytes();
+    let a = bytes.iter().position(|&b| b >= 0x80).unwrap_or(bytes.len());
+    if a == bytes.len() {
+        return JsStr::from_latin1(bytes);
+    }
+    let rest = &bytes[a..];
+    let n = a + rest.iter().filter(|&&b| (b as i8) >= -0x40).count() + rest.iter().filter(|&&b| b >= 0xF0).count();
+    JsStr::build(n, |d| {
+        for (o, &b) in d[..a].iter_mut().zip(&bytes[..a]) {
+            *o = b as u16;
+        }
+        let mut i = a;
+        for c in s[a..].chars() {
+            let c = c as u32;
+            if c < 0x10000 {
+                d[i] = c as u16;
+                i += 1;
+            } else {
+                let c = c - 0x10000;
+                d[i] = 0xD800 | (c >> 10) as u16;
+                d[i + 1] = 0xDC00 | (c & 0x3FF) as u16;
+                i += 2;
+            }
+        }
+    })
 }
 
 pub fn utf8_decode_into(bytes: &[u8], out: &mut Vec<u16>) {

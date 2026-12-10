@@ -125,8 +125,10 @@ fn run(vm: &mut Vm, b: &[u8], kind: u32, fatal: bool, ignore_bom: bool, stream: 
     let keep = match kind {
         0 => {
             let b = if !ignore_bom && b.starts_with(&[0xEF, 0xBB, 0xBF]) { &b[3..] } else { b };
-            if !stream && b.is_ascii() {
-                return Ok((Value::Str(JsStr::from_latin1(b)), 0));
+            if !stream {
+                if let Ok(s) = std::str::from_utf8(b) {
+                    return Ok((Value::Str(codec::str_to_js(s)), 0));
+                }
             }
             out.reserve(b.len());
             utf8(vm, b, fatal, stream, &mut out)?
@@ -185,7 +187,9 @@ fn encode(vm: &mut Vm, _: &Value, args: &[Value], _: Option<&Obj>) -> JsResult<V
         View::Undefined => JsStr::empty(),
         _ => vm.to_string(&v)?,
     };
-    let bytes = codec::utf8_encode(s.units());
+    let u = s.units();
+    let mut bytes = crate::builtins::arraybuffer::create_bytes(vm, codec::utf8_len(u))?;
+    codec::utf8_write(u, &mut bytes);
     let proto = uint8_proto(vm);
     Ok(wrap_buffer(vm, bytes, proto))
 }
