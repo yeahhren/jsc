@@ -111,7 +111,7 @@ pub fn generic_effect(op: &Op) -> Option<(usize, usize)> {
         GetIterator => (1, 2),
         In | InstanceOf | GetPrivate | HasPrivate => (2, 1),
         SetPrivate | CallSpread => (3, 1),
-        IterNextValue | IterNextValueAt(_) => (0, 1),
+        IterNextValue | IterNextValueAt(_) | IterRest | IterRestAt(_) => (0, 1),
         SuperCall(n) => (*n as usize + 2, 1),
         SuperCallSpread => (3, 1),
         InitFields => (1, 0),
