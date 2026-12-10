@@ -571,7 +571,8 @@ fn rss() -> f64 {
 }
 
 fn proc_memory(_: &[Data]) -> OpResult {
-    Ok(Data::List(vec![Data::Num(rss())]))
+    let (used, total, external) = crate::gc::collect::heap_stats();
+    Ok(Data::List(vec![Data::Num(rss()), Data::Num(used as f64), Data::Num(total as f64), Data::Num(external as f64)]))
 }
 
 fn os_info(_: &[Data]) -> OpResult {

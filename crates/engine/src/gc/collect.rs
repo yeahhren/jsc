@@ -38,6 +38,7 @@ pub struct Collector {
     pub pause_total_us: u64,
     pub pause_max_us: u64,
     pub promoted: usize,
+    pub malloc_mark: usize,
 }
 
 pub static COLL: Global<Collector> = Global::new(Collector {
@@ -63,6 +64,7 @@ pub static COLL: Global<Collector> = Global::new(Collector {
     pause_total_us: 0,
     pause_max_us: 0,
     promoted: 0,
+    malloc_mark: 0,
 });
 
 pub static mut MARKING: bool = false;
@@ -618,7 +620,7 @@ unsafe fn end_cycle() {
         verify_heap("post-major");
     }
     c.majors += 1;
-    c.old_limit = (c.old_live * 2).max(64 << 20);
+    c.old_limit = ((c.old_live + super::malloc_bytes()) * 2).max(64 << 20);
     let sp = &mut *SPACE.get();
     sp.old_bytes = c.old_live;
     if c.trace {
@@ -815,25 +817,58 @@ pub fn poll(vm: &mut Vm) {
         if c.verify && overture_base::options().gc_verify_tick {
             verify_heap("tick");
         }
-        if space::requested() {
+        let mut want = space::requested();
+        if !want {
+            let m = super::malloc_bytes();
+            let budget = (*SPACE.get()).young_budget;
+            if m > c.malloc_mark + 4 * budget {
+                want = true;
+            }
+        }
+        if want {
             if c.verify {
                 verify_heap("pre-minor");
             }
             minor(vm);
+            c.malloc_mark = super::malloc_bytes();
             if c.verify {
                 verify_heap("post-minor");
             }
-            if c.phase == P_IDLE && (space::account().1 >= c.old_limit) {
+            if c.phase == P_IDLE && heap_size() >= c.old_limit {
                 start_major(vm);
             } else if c.phase != P_IDLE {
-                step(vm);
+                step_paced(vm);
             }
             return;
         }
         if c.phase != P_IDLE {
-            step(vm);
+            step_paced(vm);
         }
     }
+}
+
+fn heap_size() -> usize {
+    space::account().1 + super::malloc_bytes()
+}
+
+unsafe fn step_paced(vm: &mut Vm) {
+    let c = coll();
+    let over = heap_size().saturating_sub(c.old_limit);
+    if over == 0 {
+        step(vm);
+        return;
+    }
+    let base = c.slice_us;
+    let scale = 1 + (over * 8 / c.old_limit.max(1)).min(40) as u64;
+    c.slice_us = base * scale;
+    step(vm);
+    c.slice_us = base;
+}
+
+pub fn heap_stats() -> (usize, usize, usize) {
+    let (young, old) = space::account();
+    let total = space::used_regions() << space::REGION_SHIFT;
+    (young + old, total, super::malloc_bytes())
 }
 
 pub fn collect_full(vm: &mut Vm) {

@@ -23,6 +23,18 @@ out.push("sort " + sorted.slice(0, 5).map((o) => o.k + o.tag).join(","));
 const arr = objs.slice(0, 50);
 arr.sort((a, b) => { if (arr.length > 10) arr.length = 0; junk(500); return b.k - a.k; });
 out.push("sort-mutate " + arr.length + " " + arr.slice(0, 3).map((o) => o && o.k).join(","));
+const big = [];
+for (let i = 0; i < 4000; i++) big.push({ k: (i * 104729) % 4001, p: { s: "p" + i } });
+big.sort((a, b) => { const t = { a: a.p.s + "|", b: [b.k] }; junk(8); return a.k - b.k || t.b.length - 1; });
+let okBig = true;
+for (let i = 1; i < big.length; i++) if (big[i - 1].k > big[i].k || typeof big[i].p.s !== "string") okBig = false;
+out.push("sort-big " + okBig + " " + big.slice(0, 3).map((o) => o.k + o.p.s).join(","));
+const strs = [];
+for (let i = 0; i < 3000; i++) strs.push({ n: (i * 7841) % 3001, toString() { junk(4); return "s" + String(this.n).padStart(5, "0"); } });
+strs.sort();
+let okStr = true;
+for (let i = 1; i < strs.length; i++) if (strs[i - 1].n > strs[i].n) okStr = false;
+out.push("sort-default " + okStr + " " + strs.slice(0, 3).map((o) => o.n).join(","));
 
 const mapped = objs.map((o) => { junk(200); return { k: o.k * 2, w: [o.tag] }; });
 out.push("map " + mapped.filter((o) => { junk(100); return o.k % 3 === 0; }).map((o) => o.k + o.w[0]).slice(0, 4).join(","));

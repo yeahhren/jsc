@@ -14,26 +14,43 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 static MI: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+thread_local! {
+    static MALLOC: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
+}
+
+#[inline(always)]
+fn count(d: isize) {
+    let _ = MALLOC.try_with(|m| m.set(m.get() + d));
+}
+
+pub fn malloc_bytes() -> usize {
+    MALLOC.try_with(|m| m.get().max(0) as usize).unwrap_or(0)
+}
+
 pub struct GcAlloc;
 
 unsafe impl GlobalAlloc for GcAlloc {
     #[inline]
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        count(layout.size() as isize);
         MI.alloc(layout)
     }
 
     #[inline]
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        count(layout.size() as isize);
         MI.alloc_zeroed(layout)
     }
 
     #[inline]
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        count(-(layout.size() as isize));
         MI.dealloc(ptr, layout)
     }
 
     #[inline]
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        count(new_size as isize - layout.size() as isize);
         MI.realloc(ptr, layout, new_size)
     }
 }

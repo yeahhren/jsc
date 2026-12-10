@@ -167,8 +167,8 @@ Object.assign(process, {
     return [s, n];
   }, { bigint: () => BigInt(Math.floor(hrNow() - startNs)) }),
   memoryUsage: Object.assign(() => {
-    const [rss] = op("proc.memory")();
-    return { rss, heapTotal: rss, heapUsed: rss, external: 0, arrayBuffers: 0 };
+    const [rss, heapUsed, heapTotal, external] = op("proc.memory")();
+    return { rss, heapTotal: Math.max(heapTotal, heapUsed), heapUsed, external, arrayBuffers: 0 };
   }, { rss: () => op("proc.memory")()[0] }),
   cpuUsage: () => ({ user: Math.floor(op("proc.uptime")() * 1e6), system: 0 }),
   resourceUsage: () => ({ userCPUTime: 0, systemCPUTime: 0, maxRSS: op("proc.memory")()[0] / 1024 }),
