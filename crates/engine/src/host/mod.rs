@@ -522,8 +522,13 @@ fn install_io(vm: &mut Vm, host: &Obj) {
     });
     vm.def_fn(host, "unwatch", 1, |vm, _, args, _| {
         let k = io_key(vm, &arg(args, 0))?;
+        let rx = vm.host.io.rx(k);
         vm.host.io.unwatch(k);
-        Ok(Value::Undefined)
+        Ok(Value::Num(rx))
+    });
+    vm.def_fn(host, "watchRx", 1, |vm, _, args, _| {
+        let k = io_key(vm, &arg(args, 0))?;
+        Ok(Value::Num(vm.host.io.rx(k)))
     });
     vm.def_fn(host, "httpMode", 4, |vm, _, args, _| {
         let k = io_key(vm, &arg(args, 0))?;

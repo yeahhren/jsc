@@ -26,6 +26,7 @@ struct Watch {
     http: Option<Box<HttpState>>,
     hcb: Value,
     hthis: Value,
+    rx: f64,
 }
 
 impl Watch {
@@ -99,7 +100,7 @@ impl Io {
         let key = match self.free.pop() {
             Some(k) => k,
             None => {
-                self.watches.push(Watch { src: None, cb: Value::Undefined, ctx: Value::Undefined, mask: 0, refed: true, stream: false, gen: 0, http_on: false, http: None, hcb: Value::Undefined, hthis: Value::Undefined });
+                self.watches.push(Watch { src: None, cb: Value::Undefined, ctx: Value::Undefined, mask: 0, refed: true, stream: false, gen: 0, http_on: false, http: None, hcb: Value::Undefined, hthis: Value::Undefined, rx: 0.0 });
                 (self.watches.len() - 1) as u32
             }
         };
@@ -109,7 +110,7 @@ impl Io {
         }
         let stream = stream && matches!(src, Source::Stream(_));
         self.gen = self.gen.wrapping_add(1);
-        self.watches[key as usize] = Watch { src: Some(src), cb, ctx, mask: 0, refed: true, stream, gen: self.gen, http_on: false, http: None, hcb: Value::Undefined, hthis: Value::Undefined };
+        self.watches[key as usize] = Watch { src: Some(src), cb, ctx, mask: 0, refed: true, stream, gen: self.gen, http_on: false, http: None, hcb: Value::Undefined, hthis: Value::Undefined, rx: 0.0 };
         Ok(key)
     }
 
@@ -156,6 +157,13 @@ impl Io {
                     w.hthis = Value::Undefined;
                 }
             }
+        }
+    }
+
+    pub fn rx(&self, key: u32) -> f64 {
+        match self.watches.get(key as usize) {
+            Some(w) if w.src.is_some() => w.rx,
+            _ => 0.0,
         }
     }
 
@@ -316,7 +324,9 @@ impl Vm {
             match conn.recv_nb(&mut io.rbuf) {
                 Ok(0) => return self.io_call(&cb, ctx, &[Value::Num(EOF as f64)]),
                 Ok(n) => {
-                    if self.host.io.watches[key as usize].http_on {
+                    let w = &mut self.host.io.watches[key as usize];
+                    w.rx += n as f64;
+                    if w.http_on {
                         self.http_dispatch(key, gen, n)?;
                     } else {
                         let chunk = self.host.io.rbuf[..n].to_vec();

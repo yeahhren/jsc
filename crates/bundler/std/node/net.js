@@ -7,7 +7,7 @@ const EventEmitter = require("node:events");
 const READ_SIZE = 65536;
 const WRITE_SIZE = 262144;
 const IO_READ = 1, IO_WRITE = 2, IO_EOF = 4, IO_FAIL = 8;
-const ioWatch = H.watch, ioInterest = H.interest, ioUnwatch = H.unwatch, ioRef = H.watchRef, sockWrite = H.sockWrite, httpMode = H.httpMode;
+const ioWatch = H.watch, ioInterest = H.interest, ioUnwatch = H.unwatch, ioRef = H.watchRef, ioRx = H.watchRx, sockWrite = H.sockWrite, httpMode = H.httpMode;
 const tick1 = H.tick1;
 
 const op = {
@@ -68,7 +68,7 @@ class Socket extends Duplex {
     this._reading = false;
     this._pendingConnect = false;
     this.connecting = false;
-    this.bytesRead = 0;
+    this._bytesRead = 0;
     this._bytesWritten = 0;
     this.remoteAddress = undefined; this.remotePort = undefined; this.remoteFamily = undefined;
     this.localAddress = undefined; this.localPort = undefined; this.localFamily = undefined;
@@ -87,6 +87,7 @@ class Socket extends Duplex {
     if (local) { this.localAddress = local[0]; this.localPort = local[1]; this.localFamily = local[2]; }
     if (peer) { this.remoteAddress = peer[0]; this.remotePort = peer[1]; this.remoteFamily = peer[2]; }
   }
+  get bytesRead() { return this._wk >= 0 ? this._bytesRead + ioRx(this._wk) : this._bytesRead; }
   get bytesWritten() { return this._bytesWritten; }
   get readyState() { return this.connecting ? "opening" : this.readable && this.writable ? "open" : this.readable ? "readOnly" : this.writable ? "writeOnly" : "closed"; }
   get pending() { return this._h === null; }
@@ -131,7 +132,6 @@ class Socket extends Duplex {
     if (f === IO_READ) {
       if (this.destroyed) { this._stopRead(); return; }
       this._touch();
-      this.bytesRead += x.length;
       if (this._raw !== null) {
         const wk = this._wk;
         this._raw(x);
@@ -192,7 +192,7 @@ class Socket extends Duplex {
       if (this.destroyed) return;
       this._touch();
       if (chunk.length === 0) { this.push(null); return; }
-      this.bytesRead += chunk.length;
+      this._bytesRead += chunk.length;
       const b = Buffer.from(chunk.buffer, chunk.byteOffset, chunk.length);
       if (this._raw !== null) {
         this._raw(b);
@@ -259,7 +259,7 @@ class Socket extends Duplex {
   }
   _destroy(err, cb) {
     if (this._timer) { clearTimeout(this._timer); this._timer = null; }
-    if (this._wk >= 0) { ioUnwatch(this._wk); this._wk = -1; this._io = 0; }
+    if (this._wk >= 0) { this._bytesRead += ioUnwatch(this._wk); this._wk = -1; this._io = 0; }
     this._reading = false;
     if (this._wcb !== null) { const w = this._wcb; this._wb = null; this._wcb = null; tick1(w, Object.assign(new Error("Cannot call write after a stream was destroyed"), { code: "ERR_STREAM_DESTROYED" })); }
     if (this._h !== null) { const h = this._h; this._h = null; try { op.close(h); } catch {} }
