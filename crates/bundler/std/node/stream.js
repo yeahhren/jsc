@@ -624,10 +624,15 @@ class Readable extends Stream {
         reading = false;
       } catch (e) { readable.destroy(e); }
     }
+    function arrayStep() {
+      if (ai >= 0 && ai < iterable.length) return { value: iterable[ai++], done: false };
+      ai = -1;
+      return { value: undefined, done: true };
+    }
     async function next() {
       for (;;) {
         try {
-          const { value, done } = isAsync ? await it.next() : it.next();
+          const { value, done } = isAsync ? await it.next() : arr && ai !== 0 ? arrayStep() : it.next();
           if (done) readable.push(null);
           else {
             const res = value && typeof value.then === "function" ? await value : value;
