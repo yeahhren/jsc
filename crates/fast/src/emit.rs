@@ -40,6 +40,12 @@ pub fn osr_sig(cc: CallConv) -> Signature {
     s
 }
 
+pub fn landing_sig(cc: CallConv) -> Signature {
+    let mut s = osr_sig(cc);
+    s.params.push(AbiParam::new(types::I32));
+    s
+}
+
 pub fn num_sig(cc: CallConv, k: usize) -> Signature {
     let mut s = Signature::new(cc);
     for _ in 0..4 {
@@ -175,6 +181,8 @@ pub struct Emitter<'a, 'b> {
     cur_env: Variable,
     try_env: HashMap<usize, Variable>,
     synth: Option<Op>,
+    landing: Option<Vec<usize>>,
+    land_pc: Value,
     env_ss: StackSlot,
     spec: bool,
     var_g: Vec<Option<Variable>>,
@@ -369,6 +377,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
             cur_env,
             try_env: HashMap::new(),
             synth: None,
+            landing: None,
+            land_pc: dummy,
             env_ss,
             spec: false,
             var_g: Vec::new(),
@@ -1409,12 +1419,13 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let n = self.code.ops.len();
         let entry = self.blk();
         self.b.append_block_params_for_function_params(entry);
+        let spec_on = self.plan.spec && self.landing.is_none();
         let mut smap = HashMap::new();
         for pc in 0..n {
             if self.plan.leaders[pc] && self.plan.depth[pc] >= 0 {
                 let blk = self.blk();
                 self.gmap.insert(pc, blk);
-                if self.plan.spec {
+                if spec_on {
                     let sb = self.blk();
                     smap.insert(pc, sb);
                 }
@@ -1448,9 +1459,12 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.args = p[2];
             self.argc = p[3];
             self.out = p[4];
-            if self.osr_pc.is_some() {
+            if self.osr_pc.is_some() || self.landing.is_some() {
                 self.osr_frame = p[5];
                 self.osr_xfer = p[6];
+            }
+            if self.landing.is_some() {
+                self.land_pc = p[7];
             }
             if let Some(cp) = self.ctx_code {
                 let rs = self.b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 40, 3));
@@ -1469,7 +1483,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.var_g = vec![None; self.plan.locals.len()];
         self.var_s = vec![None; self.plan.locals.len()];
         for i in 0..self.plan.locals.len() {
-            if self.plan.num_class[i] || (self.plan.spec && self.plan.spec_class[i]) {
+            if self.plan.num_class[i] || (spec_on && self.plan.spec_class[i]) {
                 let v = self.b.declare_var(types::F64);
                 self.var_s[i] = Some(v);
                 if self.plan.num_class[i] {
@@ -1480,6 +1494,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
             }
         }
         self.declare_ints();
+        if !spec_on {
+            self.has_ints = false;
+        }
         if self.has_ints {
             for pc in 0..n {
                 if self.plan.leaders[pc] && self.plan.depth[pc] >= 0 {
@@ -1497,6 +1514,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
         if self.osr_pc.is_some() {
             self.emit_osr_entry(&smap);
         } else {
+        if self.landing.is_some() {
+            self.emit_landing_entry();
+        }
         if let Some(g) = self.gen_ss {
             let a = self.b.ins().stack_addr(types::I64, g, 0);
             let z = self.b.ins().iconst(types::I8, 0);
@@ -1541,7 +1561,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             }
         }
         let g0 = self.gmap[&0];
-        if self.plan.spec {
+        if spec_on {
             let s0 = smap[&0];
             let fa = self.flag_addr();
             let f = self.b.ins().load(types::I8, TRUSTED, fa, 0);
@@ -1560,13 +1580,13 @@ impl<'a, 'b> Emitter<'a, 'b> {
         }
         self.terminated = true;
 
-        if self.plan.spec {
+        if spec_on {
             self.spec = true;
             self.var_of = self.var_s.clone();
             self.blocks = smap;
             self.emit_body();
         }
-        if self.plan.spec && self.has_ints {
+        if spec_on && self.has_ints {
             self.has_ints = false;
             self.no_tjoin = true;
             self.spec = true;
@@ -2561,6 +2581,57 @@ impl<'a, 'b> Emitter<'a, 'b> {
 
     pub fn set_ctx_code(&mut self, p: usize) {
         self.ctx_code = Some(p);
+    }
+
+    pub fn set_landing(&mut self, pcs: Vec<usize>) {
+        self.landing = Some(pcs);
+    }
+
+    fn emit_landing_entry(&mut self) {
+        let mut pcs = self.landing.clone().unwrap_or_default();
+        pcs.sort_unstable();
+        pcs.dedup();
+        let (frame, xfer) = (self.osr_frame, self.osr_xfer);
+        let fresh = self.blk();
+        let mut sw = cranelift_frontend::Switch::new();
+        let mut entries = Vec::new();
+        for &pc in &pcs {
+            if pc >= self.code.ops.len() || self.plan.depth[pc] < 0 {
+                continue;
+            }
+            let eb = self.blk();
+            sw.set_entry(pc as u128, eb);
+            entries.push((pc, eb));
+        }
+        let sel = self.land_pc;
+        sw.emit(&mut self.b, sel, fresh);
+        for (pc, eb) in entries {
+            self.b.switch_to_block(eb);
+            if let Some(g) = self.gen_ss {
+                let a = self.b.ins().stack_addr(types::I64, g, 0);
+                let z = self.b.ins().iconst(types::I8, 0);
+                self.b.ins().store(TRUSTED, z, a, 0);
+            }
+            let live = self.stack_base + self.plan.depth[pc] as usize;
+            for i in 0..self.total {
+                let a = self.addr(i);
+                if i < live {
+                    let w = self.b.ins().load(types::I64, TRUSTED, frame, (i as i32) * VSZ);
+                    self.b.ins().store(TRUSTED, w, a, 0);
+                } else {
+                    self.store_tag(a, 0);
+                }
+            }
+            let list = self.osr_list.clone();
+            for (k, l) in list.iter().enumerate() {
+                let x = self.b.ins().load(types::F64, TRUSTED, xfer, (k * 8) as i32);
+                let v = self.var_g[*l].unwrap();
+                self.b.def_var(v, x);
+            }
+            let g = self.gblock(pc);
+            self.b.ins().jump(g, &[]);
+        }
+        self.b.switch_to_block(fresh);
     }
 
     pub fn old_total_hint(&self) -> usize {

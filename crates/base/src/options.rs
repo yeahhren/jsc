@@ -127,6 +127,15 @@ define_options! {
     regex_jit_hot: usize = 8, "regex.jit-hot", "Executions of a regular expression before it is compiled to native code";
     tier_fb_inline: bool = true, "tier.fallback-inline", "Inline calls to fallback functions in hot code";
 
+    ssa_enabled: bool = false, "ssa.enabled", "Compile hot functions with the SSA optimising tier";
+    ssa_hot: usize = 0, "ssa.hot", "Extra calls before the SSA tier replaces quick hot code (0 compiles SSA at the first hot-code compile)";
+    ssa_force_exit: usize = 0, "ssa.force-exit", "Leave SSA code for the generic landing at every Nth check (testing)";
+    ssa_verify: bool = false, "ssa.verify", "Verify the SSA graph after every pass";
+    ssa_dump: Vec<String> = Vec::new(), "ssa.dump", "Print the SSA graph after these passes (all, build, rc, ...; separated by +)";
+    ssa_off: Vec<String> = Vec::new(), "ssa.off", "SSA passes to skip (separated by +)";
+    ssa_only: Vec<String> = Vec::new(), "ssa.only", "Compile only these functions with the SSA tier (names separated by +)";
+    ssa_landing_test: bool = false, "ssa.landing-test", "Run hot functions through the generic landing entry instead of quick code (testing)";
+
     opt_dce: bool = true, "opt.dce", "Remove unused top-level declarations from bundled modules";
     opt_adce: bool = false, "opt.adce", "Also remove exports no importer uses, across the whole module graph (assumes bundled modules are never looked up at run time; implied by build.aot)";
     opt_inline: bool = true, "opt.inline", "Inline small functions";

@@ -227,12 +227,26 @@ impl Worker {
     }
 
     fn attempt(&mut self, a: Attempt, owner: usize) -> Result<usize> {
+        let is_osr = a.osr.is_some();
         let mode = match a.osr {
             Some((pc, map)) => crate::Mode::Osr { pc, map },
             None => crate::Mode::Fast,
         };
         let fc = unsafe { &*(a.fc as *const FuncCode) };
-        let r = overture_base::crash::guarded(AssertUnwindSafe(|| self.build(fc, &a.sites, mode, owner, a.outer.as_deref())));
+        let r = overture_base::crash::guarded(AssertUnwindSafe(|| {
+            if !is_osr && crate::ssa::wanted(fc) {
+                let mut j = crate::ssa::Jit { module: &mut self.module, ctx: &mut self.ctx, fbc: &mut self.fbc, helpers: &self.helpers, cc: self.cc, frontend: self.frontend, counter: &mut self.counter };
+                match crate::ssa::compile_jit(&mut j, fc, &a.sites, owner, a.outer.as_deref()) {
+                    Ok(f) => return Ok(f),
+                    Err(e) => {
+                        if verbose() {
+                            overture_base::log::debug("tier", format_args!("ssa: {} stays on quick code: {e}", fc.name.to_string()));
+                        }
+                    }
+                }
+            }
+            self.build(fc, &a.sites, mode, owner, a.outer.as_deref())
+        }));
         match r {
             Ok(r) => r,
             Err(_) => {

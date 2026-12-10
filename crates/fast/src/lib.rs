@@ -4,6 +4,7 @@ pub mod tier;
 pub mod plan;
 pub mod predict;
 pub mod regex;
+pub mod ssa;
 
 use anyhow::{anyhow, Result};
 
@@ -257,6 +258,7 @@ pub enum Mode {
     Osr { pc: usize, map: Option<emit::OsrMap> },
     Num { arity: usize, pure_target: Option<FuncId> },
     Pure { arity: usize, this_id: FuncId },
+    Landing { pcs: Vec<usize> },
 }
 
 pub fn eligible(code: &FuncCode) -> bool {
@@ -484,6 +486,7 @@ pub fn define<M: Module>(
         Mode::Pure { arity, .. } => emit::pure_sig(cc, *arity),
         Mode::Fast => emit::fast_sig(cc),
         Mode::Osr { .. } => emit::osr_sig(cc),
+        Mode::Landing { .. } => emit::landing_sig(cc),
     };
     let mut pure_ok = true;
     let t_ir = std::time::Instant::now();
@@ -543,6 +546,10 @@ pub fn define<M: Module>(
                     let r = module.declare_func_in_func(*pt, em.b.func);
                     em.set_pure_target(r);
                 }
+                em.run(frontend);
+            }
+            Mode::Landing { pcs } => {
+                em.set_landing(std::mem::take(pcs));
                 em.run(frontend);
             }
             Mode::Pure { this_id, .. } => {
