@@ -49,7 +49,7 @@ function specificType(v) {
     case "boolean": return "type boolean (" + v + ")";
     case "symbol": return "type symbol (" + String(v) + ")";
     case "function": return "function " + v.name;
-    case "object": return v.constructor && "name" in v.constructor ? "an instance of " + v.constructor.name : require("util").inspect(v, { depth: -1 });
+    case "object": return v.constructor && v.constructor.name ? "an instance of " + v.constructor.name : require("util").inspect(v, { depth: -1 });
     default: {
       let s = v;
       if (s.length > 28) s = s.slice(0, 25) + "...";

@@ -554,12 +554,16 @@ fn cpu_times() -> (f64, f64) {
         (0.0, 0.0)
     }
     #[cfg(not(windows))]
-    {
-        let text = fs::read_to_string("/proc/self/stat").unwrap_or_default();
-        let rest = text.rsplit_once(')').map(|(_, r)| r).unwrap_or("");
-        let f: Vec<&str> = rest.split_whitespace().collect();
-        let tick = |i: usize| f.get(i).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0) * 10000.0;
-        (tick(11), tick(12))
+    unsafe {
+        extern "C" {
+            fn getrusage(who: i32, usage: *mut [i64; 18]) -> i32;
+        }
+        let mut r = [0i64; 18];
+        if getrusage(0, &mut r) == 0 {
+            let us = |s: i64, u: i64| s as f64 * 1e6 + (u & 0xffff_ffff) as f64;
+            return (us(r[0], r[1]), us(r[2], r[3]));
+        }
+        (0.0, 0.0)
     }
 }
 
