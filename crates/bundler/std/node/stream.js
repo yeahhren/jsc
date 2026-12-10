@@ -17,16 +17,21 @@ const nextTick = (fn, ...a) => process.nextTick(fn, ...a);
 
 function err(code, message, Base = Error) { return Object.assign(new Base(message), { code }); }
 
+function makeReadableState(options) {
+  return {
+    objectMode: !!(options.objectMode || options.readableObjectMode),
+    highWaterMark: options.highWaterMark !== undefined ? options.highWaterMark : options.objectMode ? 16 : 16384,
+    buffer: [], length: 0, flowing: null, ended: false, endEmitted: false, reading: false, sync: false,
+    destroyed: false, errored: null, encoding: options.encoding || null, needReadable: false, emittedReadable: false,
+    autoDestroy: options.autoDestroy !== false, emitClose: options.emitClose !== false, closed: false, readableListening: false, readAgain: false,
+  };
+}
+
 class Readable extends Stream {
   constructor(options = {}) {
     super(options);
-    const s = (this._readableState = {
-      objectMode: !!(options.objectMode || options.readableObjectMode),
-      highWaterMark: options.highWaterMark !== undefined ? options.highWaterMark : options.objectMode ? 16 : 16384,
-      buffer: [], length: 0, flowing: null, ended: false, endEmitted: false, reading: false, sync: false,
-      destroyed: false, errored: null, encoding: options.encoding || null, needReadable: false, emittedReadable: false,
-      autoDestroy: options.autoDestroy !== false, emitClose: options.emitClose !== false, closed: false, readableListening: false, readAgain: false,
-    });
+    if (options.lazyState === true) { this.readable = true; return; }
+    const s = (this._readableState = makeReadableState(options));
     this.readable = true;
     if (typeof options.read === "function") this._read = options.read;
     if (typeof options.destroy === "function") this._destroy = options.destroy;
@@ -240,14 +245,18 @@ class Readable extends Stream {
   static toWeb(r) { return new ReadableStream({ async pull(c) { const v = await r[Symbol.asyncIterator]().next(); if (v.done) c.close(); else c.enqueue(v.value); } }); }
 }
 
-function initWritable(self, options) {
-  self._writableState = {
+function makeWritableState(options) {
+  return {
     objectMode: !!(options.objectMode || options.writableObjectMode),
     highWaterMark: options.highWaterMark !== undefined ? options.highWaterMark : options.objectMode ? 16 : 16384,
     decodeStrings: options.decodeStrings !== false, defaultEncoding: options.defaultEncoding || "utf8",
     length: 0, writing: false, queue: [], ending: false, ended: false, finished: false, destroyed: false, errored: null,
     needDrain: false, corked: 0, autoDestroy: options.autoDestroy !== false, emitClose: options.emitClose !== false, closed: false, pendingcb: 0,
   };
+}
+
+function initWritable(self, options) {
+  self._writableState = makeWritableState(options);
   self.writable = true;
   if (typeof options.write === "function") self._write = options.write;
   if (typeof options.writev === "function") self._writev = options.writev;
@@ -258,6 +267,7 @@ function initWritable(self, options) {
 class Writable extends Stream {
   constructor(options = {}) {
     super(options);
+    if (options.lazyState === true) { this.writable = true; return; }
     initWritable(this, options);
   }
   get writableEnded() { return this._writableState.ending; }
@@ -496,4 +506,6 @@ Stream.isReadable = (s) => !!(s && s.readable && !s.destroyed);
 Stream.isErrored = (s) => !!(s && s.errored);
 Stream.isDisturbed = (s) => !!(s && s._readableState && s._readableState.didRead);
 Stream.compose = (...s) => pipeline(...s);
+Stream.makeReadableState = makeReadableState;
+Stream.makeWritableState = makeWritableState;
 module.exports = Stream;
