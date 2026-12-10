@@ -5,7 +5,11 @@ const { isDeepEqual } = require("overture:deep");
 const customInspect = Symbol.for("nodejs.util.inspect.custom");
 const customPromisify = Symbol.for("nodejs.util.promisify.custom");
 
+const nInspectPrim = H.fn("util.inspectPrim");
+const format = H.fn("util.format");
+
 function inspect(value, opts, legacyDepth) {
+  if (opts === undefined && (typeof value !== "object" || value === null) && typeof value !== "function") return nInspectPrim(value);
   if (typeof opts !== "object" || opts === null) opts = typeof opts === "boolean" ? { showHidden: opts, depth: legacyDepth } : {};
   const dflt = inspect.defaultOptions;
   const depth = opts.depth === undefined ? dflt.depth : opts.depth === null ? Infinity : opts.depth;
@@ -23,8 +27,13 @@ inspect.defaultOptions = { depth: 2, colors: false, showHidden: false, breakLeng
 inspect.colors = { reset: [0, 0], bold: [1, 22], dim: [2, 22], italic: [3, 23], underline: [4, 24], inverse: [7, 27], hidden: [8, 28], strikethrough: [9, 29], black: [30, 39], red: [31, 39], green: [32, 39], yellow: [33, 39], blue: [34, 39], magenta: [35, 39], cyan: [36, 39], white: [37, 39], gray: [90, 39], grey: [90, 39] };
 inspect.styles = { special: "cyan", number: "yellow", bigint: "yellow", boolean: "yellow", undefined: "grey", null: "bold", string: "green", symbol: "green", date: "magenta", regexp: "red", module: "underline" };
 
-function format(...args) { return H.format(...args); }
-function formatWithOptions(opts, ...args) { return H.format(...args); }
+function formatWithOptions(opts, ...args) {
+  if (typeof opts !== "object" || opts === null) {
+    const got = opts === null ? "null" : opts === undefined ? "undefined" : typeof opts === "function" ? "function " + opts.name : "type " + typeof opts + " (" + (typeof opts === "string" ? "'" + opts + "'" : String(opts)) + ")";
+    throw Object.assign(new TypeError('The "inspectOptions" argument must be of type object. Received ' + got), { code: "ERR_INVALID_ARG_TYPE" });
+  }
+  return format(...args);
+}
 
 function promisify(fn) {
   if (typeof fn !== "function") throw Object.assign(new TypeError('The "original" argument must be of type function. Received ' + typeof fn), { code: "ERR_INVALID_ARG_TYPE" });

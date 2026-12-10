@@ -73,7 +73,7 @@ fn quote(s: &str) -> String {
                 out.push('\\');
                 out.push(c);
             }
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\x{:02X}", c as u32)),
+            c if (c as u32) < 0x20 || (0x7F..=0x9F).contains(&(c as u32)) =>out.push_str(&format!("\\x{:02X}", c as u32)),
             c => out.push(c),
         }
     }
@@ -557,6 +557,9 @@ fn buffer_entries(vm: &mut Vm, ctx: &mut Ctx, o: &Obj, level: usize) -> Vec<Stri
             format!("[buffer]: {buffer}"),
         ];
     }
+    if !matches!(o.borrow().class, Class::ArrayBuffer(_)) {
+        return Vec::new();
+    }
     let contents = crate::builtins::arraybuffer::with_buffer(o, |b| {
         (!b.detached).then(|| {
             let hex: Vec<String> = b.bytes.iter().take(max_array()).map(|x| format!("{x:02x}")).collect();
@@ -591,85 +594,320 @@ pub fn inspect(vm: &mut Vm, v: &Value) -> String {
     format_value(vm, &mut ctx, v, 0, false)
 }
 
-fn display(vm: &mut Vm, v: &Value) -> String {
-    let mut ctx = Ctx { seen: crate::gc::root::Rooted::new(Vec::new()), circular: crate::gc::root::Rooted::new(Vec::new()), indentation: 0, current_depth: 0 };
-    format_value(vm, &mut ctx, v, 0, true)
+const BUILTIN_CTORS: &[&str] = &[
+    "Object", "Function", "Array", "Number", "Boolean", "String", "Symbol", "Date", "Promise", "RegExp", "Error", "AggregateError", "EvalError", "RangeError", "ReferenceError", "SyntaxError", "TypeError", "URIError", "SuppressedError", "ArrayBuffer", "SharedArrayBuffer", "DataView", "Uint8Array", "Int8Array", "Uint16Array", "Int16Array", "Uint32Array", "Int32Array", "Float16Array", "Float32Array", "Float64Array", "Uint8ClampedArray", "BigUint64Array", "BigInt64Array", "Map", "Set", "WeakMap", "WeakSet", "WeakRef", "FinalizationRegistry", "BigInt", "Proxy", "Iterator", "DisposableStack", "AsyncDisposableStack",
+];
+
+fn push_ascii(out: &mut Vec<u16>, s: &str) {
+    if s.is_ascii() {
+        out.extend(s.bytes().map(|b| b as u16));
+    } else {
+        out.extend(s.encode_utf16());
+    }
 }
 
-fn apply_format(vm: &mut Vm, template: &str, rest: &mut std::slice::Iter<'_, Value>) -> String {
-    let mut out = String::new();
-    let mut chars = template.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c != '%' {
-            out.push(c);
-            continue;
+fn push_num(out: &mut Vec<u16>, n: f64) {
+    if n == 0.0 {
+        if n.is_sign_negative() {
+            out.push(b'-' as u16);
         }
-        let Some(&spec) = chars.peek() else {
-            out.push('%');
+        out.push(b'0' as u16);
+        return;
+    }
+    if n.fract() == 0.0 && n.abs() < 1e15 {
+        let mut i = n as i64;
+        if i < 0 {
+            out.push(b'-' as u16);
+            i = -i;
+        }
+        let mut buf = [0u16; 20];
+        let mut p = buf.len();
+        while i > 0 {
+            p -= 1;
+            buf[p] = b'0' as u16 + (i % 10) as u16;
+            i /= 10;
+        }
+        out.extend_from_slice(&buf[p..]);
+        return;
+    }
+    push_ascii(out, &overture_rt::js_num_to_string(n));
+}
+
+fn push_bigint(out: &mut Vec<u16>, b: &num_bigint::BigInt) {
+    push_ascii(out, &b.to_string());
+    out.push(b'n' as u16);
+}
+
+fn own_data(o: &Obj, key: &PropKey) -> bool {
+    o.get_own(key).is_some()
+}
+
+fn has_builtin_to_string(vm: &mut Vm, o: &Obj) -> crate::value::JsResult<bool> {
+    let mut value = *o;
+    let target = match &o.borrow().class {
+        Class::Proxy(p) => Some(p.target),
+        _ => None,
+    };
+    if let Some(t) = target {
+        match t {
+            None => return Ok(true),
+            Some(t) => value = t,
+        }
+    }
+    let ts_key = PropKey::name("toString");
+    let tp_key = PropKey::Sym(vm.sym.to_primitive.clone());
+    let ts = vm.get(&value, &ts_key)?;
+    if !ts.is_callable() {
+        let tp = vm.get(&value, &tp_key)?;
+        if !tp.is_callable() {
+            return Ok(true);
+        }
+    }
+    if vm.get_own_property(&value, &ts_key)?.is_some() || vm.get_own_property(&value, &tp_key)?.is_some() {
+        return Ok(false);
+    }
+    let mut ptr = value;
+    loop {
+        ptr = match vm.get_prototype_of(&ptr)? {
+            Some(p) => p,
+            None => return Ok(true),
+        };
+        if own_data(&ptr, &ts_key) || own_data(&ptr, &tp_key) {
             break;
-        };
-        if spec == '%' {
-            chars.next();
-            out.push('%');
-            continue;
         }
-        if !matches!(spec, 's' | 'd' | 'i' | 'f' | 'j' | 'o' | 'O') {
-            out.push('%');
-            continue;
+    }
+    let Some(desc) = vm.get_own_property(&ptr, &PropKey::name("constructor"))? else { return Ok(false) };
+    let Slot::Data(c) = desc.into_slot() else { return Ok(false) };
+    let Some(cf) = c.as_object().filter(|_| c.is_callable()).copied() else { return Ok(false) };
+    let name = vm.get_str(&cf, "name")?;
+    Ok(name.as_str().is_some_and(|n| {
+        let u = n.units();
+        BUILTIN_CTORS.iter().any(|b| b.len() == u.len() && b.bytes().zip(u).all(|(x, &y)| x as u16 == y))
+    }))
+}
+
+fn push_inspect(vm: &mut Vm, out: &mut Vec<u16>, v: &Value) {
+    match v.view() {
+        View::Str(s) => {
+            let t = quote(&s.to_rust());
+            push_ascii(out, &t);
         }
-        let Some(arg) = rest.next() else {
-            out.push('%');
-            continue;
-        };
-        chars.next();
-        match spec {
-            's' => match arg.view() {
-                View::Str(s) => out.push_str(&s.to_rust()),
-                View::Obj(_) => out.push_str(&inspect(vm, arg)),
-                other => out.push_str(&display(vm, &other.to_value())),
+        View::Obj(_) => {
+            let t = inspect(vm, v);
+            push_ascii(out, &t);
+        }
+        _ => push_prim(out, v),
+    }
+}
+
+fn push_prim(out: &mut Vec<u16>, v: &Value) {
+    match v.view() {
+        View::Undefined | View::Empty => push_ascii(out, "undefined"),
+        View::Null => push_ascii(out, "null"),
+        View::Bool(b) => push_ascii(out, if *b { "true" } else { "false" }),
+        View::Num(n) => push_num(out, *n),
+        View::BigInt(b) => push_bigint(out, b),
+        View::Str(s) => out.extend_from_slice(s.units()),
+        View::Sym(s) => push_ascii(out, &symbol_text(s)),
+        View::Obj(_) => {}
+    }
+}
+
+fn is_circular_error(vm: &mut Vm, e: &Value) -> bool {
+    let Some(o) = e.as_object().copied() else { return false };
+    if !matches!(o.borrow().class, Class::Error(_)) {
+        return false;
+    }
+    let name = vm.get_str(&o, "name").ok();
+    let msg = vm.get_str(&o, "message").ok();
+    name.as_ref().and_then(|n| n.as_str()).is_some_and(|n| n.to_rust() == "TypeError")
+        && msg.as_ref().and_then(|m| m.as_str()).is_some_and(|m| m.to_rust().starts_with("Converting circular structure to JSON"))
+}
+
+fn format_spec(vm: &mut Vm, out: &mut Vec<u16>, spec: u16, arg: &Value) -> crate::value::JsResult<()> {
+    match spec {
+        0x73 => match arg.view() {
+            View::Obj(o) if !arg.is_callable() => {
+                let o = *o;
+                if has_builtin_to_string(vm, &o)? {
+                    let t = inspect_with(vm, arg, 0, break_length(), max_array());
+                    push_ascii(out, &t);
+                } else {
+                    let s = vm.to_string(arg)?;
+                    out.extend_from_slice(s.units());
+                }
+            }
+            View::Obj(_) => {
+                let s = vm.to_string(arg)?;
+                out.extend_from_slice(s.units());
+            }
+            _ => push_prim(out, arg),
+        },
+        0x64 => match arg.view() {
+            View::BigInt(b) => push_bigint(out, b),
+            View::Sym(_) => push_ascii(out, "NaN"),
+            View::Num(n) => push_num(out, *n),
+            _ => {
+                let n = vm.to_number(arg)?;
+                push_num(out, n);
+            }
+        },
+        0x69 => match arg.view() {
+            View::BigInt(b) => push_bigint(out, b),
+            View::Sym(_) => push_ascii(out, "NaN"),
+            View::Num(n) if n.is_finite() && n.abs() < 1e21 && (n.abs() >= 1e-6 || *n == 0.0) => push_num(out, if *n == 0.0 { 0.0 } else { n.trunc() }),
+            _ => {
+                let s = vm.to_string(arg)?;
+                push_num(out, super::number::parse_int_units(s.units(), 0));
+            }
+        },
+        0x66 => match arg.view() {
+            View::Sym(_) => push_ascii(out, "NaN"),
+            View::Num(n) => push_num(out, *n),
+            _ => {
+                let s = vm.to_string(arg)?;
+                push_num(out, super::number::parse_float_units(s.units()));
+            }
+        },
+        0x6A => match super::json::stringify::stringify(vm, &[arg.clone()]) {
+            Ok(v) => match v.as_str() {
+                Some(t) => out.extend_from_slice(t.units()),
+                None => push_ascii(out, "undefined"),
             },
-            'd' | 'i' | 'f' => {
-                let n = vm.to_number(arg).unwrap_or(f64::NAN);
-                let n = if spec == 'i' { n.trunc() } else { n };
-                out.push_str(&format_number(n));
-            }
-            'j' => {
-                let r = super::json::stringify::stringify(vm, &[arg.clone()]);
-                match r {
-                    Ok(v) => match v.as_str() {
-                        Some(t) => out.push_str(&t.to_rust()),
-                        None => out.push_str("undefined"),
-                    },
-                    Err(_) => out.push_str("[Circular]"),
+            Err(e) => {
+                if is_circular_error(vm, &e) {
+                    push_ascii(out, "[Circular]");
+                } else {
+                    return Err(e);
                 }
             }
-            'o' => {
-                let t = inspect(vm, arg);
-                match arg.view() {
-                    View::Obj(o) if matches!(o.borrow().class, Class::Array) && t != "[]" => {
-                        let n = vm.array_len(o);
-                        let body = t.trim_end_matches(" ]").to_string();
-                        out.push_str(&format!("{body}, [length]: {n} ]"));
-                    }
-                    _ => out.push_str(&t),
+        },
+        0x6F => {
+            let t = inspect_with(vm, arg, 4, break_length(), max_array());
+            match arg.view() {
+                View::Obj(o) if matches!(o.borrow().class, Class::Array) && t != "[]" => {
+                    let n = vm.array_len(o);
+                    let body = t.trim_end_matches(" ]").to_string();
+                    push_ascii(out, &format!("{body}, [length]: {n} ]"));
                 }
+                _ => push_ascii(out, &t),
             }
-            _ => out.push_str(&inspect(vm, arg)),
         }
+        0x4F => push_inspect(vm, out, arg),
+        _ => {}
+    }
+    Ok(())
+}
+
+pub fn format_into(vm: &mut Vm, args: &[Value], out: &mut Vec<u16>) -> crate::value::JsResult<()> {
+    let mut a = 0usize;
+    let mut join = false;
+    if args.len() == 1 {
+        if let Some(s) = args[0].as_str() {
+            out.extend_from_slice(s.units());
+            return Ok(());
+        }
+    }
+    if let Some(first) = args.first().and_then(|v| v.as_str()).cloned() {
+        let f = first.units();
+        let mut last = 0usize;
+        let mut i = 0usize;
+        while i + 1 < f.len() {
+            if f[i] == b'%' as u16 {
+                i += 1;
+                let c = f[i];
+                if a + 1 != args.len() {
+                    match c {
+                        0x73 | 0x64 | 0x69 | 0x66 | 0x6A | 0x6F | 0x4F | 0x63 => {
+                            if last != i - 1 {
+                                out.extend_from_slice(&f[last..i - 1]);
+                            }
+                            a += 1;
+                            format_spec(vm, out, c, &args[a])?;
+                            last = i + 1;
+                        }
+                        0x25 => {
+                            out.extend_from_slice(&f[last..i]);
+                            last = i + 1;
+                        }
+                        _ => {}
+                    }
+                } else if c == 0x25 {
+                    out.extend_from_slice(&f[last..i]);
+                    last = i + 1;
+                }
+            }
+            i += 1;
+        }
+        if last != 0 {
+            a += 1;
+            join = true;
+            if last < f.len() {
+                out.extend_from_slice(&f[last..]);
+            }
+        }
+    }
+    while a < args.len() {
+        if join {
+            out.push(b' ' as u16);
+        }
+        let v = &args[a];
+        match v.view() {
+            View::Str(s) => out.extend_from_slice(s.units()),
+            _ => push_inspect(vm, out, v),
+        }
+        join = true;
+        a += 1;
+    }
+    Ok(())
+}
+
+thread_local! {
+    static SCRATCH: std::cell::Cell<Vec<u16>> = const { std::cell::Cell::new(Vec::new()) };
+}
+
+pub fn util_format(vm: &mut Vm, _: &Value, args: &[Value], _: Option<&Obj>) -> crate::value::JsResult<Value> {
+    if args.len() == 1 {
+        if let Some(s) = args[0].as_str() {
+            return Ok(Value::Str(s.clone()));
+        }
+    }
+    let mut buf = SCRATCH.with(|s| s.take());
+    buf.clear();
+    let r = format_into(vm, args, &mut buf);
+    let out = r.map(|_| Value::Str(crate::string::JsStr::from_slice(&buf)));
+    if buf.capacity() <= 1 << 16 {
+        SCRATCH.with(|s| s.set(buf));
     }
     out
 }
 
+pub fn util_inspect_prim(vm: &mut Vm, _: &Value, args: &[Value], _: Option<&Obj>) -> crate::value::JsResult<Value> {
+    let v = args.first().cloned().unwrap_or(Value::Undefined);
+    match v.view() {
+        View::Str(s) => {
+            let u = s.units();
+            if u.len() < 5000 && !u.iter().any(|&c| c < 0x20 || c == b'\'' as u16 || c == b'\\' as u16 || (0x7F..=0x9F).contains(&c) || (0xD800..0xE000).contains(&c)) {
+                let n = u.len() + 2;
+                return Ok(Value::Str(crate::string::JsStr::build(n, |d| {
+                    d[0] = b'\'' as u16;
+                    d[1..n - 1].copy_from_slice(u);
+                    d[n - 1] = b'\'' as u16;
+                })));
+            }
+            Ok(Value::str(&quote(&s.to_rust())))
+        }
+        View::Obj(_) => Ok(Value::str(&inspect(vm, &v))),
+        _ => {
+            let mut out = Vec::new();
+            push_prim(&mut out, &v);
+            Ok(Value::Str(crate::string::JsStr::from_slice(&out)))
+        }
+    }
+}
+
 pub fn format_args(vm: &mut Vm, args: &[Value]) -> String {
-    let mut parts: Vec<String> = Vec::new();
-    let mut iter = args.iter();
-    if let Some(first) = args.first().and_then(|v| v.as_str()) {
-        iter.next();
-        let template = first.to_rust();
-        parts.push(apply_format(vm, &template, &mut iter));
-    }
-    for v in iter {
-        parts.push(display(vm, v));
-    }
-    parts.join(" ")
+    let mut out = Vec::new();
+    let _ = format_into(vm, args, &mut out);
+    String::from_utf16_lossy(&out)
 }
