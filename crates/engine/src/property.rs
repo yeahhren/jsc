@@ -801,6 +801,22 @@ impl PropMap {
         None
     }
 
+    pub fn init_shaped(&mut self, shape: &Rc<Shape>, props: impl IntoIterator<Item = Prop>) {
+        if self.shape.is_some() || self.dict.is_some() || self.vals.len() != 0 {
+            for (i, p) in props.into_iter().enumerate() {
+                self.insert_stored(shape.keys()[i].clone(), p);
+            }
+            return;
+        }
+        for p in props {
+            if p.flags & WRITABLE == 0 {
+                self.has_ro = true;
+            }
+            self.vals.push(p);
+        }
+        self.shape = Some(shape.clone());
+    }
+
     fn insert_stored(&mut self, key: PropKey, prop: Prop) -> Option<Prop> {
         if self.watch {
             crate::regexp::touch();

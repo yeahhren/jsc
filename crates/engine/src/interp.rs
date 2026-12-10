@@ -167,6 +167,22 @@ fn finish(outcome: JsResult<Flow>, f: &mut Frame) -> JsResult<Flow> {
     }
 }
 
+struct FnShapes {
+    plain: Rc<crate::shape::Shape>,
+    with_proto: Rc<crate::shape::Shape>,
+    ctor: Rc<crate::shape::Shape>,
+}
+
+thread_local! {
+    static FN_SHAPES: FnShapes = {
+        let root = crate::shape::Shape::root();
+        let plain = root.add(&PropKey::name("length")).add(&PropKey::name("name"));
+        let with_proto = plain.add(&PropKey::name("prototype"));
+        let ctor = root.add(&PropKey::name("constructor"));
+        FnShapes { plain, with_proto, ctor }
+    };
+}
+
 impl Vm {
     pub fn make_function(&mut self, code: Rc<FuncCode>, env: Option<Env>) -> Obj {
         let kind = code.kind;
@@ -182,14 +198,19 @@ impl Vm {
         let length = code.param_count;
         let closure = Closure { code, env, home: None, kind, fields: Vec::new(), realm: self.realm };
         let f = Obj::new(Some(proto), Class::Function(Box::new(FuncKind::Closure(closure))));
-        f.set_raw("length", Value::Num(length as f64), CONFIGURABLE);
-        f.set_raw("name", Value::Str(name), CONFIGURABLE);
+        let len = Prop::data(Value::Num(length as f64), CONFIGURABLE);
+        let nm = Prop::data(Value::Str(name), CONFIGURABLE);
         match kind {
             ClosureKind::Normal => {
                 let p = self.new_object();
-                p.set_raw("constructor", Value::Obj(f.clone()), HIDDEN);
-                f.set_raw("prototype", Value::Obj(p), WRITABLE);
+                FN_SHAPES.with(|s| {
+                    p.borrow_mut().props.init_shaped(&s.ctor, [Prop::data(Value::Obj(f.clone()), HIDDEN)]);
+                    f.borrow_mut().props.init_shaped(&s.with_proto, [len, nm, Prop::data(Value::Obj(p), WRITABLE)]);
+                });
             }
+            _ => FN_SHAPES.with(|s| f.borrow_mut().props.init_shaped(&s.plain, [len, nm])),
+        }
+        match kind {
             ClosureKind::Generator | ClosureKind::AsyncGenerator => {
                 let key =
                     if kind == ClosureKind::Generator { "Generator.prototype" } else { "AsyncGenerator.prototype" };
