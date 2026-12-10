@@ -148,6 +148,7 @@ thread_local! {
     static LISTENER: PropKey = PropKey::name("listener");
     static DEFAULT_MAX: PropKey = PropKey::name("defaultMaxListeners");
     static REMOVE_METHOD: PropKey = PropKey::name("removeListener");
+    static CLOSE: PropKey = PropKey::name("close");
 }
 
 fn shape_sym(vm: &Vm) -> Option<Value> {
@@ -167,7 +168,10 @@ fn shape_key(vm: &mut Vm, _: &Value, _: &[Value], _: Option<&Obj>) -> JsResult<V
     Ok(v)
 }
 
-fn shape_mode(vm: &mut Vm, this: &Value) -> JsResult<bool> {
+fn shape_mode(vm: &mut Vm, this: &Value, eo: &Obj) -> JsResult<bool> {
+    if !CLOSE.with(|k| eo.borrow().props.get(k).is_some()) {
+        return Ok(false);
+    }
     let Some(s) = shape_sym(vm) else { return Ok(false) };
     let k = vm.to_property_key(&s)?;
     Ok(vm.get_v(this, &k)?.to_boolean())
@@ -525,7 +529,7 @@ fn remove(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
         let c = COUNT.with(|k| k.get(vm, this))?;
         let Some(n) = c.as_num() else { return fallback(vm) };
         COUNT.with(|k| k.set(vm, this, Value::Num(n - 1.0)))?;
-        if shape_mode(vm, this)? {
+        if shape_mode(vm, this, &eo)? {
             crate::exec::put_value(vm, &events, &key, Value::Undefined, true)?;
         } else if n - 1.0 == 0.0 {
             let fresh = Obj::new(None, Class::Ordinary);
@@ -583,7 +587,7 @@ fn remove_all(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
         }
         return slow(vm, "events.removeAll", this, args);
     };
-    if !null_proto_plain(&eo) || REMOVE_LISTENER.with(|k| eo.borrow().props.get(k).is_some()) || shape_mode(vm, this)? {
+    if !null_proto_plain(&eo) || REMOVE_LISTENER.with(|k| eo.borrow().props.get(k).is_some()) || shape_mode(vm, this, &eo)? {
         return slow(vm, "events.removeAll", this, args);
     }
     if args.is_empty() {
