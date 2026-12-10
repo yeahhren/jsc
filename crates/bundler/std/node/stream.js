@@ -259,6 +259,17 @@ class Readable extends Stream {
   static toWeb(r) { return new ReadableStream({ async pull(c) { const v = await r[Symbol.asyncIterator]().next(); if (v.done) c.close(); else c.enqueue(v.value); } }); }
 }
 
+function makeOnwrite(w) { return (e) => w._onwrite(e); }
+function emitDrain(w) { w.emit("drain"); }
+function writeAfterEnd(w, cb) { const e = err("ERR_STREAM_WRITE_AFTER_END", "write after end"); if (cb) cb(e); w.destroy(e); }
+function writeDestroyed(cb) { if (cb) cb(err("ERR_STREAM_DESTROYED", "Cannot call write after a stream was destroyed")); }
+function writeFailed(w, s, cb, e) {
+  if (cb) cb(e);
+  const q = s.queue; s.queue = [];
+  for (const it of q) { s.length -= it.len; s.pendingcb--; if (it.cb) it.cb(e); }
+  w.destroy(e);
+}
+
 function makeWritableState(options) {
   return {
     objectMode: !!(options.objectMode || options.writableObjectMode),
@@ -266,7 +277,7 @@ function makeWritableState(options) {
     decodeStrings: options.decodeStrings !== false, defaultEncoding: options.defaultEncoding || "utf8",
     length: 0, writing: false, queue: [], ending: false, ended: false, finished: false, destroyed: false, errored: null,
     needDrain: false, corked: 0, autoDestroy: options.autoDestroy !== false, emitClose: options.emitClose !== false, closed: false, pendingcb: 0, finalCalled: false,
-    onwrite: null, cur: null, wsync: false, wdone: false,
+    onwrite: null, cur: false, curCb: undefined, curLen: 0, wsync: false, wdone: false,
   };
 }
 
@@ -299,8 +310,8 @@ class Writable extends Stream {
   write(chunk, encoding, cb) {
     const s = this._writableState;
     if (typeof encoding === "function") { cb = encoding; encoding = null; }
-    if (s.ending) { const e = err("ERR_STREAM_WRITE_AFTER_END", "write after end"); nextTick(() => { if (cb) cb(e); this.destroy(e); }); return false; }
-    if (s.destroyed) { const e = err("ERR_STREAM_DESTROYED", "Cannot call write after a stream was destroyed"); nextTick(() => cb && cb(e)); return false; }
+    if (s.ending) { process.nextTick(writeAfterEnd, this, cb); return false; }
+    if (s.destroyed) { process.nextTick(writeDestroyed, cb); return false; }
     if (chunk === null) throw err("ERR_STREAM_NULL_VALUES", "May not write null values to stream", TypeError);
     if (!s.objectMode) {
       if (typeof chunk === "string") { if (s.decodeStrings) { chunk = Buffer.from(chunk, encoding || s.defaultEncoding); encoding = "buffer"; } }
@@ -311,55 +322,60 @@ class Writable extends Stream {
     s.length += len;
     const ret = s.length < s.highWaterMark;
     if (!ret) s.needDrain = true;
-    s.queue.push({ chunk, encoding: encoding || s.defaultEncoding, cb, len });
     s.pendingcb++;
-    if (!s.writing && !s.corked) this._drainQueue();
+    const enc = encoding || s.defaultEncoding;
+    if (!s.writing && !s.corked && s.queue.length === 0 && !s.errored) {
+      if (this._doWrite(s, chunk, enc, cb, len)) this._drainQueue();
+    } else {
+      s.queue.push({ chunk, encoding: enc, cb, len });
+      if (!s.writing && !s.corked) this._drainQueue();
+    }
     return ret && !s.errored && !s.destroyed;
+  }
+  _doWrite(s, chunk, enc, cb, len) {
+    s.writing = true;
+    s.wsync = true;
+    s.wdone = false;
+    s.cur = true;
+    s.curCb = cb;
+    s.curLen = len;
+    const done = s.onwrite || (s.onwrite = makeOnwrite(this));
+    try { this._write(chunk, enc, done); } catch (e) { done(e); }
+    s.wsync = false;
+    return s.wdone;
   }
   _drainQueue() {
     const s = this._writableState;
     while (!s.writing && !s.destroyed && !s.errored) {
-      const item = s.queue.shift();
+      const item = s.queue.length === 0 ? undefined : s.queue.shift();
       if (!item) {
-        if (s.needDrain && s.length === 0 && !s.ending) { s.needDrain = false; nextTick(() => this.emit("drain")); }
+        if (s.needDrain && s.length === 0 && !s.ending) { s.needDrain = false; process.nextTick(emitDrain, this); }
         if (s.ending) this._finishMaybe();
         return;
       }
-      s.writing = true;
-      s.wsync = true;
-      s.wdone = false;
-      s.cur = item;
-      const cb = s.onwrite || (s.onwrite = (e) => this._onwrite(e));
-      try { this._write(item.chunk, item.encoding, cb); } catch (e) { cb(e); }
-      s.wsync = false;
-      if (!s.wdone) return;
+      if (!this._doWrite(s, item.chunk, item.encoding, item.cb, item.len)) return;
     }
   }
   _onwrite(e) {
     const s = this._writableState;
-    const item = s.cur;
-    if (item === null) return;
-    s.cur = null;
+    if (!s.cur) return;
+    const cb = s.curCb;
+    s.cur = false;
+    s.curCb = undefined;
     s.writing = false;
-    s.length -= item.len;
+    s.length -= s.curLen;
     s.pendingcb--;
     if (e) {
       if (!s.errored) s.errored = e;
-      const fail = () => {
-        if (item.cb) item.cb(e);
-        const q = s.queue; s.queue = [];
-        for (const it of q) { s.length -= it.len; s.pendingcb--; if (it.cb) it.cb(e); }
-        this.destroy(e);
-      };
-      if (s.wsync) nextTick(fail); else fail();
+      if (s.wsync) process.nextTick(writeFailed, this, s, cb, e); else writeFailed(this, s, cb, e);
       return;
     }
     if (s.wsync) {
       s.wdone = true;
-      if (item.cb) nextTick(item.cb, null);
+      if (cb) process.nextTick(cb, null);
       return;
     }
-    if (item.cb) item.cb(null);
+    if (cb) cb(null);
     this._drainQueue();
   }
   _finishMaybe() {
