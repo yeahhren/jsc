@@ -385,8 +385,9 @@ impl Vm {
 
     pub fn check_rejections(&mut self) -> JsResult<()> {
         while !self.host.rejections.is_empty() {
-            let batch = std::mem::take(&mut self.host.rejections);
-            for p in batch {
+            let batch = crate::gc::root::Rooted::new(std::mem::take(&mut self.host.rejections));
+            for i in 0..batch.len() {
+                let p = batch[i].clone();
                 let (reason, handled) = match crate::promise::promise_state(&p) {
                     Some(crate::promise::State::Rejected(v)) => (v, crate::promise::promise_handled(&p)),
                     _ => continue,
