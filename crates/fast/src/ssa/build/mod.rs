@@ -1179,7 +1179,8 @@ impl<'a> Builder<'a> {
                     Some(&(c, g, s)) if g < pc && pc < s => Edge::of(self.emit(pc, Kind::EnvCell(self.sites.calls.get(self.rank[s].0).copied().unwrap_or(0) as u64), vec![c])),
                     _ => return unsupported("env var outside guard"),
                 };
-                let addr = Edge::of(self.emit(pc, Kind::EnvSlot(*h, *sl), vec![cell]));
+                let callee = self.env_cells[t].0;
+                let addr = Edge::of(self.emit(pc, Kind::EnvSlot(*h, *sl), vec![cell, callee]));
                 if matches!(op, Op::GetVarEnv(..)) {
                     let v = self.emit(pc, Kind::GetEnvVar(*h, *sl, false), vec![addr]);
                     self.push(v);

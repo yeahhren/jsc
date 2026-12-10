@@ -20,7 +20,8 @@ fn class(k: &Kind) -> Class {
         | Kind::IsUndef
         | Kind::CheckNum
         | Kind::CheckInt
-        | Kind::CheckCallee(_) => Class::Pure,
+        | Kind::CheckCallee(_)
+        | Kind::EnvCell(_) => Class::Pure,
         Kind::CheckShape { .. }
         | Kind::GetByOffset { .. }
         | Kind::GetLength

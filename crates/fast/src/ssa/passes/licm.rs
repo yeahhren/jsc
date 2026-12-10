@@ -17,7 +17,7 @@ use super::gvn::{effect, killed, Effect};
 
 fn hoistable(kind: &Kind, effects: &[Effect]) -> bool {
     match kind {
-        Kind::CheckShape { .. } | Kind::GetLength | Kind::CheckNum | Kind::CheckInt | Kind::LoadGlobal { .. } | Kind::CheckCallee(_) | Kind::GetByOffset { .. } | Kind::CheckGuard(..) | Kind::EnvSlot(..) => {
+        Kind::CheckShape { .. } | Kind::GetLength | Kind::CheckNum | Kind::CheckInt | Kind::LoadGlobal { .. } | Kind::CheckCallee(_) | Kind::GetByOffset { .. } | Kind::CheckGuard(..) | Kind::EnvCell(_) | Kind::EnvSlot(..) => {
             !effects.iter().any(|e| killed(e, kind))
         }
         _ => false,
@@ -84,6 +84,14 @@ pub fn run(g: &mut Graph) {
                     continue;
                 }
                 if node.kids.iter().any(|e| body.contains(&g.nodes[e.node().idx()].block)) {
+                    continue;
+                }
+                if matches!(node.kind, Kind::EnvCell(_))
+                    && !g.blocks[pre.idx()].insts.iter().any(|&m| {
+                        let o = &g.nodes[m.idx()];
+                        !o.dead && matches!(o.kind, Kind::CheckGuard(..)) && o.kids == node.kids
+                    })
+                {
                     continue;
                 }
                 let same = g.blocks[pre.idx()].insts.iter().copied().find(|&m| {
