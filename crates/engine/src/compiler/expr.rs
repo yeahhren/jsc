@@ -509,7 +509,7 @@ impl<'s> Compiler<'s> {
                     ChainElement::StaticMemberExpression(m) => {
                         self.expr_chain(&m.object, &mut sites)?;
                         if m.optional {
-                            sites.push(self.emit(Op::OptJump(0)));
+                            self.opt_jump(&mut sites);
                         }
                         let i = self.str_idx(&name_of(m.property.name.as_str()));
                         self.emit(Op::DeleteProp(i));
@@ -517,7 +517,7 @@ impl<'s> Compiler<'s> {
                     ChainElement::ComputedMemberExpression(m) => {
                         self.expr_chain(&m.object, &mut sites)?;
                         if m.optional {
-                            sites.push(self.emit(Op::OptJump(0)));
+                            self.opt_jump(&mut sites);
                         }
                         self.expr(&m.expression)?;
                         self.emit(Op::DeleteElem);
@@ -955,7 +955,7 @@ impl<'s> Compiler<'s> {
         }
         self.expr_chain(&m.object, sites)?;
         if m.optional {
-            sites.push(self.emit(Op::OptJump(0)));
+            self.opt_jump(sites);
         }
         self.mark(m.property.span.start);
         self.emit(Op::GetProp(i));
@@ -970,7 +970,7 @@ impl<'s> Compiler<'s> {
         }
         self.expr_chain(&m.object, sites)?;
         if m.optional {
-            sites.push(self.emit(Op::OptJump(0)));
+            self.opt_jump(sites);
         }
         self.expr(&m.expression)?;
         self.emit(Op::GetElem);
@@ -980,7 +980,7 @@ impl<'s> Compiler<'s> {
     fn private_member(&mut self, m: &PrivateFieldExpression<'_>, sites: &mut Vec<usize>) -> CResult<()> {
         self.expr_chain(&m.object, sites)?;
         if m.optional {
-            sites.push(self.emit(Op::OptJump(0)));
+            self.opt_jump(sites);
         }
         self.load_name(&private_name_ident(&m.field));
         self.emit(Op::GetPrivate);
@@ -1026,7 +1026,7 @@ impl<'s> Compiler<'s> {
         }
         self.expr_chain(&m.object, sites)?;
         if m.optional {
-            sites.push(self.emit(Op::OptJump(0)));
+            self.opt_jump(sites);
         }
         self.mark(m.property.span.start);
         self.emit(Op::Dup);
@@ -1048,7 +1048,7 @@ impl<'s> Compiler<'s> {
         }
         self.expr_chain(&m.object, sites)?;
         if m.optional {
-            sites.push(self.emit(Op::OptJump(0)));
+            self.opt_jump(sites);
         }
         self.emit(Op::Dup);
         self.expr(&m.expression)?;
@@ -1060,7 +1060,7 @@ impl<'s> Compiler<'s> {
     fn callee_private(&mut self, m: &PrivateFieldExpression<'_>, sites: &mut Vec<usize>) -> CResult<()> {
         self.expr_chain(&m.object, sites)?;
         if m.optional {
-            sites.push(self.emit(Op::OptJump(0)));
+            self.opt_jump(sites);
         }
         self.emit(Op::Dup);
         self.load_name(&private_name_ident(&m.field));
@@ -1130,13 +1130,30 @@ impl<'s> Compiler<'s> {
         Ok(())
     }
 
+    fn opt_jump(&mut self, sites: &mut Vec<usize>) {
+        let present = self.emit(Op::JumpIfNotNullishKeep(0));
+        self.emit(Op::Undefined);
+        sites.push(self.emit(Op::Jump(0)));
+        self.patch(present);
+    }
+
+    fn opt_jump_call(&mut self, sites: &mut Vec<usize>) {
+        self.emit(Op::Swap);
+        let present = self.emit(Op::JumpIfNotNullishKeep(0));
+        self.emit(Op::Pop);
+        self.emit(Op::Undefined);
+        sites.push(self.emit(Op::Jump(0)));
+        self.patch(present);
+        self.emit(Op::Swap);
+    }
+
     fn call(&mut self, c: &CallExpression<'_>, sites: &mut Vec<usize>) -> CResult<()> {
         if matches!(c.callee, Expression::Super(_)) {
             return self.super_call(c);
         }
         self.callee_and_this(&c.callee, sites)?;
         if c.optional {
-            sites.push(self.emit(Op::OptJumpCall(0)));
+            self.opt_jump_call(sites);
         }
         let pos = call_position(&c.callee);
         if has_spread(&c.arguments) {
