@@ -279,12 +279,16 @@ fn builtin_exec(vm: &mut Vm, o: &Obj, c: &Compiled, input: &JsStr) -> JsResult<V
 }
 
 fn build_match(vm: &mut Vm, c: &Compiled, input: &JsStr, caps: &[usize]) -> JsResult<Value> {
-    let count = c.program.group_count;
+    build_match_parts(vm, &c.program, &c.flags, input, caps)
+}
+
+fn build_match_parts(vm: &mut Vm, program: &Program, flags: &Flags, input: &JsStr, caps: &[usize]) -> JsResult<Value> {
+    let count = program.group_count;
     let items: Vec<Value> = (0..count).map(|g| capture_value(input, caps, g)).collect();
-    let groups = named_groups(vm, c, &items);
-    let a = Obj::new(Some(vm.intr.array_proto.clone()), Class::Array);
+    let groups = named_groups_of(program, &items);
+    let a = Obj::with_inline(Some(vm.intr.array_proto.clone()), Class::Array, 4);
     a.borrow_mut().props.init_match(items, Value::Num(caps[0] as f64), Value::Str(input.clone()), groups);
-    if c.flags.has_indices {
+    if flags.has_indices {
         let pairs: Vec<Value> = (0..count)
             .map(|g| {
                 if caps[2 * g] == UNSET || caps[2 * g + 1] == UNSET {
@@ -295,11 +299,11 @@ fn build_match(vm: &mut Vm, c: &Compiled, input: &JsStr, caps: &[usize]) -> JsRe
             })
             .collect();
         let indices = vm.new_array(pairs.clone());
-        let index_groups = if c.program.names.is_empty() {
+        let index_groups = if program.names.is_empty() {
             Value::Undefined
         } else {
             let og = Obj::new(None, Class::Ordinary);
-            for (name, g) in &c.program.names {
+            for (name, g) in &program.names {
                 let key = PropKey::name(name);
                 if matches!(pairs[*g].view(), View::Obj(_)) || !og.borrow().props.contains_key(&key) {
                     og.set_raw(key, pairs[*g].clone(), ALL);
@@ -314,11 +318,15 @@ fn build_match(vm: &mut Vm, c: &Compiled, input: &JsStr, caps: &[usize]) -> JsRe
 }
 
 fn named_groups(_vm: &mut Vm, c: &Compiled, items: &[Value]) -> Value {
-    if c.program.names.is_empty() {
+    named_groups_of(&c.program, items)
+}
+
+fn named_groups_of(program: &Program, items: &[Value]) -> Value {
+    if program.names.is_empty() {
         return Value::Undefined;
     }
     let groups = Obj::new(None, Class::Ordinary);
-    for (name, g) in &c.program.names {
+    for (name, g) in &program.names {
         let key = PropKey::name(name);
         let defined = !items[*g].is_undefined();
         if defined || !groups.borrow().props.contains_key(&key) {
@@ -396,6 +404,112 @@ pub fn exec_step(vm: &mut Vm, r: &Obj, s: &JsStr) -> JsResult<Step> {
         recycle_caps(caps);
         Ok(Step::Null)
     }
+}
+
+fn fast_run(vm: &mut Vm, o: &Obj, input: &JsStr, caps: &mut Vec<usize>) -> Option<bool> {
+    if !crate::regexp::pristine_protos() {
+        return None;
+    }
+    let proto = vm.intr.regexp_proto.as_ref()?;
+    let d = unsafe { &mut *o.0.data.as_ptr() };
+    if !d.proto.as_ref().is_some_and(|p| p.ptr_eq(proto)) || d.props.has_dict() || d.props.named_count() != 1 {
+        return None;
+    }
+    let Class::RegExp(r) = &d.class else { return None };
+    let (flags, legacy) = (r.flags, r.legacy && r.realm == vm.realm);
+    let program: &Program = unsafe { &*Rc::as_ptr(&r.program) };
+    let p0 = d.props.val_at(0)?;
+    if p0.flags & WRITABLE == 0 {
+        return None;
+    }
+    let li = p0.num()?;
+    let use_last = flags.global || flags.sticky;
+    let mut start = 0usize;
+    if use_last {
+        let n = if li.is_nan() || li <= 0.0 { 0.0 } else { li.floor() };
+        if n > input.len() as f64 {
+            *d.props.val_at_mut(0)?.num_mut()? = 0.0;
+            return Some(false);
+        }
+        start = n as usize;
+        if flags.is_unicode() {
+            start = unicode_start(input.units(), start);
+        }
+    }
+    let hit = program.exec(input.units(), start, flags.sticky, caps);
+    if use_last {
+        *d.props.val_at_mut(0)?.num_mut()? = if hit { caps[1] as f64 } else { 0.0 };
+    }
+    if hit {
+        if legacy {
+            legacy::record_enabled(vm, input, caps);
+        } else {
+            vm.intr.legacy_regexp = crate::builtins::LegacyRegExp::Invalid;
+        }
+    }
+    Some(hit)
+}
+
+unsafe extern "C" fn fast_test(vm: *mut Vm, this: *const Value, args: *const Value, argc: u32, out: *mut Value) -> u32 {
+    let View::Obj(o) = (&*this).view() else { return 2 };
+    if argc == 0 {
+        return 2;
+    }
+    let View::Str(s) = (&*args).view() else { return 2 };
+    let mut caps = take_caps();
+    let r = fast_run(&mut *vm, o, s, &mut caps);
+    recycle_caps(caps);
+    match r {
+        Some(b) => {
+            std::ptr::write(out, Value::Bool(b));
+            0
+        }
+        None => 2,
+    }
+}
+
+unsafe extern "C" fn fast_exec(vm: *mut Vm, this: *const Value, args: *const Value, argc: u32, out: *mut Value) -> u32 {
+    let View::Obj(o) = (&*this).view() else { return 2 };
+    if argc == 0 {
+        return 2;
+    }
+    let View::Str(s) = (&*args).view() else { return 2 };
+    let vm = &mut *vm;
+    let mut caps = take_caps();
+    let r = match fast_run(vm, o, s, &mut caps) {
+        None => {
+            recycle_caps(caps);
+            return 2;
+        }
+        Some(false) => Ok(Value::Null),
+        Some(true) => {
+            let (program, flags) = match &(*o.0.data.as_ptr()).class {
+                Class::RegExp(r) => (r.program.clone(), r.flags),
+                _ => {
+                    recycle_caps(caps);
+                    return 2;
+                }
+            };
+            build_match_parts(vm, &program, &flags, s, &caps)
+        }
+    };
+    recycle_caps(caps);
+    match r {
+        Ok(v) => {
+            std::ptr::write(out, v);
+            0
+        }
+        Err(e) => {
+            std::ptr::write(out, e);
+            1
+        }
+    }
+}
+
+pub type FastFn = unsafe extern "C" fn(*mut Vm, *const Value, *const Value, u32, *mut Value) -> u32;
+
+pub fn fast_entries() -> [(&'static str, FastFn); 2] {
+    [("test", fast_test as FastFn), ("exec", fast_exec as FastFn)]
 }
 
 pub fn regexp_exec(vm: &mut Vm, r: &Obj, s: &JsStr) -> JsResult<Value> {

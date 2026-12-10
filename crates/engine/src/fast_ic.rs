@@ -72,7 +72,7 @@ fn code<'a>(ctx: *const FastCtx) -> &'a crate::bytecode::FuncCode {
 }
 
 fn named_ok(c: &Class) -> bool {
-    matches!(c, Class::Ordinary | Class::Array | Class::Function(_) | Class::TypedArray(_))
+    crate::object::named_class(c)
 }
 
 pub(crate) fn numeric_key(key: &PropKey) -> bool {

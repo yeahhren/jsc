@@ -791,6 +791,11 @@ pub fn install(vm: &mut Vm) {
         mark(&ctor, "fromCharCode", from_char_code);
         inline_id(&ctor, "fromCharCode", 31);
     }
+    if let Some(p) = vm.intr.regexp_proto.clone() {
+        for (name, f) in super::regexp::fast_entries() {
+            mark(&p, name, f);
+        }
+    }
 }
 
 fn inline_id(obj: &Obj, name: &str, id: u8) {

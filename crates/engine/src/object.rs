@@ -124,10 +124,18 @@ fn is_plain(c: &Class) -> bool {
     matches!(c, Class::Ordinary | Class::Array | Class::Error(_) | Class::Function(_))
 }
 
+pub fn named_class(c: &Class) -> bool {
+    is_plain(c)
+        || matches!(
+            c,
+            Class::TypedArray(_) | Class::RegExp(_) | Class::Host(_) | Class::Date(_) | Class::Boolean(_) | Class::Number(_) | Class::BigInt(_) | Class::Symbol(_)
+        )
+}
+
 impl ObjData {
     pub fn set_class(&mut self, class: Class) {
         self.props.plain = is_plain(&class);
-        self.props.named = is_plain(&class) || matches!(class, Class::TypedArray(_));
+        self.props.named = named_class(&class);
         self.props.array = matches!(class, Class::Array);
         self.class = class;
     }
@@ -153,7 +161,7 @@ impl Obj {
         let mut props = PropMap::default();
         props.extensible = true;
         props.plain = is_plain(&class);
-        props.named = is_plain(&class) || matches!(class, Class::TypedArray(_));
+        props.named = named_class(&class);
         props.array = matches!(class, Class::Array);
         let cell = crate::objref::ObjRef::with_inline(ObjCell { data: RefCell::new(ObjData { proto, props, class }) }, n);
         Obj(cell)
