@@ -1,10 +1,11 @@
 use crate::value::View;
 use crate::builtins::array::is_array;
-use crate::convert::number_to_jsstr;
 use crate::native::arg;
 use crate::object::{Class, Obj};
 use crate::property::{PropKey, PropRef, SlotRef};
+use crate::shape::Shape;
 use crate::string::JsStr;
+use std::rc::Rc;
 use crate::value::{JsResult, Value};
 use crate::vm::Vm;
 
@@ -92,7 +93,7 @@ fn push_number(out: &mut Vec<u16>, n: f64) {
         }
         push_ascii(out, &buf[p..]);
     } else {
-        out.extend_from_slice(number_to_jsstr(n).units());
+        push_ascii(out, overture_rt::js_num_to_string(n).as_bytes());
     }
 }
 
@@ -100,8 +101,8 @@ fn plain(o: &Obj) -> bool {
     !o.is_proxy() && !o.is_namespace() && matches!(o.borrow().class, Class::Ordinary | Class::Array)
 }
 
-fn get_fast(vm: &mut Vm, o: &Obj, key: &PropKey) -> JsResult<Value> {
-    if plain(o) {
+fn get_fast(vm: &mut Vm, o: &Obj, key: &PropKey, is_plain: bool) -> JsResult<Value> {
+    if is_plain {
         let d = o.borrow();
         match d.props.get(key) {
             Some(PropRef::Elem(v)) => return Ok(v),
@@ -205,17 +206,22 @@ fn close(st: &mut State, any: bool, stepback: usize, close: u16) {
     st.out.push(close);
 }
 
-fn own_enumerable_keys(vm: &mut Vm, o: &Obj) -> JsResult<Vec<PropKey>> {
+const NO_SLOT: usize = usize::MAX;
+
+type Keys = (Vec<(PropKey, usize)>, Option<Rc<Shape>>);
+
+fn own_enumerable_keys(vm: &mut Vm, o: &Obj) -> JsResult<Keys> {
     if plain(o) {
         let d = o.borrow();
         if !d.props.is_sparse() && d.props.elems().len() == 0 {
+            let shape = d.props.shaped().cloned();
             let mut keys = Vec::new();
             let mut ok = true;
-            for (k, p) in d.props.named_iter() {
+            for (i, (k, p)) in d.props.named_iter().enumerate() {
                 match k {
                     PropKey::Str(_) => {
                         if p.enumerable() {
-                            keys.push(k.clone());
+                            keys.push((k.clone(), if shape.is_some() { i } else { NO_SLOT }));
                         }
                     }
                     PropKey::Sym(_) => {}
@@ -226,29 +232,44 @@ fn own_enumerable_keys(vm: &mut Vm, o: &Obj) -> JsResult<Vec<PropKey>> {
                 }
             }
             if ok {
-                return Ok(keys);
+                return Ok((keys, shape));
             }
         }
     }
     let mut keys = Vec::new();
     for k in vm.own_keys(o)? {
         if !k.is_symbol() && vm.get_own_property(o, &k)?.is_some_and(|p| p.enumerable()) {
-            keys.push(k);
+            keys.push((k, NO_SLOT));
         }
     }
-    Ok(keys)
+    Ok((keys, None))
+}
+
+fn read_slot(o: &Obj, shape: &Option<Rc<Shape>>, slot: usize) -> Option<Value> {
+    let shape = shape.as_ref()?;
+    if slot == NO_SLOT {
+        return None;
+    }
+    let d = o.borrow();
+    if !d.props.shaped().is_some_and(|s| Rc::ptr_eq(s, shape)) {
+        return None;
+    }
+    match d.props.shaped_prop_at(slot)?.slot() {
+        SlotRef::Data(v) => Some(v.clone()),
+        SlotRef::Accessor(_) => None,
+    }
 }
 
 fn serialize_object(vm: &mut Vm, st: &mut State, o: &Obj) -> JsResult<()> {
     let stepback = enter(vm, st, o)?;
-    let keys = match &st.allowed {
-        Some(list) => list.clone(),
+    let (keys, shape) = match &st.allowed {
+        Some(list) => (list.iter().map(|k| (k.clone(), NO_SLOT)).collect(), None),
         None => own_enumerable_keys(vm, o)?,
     };
     st.out.push(0x7B);
     let holder = Value::Obj(o.clone());
     let mut first = true;
-    for k in keys {
+    for (k, slot) in keys {
         let mark = st.out.len();
         open_item(st, first);
         match &k {
@@ -260,7 +281,10 @@ fn serialize_object(vm: &mut Vm, st: &mut State, o: &Obj) -> JsResult<()> {
         if !st.gap.is_empty() {
             st.out.push(0x20);
         }
-        let v = get_fast(vm, o, &k)?;
+        let v = match read_slot(o, &shape, slot) {
+            Some(v) => v,
+            None => get_fast(vm, o, &k, plain(o))?,
+        };
         if serialize(vm, st, &holder, &k, v)? {
             first = false;
         } else {
@@ -278,10 +302,11 @@ fn serialize_array(vm: &mut Vm, st: &mut State, o: &Obj) -> JsResult<()> {
     let len = vm.to_length(&len_v)? as u32;
     st.out.push(0x5B);
     let holder = Value::Obj(o.clone());
+    let is_plain = plain(o);
     for i in 0..len {
         open_item(st, i == 0);
         let k = PropKey::Index(i);
-        let v = get_fast(vm, o, &k)?;
+        let v = get_fast(vm, o, &k, is_plain)?;
         if !serialize(vm, st, &holder, &k, v)? {
             push_ascii(&mut st.out, b"null");
         }

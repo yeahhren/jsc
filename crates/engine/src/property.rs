@@ -956,6 +956,17 @@ impl PropMap {
         }
     }
 
+    pub fn shaped(&self) -> Option<&Rc<Shape>> {
+        match (&self.dict, &self.shape) {
+            (None, Some(s)) => Some(s),
+            _ => None,
+        }
+    }
+
+    pub fn shaped_prop_at(&self, i: usize) -> Option<&Prop> {
+        self.vals.get(i)
+    }
+
     pub fn shaped_key_at(&self, i: usize) -> Option<&PropKey> {
         match (&self.dict, &self.shape) {
             (None, Some(s)) => s.keys().get(i),
