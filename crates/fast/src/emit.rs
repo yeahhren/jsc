@@ -4303,6 +4303,32 @@ impl<'a, 'b> Emitter<'a, 'b> {
         true
     }
 
+    fn literal_len(&self, pc: usize) -> (u32, bool) {
+        let d = self.plan.depth[pc];
+        let (mut k, mut nums) = (0u32, true);
+        let end = self.code.ops.len().min(pc + 1 + 512);
+        for q in pc + 1..end {
+            let dq = self.plan.depth[q];
+            if dq <= d || self.plan.leaders[q] {
+                break;
+            }
+            match &self.code.ops[q] {
+                Op::ArrayPush if dq == d + 2 => {
+                    k += 1;
+                    let int = matches!(&self.code.ops[q - 1], Op::Num(x) if self.plan.depth[q - 1] == d + 1 && x.fract() == 0.0 && x.abs() < 2147483648.0 && !(*x == 0.0 && x.is_sign_negative()));
+                    nums &= int;
+                }
+                Op::ArrayHole if dq == d + 1 => {
+                    k += 1;
+                    nums = false;
+                }
+                Op::ArraySpread if dq == d + 2 => break,
+                _ => {}
+            }
+        }
+        (k, nums && k > 0)
+    }
+
     fn array_push_fast(&mut self) -> bool {
         let Some(l) = self.layout else { return false };
         let n = self.stack.len();
@@ -5614,7 +5640,14 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 self.stack.push(Opd::Mem);
                 let dst = self.pos(p);
                 let vm = self.vm;
-                self.call("ov_f_newarray", &[vm, dst]);
+                let (k, nums) = self.literal_len(pc);
+                if k > 0 && nums {
+                    let kv = self.iconst32(k as i64);
+                    let nv = self.iconst32(nums as i64);
+                    self.call("ov_f_newarray_n", &[vm, kv, nv, dst]);
+                } else {
+                    self.call("ov_f_newarray", &[vm, dst]);
+                }
             }
             Op::ArrayPushPriv if self.array_push_priv() => {}
             Op::ArrayPush if self.array_push_fast() => {}

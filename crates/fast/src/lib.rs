@@ -54,6 +54,7 @@ pub const HELPERS: &[(&str, &str, bool)] = &[
     ("ov_f_newarray", "pp", false),
     ("ov_f_cell_alloc", "ip;", false),
     ("ov_f_newlit", "pppppip", false),
+    ("ov_f_newarray_n", "piip", false),
     ("ov_f_restargs", "ppiip", false),
     ("ov_f_createargs", "pppip", false),
     ("ov_f_call_frame", "ppppiiip", true),

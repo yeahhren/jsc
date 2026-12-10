@@ -563,6 +563,21 @@ pub unsafe extern "C" fn ov_f_newarray(vm: *mut Vm, dst: *mut Value) {
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn ov_f_newarray_n(vm: *mut Vm, n: u32, nums: u32, dst: *mut Value) {
+    let a = (*vm).new_array(Vec::new());
+    {
+        let mut d = a.borrow_mut();
+        let e = d.props.elems_mut();
+        if nums != 0 {
+            e.reserve_nums(n as usize);
+        } else {
+            e.reserve_total(n as usize);
+        }
+    }
+    std::ptr::write(dst, Value::Obj(a));
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn ov_f_barrier(cell: *mut u8) {
     crate::gc::collect::barrier(cell as usize);
 }
@@ -805,6 +820,7 @@ pub fn symbols() -> Vec<(&'static str, usize)> {
         ("ov_f_initprop_ic", ov_f_initprop_ic as *const () as usize),
         ("ov_f_newobject", ov_f_newobject as *const () as usize),
         ("ov_f_newarray", ov_f_newarray as *const () as usize),
+        ("ov_f_newarray_n", ov_f_newarray_n as *const () as usize),
         ("ov_f_arraypush", ov_f_arraypush as *const () as usize),
         ("ov_f_barrier", ov_f_barrier as *const () as usize),
         ("ov_gc_alloc_slow", crate::gc::abi::ov_gc_alloc_slow as *const () as usize),
