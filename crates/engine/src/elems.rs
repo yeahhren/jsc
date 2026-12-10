@@ -548,6 +548,18 @@ impl Elems {
         }
     }
 
+    pub fn truncate(&mut self, n: usize) {
+        if n >= self.len {
+            return;
+        }
+        match self.kind {
+            VAL => self.with::<Value, _>(|x| x.truncate(n)),
+            DBL => self.with::<f64, _>(|x| x.truncate(n)),
+            INT => self.with::<i32, _>(|x| x.truncate(n)),
+            _ => self.with::<u8, _>(|x| x.truncate(n)),
+        }
+    }
+
     pub fn pop(&mut self) -> Option<Value> {
         if self.len == 0 {
             return None;

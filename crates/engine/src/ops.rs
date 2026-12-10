@@ -20,6 +20,19 @@ pub fn is_length_key(key: &PropKey) -> bool {
     matches!(key, PropKey::Str(s) if s.units() == LENGTH_UNITS.as_slice())
 }
 
+#[inline]
+pub fn uint32_of(v: &Value) -> Option<u32> {
+    if let Some(i) = v.as_i32() {
+        return u32::try_from(i).ok();
+    }
+    let n = v.as_num()?;
+    if n >= 0.0 && n <= u32::MAX as f64 && n.trunc() == n {
+        Some(n as u32)
+    } else {
+        None
+    }
+}
+
 fn accessor_fn(v: &Option<Value>) -> Option<Option<Obj>> {
     match v {
         None => None,
@@ -518,7 +531,11 @@ impl Vm {
                     let mut d = o.borrow_mut();
                     let is_array = matches!(d.class, Class::Array);
                     let mapped = matches!(d.class, Class::MappedArguments(_));
-                    !mapped && !(is_array && is_length_key(key)) && d.props.set_data(key, v.clone())
+                    if is_array && is_length_key(key) {
+                        uint32_of(&v).is_some_and(|n| d.props.array_set_len(n))
+                    } else {
+                        !mapped && d.props.set_data(key, v.clone())
+                    }
                 };
                 if fast {
                     return Ok(true);

@@ -643,6 +643,22 @@ impl PropMap {
         true
     }
 
+    #[inline]
+    pub fn array_set_len(&mut self, n: u32) -> bool {
+        if self.sparse || self.dict.is_some() || self.watch != 0 {
+            return false;
+        }
+        let Some(p) = self.vals.first_mut() else { return false };
+        if p.flags & WRITABLE == 0 || !p.value.is_num() {
+            return false;
+        }
+        if let Some(slot) = p.num_mut() {
+            *slot = n as f64;
+        }
+        self.elems.truncate(n as usize);
+        true
+    }
+
     pub fn dense_splice(&mut self, len: usize, start: usize, del: usize, items: Vec<Value>) -> Result<(), Vec<Value>> {
         if self.sparse || self.dict.is_some() || !self.extensible || start + del > len {
             return Err(items);

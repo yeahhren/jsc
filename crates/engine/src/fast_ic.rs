@@ -15,6 +15,7 @@ pub const KIND_TA_LEN: u32 = 8;
 pub const KIND_ABSENT: u32 = 9;
 pub const KIND_ADD_CHAIN: u32 = 10;
 pub const KIND_LIT: u32 = 11;
+pub const KIND_ARR_LEN: u32 = 12;
 
 #[derive(Clone, Copy)]
 #[repr(C)]
@@ -492,6 +493,17 @@ pub(crate) unsafe fn inline_set_probe(vm: *mut Vm, c: &PropCache, o: &Obj) -> bo
 #[no_mangle]
 pub unsafe extern "C" fn ov_f_setprop_ic(vm: *mut Vm, ctx: *const FastCtx, idx: u32, base: *mut Value, exc: *mut Value, cache: *mut PropCache) -> u32 {
     let c = &mut *cache;
+    if c.kind == KIND_ARR_LEN {
+        if let (View::Obj(o), Some(n)) = ((&*base).view(), crate::ops::uint32_of(&*base.add(1))) {
+            let d = &mut *o.0.data.as_ptr();
+            if matches!(d.class, Class::Array) && d.props.array_set_len(n) {
+                let v = take(base.add(1));
+                std::ptr::drop_in_place(base);
+                std::ptr::write(base, v);
+                return 0;
+            }
+        }
+    }
     if let View::Obj(o) = (&*base).view() {
         if inline_set_probe(vm, c, o) {
             o.0.barrier();
@@ -550,6 +562,10 @@ pub unsafe extern "C" fn ov_f_setprop_ic(vm: *mut Vm, ctx: *const FastCtx, idx: 
         }
     }
     let r = crate::exec::put_value(&mut *vm, &o, &key, v.clone(), cd.strict).map(|_| v);
+    if r.is_ok() && c.kind == 0 && c.poly == 0 && crate::ops::is_length_key(&key) && matches!((&o).view(), View::Obj(ob) if matches!(ob.borrow().class, Class::Array)) {
+        c.kind = KIND_ARR_LEN;
+        return done(r, base, exc);
+    }
     if r.is_ok() && !own {
         if let View::Obj(ob) = (&o).view() {
             fill_add_checked(&*vm, ob, &key, before, c);
