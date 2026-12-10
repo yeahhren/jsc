@@ -14,9 +14,11 @@ pub const ALL: u8 = WRITABLE | ENUMERABLE | CONFIGURABLE;
 pub const HIDDEN: u8 = WRITABLE | CONFIGURABLE;
 
 const MEMO: usize = 128;
+const NAME_SLOTS: usize = 256;
 
 thread_local! {
     static ATOM_MEMO: std::mem::ManuallyDrop<std::cell::UnsafeCell<Vec<Option<(JsStr, JsStr)>>>> = std::mem::ManuallyDrop::new(std::cell::UnsafeCell::new(vec![None; MEMO]));
+    static NAMES: std::cell::UnsafeCell<[(usize, usize, std::mem::ManuallyDrop<Option<PropKey>>); NAME_SLOTS]> = const { std::cell::UnsafeCell::new([const { (0, 0, std::mem::ManuallyDrop::new(None)) }; NAME_SLOTS]) };
 }
 
 #[derive(Clone)]
@@ -92,7 +94,29 @@ impl PropKey {
     }
 
     pub fn name(s: &str) -> PropKey {
-        PropKey::from_jsstr(JsStr::from(s))
+        if s.is_empty() || s.len() > 64 || !s.is_ascii() {
+            return PropKey::from_jsstr(JsStr::from(s));
+        }
+        let p = s.as_ptr() as usize;
+        let h = ((p >> 3) ^ (p >> 11) ^ s.len()) & (NAME_SLOTS - 1);
+        NAMES.with(|t| unsafe {
+            let e = &mut (*t.get())[h];
+            if e.0 == p && e.1 == s.len() {
+                if let Some(PropKey::Str(k)) = &*e.2 {
+                    if k.units().iter().zip(s.bytes()).all(|(a, b)| *a == b as u16) && k.len() == s.len() {
+                        return PropKey::Str(k.clone());
+                    }
+                }
+            }
+            let k = PropKey::from_jsstr(JsStr::from(s));
+            if let PropKey::Str(_) = &k {
+                std::mem::ManuallyDrop::drop(&mut e.2);
+                e.2 = std::mem::ManuallyDrop::new(Some(k.clone()));
+                e.0 = p;
+                e.1 = s.len();
+            }
+            k
+        })
     }
 
     pub fn to_value(&self) -> Value {
