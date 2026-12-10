@@ -26,13 +26,14 @@ Object.defineProperty(Buffer, Symbol.species, { get() { return FastBuffer; }, co
 FastBuffer.prototype.constructor = Buffer;
 Buffer.prototype = FastBuffer.prototype;
 Object.setPrototypeOf(Buffer, Uint8Array);
-Buffer.poolSize = 8192;
+Buffer.poolSize = 65536;
 
 const proto = Buffer.prototype;
-N("buffer.init")(proto);
+N("buffer.init")(proto, Buffer);
 
 Buffer.alloc = N("buffer.alloc");
-Buffer.allocUnsafe = Buffer.allocUnsafeSlow = N("buffer.allocUnsafe");
+Buffer.allocUnsafe = N("buffer.allocUnsafe");
+Buffer.allocUnsafeSlow = N("buffer.allocUnsafeSlow");
 Buffer.from = N("buffer.from");
 Buffer.of = (...items) => Buffer.from(items);
 Buffer.isBuffer = N("buffer.isBuffer");
@@ -47,7 +48,7 @@ proto[Symbol.for("nodejs.util.inspect.custom")] = function () {
   const n = Math.min(this.length, max);
   for (let i = 0; i < n; i += 1) hex += (i ? " " : "") + (this[i] < 16 ? "0" : "") + this[i].toString(16);
   const rest = this.length - n;
-  return "<Buffer" + (n ? " " + hex : "") + (rest > 0 ? " ... " + rest + " more byte" + (rest > 1 ? "s" : "") : "") + ">";
+  return "<Buffer " + hex + (rest > 0 ? " ... " + rest + " more byte" + (rest > 1 ? "s" : "") : "") + ">";
 };
 
 proto.toString = N("buffer.toString");

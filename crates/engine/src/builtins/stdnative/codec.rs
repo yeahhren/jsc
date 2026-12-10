@@ -34,9 +34,131 @@ pub fn enc_from_units(s: &[u16]) -> Option<Enc> {
     })
 }
 
-pub fn utf8_len(units: &[u16]) -> usize {
-    let mut n = 0usize;
+#[inline]
+pub fn ascii_run(units: &[u16]) -> usize {
     let mut i = 0;
+    while i + 16 <= units.len() {
+        let mut or = 0u16;
+        for &u in &units[i..i + 16] {
+            or |= u;
+        }
+        if or >= 0x80 {
+            break;
+        }
+        i += 16;
+    }
+    while i < units.len() && units[i] < 0x80 {
+        i += 1;
+    }
+    i
+}
+
+#[inline]
+pub fn narrow(src: &[u16], dst: &mut [u8]) {
+    for (d, &s) in dst.iter_mut().zip(src) {
+        *d = s as u8;
+    }
+}
+
+pub fn max_bytes(len: usize, enc: Enc) -> usize {
+    match enc {
+        Enc::Utf8 => len * 3,
+        Enc::Hex => len / 2,
+        Enc::Base64 | Enc::Base64Url => len / 4 * 3 + 3,
+        Enc::Latin1 | Enc::Ascii => len,
+        Enc::Utf16le => len * 2,
+    }
+}
+
+pub fn write_into(units: &[u16], enc: Enc, dst: &mut [u8]) -> usize {
+    match enc {
+        Enc::Utf8 => utf8_write(units, dst).1,
+        Enc::Latin1 | Enc::Ascii => {
+            let k = units.len().min(dst.len());
+            narrow(&units[..k], &mut dst[..k]);
+            k
+        }
+        Enc::Utf16le => {
+            let k = units.len().min(dst.len() / 2);
+            for (d, &u) in dst.chunks_exact_mut(2).zip(&units[..k]) {
+                d.copy_from_slice(&u.to_le_bytes());
+            }
+            k * 2
+        }
+        Enc::Hex => hex_write(units, dst),
+        Enc::Base64 | Enc::Base64Url => base64_write(units, dst),
+    }
+}
+
+pub fn hex_write(units: &[u16], dst: &mut [u8]) -> usize {
+    let mut w = 0;
+    for p in units.chunks_exact(2) {
+        if w >= dst.len() {
+            break;
+        }
+        match (hexval(p[0]), hexval(p[1])) {
+            (Some(a), Some(b)) => dst[w] = a << 4 | b,
+            _ => break,
+        }
+        w += 1;
+    }
+    w
+}
+
+pub fn base64_write(units: &[u16], dst: &mut [u8]) -> usize {
+    let mut w = 0;
+    let mut acc = 0u32;
+    let mut bits = 0u32;
+    for &u in units {
+        if u == 0x3D {
+            break;
+        }
+        let v = if u < 128 { B64VAL[u as usize] } else { 255 };
+        if v == 255 {
+            continue;
+        }
+        acc = (acc << 6) | v as u32;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            if w >= dst.len() {
+                return w;
+            }
+            dst[w] = (acc >> bits) as u8;
+            w += 1;
+            acc &= (1 << bits) - 1;
+        }
+    }
+    w
+}
+
+const B64VAL: [u8; 128] = {
+    let mut t = [255u8; 128];
+    let mut i = 0;
+    while i < 26 {
+        t[b'A' as usize + i] = i as u8;
+        t[b'a' as usize + i] = 26 + i as u8;
+        i += 1;
+    }
+    let mut d = 0;
+    while d < 10 {
+        t[b'0' as usize + d] = 52 + d as u8;
+        d += 1;
+    }
+    t[b'+' as usize] = 62;
+    t[b'-' as usize] = 62;
+    t[b'/' as usize] = 63;
+    t[b'_' as usize] = 63;
+    t
+};
+
+pub fn utf8_len(units: &[u16]) -> usize {
+    let a = ascii_run(units);
+    if a == units.len() {
+        return a;
+    }
+    let mut n = a;
+    let mut i = a;
     while i < units.len() {
         let u = units[i];
         if u < 0x80 {
@@ -55,9 +177,15 @@ pub fn utf8_len(units: &[u16]) -> usize {
 }
 
 pub fn utf8_encode_into(units: &[u16], out: &mut Vec<u8>) {
-    let start = units.iter().position(|&u| u >= 0x80).unwrap_or(units.len());
+    let start = ascii_run(units);
     out.reserve(units.len());
-    out.extend(units[..start].iter().map(|&u| u as u8));
+    let base = out.len();
+    out.resize(base + start, 0);
+    narrow(&units[..start], &mut out[base..]);
+    if start == units.len() {
+        return;
+    }
+    out.reserve(units.len() - start + (units.len() - start) / 2);
     let mut i = start;
     while i < units.len() {
         let u = units[i];
@@ -92,13 +220,10 @@ pub fn utf8_encode(units: &[u16]) -> Vec<u8> {
 
 pub fn utf8_write(units: &[u16], dst: &mut [u8]) -> (usize, usize) {
     let cap = dst.len();
-    let lim = units.len().min(cap);
-    let ascii = units[..lim].iter().position(|&u| u >= 0x80).unwrap_or(lim);
-    for (d, &u) in dst[..ascii].iter_mut().zip(&units[..ascii]) {
-        *d = u as u8;
-    }
-    let mut w = ascii;
-    let mut i = ascii;
+    let k = ascii_run(&units[..units.len().min(cap)]);
+    narrow(&units[..k], &mut dst[..k]);
+    let mut w = k;
+    let mut i = k;
     while i < units.len() {
         let u = units[i];
         if u < 0x80 {
@@ -149,6 +274,24 @@ pub fn utf8_decode(bytes: &[u8]) -> JsStr {
     if bytes.is_ascii() {
         return JsStr::from_latin1(bytes);
     }
+    if let Ok(s) = std::str::from_utf8(bytes) {
+        let n = bytes.iter().filter(|&&b| (b as i8) >= -0x40).count() + bytes.iter().filter(|&&b| b >= 0xF0).count();
+        return JsStr::build(n, |d| {
+            let mut i = 0;
+            for c in s.chars() {
+                let c = c as u32;
+                if c < 0x10000 {
+                    d[i] = c as u16;
+                    i += 1;
+                } else {
+                    let c = c - 0x10000;
+                    d[i] = 0xD800 | (c >> 10) as u16;
+                    d[i + 1] = 0xDC00 | (c & 0x3FF) as u16;
+                    i += 2;
+                }
+            }
+        });
+    }
     let mut out: Vec<u16> = Vec::with_capacity(bytes.len());
     utf8_decode_into(bytes, &mut out);
     JsStr::new(out)
@@ -180,9 +323,9 @@ pub fn hex_decode_str(bytes: &[u8]) -> JsStr {
         return JsStr::empty();
     }
     JsStr::build(n, |d| {
-        for (i, &b) in bytes.iter().enumerate() {
-            d[i * 2] = HEX[(b >> 4) as usize] as u16;
-            d[i * 2 + 1] = HEX[(b & 15) as usize] as u16;
+        for (o, &b) in d.chunks_exact_mut(2).zip(bytes) {
+            o[0] = HEX[(b >> 4) as usize] as u16;
+            o[1] = HEX[(b & 15) as usize] as u16;
         }
     })
 }
@@ -205,16 +348,16 @@ pub fn base64_encode_str(bytes: &[u8], url: bool, pad: bool) -> JsStr {
     }
     let a = if url { B64URL } else { B64 };
     JsStr::build(n, |d| {
-        let mut o = 0;
         let mut chunks = bytes.chunks_exact(3);
-        for c in &mut chunks {
+        let full = bytes.len() / 3;
+        for (q, c) in d[..full * 4].chunks_exact_mut(4).zip(&mut chunks) {
             let v = (c[0] as u32) << 16 | (c[1] as u32) << 8 | c[2] as u32;
-            d[o] = a[(v >> 18) as usize & 63] as u16;
-            d[o + 1] = a[(v >> 12) as usize & 63] as u16;
-            d[o + 2] = a[(v >> 6) as usize & 63] as u16;
-            d[o + 3] = a[v as usize & 63] as u16;
-            o += 4;
+            q[0] = a[(v >> 18) as usize & 63] as u16;
+            q[1] = a[(v >> 12) as usize & 63] as u16;
+            q[2] = a[(v >> 6) as usize & 63] as u16;
+            q[3] = a[v as usize & 63] as u16;
         }
+        let o = full * 4;
         let r = chunks.remainder();
         if r.len() == 1 {
             let v = (r[0] as u32) << 16;
@@ -291,34 +434,10 @@ pub fn hex_encode(units: &[u16]) -> Vec<u8> {
     out
 }
 
-fn b64val(u: u16) -> Option<u8> {
-    match u {
-        0x41..=0x5A => Some((u - 0x41) as u8),
-        0x61..=0x7A => Some((u - 0x61 + 26) as u8),
-        0x30..=0x39 => Some((u - 0x30 + 52) as u8),
-        0x2B | 0x2D => Some(62),
-        0x2F | 0x5F => Some(63),
-        _ => None,
-    }
-}
-
 pub fn base64_encode_bytes(units: &[u16]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(units.len() / 4 * 3 + 3);
-    let mut acc = 0u32;
-    let mut bits = 0u32;
-    for &u in units {
-        if u == 0x3D {
-            break;
-        }
-        let Some(v) = b64val(u) else { continue };
-        acc = (acc << 6) | v as u32;
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push((acc >> bits) as u8);
-            acc &= (1 << bits) - 1;
-        }
-    }
+    let mut out = vec![0u8; units.len() / 4 * 3 + 3];
+    let n = base64_write(units, &mut out);
+    out.truncate(n);
     out
 }
 

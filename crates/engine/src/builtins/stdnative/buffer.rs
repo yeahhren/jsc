@@ -5,7 +5,7 @@ use crate::builtins::typedarray::Kind;
 use crate::convert::{to_int32_f64, to_uint32_f64};
 use crate::native::arg;
 use crate::object::FuncKind;
-use crate::property::PropKey;
+use crate::property::{PropKey, Slot};
 use num_bigint::BigInt as Big;
 use num_traits::ToPrimitive;
 use std::rc::Rc;
@@ -17,6 +17,7 @@ pub fn plain(name: &str) -> Option<(Native, u32, &'static str)> {
         "buffer.init" => (init, 1, "init"),
         "buffer.alloc" => (alloc, 3, "alloc"),
         "buffer.allocUnsafe" => (alloc_unsafe, 1, "allocUnsafe"),
+        "buffer.allocUnsafeSlow" => (alloc_unsafe_slow, 1, "allocUnsafeSlow"),
         "buffer.from" => (from, 3, "from"),
         "buffer.isBuffer" => (is_buffer, 1, "isBuffer"),
         "buffer.isEncoding" => (is_encoding, 1, "isEncoding"),
@@ -200,6 +201,87 @@ pub fn new_buffer(vm: &mut Vm, bytes: Vec<u8>) -> Value {
     wrap_buffer(vm, bytes, p)
 }
 
+const DEFAULT_POOL_SIZE: f64 = 65536.0;
+
+thread_local! {
+    static POOL: std::cell::Cell<(Option<Obj>, usize, usize)> = const { std::cell::Cell::new((None, 0, 0)) };
+    static POOL_KEY: PropKey = PropKey::name("poolSize");
+}
+
+fn pool_size_prop(vm: &Vm) -> f64 {
+    let Some(b) = vm.intr.protos.get("Buffer") else { return DEFAULT_POOL_SIZE };
+    match POOL_KEY.with(|k| b.get_own(k)).map(|p| p.into_slot()) {
+        Some(Slot::Data(v)) => v.as_num().unwrap_or(f64::NAN),
+        _ => f64::NAN,
+    }
+}
+
+fn pool_threshold(vm: &Vm) -> usize {
+    (to_uint32_f64(pool_size_prop(vm)) >> 1) as usize
+}
+
+fn pool_bytes(ab: &Obj, len: usize) -> Option<*mut u8> {
+    let d = unsafe { &*ab.0.data.as_ptr() };
+    match &d.class {
+        Class::ArrayBuffer(b) if !b.detached && !b.immutable && b.bytes.len() == len => Some(b.bytes.as_ptr() as *mut u8),
+        _ => None,
+    }
+}
+
+fn pool_reserve(vm: &mut Vm, max: usize) -> JsResult<Option<(Obj, usize, *mut u8)>> {
+    let (ab, off, len) = POOL.with(|p| p.get());
+    if let Some(ab) = ab {
+        if vm.intr.protos.get("Buffer.pool").is_some_and(|r| r.ptr_eq(&ab)) {
+            if let Some(ptr) = pool_bytes(&ab, len) {
+                if max <= len - off.min(len) {
+                    return Ok(Some((ab, off, unsafe { ptr.add(off) })));
+                }
+            }
+        }
+    }
+    let size = pool_size_prop(vm);
+    let size = if size.is_nan() { 0.0 } else { size.trunc() };
+    if !(size >= max as f64) || size > crate::builtins::arraybuffer::MAX_BYTE_LENGTH as f64 {
+        return Ok(None);
+    }
+    let size = size as usize;
+    let bytes = create_bytes(vm, size)?;
+    let ptr = bytes.as_ptr() as *mut u8;
+    let ab_proto = crate::builtins::arraybuffer::buffer_proto(vm);
+    let data = BufferData { bytes, max: None, detached: false, shared: false, immutable: false, foreign: false };
+    let ab = Obj::new(Some(ab_proto), Class::ArrayBuffer(Box::new(data)));
+    vm.intr.protos.insert("Buffer.pool", ab);
+    POOL.with(|p| p.set((Some(ab), 0, size)));
+    Ok(Some((ab, 0, ptr)))
+}
+
+fn own_buffer(vm: &mut Vm, n: usize, fill: impl FnOnce(&mut [u8]) -> usize) -> JsResult<Value> {
+    let mut bytes = create_bytes(vm, n)?;
+    let used = fill(&mut bytes);
+    if used == n {
+        return Ok(new_buffer(vm, bytes));
+    }
+    let proto = buf_proto(vm);
+    let ab_proto = crate::builtins::arraybuffer::buffer_proto(vm);
+    let data = BufferData { bytes, max: None, detached: false, shared: false, immutable: false, foreign: false };
+    let ab = Obj::new(Some(ab_proto), Class::ArrayBuffer(Box::new(data)));
+    Ok(Value::Obj(make_typed(proto, ViewData::new(Kind::Uint8, ab, 0, Some(used)))))
+}
+
+pub fn alloc_with(vm: &mut Vm, n: usize, fill: impl FnOnce(&mut [u8]) -> usize) -> JsResult<Value> {
+    if n == 0 || n >= pool_threshold(vm) {
+        return own_buffer(vm, n, fill);
+    }
+    let Some((ab, off, ptr)) = pool_reserve(vm, n)? else { return own_buffer(vm, n, fill) };
+    let proto = buf_proto(vm);
+    let used = fill(unsafe { std::slice::from_raw_parts_mut(ptr, n) });
+    POOL.with(|p| {
+        let (a, _, len) = p.get();
+        p.set((a, (off + used + 7) & !7, len));
+    });
+    Ok(Value::Obj(make_typed(proto, ViewData::new(Kind::Uint8, ab, off, Some(used)))))
+}
+
 pub fn new_view(vm: &mut Vm, of: &Value, offset: usize, len: usize) -> Value {
     let p = buf_proto(vm);
     let vw = typed_view(of).map(|v| v.buffer);
@@ -218,6 +300,9 @@ fn init(vm: &mut Vm, _: &Value, args: &[Value], _: Option<&Obj>) -> JsResult<Val
     if let Some(p) = arg(args, 0).as_object() {
         vm.intr.protos.insert("Buffer.prototype", *p);
         vm.intr.buffer_proto = Some(*p);
+    }
+    if let Some(c) = arg(args, 1).as_object() {
+        vm.intr.protos.insert("Buffer", *c);
     }
     Ok(Value::Undefined)
 }
@@ -238,12 +323,6 @@ fn uint8_arg<'a>(vm: &mut Vm, v: &Value, name: &str) -> JsResult<&'a mut [u8]> {
     invalid_arg_type(vm, name, "an instance of Buffer or Uint8Array", v)
 }
 
-fn str_arg(vm: &mut Vm, v: &Value, name: &str) -> JsResult<JsStr> {
-    match v.as_str() {
-        Some(s) => Ok(s.clone()),
-        None => invalid_arg_type(vm, name, "of type string", v),
-    }
-}
 
 pub fn parse_enc(vm: &mut Vm, v: &Value) -> JsResult<Enc> {
     match v.view() {
@@ -285,14 +364,18 @@ fn alloc(vm: &mut Vm, _: &Value, args: &[Value], _: Option<&Obj>) -> JsResult<Va
     let f = arg(args, 1);
     if size > 0 && !f.is_undefined() && f.as_num() != Some(0.0) {
         if let Some(buf) = bytes_of(&b) {
-            let enc = if f.as_str().is_some() { arg(args, 2) } else { Value::Undefined };
-            fill_impl(vm, buf, &f, &enc, &Value::Undefined, &Value::Undefined)?;
+            fill_impl(vm, buf, &f, &Value::Num(0.0), &Value::Num(size as f64), &arg(args, 2))?;
         }
     }
     Ok(b)
 }
 
 fn alloc_unsafe(vm: &mut Vm, _: &Value, args: &[Value], _: Option<&Obj>) -> JsResult<Value> {
+    let size = size_arg(vm, &arg(args, 0))?;
+    alloc_with(vm, size, |d| d.len())
+}
+
+fn alloc_unsafe_slow(vm: &mut Vm, _: &Value, args: &[Value], _: Option<&Obj>) -> JsResult<Value> {
     let size = size_arg(vm, &arg(args, 0))?;
     let bytes = create_bytes(vm, size)?;
     Ok(new_buffer(vm, bytes))
@@ -312,20 +395,17 @@ fn from_array_like(vm: &mut Vm, o: &Obj) -> JsResult<Value> {
         if matches!(d.class, Class::Array) && !d.props.is_sparse() && d.props.array_plain() {
             let e = d.props.elems();
             let n = e.len();
-            let mut out = Vec::with_capacity(n);
-            let mut ok = true;
-            for i in 0..n {
-                match e.get(i).and_then(|v| v.as_num()) {
-                    Some(x) => out.push(to_u8(x)),
-                    None => {
-                        ok = false;
-                        break;
+            if (0..n).all(|i| e.get(i).is_some_and(|v| v.as_num().is_some())) {
+                drop(d);
+                let o = *o;
+                return alloc_with(vm, n, |dst| {
+                    let d = o.borrow();
+                    let e = d.props.elems();
+                    for (i, b) in dst.iter_mut().enumerate() {
+                        *b = to_u8(e.get(i).and_then(|v| v.as_num()).unwrap_or(0.0));
                     }
-                }
-            }
-            drop(d);
-            if ok {
-                return Ok(new_buffer(vm, out));
+                    n
+                });
             }
         }
     }
@@ -333,8 +413,7 @@ fn from_array_like(vm: &mut Vm, o: &Obj) -> JsResult<Value> {
         let vw = vw.clone();
         let n = vw.length_or_zero();
         if matches!(vw.kind, Kind::Uint8 | Kind::Uint8C | Kind::Int8) {
-            let src = view_bytes(&vw).unwrap_or(&mut []);
-            return Ok(new_buffer(vm, src.to_vec()));
+            return copy_bytes(vm, &vw);
         }
         let mut out = Vec::with_capacity(n);
         for i in 0..n {
@@ -344,7 +423,10 @@ fn from_array_like(vm: &mut Vm, o: &Obj) -> JsResult<Value> {
                 None => out.push(to_u8(vm.to_number(&v).unwrap_or(0.0))),
             }
         }
-        return Ok(new_buffer(vm, out));
+        return alloc_with(vm, out.len(), |d| {
+            d.copy_from_slice(&out);
+            out.len()
+        });
     }
     let lv = vm.get_str(o, "length")?;
     let n = match lv.as_num() {
@@ -361,7 +443,21 @@ fn from_array_like(vm: &mut Vm, o: &Obj) -> JsResult<Value> {
         };
         out.push(to_u8(x));
     }
-    Ok(new_buffer(vm, out))
+    alloc_with(vm, out.len(), |d| {
+        d.copy_from_slice(&out);
+        out.len()
+    })
+}
+
+fn copy_bytes(vm: &mut Vm, vw: &ViewData) -> JsResult<Value> {
+    let n = view_bytes(vw).map_or(0, |s| s.len());
+    let src = view_bytes(vw).map_or(std::ptr::null(), |s| s.as_ptr());
+    alloc_with(vm, n, |d| {
+        if n > 0 {
+            unsafe { std::ptr::copy(src, d.as_mut_ptr(), n) };
+        }
+        n
+    })
 }
 
 fn from_string(vm: &mut Vm, s: &JsStr, enc: &Value) -> JsResult<Value> {
@@ -372,7 +468,10 @@ fn from_string(vm: &mut Vm, s: &JsStr, enc: &Value) -> JsResult<Value> {
         },
         _ => Enc::Utf8,
     };
-    Ok(new_buffer(vm, codec::encode(s.units(), e)))
+    let u = s.units();
+    let thr = pool_threshold(vm);
+    let n = if u.len() < thr && u.len() * 4 < thr { u.len() * 4 } else { codec::byte_length(u, e) };
+    alloc_with(vm, n, |d| codec::write_into(u, e, d))
 }
 
 fn is_any_array_buffer(v: &Value) -> bool {
@@ -413,8 +512,8 @@ fn from(vm: &mut Vm, _: &Value, args: &[Value], _: Option<&Obj>) -> JsResult<Val
             }
             if let Some(vw) = typed_view(&value) {
                 if matches!(vw.kind, Kind::Uint8 | Kind::Uint8C | Kind::Int8) {
-                    let src = view_bytes(vw).unwrap_or(&mut []);
-                    return Ok(new_buffer(vm, src.to_vec()));
+                    let vw = vw.clone();
+                    return copy_bytes(vm, &vw);
                 }
                 return from_array_like(vm, &o);
             }
@@ -575,43 +674,52 @@ fn concat(vm: &mut Vm, _: &Value, args: &[Value], _: Option<&Obj>) -> JsResult<V
     let Some(lo) = list.as_object().copied().filter(|o| matches!(o.borrow().class, Class::Array)) else {
         return invalid_arg_type(vm, "list", "an instance of Array", &list);
     };
-    let n = {
-        let d = lo.borrow();
-        d.props.elems().len()
-    };
+    let n = vm.array_len(&lo) as usize;
     if n == 0 {
         return Ok(new_buffer(vm, Vec::new()));
     }
-    let mut items = Vec::with_capacity(n);
+    let len_arg = arg(args, 1);
+    let given = if len_arg.is_undefined() { None } else { Some(validate_offset(vm, &len_arg, "length", 0.0, MAX_SAFE)? as usize) };
+    let mut vals: Vec<Value> = Vec::with_capacity(n);
+    let mut sum = 0usize;
     for i in 0..n {
-        items.push(vm.get(&lo, &PropKey::Index(i as u32))?);
+        let it = vm.get(&lo, &PropKey::Index(i as u32))?;
+        sum += uint8_arg(vm, &it, &format!("list[{i}]"))?.len();
+        vals.push(it);
     }
-    let total = match arg(args, 1) {
-        v if v.is_undefined() => {
-            let mut t = 0usize;
-            for (i, it) in items.iter().enumerate() {
-                let b = uint8_arg(vm, it, &format!("list[{i}]"))?;
-                t += b.len();
+    let total = given.unwrap_or(sum);
+    let plain = lo.borrow().props.array_plain();
+    if plain {
+        return alloc_with(vm, total, |out| {
+            let mut pos = 0usize;
+            for v in &vals {
+                let b = typed_view(v).and_then(view_bytes).unwrap_or(&mut []);
+                let k = b.len().min(total - pos);
+                if k > 0 {
+                    unsafe { std::ptr::copy(b.as_ptr(), out.as_mut_ptr().add(pos), k) };
+                    pos += k;
+                }
             }
-            t
-        }
-        v => {
-            let t = validate_offset(vm, &v, "length", 0.0, MAX_SAFE)?;
-            t as usize
-        }
-    };
-    let mut out = create_bytes(vm, total)?;
-    let mut pos = 0usize;
-    for (i, it) in items.iter().enumerate() {
-        let b = uint8_arg(vm, it, &format!("list[{i}]"))?;
-        if pos >= total {
-            break;
-        }
-        let k = b.len().min(total - pos);
-        out[pos..pos + k].copy_from_slice(&b[..k]);
-        pos += k;
+            out[pos..].fill(0);
+            total
+        });
     }
-    Ok(new_buffer(vm, out))
+    let out = alloc_with(vm, total, |_| total)?;
+    for (i, slot) in vals.iter_mut().enumerate() {
+        *slot = vm.get(&lo, &PropKey::Index(i as u32))?;
+    }
+    let dst = bytes_of(&out).unwrap_or(&mut []);
+    let mut pos = 0usize;
+    for v in &vals {
+        let b = typed_view(v).and_then(view_bytes).unwrap_or(&mut []);
+        let k = b.len().min(dst.len() - pos);
+        if k > 0 {
+            unsafe { std::ptr::copy(b.as_ptr(), dst.as_mut_ptr().add(pos), k) };
+            pos += k;
+        }
+    }
+    dst[pos..].fill(0);
+    Ok(out)
 }
 
 fn num_or(vm: &mut Vm, v: &Value, default: f64) -> JsResult<f64> {
@@ -631,15 +739,40 @@ fn to_string(vm: &mut Vm, this: &Value, args: &[Value], _: Option<&Obj>) -> JsRe
         return Ok(Value::Str(codec::utf8_decode(buf)));
     }
     let len = buf.len() as f64;
-    let s = num_or(vm, &arg(args, 1), 0.0)?;
-    let s = if s.is_nan() || s < 0.0 { 0.0 } else { s.min(len).trunc() };
-    let e = num_or(vm, &arg(args, 2), len)?;
-    let e = if e.is_nan() { 0.0 } else if e > len { len } else if e < 0.0 { 0.0 } else { e.trunc() };
-    let enc = parse_enc(vm, &arg(args, 0))?;
+    let sv = arg(args, 1);
+    let s = if sv.is_undefined() { 0.0 } else { num_or(vm, &sv, 0.0)? };
+    let s = if s <= 0.0 || s.is_nan() {
+        0.0
+    } else if s >= len {
+        return Ok(Value::Str(JsStr::empty()));
+    } else {
+        s.trunc()
+    };
+    let ev = arg(args, 2);
+    let e = if ev.is_undefined() { len } else { num_or(vm, &ev, len)? };
+    let e = if e > len { len } else if e.is_nan() { 0.0 } else { e.trunc() };
     if e <= s {
         return Ok(Value::Str(JsStr::empty()));
     }
-    Ok(Value::Str(codec::decode(&buf[s as usize..e as usize], enc)))
+    let ev = arg(args, 0);
+    let enc = if ev.is_undefined() {
+        Enc::Utf8
+    } else {
+        let name = match ev.as_str() {
+            Some(n) => n.clone(),
+            None => vm.to_string(&ev)?,
+        };
+        match codec::enc_from_units(name.units()) {
+            Some(e) => e,
+            None => return unknown_encoding(vm, &name.to_rust()),
+        }
+    };
+    let buf = this_bytes(vm, this)?;
+    let (s, e) = ((s as usize).min(buf.len()), (e as usize).min(buf.len()));
+    if e <= s {
+        return Ok(Value::Str(JsStr::empty()));
+    }
+    Ok(Value::Str(codec::decode(&buf[s..e], enc)))
 }
 
 fn slice_enc(vm: &mut Vm, this: &Value, args: &[Value], enc: Enc) -> JsResult<Value> {
@@ -740,6 +873,7 @@ fn fill_pattern(buf: &mut [u8], pat: &[u8]) {
 fn fill_impl(vm: &mut Vm, buf: &mut [u8], value: &Value, offset: &Value, end: &Value, encoding: &Value) -> JsResult<()> {
     let (mut offset, mut end, mut enc) = (offset.clone(), end.clone(), encoding.clone());
     let is_str = value.as_str().is_some();
+    let mut str_enc = Enc::Utf8;
     if is_str {
         if offset.is_undefined() || offset.as_str().is_some() {
             enc = offset.clone();
@@ -749,43 +883,33 @@ fn fill_impl(vm: &mut Vm, buf: &mut [u8], value: &Value, offset: &Value, end: &V
             enc = end.clone();
             end = Value::Undefined;
         }
+        str_enc = match enc.view() {
+            View::Undefined | View::Null => Enc::Utf8,
+            View::Str(s) => match codec::enc_from_units(s.units()) {
+                Some(e) => e,
+                None => return unknown_encoding(vm, &s.to_rust()),
+            },
+            _ => return invalid_arg_type(vm, "encoding", "of type string", &enc),
+        };
     }
     let len = buf.len();
     let (from, to) = if offset.is_undefined() {
         (0usize, len)
     } else {
-        let o = num_arg(vm, &offset, "offset")?;
-        let e = if end.is_undefined() { len as f64 } else { num_arg(vm, &end, "end")? };
-        if end.is_undefined() && o > len as f64 {
-            if is_str {
-                parse_enc(vm, &enc)?;
-            }
+        let o = validate_offset(vm, &offset, "offset", 0.0, MAX_SAFE)?;
+        let e = if end.is_undefined() { len as f64 } else { validate_offset(vm, &end, "end", 0.0, len as f64)? };
+        if o >= e {
             return Ok(());
         }
-        if o < 0.0 || o > len as f64 {
-            let r = format!(">= 0 && <= {len}");
-            return out_of_range(vm, "offset", &r, &offset);
-        }
-        if e < 0.0 || e > len as f64 {
-            let r = format!(">= 0 && <= {len}");
-            return out_of_range(vm, "end", &r, &end);
-        }
-        let (o, e) = (o.trunc() as usize, e.trunc() as usize);
-        if o > e {
-            return out_of_bounds(vm);
-        }
-        (o, e)
+        (o as usize, e as usize)
     };
     if from >= to {
-        if is_str {
-            parse_enc(vm, &enc)?;
-        }
         return Ok(());
     }
     let dst = &mut buf[from..to];
     match value.view() {
         View::Str(s) => {
-            let e = parse_enc(vm, &enc)?;
+            let e = str_enc;
             if s.is_empty() {
                 dst.fill(0);
                 return Ok(());
@@ -807,7 +931,8 @@ fn fill_impl(vm: &mut Vm, buf: &mut [u8], value: &Value, offset: &Value, end: &V
             if let Some(vw) = typed_view(value) {
                 let pat = view_bytes(vw).unwrap_or(&mut []);
                 if pat.is_empty() {
-                    return throw_code(vm, ErrorKind::Type, "ERR_INVALID_ARG_VALUE", "The argument 'value' is invalid. Received Uint8Array(0) []");
+                    let d = crate::builtins::inspect(vm, value);
+                    return throw_code(vm, ErrorKind::Type, "ERR_INVALID_ARG_VALUE", &format!("The argument 'value' is invalid. Received {d}"));
                 }
                 let pat = pat.to_vec();
                 fill_pattern(dst, &pat);
@@ -898,7 +1023,13 @@ fn index_impl(vm: &mut Vm, this: &Value, args: &[Value], forward: bool) -> JsRes
     }
     if let Some(s) = val.as_str() {
         let e = parse_enc(vm, &enc)?;
-        let needle = codec::encode(s.units(), e);
+        let u = s.units();
+        if codec::max_bytes(u.len(), e) <= 256 {
+            let mut tmp = [0u8; 256];
+            let n = codec::write_into(u, e, &mut tmp);
+            return Ok(search(buf, &tmp[..n], o, forward));
+        }
+        let needle = codec::encode(u, e);
         return Ok(search(buf, &needle, o, forward));
     }
     if is_uint8(&val) {
@@ -934,35 +1065,19 @@ fn write_core(vm: &mut Vm, buf: &mut [u8], s: &JsStr, offset: &Value, length: &V
         l.min(remaining)
     };
     let dst = &mut buf[off..off + max];
-    let n = match enc {
-        Enc::Utf8 => codec::utf8_write(s.units(), dst).1,
-        Enc::Latin1 | Enc::Ascii => {
-            let k = s.len().min(max);
-            for (d, &u) in dst.iter_mut().zip(&s.units()[..k]) {
-                *d = u as u8;
-            }
-            k
-        }
-        Enc::Utf16le => {
-            let k = s.len().min(max / 2);
-            for (i, &u) in s.units()[..k].iter().enumerate() {
-                dst[i * 2..i * 2 + 2].copy_from_slice(&u.to_le_bytes());
-            }
-            k * 2
-        }
-        _ => {
-            let bytes = codec::encode(s.units(), enc);
-            let k = bytes.len().min(max);
-            dst[..k].copy_from_slice(&bytes[..k]);
-            k
-        }
-    };
-    Ok(Value::Num(n as f64))
+    Ok(Value::Num(codec::write_into(s.units(), enc, dst) as f64))
+}
+
+fn write_str(vm: &mut Vm, v: &Value) -> JsResult<JsStr> {
+    match v.as_str() {
+        Some(s) => Ok(s.clone()),
+        None => throw_code(vm, ErrorKind::Type, "ERR_INVALID_ARG_TYPE", "argument must be a string"),
+    }
 }
 
 fn write(vm: &mut Vm, this: &Value, args: &[Value], _: Option<&Obj>) -> JsResult<Value> {
     let buf = this_bytes(vm, this)?;
-    let s = str_arg(vm, &arg(args, 0), "argument")?;
+    let s = write_str(vm, &arg(args, 0))?;
     let (mut offset, mut length, mut enc) = (arg(args, 1), arg(args, 2), arg(args, 3));
     if offset.as_str().is_some() {
         enc = offset;
@@ -978,7 +1093,7 @@ fn write(vm: &mut Vm, this: &Value, args: &[Value], _: Option<&Obj>) -> JsResult
 
 fn write_enc(vm: &mut Vm, this: &Value, args: &[Value], enc: Enc) -> JsResult<Value> {
     let buf = this_bytes(vm, this)?;
-    let s = str_arg(vm, &arg(args, 0), "argument")?;
+    let s = write_str(vm, &arg(args, 0))?;
     write_core(vm, buf, &s, &arg(args, 1), &arg(args, 2), enc)
 }
 
