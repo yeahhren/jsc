@@ -363,6 +363,62 @@ impl Elems {
         }
     }
 
+    pub fn bools(&self) -> Option<&[u8]> {
+        if self.kind == BOOL {
+            Some(unsafe { std::slice::from_raw_parts(self.ptr, self.len) })
+        } else {
+            None
+        }
+    }
+
+    pub fn splice(&mut self, start: usize, del: usize, items: Vec<Value>) {
+        if self.len == 0 && self.cap == 0 {
+            self.install(items);
+            return;
+        }
+        for v in &items {
+            if !self.fits(v) {
+                self.conform(v);
+            }
+        }
+        let end = start + del;
+        match self.kind {
+            VAL => {
+                self.touch(start);
+                self.with::<Value, _>(|x| {
+                    x.splice(start..end, items);
+                })
+            }
+            DBL => self.with::<f64, _>(|x| {
+                x.splice(
+                    start..end,
+                    items.iter().map(|v| match v.view() {
+                        View::Num(n) => canon(n),
+                        _ => f64::from_bits(HOLE_BITS),
+                    }),
+                );
+            }),
+            INT => self.with::<i32, _>(|x| {
+                x.splice(
+                    start..end,
+                    items.iter().map(|v| match v.view() {
+                        View::Num(n) => as_i32(n).unwrap_or(HOLE_INT),
+                        _ => HOLE_INT,
+                    }),
+                );
+            }),
+            _ => self.with::<u8, _>(|x| {
+                x.splice(
+                    start..end,
+                    items.iter().map(|v| match v.view() {
+                        View::Bool(b) => *b as u8,
+                        _ => HOLE_BOOL,
+                    }),
+                );
+            }),
+        }
+    }
+
     pub fn f64s_mut(&mut self) -> Option<&mut [f64]> {
         if self.kind == DBL {
             Some(unsafe { std::slice::from_raw_parts_mut(self.ptr as *mut f64, self.len) })

@@ -84,6 +84,12 @@ fn unshift(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
         if len + count > MAX_SAFE {
             return vm.type_error("Invalid array length");
         }
+        if len < 4294967295.0 && super::dense::dense_array(&o) {
+            let done = o.borrow_mut().props.dense_splice(len as usize, 0, 0, args.to_vec()).is_ok();
+            if done {
+                return Ok(Value::Num(len + count));
+            }
+        }
         let mut k = len;
         while k > 0.0 {
             if has_index(vm, &o, k - 1.0)? {
@@ -149,7 +155,15 @@ fn splice(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
     if len + items.len() as f64 - delete_count > MAX_SAFE {
         return vm.type_error("Invalid array length");
     }
-    let removed = species_create(vm, &o, delete_count)?;
+    let (removed, fresh) = super::species_create_ex(vm, &o, delete_count)?;
+    let items = if fresh && len < 4294967295.0 {
+        match splice_dense(&o, &removed, len as usize, start as usize, delete_count as usize, items) {
+            Ok(()) => return Ok(Value::Obj(removed)),
+            Err(items) => items,
+        }
+    } else {
+        items
+    };
     let mut k = 0.0;
     while k < delete_count {
         if has_index(vm, &o, start + k)? {
@@ -183,6 +197,33 @@ fn splice(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
     }
     set_length(vm, &o, len - delete_count + item_count)?;
     Ok(Value::Obj(removed))
+}
+
+fn splice_dense(o: &Obj, removed: &Obj, len: usize, start: usize, del: usize, items: Vec<Value>) -> Result<(), Vec<Value>> {
+    if removed.ptr_eq(o) || !super::dense::dense_array(o) {
+        return Err(items);
+    }
+    {
+        let d = o.borrow();
+        let p = &d.props;
+        let n = p.elems().len();
+        if p.array_len() != Some(len as u32) || n > len || !p.extensible || !removed.borrow().props.array_pristine() {
+            return Err(items);
+        }
+        if del > 0 {
+            let mut part = crate::elems::Elems::default();
+            part.append_range(p.elems(), start.min(n), (start + del).min(n));
+            let pad = (start + del).min(len).saturating_sub(n.max(start));
+            if pad > 0 {
+                part.resize_holes(part.len() + pad);
+            }
+            drop(d);
+            if removed.borrow_mut().props.array_install_elems(part, del as f64).is_err() {
+                return Err(items);
+            }
+        }
+    }
+    o.borrow_mut().props.dense_splice(len, start, del, items)
 }
 
 fn move_element(vm: &mut Vm, o: &Obj, from: f64, to: f64) -> JsResult<()> {

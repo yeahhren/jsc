@@ -1,4 +1,5 @@
 mod access;
+pub mod dense;
 mod iter;
 mod runsort;
 mod search;

@@ -1,5 +1,5 @@
 use crate::value::View;
-use crate::convert::{same_value_zero, strict_equals};
+use super::array::dense;
 use crate::elems::Elems;
 use crate::object::{Class, FuncKind, Obj};
 use crate::property::{PropKey, Slot};
@@ -163,129 +163,59 @@ fn rel_index(x: f64, len: f64) -> f64 {
     }
 }
 
-fn int_needle(n: f64) -> Option<i32> {
-    if n == 0.0 {
-        Some(0)
-    } else {
-        crate::elems::as_i32(n)
+fn dense_len(o: &Obj) -> Option<f64> {
+    let d = o.borrow();
+    if !matches!(d.class, Class::Array) {
+        return None;
     }
+    d.props.array_len().map(|n| n as f64)
 }
 
 unsafe extern "C" fn arr_index_of(_: *mut Vm, this: *const Value, args: *const Value, argc: u32, out: *mut Value) -> u32 {
     let Some(o) = arr_of(this) else { return DECLINE };
-    if argc == 0 {
-        return DECLINE;
-    }
     let Some(from) = int_arg(args, argc, 1, 0.0) else { return DECLINE };
-    let d = o.borrow();
-    if !matches!(d.class, Class::Array) || d.props.is_sparse() {
-        return DECLINE;
+    let Some(len) = dense_len(o) else { return DECLINE };
+    if len == 0.0 {
+        return put(out, Value::Num(-1.0));
     }
-    let e = d.props.elems();
-    let len = e.len();
-    let start = rel_index(from, len as f64) as usize;
-    let needle = &*args;
-    let found = match (e.f64s(), needle.view()) {
-        (Some(xs), View::Num(n)) => {
-            xs[start..].iter().position(|&x| x == n).map(|i| i + start)
-        }
-        (None, View::Num(n)) if e.i32s().is_some() => {
-            let xs = e.i32s().unwrap_or(&[]);
-            match int_needle(n) {
-                Some(k) => xs[start..].iter().position(|&x| x == k).map(|i| i + start),
-                None => None,
-            }
-        }
-        _ => {
-            let mut r = None;
-            for i in start..len {
-                if let Some(v) = e.get(i) {
-                    if strict_equals(&v, needle) {
-                        r = Some(i);
-                        break;
-                    }
-                }
-            }
-            r
-        }
-    };
-    drop(d);
-    put(out, Value::Num(found.map_or(-1.0, |i| i as f64)))
+    let start = rel_index(from, len);
+    match dense::search(o, first_arg(args, argc), start, len, dense::Eq::Strict, false) {
+        Some(r) => put(out, Value::Num(r)),
+        None => DECLINE,
+    }
 }
 
 unsafe extern "C" fn arr_last_index_of(_: *mut Vm, this: *const Value, args: *const Value, argc: u32, out: *mut Value) -> u32 {
     let Some(o) = arr_of(this) else { return DECLINE };
-    if argc != 1 {
-        return DECLINE;
+    let Some(len) = dense_len(o) else { return DECLINE };
+    if len == 0.0 {
+        return put(out, Value::Num(-1.0));
     }
-    let d = o.borrow();
-    if !matches!(d.class, Class::Array) || d.props.is_sparse() || !d.props.array_plain() {
-        return DECLINE;
+    let from = if argc > 1 {
+        let Some(f) = int_arg(args, argc, 1, 0.0) else { return DECLINE };
+        f
+    } else {
+        len - 1.0
+    };
+    let k = if from >= 0.0 { from.min(len - 1.0) } else { len + from };
+    match dense::search(o, first_arg(args, argc), k, len, dense::Eq::Strict, true) {
+        Some(r) => put(out, Value::Num(r)),
+        None => DECLINE,
     }
-    let e = d.props.elems();
-    let needle = &*args;
-    let mut found = -1.0;
-    for i in (0..e.len()).rev() {
-        if let Some(v) = e.get(i) {
-            if strict_equals(&v, needle) {
-                found = i as f64;
-                break;
-            }
-        }
-    }
-    drop(d);
-    put(out, Value::Num(found))
 }
 
 unsafe extern "C" fn arr_includes(_: *mut Vm, this: *const Value, args: *const Value, argc: u32, out: *mut Value) -> u32 {
     let Some(o) = arr_of(this) else { return DECLINE };
-    if argc == 0 {
-        return DECLINE;
-    }
     let Some(from) = int_arg(args, argc, 1, 0.0) else { return DECLINE };
-    let d = o.borrow();
-    if !matches!(d.class, Class::Array) || d.props.is_sparse() || !d.props.array_plain() {
-        return DECLINE;
+    let Some(len) = dense_len(o) else { return DECLINE };
+    if len == 0.0 {
+        return put(out, Value::Bool(false));
     }
-    let e = d.props.elems();
-    let len = e.len();
-    let start = rel_index(from, len as f64) as usize;
-    let needle = &*args;
-    let hit = match (e.f64s(), needle.view()) {
-        (Some(xs), View::Num(n)) => {
-            if n.is_nan() {
-                xs[start..].iter().any(|x| x.is_nan() && x.to_bits() != crate::elems::HOLE_BITS)
-            } else {
-                xs[start..].iter().any(|&x| x == n)
-            }
-        }
-        (None, View::Num(n)) if e.i32s().is_some() => {
-            let xs = e.i32s().unwrap_or(&[]);
-            match int_needle(n) {
-                Some(k) => xs[start..].iter().any(|&x| x == k),
-                None => false,
-            }
-        }
-        _ => {
-            let undef = needle.is_undefined();
-            let mut r = false;
-            for i in start..len {
-                match e.get(i) {
-                    Some(v) => {
-                        if same_value_zero(&v, needle) {
-                            r = true;
-                            break;
-                        }
-                    }
-                    None if undef => return DECLINE,
-                    None => {}
-                }
-            }
-            r
-        }
-    };
-    drop(d);
-    put(out, Value::Bool(hit))
+    let start = rel_index(from, len);
+    match dense::search(o, first_arg(args, argc), start, len, dense::Eq::Zero, false) {
+        Some(r) => put(out, Value::Bool(r >= 0.0)),
+        None => DECLINE,
+    }
 }
 
 unsafe extern "C" fn arr_at(_: *mut Vm, this: *const Value, args: *const Value, argc: u32, out: *mut Value) -> u32 {
@@ -660,6 +590,15 @@ unsafe extern "C" fn str_split(vm: *mut Vm, this: *const Value, args: *const Val
     }
     let arr = (*vm).new_array(parts);
     put(out, Value::Obj(arr))
+}
+
+unsafe fn first_arg<'a>(args: *const Value, argc: u32) -> &'a Value {
+    static UNDEF: Value = Value::Undefined;
+    if argc == 0 {
+        &UNDEF
+    } else {
+        &*args
+    }
 }
 
 fn mark(obj: &Obj, name: &str, f: Fast) {

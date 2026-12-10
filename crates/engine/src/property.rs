@@ -643,6 +643,26 @@ impl PropMap {
         true
     }
 
+    pub fn dense_splice(&mut self, len: usize, start: usize, del: usize, items: Vec<Value>) -> Result<(), Vec<Value>> {
+        if self.sparse || self.dict.is_some() || !self.extensible || start + del > len {
+            return Err(items);
+        }
+        let new_len = len - del + items.len();
+        if new_len >= u32::MAX as usize || self.elems.len() > len || self.elems.len() + DENSE_GAP < len {
+            return Err(items);
+        }
+        match self.vals.first() {
+            Some(p) if p.flags & WRITABLE != 0 && p.num() == Some(len as f64) => {}
+            _ => return Err(items),
+        }
+        self.elems.resize_holes(len);
+        self.elems.splice(start, del, items);
+        if let Some(n) = self.vals.first_mut().and_then(|p| p.num_mut()) {
+            *n = new_len as f64;
+        }
+        Ok(())
+    }
+
     pub fn probe_vecs(&self) -> (&crate::propvec::PVec, &Elems) {
         (&self.vals, &self.elems)
     }

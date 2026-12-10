@@ -1,5 +1,5 @@
 use crate::value::View;
-use super::{callback, define_index, dense_elem, get_index, has_index, index_key, length_of, relative_index, species_create_ex, this_object};
+use super::{callback, define_index, dense, dense_elem, get_index, has_index, index_key, length_of, relative_index, species_create_ex, this_object};
 use crate::convert::{same_value_zero, strict_equals};
 use crate::native::arg;
 use crate::call::{NumCall, Prepared};
@@ -8,30 +8,6 @@ use crate::value::{JsResult, Value};
 use crate::vm::Vm;
 
 const FAST_LIMIT: f64 = (1u32 << 26) as f64;
-
-enum Scan {
-    Hit(f64),
-    Gap(f64),
-}
-
-fn scan_dense(o: &Obj, from: f64, len: f64, target: &Value, zero: bool) -> Scan {
-    let d = o.borrow();
-    if !matches!(d.class, Class::Array) || d.props.is_sparse() {
-        return Scan::Gap(from);
-    }
-    let el = d.props.elems();
-    let end = (len as usize).min(el.len());
-    let mut i = from as usize;
-    while i < end {
-        let Some(e) = el.get(i) else { break };
-        let e = &e;
-        if if zero { same_value_zero(e, target) } else { strict_equals(e, target) } {
-            return Scan::Hit(i as f64);
-        }
-        i += 1;
-    }
-    Scan::Gap(i as f64)
-}
 
 #[inline(always)]
 fn present(vm: &mut Vm, o: &Obj, k: f64) -> JsResult<Option<Value>> {
@@ -129,15 +105,11 @@ fn index_of(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
     }
     let start = relative_index(vm, &arg(args, 1), len, 0.0)?;
     let target = arg(args, 0);
+    if let Some(r) = dense::search(&o, &target, start, len, dense::Eq::Strict, false) {
+        return Ok(Value::Num(r));
+    }
     let mut k = start;
     while k < len {
-        match scan_dense(&o, k, len, &target, false) {
-            Scan::Hit(i) => return Ok(Value::Num(i)),
-            Scan::Gap(i) => k = i,
-        }
-        if k >= len {
-            break;
-        }
         if has_index(vm, &o, k)? && strict_equals(&get_index(vm, &o, k)?, &target) {
             return Ok(Value::Num(k));
         }
@@ -155,6 +127,9 @@ fn last_index_of(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
     let from = if args.len() > 1 { vm.to_integer_or_infinity(&args[1])? } else { len - 1.0 };
     let mut k = if from >= 0.0 { from.min(len - 1.0) } else { len + from };
     let target = arg(args, 0);
+    if let Some(r) = dense::search(&o, &target, k, len, dense::Eq::Strict, true) {
+        return Ok(Value::Num(r));
+    }
     while k >= 0.0 {
         if has_index(vm, &o, k)? && strict_equals(&get_index(vm, &o, k)?, &target) {
             return Ok(Value::Num(k));
@@ -172,15 +147,11 @@ fn includes(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
     }
     let start = relative_index(vm, &arg(args, 1), len, 0.0)?;
     let target = arg(args, 0);
+    if let Some(r) = dense::search(&o, &target, start, len, dense::Eq::Zero, false) {
+        return Ok(Value::Bool(r >= 0.0));
+    }
     let mut k = start;
     while k < len {
-        match scan_dense(&o, k, len, &target, true) {
-            Scan::Hit(_) => return Ok(Value::Bool(true)),
-            Scan::Gap(i) => k = i,
-        }
-        if k >= len {
-            break;
-        }
         if same_value_zero(&get_index(vm, &o, k)?, &target) {
             return Ok(Value::Bool(true));
         }
