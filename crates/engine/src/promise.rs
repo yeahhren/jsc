@@ -54,29 +54,10 @@ struct Entry {
     ctx: Value,
 }
 
-#[derive(Default)]
 enum List {
-    #[default]
     Empty,
     One(Entry),
     Many(Vec<Entry>),
-}
-
-impl List {
-    #[inline]
-    fn push(&mut self, e: Entry) {
-        match self {
-            List::Empty => *self = List::One(e),
-            List::Many(v) => v.push(e),
-            List::One(_) => {
-                let List::One(a) = std::mem::take(self) else { unreachable!() };
-                let mut v = Vec::with_capacity(4);
-                v.push(a);
-                v.push(e);
-                *self = List::Many(v);
-            }
-        }
-    }
 }
 
 #[derive(Clone)]
@@ -86,17 +67,238 @@ pub enum State {
     Rejected(Value),
 }
 
-pub struct PromiseData {
-    pub state: State,
-    list: List,
-    pub handled: bool,
+const S_MASK: u32 = 3;
+const S_FULFILLED: u32 = 1;
+const S_REJECTED: u32 = 2;
+const F_HANDLED: u32 = 4;
+const F_TRACED: u32 = 64;
+const K_SHIFT: u32 = 3;
+const K_MASK: u32 = 7 << K_SHIFT;
+const K_EMPTY: u32 = 0;
+const K_AWAIT: u32 = 1;
+const K_FWD: u32 = 2;
+const K_THENF: u32 = 3;
+const K_THENR: u32 = 4;
+const K_COMB: u32 = 5;
+const K_SPILL: u32 = 6;
+
+const _: () = assert!(std::mem::size_of::<Class>() == 24);
+const _: () = assert!(std::mem::size_of::<*const dyn HandlerFn>() == 16);
+
+struct Spill {
+    list: Vec<Entry>,
     lo: Cell<u32>,
+}
+
+pub struct PromiseData {
+    head: Cell<u32>,
+    w: [Cell<u32>; 4],
+}
+
+#[inline(always)]
+fn into_bits(v: Value) -> u64 {
+    let b = v.to_bits();
+    std::mem::forget(v);
+    b
+}
+
+#[inline(always)]
+fn obj_bits(o: Obj) -> u64 {
+    into_bits(Value::Obj(o))
+}
+
+#[inline(always)]
+unsafe fn obj_from(b: u64) -> Obj {
+    let v = std::mem::ManuallyDrop::new(Value::from_bits(b));
+    match v.view() {
+        View::Obj(o) => *o,
+        _ => unreachable!(),
+    }
+}
+
+#[inline(always)]
+unsafe fn trace_bits(b: u64, t: &mut dyn Tracer) {
+    let v = std::mem::ManuallyDrop::new(Value::from_bits(b));
+    v.trace(t);
+}
+
+#[inline(always)]
+unsafe fn handler_from(a: u64, b: u64) -> *const dyn HandlerFn {
+    std::mem::transmute::<[u64; 2], *const dyn HandlerFn>([a, b])
+}
+
+fn encode(e: Entry) -> Result<(u32, u64, u64), Entry> {
+    let Entry { r, ctx } = e;
+    if !ctx.is_undefined() {
+        return Err(Entry { r, ctx });
+    }
+    match r {
+        Reaction::Await(h) => {
+            let [a, b] = unsafe { std::mem::transmute::<*const dyn HandlerFn, [u64; 2]>(Rc::into_raw(h)) };
+            Ok((K_AWAIT, a, b))
+        }
+        Reaction::Forward(o) => Ok((K_FWD, obj_bits(o), 0)),
+        Reaction::Then(Handler::Js(f), Handler::Pass, Target::Promise(d)) => Ok((K_THENF, into_bits(f), obj_bits(d))),
+        Reaction::Then(Handler::Pass, Handler::Js(f), Target::Promise(d)) => Ok((K_THENR, into_bits(f), obj_bits(d))),
+        Reaction::Combine(c, i) => Ok((K_COMB, Rc::into_raw(c) as u64, i as u64)),
+        r => Err(Entry { r, ctx }),
+    }
+}
+
+unsafe fn decode(k: u32, a: u64, b: u64) -> Entry {
+    let r = match k {
+        K_AWAIT => Reaction::Await(Rc::from_raw(handler_from(a, b))),
+        K_FWD => Reaction::Forward(obj_from(a)),
+        K_THENF => Reaction::Then(Handler::Js(Value::from_bits(a)), Handler::Pass, Target::Promise(obj_from(b))),
+        K_THENR => Reaction::Then(Handler::Pass, Handler::Js(Value::from_bits(a)), Target::Promise(obj_from(b))),
+        _ => Reaction::Combine(Rc::from_raw(a as *const Combine), b as u32),
+    };
+    Entry { r, ctx: Value::Undefined }
 }
 
 impl PromiseData {
     #[inline]
     pub fn new() -> PromiseData {
-        PromiseData { state: State::Pending, list: List::Empty, handled: false, lo: Cell::new(0) }
+        PromiseData { head: Cell::new(0), w: [Cell::new(0), Cell::new(0), Cell::new(0), Cell::new(0)] }
+    }
+
+    #[inline(always)]
+    fn a(&self) -> u64 {
+        self.w[0].get() as u64 | ((self.w[1].get() as u64) << 32)
+    }
+
+    #[inline(always)]
+    fn b(&self) -> u64 {
+        self.w[2].get() as u64 | ((self.w[3].get() as u64) << 32)
+    }
+
+    #[inline(always)]
+    fn set_ab(&self, a: u64, b: u64) {
+        self.w[0].set(a as u32);
+        self.w[1].set((a >> 32) as u32);
+        self.w[2].set(b as u32);
+        self.w[3].set((b >> 32) as u32);
+    }
+
+    #[inline(always)]
+    fn kind(&self) -> u32 {
+        (self.head.get() & K_MASK) >> K_SHIFT
+    }
+
+    #[inline(always)]
+    fn set_kind(&self, k: u32) {
+        self.head.set((self.head.get() & !(K_MASK | F_TRACED)) | (k << K_SHIFT));
+    }
+
+    #[inline(always)]
+    pub fn is_pending(&self) -> bool {
+        self.head.get() & S_MASK == 0
+    }
+
+    #[inline(always)]
+    pub fn is_rejected(&self) -> bool {
+        self.head.get() & S_MASK == S_REJECTED
+    }
+
+    #[inline(always)]
+    pub fn handled(&self) -> bool {
+        self.head.get() & F_HANDLED != 0
+    }
+
+    #[inline(always)]
+    pub fn set_handled(&self) {
+        self.head.set(self.head.get() | F_HANDLED);
+    }
+
+    #[inline]
+    pub fn result(&self) -> Value {
+        let v = std::mem::ManuallyDrop::new(unsafe { Value::from_bits(self.a()) });
+        (*v).clone()
+    }
+
+    pub fn state(&self) -> State {
+        match self.head.get() & S_MASK {
+            S_FULFILLED => State::Fulfilled(self.result()),
+            S_REJECTED => State::Rejected(self.result()),
+            _ => State::Pending,
+        }
+    }
+
+    #[inline(always)]
+    unsafe fn spill(&self) -> &Spill {
+        &*(self.a() as *const Spill)
+    }
+
+    #[inline]
+    fn push(&self, e: Entry) {
+        match self.kind() {
+            K_EMPTY => match encode(e) {
+                Ok((k, a, b)) => {
+                    self.set_ab(a, b);
+                    self.set_kind(k);
+                }
+                Err(e) => self.set_spill(vec![e], 0),
+            },
+            K_SPILL => unsafe { (*(self.a() as *mut Spill)).list.push(e) },
+            k => {
+                let traced = self.head.get() & F_TRACED != 0;
+                let first = unsafe { decode(k, self.a(), self.b()) };
+                let mut v = Vec::with_capacity(4);
+                v.push(first);
+                v.push(e);
+                self.set_spill(v, traced as u32);
+            }
+        }
+    }
+
+    fn set_spill(&self, list: Vec<Entry>, lo: u32) {
+        let p = Box::into_raw(Box::new(Spill { list, lo: Cell::new(lo) }));
+        self.set_ab(p as u64, 0);
+        self.set_kind(K_SPILL);
+    }
+
+    #[inline]
+    fn take(&self) -> List {
+        let k = self.kind();
+        let out = match k {
+            K_EMPTY => return List::Empty,
+            K_SPILL => List::Many(unsafe { Box::from_raw(self.a() as *mut Spill) }.list),
+            k => List::One(unsafe { decode(k, self.a(), self.b()) }),
+        };
+        self.set_ab(0, 0);
+        self.set_kind(K_EMPTY);
+        out
+    }
+
+    #[inline]
+    fn settle(&self, v: Value, rejected: bool) -> List {
+        let l = self.take();
+        self.set_ab(into_bits(v), 0);
+        self.head.set(self.head.get() | if rejected { S_REJECTED } else { S_FULFILLED });
+        l
+    }
+
+    unsafe fn trace_inline(&self, k: u32, t: &mut dyn Tracer) {
+        match k {
+            K_AWAIT => (*handler_from(self.a(), self.b())).trace(t),
+            K_FWD => trace_bits(self.a(), t),
+            K_THENF | K_THENR => {
+                trace_bits(self.a(), t);
+                trace_bits(self.b(), t);
+            }
+            K_COMB => Trace::trace(&*(self.a() as *const Combine), t),
+            _ => {}
+        }
+    }
+}
+
+impl Drop for PromiseData {
+    fn drop(&mut self) {
+        if self.is_pending() {
+            drop(self.take());
+        } else {
+            drop(unsafe { Value::from_bits(self.a()) });
+        }
     }
 }
 
@@ -197,12 +399,12 @@ pub fn fulfilled_plain(vm: &Vm, o: &Obj) -> Option<Value> {
     if !vm.plain_promise(o) {
         return None;
     }
-    with_data(o, |d| match &d.state {
-        State::Fulfilled(v) => {
-            d.handled = true;
-            Some(v.clone())
+    with_data(o, |d| {
+        if d.is_pending() || d.is_rejected() {
+            return None;
         }
-        _ => None,
+        d.set_handled();
+        Some(d.result())
     })?
 }
 
@@ -218,14 +420,14 @@ pub fn is_promise_obj(o: &Obj) -> bool {
 
 pub fn promise_handled(o: &Obj) -> bool {
     match &o.borrow().class {
-        Class::Promise(d) => d.handled,
+        Class::Promise(d) => d.handled(),
         _ => true,
     }
 }
 
 pub fn promise_state(o: &Obj) -> Option<State> {
     match &o.borrow().class {
-        Class::Promise(d) => Some(d.state.clone()),
+        Class::Promise(d) => Some(d.state()),
         _ => None,
     }
 }
@@ -302,7 +504,7 @@ impl Vm {
     }
 
     pub fn new_promise_with_proto(&mut self, proto: Obj) -> Obj {
-        Obj::new(Some(proto), Class::Promise(Box::new(PromiseData::new())))
+        Obj::new(Some(proto), Class::Promise(PromiseData::new()))
     }
 
     #[inline]
@@ -318,12 +520,10 @@ impl Vm {
         let (list, track) = {
             let mut b = p.borrow_mut();
             let Class::Promise(d) = &mut b.class else { return };
-            if !matches!(d.state, State::Pending) {
+            if !d.is_pending() {
                 return;
             }
-            d.state = if rejected { State::Rejected(value.clone()) } else { State::Fulfilled(value.clone()) };
-            d.lo.set(0);
-            (std::mem::take(&mut d.list), rejected && !d.handled)
+            (d.settle(value.clone(), rejected), rejected && !d.handled())
         };
         match list {
             List::Empty => {}
@@ -513,15 +713,12 @@ impl Vm {
         let (v, rejected) = {
             let mut b = p.borrow_mut();
             let Class::Promise(d) = &mut b.class else { return };
-            d.handled = true;
-            match &d.state {
-                State::Pending => {
-                    d.list.push(Entry { r, ctx });
-                    return;
-                }
-                State::Fulfilled(v) => (v.clone(), false),
-                State::Rejected(v) => (v.clone(), true),
+            d.set_handled();
+            if d.is_pending() {
+                d.push(Entry { r, ctx });
+                return;
             }
+            (d.result(), d.is_rejected())
         };
         self.jobs.push_back((ctx, Micro::React(r, v, rejected)));
     }
@@ -730,19 +927,22 @@ impl Trace for Entry {
 
 impl PromiseData {
     pub fn trace_minor(&self, t: &mut dyn Tracer) {
-        self.state.trace(t);
-        match &self.list {
-            List::Empty => {}
-            List::One(e) => {
-                if self.lo.get() == 0 {
-                    e.trace(t);
-                }
-                self.lo.set(1);
+        if !self.is_pending() {
+            return unsafe { trace_bits(self.a(), t) };
+        }
+        match self.kind() {
+            K_EMPTY => {}
+            K_SPILL => {
+                let s = unsafe { self.spill() };
+                let from = (s.lo.get() as usize).min(s.list.len());
+                s.list[from..].iter().for_each(|e| e.trace(t));
+                s.lo.set(s.list.len() as u32);
             }
-            List::Many(v) => {
-                let from = (self.lo.get() as usize).min(v.len());
-                v[from..].iter().for_each(|e| e.trace(t));
-                self.lo.set(v.len() as u32);
+            k => {
+                if self.head.get() & F_TRACED == 0 {
+                    unsafe { self.trace_inline(k, t) };
+                    self.head.set(self.head.get() | F_TRACED);
+                }
             }
         }
     }
@@ -750,11 +950,13 @@ impl PromiseData {
 
 impl Trace for PromiseData {
     fn trace(&self, t: &mut dyn Tracer) {
-        self.state.trace(t);
-        match &self.list {
-            List::Empty => {}
-            List::One(e) => e.trace(t),
-            List::Many(v) => v.iter().for_each(|e| e.trace(t)),
+        if !self.is_pending() {
+            return unsafe { trace_bits(self.a(), t) };
+        }
+        match self.kind() {
+            K_EMPTY => {}
+            K_SPILL => unsafe { self.spill() }.list.iter().for_each(|e| e.trace(t)),
+            k => unsafe { self.trace_inline(k, t) },
         }
     }
 }
