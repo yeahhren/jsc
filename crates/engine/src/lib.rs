@@ -33,6 +33,7 @@ pub mod gc;
 pub mod host;
 pub mod interp;
 pub mod iter;
+pub mod tni;
 pub mod module;
 pub mod names;
 pub mod native;

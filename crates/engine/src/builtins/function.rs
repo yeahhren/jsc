@@ -62,7 +62,7 @@ fn source_text(f: &Obj) -> Option<String> {
     let FuncKind::Closure(c) = &**k else {
         return None;
     };
-    if c.code.origin.starts_with("native:") {
+    if c.code.origin.starts_with("native:") || c.code.selfhost {
         return None;
     }
     let (start, end) = c.code.span;
@@ -79,7 +79,7 @@ fn describe_function(f: &Obj) -> String {
     }
     let is_native = match &f.borrow().class {
         Class::Function(k) => match &**k {
-            FuncKind::Closure(c) => c.code.origin.starts_with("native:") || c.code.source.is_empty(),
+            FuncKind::Closure(c) => c.code.origin.starts_with("native:") || c.code.source.is_empty() || c.code.selfhost,
             _ => true,
         },
         _ => true,

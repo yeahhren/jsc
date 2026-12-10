@@ -1136,6 +1136,11 @@ impl<'a> Builder<'a> {
                 let r = self.emit(pc, Kind::Call { argc: *argc, site }, kids);
                 self.push(r);
             }
+            Op::Tni(id, argc) => {
+                let kids = self.popn(*argc as usize)?;
+                let r = self.emit(pc, Kind::Tni(*id), kids);
+                self.push(r);
+            }
             Op::New(argc) => {
                 let kids = self.popn(*argc as usize + 1)?;
                 let r = self.emit(pc, Kind::New(*argc), kids);

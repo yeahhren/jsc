@@ -207,6 +207,8 @@ pub enum Op {
     HofElem(u32),
     VecLoop(u32, u32),
     NewArrayCap,
+    Tni(u32, u32),
+    ArgCount,
     ArrayPushPriv,
 }
 
@@ -275,6 +277,7 @@ pub struct FuncCode {
     pub num: Cell<usize>,
     pub ctor_cap: Cell<u8>,
     pub hot: Cell<usize>,
+    pub selfhost: bool,
 }
 
 #[derive(Debug, Clone)]

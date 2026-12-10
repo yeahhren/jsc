@@ -6,7 +6,7 @@ use overture_engine::bytecode::Op;
 use overture_engine::layout::Layout;
 
 #[derive(Clone, Copy)]
-enum Key {
+pub(super) enum Key {
     F(Value),
     G(Value),
     I(Value),
@@ -42,7 +42,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
 
     fn drop_obj_in(&mut self, _a: Value, _o: Value) {}
 
-    fn value_ok(&mut self, vt: Value, a: Value) -> Value {
+    pub(super) fn value_ok(&mut self, vt: Value, a: Value) -> Value {
         use overture_engine::value::*;
         let vm2 = self.b.ins().bor_imm(vt, (T_SYM ^ overture_engine::property::T_ACC) as i64);
         let ns = self.b.ins().icmp_imm(IntCC::NotEqual, vm2, overture_engine::property::T_ACC as i64);
@@ -60,7 +60,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.ins().iadd(vp, off)
     }
 
-    fn is_obj_tag(&mut self, a: Value) -> Value {
+    pub(super) fn is_obj_tag(&mut self, a: Value) -> Value {
         let tag = self.load_tag(a);
         self.tag_cmp(tag, 7)
     }
@@ -134,7 +134,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         x
     }
 
-    fn load_f64_nohole(&mut self, addr: Value, bad: ir::Block) -> Value {
+    pub(super) fn load_f64_nohole(&mut self, addr: Value, bad: ir::Block) -> Value {
         let x = self.b.ins().load(types::F64, TRUSTED, addr, 0);
         let ok = self.blk();
         self.cold_on();
@@ -1252,7 +1252,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         false
     }
 
-    fn num_key(&mut self, ki: usize, slow: ir::Block) -> Key {
+    pub(super) fn num_key(&mut self, ki: usize, slow: ir::Block) -> Key {
         self.materialize_ref(ki);
         let g = self.key_integral();
         match self.stack[ki] {
@@ -1298,7 +1298,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         }
     }
 
-    fn spill_key(&mut self, ki: usize) {
+    pub(super) fn spill_key(&mut self, ki: usize) {
         if let Opd::Int(x) = self.stack[ki] {
             let k = self.pos(ki);
             self.box_int(k, x);
@@ -1311,7 +1311,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         }
     }
 
-    fn elem_idx(&mut self, l: &Layout, o: Value, key: Key, slow: ir::Block) -> (Value, Value) {
+    pub(super) fn elem_idx(&mut self, l: &Layout, o: Value, key: Key, slow: ir::Block) -> (Value, Value) {
         let ii = match key {
             Key::I(i) => i,
             Key::G(key) => self.b.ins().fcvt_to_sint_sat(types::I64, key),
@@ -1394,7 +1394,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.ins().jump(join, &[]);
     }
 
-    fn guard_plain(&mut self, l: &Layout, a: Value, slow: ir::Block) -> Value {
+    pub(super) fn guard_plain(&mut self, l: &Layout, a: Value, slow: ir::Block) -> Value {
         let c1 = self.blk();
         let isobj = self.is_obj_tag(a);
         self.br(isobj, c1, slow);

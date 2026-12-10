@@ -1,0 +1,434 @@
+use super::ic::Key;
+use super::{Emitter, Opd, TRUSTED, VSZ};
+use cranelift_codegen::ir::condcodes::IntCC;
+use cranelift_codegen::ir::{self, types, InstBuilder, Value};
+use overture_engine::bytecode::Op;
+use overture_engine::tni::{self, lower, Decl, Holder, Ty};
+
+pub(super) struct TniSite {
+    pub cands: Vec<u32>,
+    pub ns: bool,
+}
+
+fn holder_of(name: &[u16]) -> Option<Holder> {
+    let s = String::from_utf16_lossy(name);
+    match s.as_str() {
+        "Math" => Some(Holder::Math),
+        "Number" => Some(Holder::Number),
+        _ => None,
+    }
+}
+
+impl<'a, 'b> Emitter<'a, 'b> {
+    pub(super) fn tni_site(&self, pc: usize, argc: u32) -> Option<TniSite> {
+        if !overture_base::options().opt_tni || self.pure_self.is_some() || self.resumable {
+            return None;
+        }
+        let code = self.code;
+        let plan = self.plan;
+        let d = plan.depth[pc];
+        if d < argc as i32 + 2 {
+            return None;
+        }
+        let base = d - (argc as i32 + 2);
+        let mut q = pc;
+        let mut steps = 0;
+        while q > 0 && steps < 64 {
+            q -= 1;
+            steps += 1;
+            if plan.depth[q] < 0 || plan.leaders[q + 1] {
+                return None;
+            }
+            if plan.depth[q] == base && q + 2 <= pc {
+                if let (Op::GetGlobal(s), Some(Op::Undefined)) = (&code.ops[q], code.ops.get(q + 1)) {
+                    if plan.depth[q + 2] == base + 2 {
+                        let name = code.strs.get(*s as usize)?.units().to_vec();
+                        let cands: Vec<u32> = tni::candidates(&name, argc).into_iter().filter(|i| tni::decl(*i).holder == Holder::Global).collect();
+                        return (!cands.is_empty()).then_some(TniSite { cands, ns: true });
+                    }
+                }
+            }
+            if plan.depth[q] == base + 1 && q + 3 <= pc {
+                if let (Op::Dup, Some(Op::GetProp(s)), Some(Op::Swap)) = (&code.ops[q], code.ops.get(q + 1), code.ops.get(q + 2)) {
+                    if plan.depth[q + 3] != base + 2 {
+                        return None;
+                    }
+                    let name = code.strs.get(*s as usize)?.units().to_vec();
+                    let ns_holder = match (q > 0 && !plan.leaders[q]).then(|| &code.ops[q - 1]) {
+                        Some(Op::GetGlobal(g)) => code.strs.get(*g as usize).and_then(|n| holder_of(n.units())),
+                        _ => None,
+                    };
+                    let cands: Vec<u32> = tni::candidates(&name, argc)
+                        .into_iter()
+                        .filter(|i| {
+                            let h = tni::decl(*i).holder;
+                            match ns_holder {
+                                Some(nh) => h == nh,
+                                None => matches!(h, Holder::StringProto | Holder::ArrayProto),
+                            }
+                        })
+                        .collect();
+                    return (!cands.is_empty()).then_some(TniSite { cands, ns: ns_holder.is_some() });
+                }
+            }
+        }
+        None
+    }
+
+    fn tni_f64_param(&mut self, opd: Opd, a: Value, fail: ir::Block) -> Value {
+        match opd {
+            Opd::Num(x) => x,
+            Opd::Int(x) => self.int_to_f64(x),
+            Opd::Bool(x) => {
+                let w = self.b.ins().uextend(types::I32, x);
+                self.b.ins().fcvt_from_uint(types::F64, w)
+            }
+            _ => {
+                let t = self.tag_eq(a, 3);
+                let ok = self.blk();
+                self.b.ins().brif(t, ok, &[], fail, &[]);
+                self.b.switch_to_block(ok);
+                self.unbox_num(a)
+            }
+        }
+    }
+
+    fn tni_word_param(&mut self, a: Value, tag: Option<i64>, fail: ir::Block) -> Value {
+        if let Some(t) = tag {
+            let c = self.tag_eq(a, t);
+            let ok = self.blk();
+            self.b.ins().brif(c, ok, &[], fail, &[]);
+            self.b.switch_to_block(ok);
+        }
+        self.load_word(a)
+    }
+
+    fn tni_store_result(&mut self, d: &Decl, a: Value, r: Option<Value>) {
+        match (d.ret, r) {
+            (Ty::F64, Some(r)) => self.box_num(a, r),
+            (Ty::I32, Some(r)) => {
+                let f = self.b.ins().fcvt_from_sint(types::F64, r);
+                self.box_num(a, f);
+            }
+            (Ty::Bool, Some(r)) => {
+                let b = self.b.ins().icmp_imm_s(IntCC::NotEqual, r, 0);
+                self.store_bool(a, b);
+            }
+            (Ty::Str | Ty::Obj | Ty::Any, Some(r)) => {
+                self.b.ins().store(TRUSTED, r, a, 0);
+            }
+            _ => self.store_tag(a, 0),
+        }
+    }
+
+    fn tni_exc_check(&mut self, d: &Decl, drops: &dyn Fn(&mut Self)) {
+        if !d.eff.throws() {
+            return;
+        }
+        let vm = self.vm;
+        let fl = self.b.ins().load(types::I8, TRUSTED, vm, overture_engine::fast::VM_NFLAG);
+        let good = self.blk();
+        self.cold_on();
+        let bad = self.blk();
+        self.cold_off();
+        self.b.ins().brif(fl, bad, &[], good, &[]);
+        self.b.switch_to_block(bad);
+        let nret = self.b.ins().iadd_imm_s(vm, overture_engine::fast::VM_NRET as i64);
+        let zero8 = self.b.ins().iconst(types::I8, 0);
+        self.b.ins().store(TRUSTED, zero8, vm, overture_engine::fast::VM_NFLAG);
+        let exc = self.exc();
+        self.copy_val(exc, nret);
+        self.store_tag(nret, 0);
+        drops(self);
+        self.b.ins().jump(self.unwind, &[]);
+        self.b.switch_to_block(good);
+    }
+
+    fn tni_inline_f64(&mut self, d: &Decl, xs: &[Value]) -> Option<Value> {
+        let x = *xs.first()?;
+        Some(match (d.lower, xs.len()) {
+            (lower::SQRT, 1) => self.b.ins().sqrt(x),
+            (lower::FLOOR, 1) => self.b.ins().floor(x),
+            (lower::CEIL, 1) => self.b.ins().ceil(x),
+            (lower::TRUNC, 1) => self.b.ins().trunc(x),
+            (lower::ABS, 1) => self.b.ins().fabs(x),
+            (lower::FROUND, 1) => {
+                let s = self.b.ins().fdemote(types::F32, x);
+                self.b.ins().fpromote(types::F64, s)
+            }
+            (lower::MIN, 2) => self.b.ins().fmin(x, xs[1]),
+            (lower::MAX, 2) => self.b.ins().fmax(x, xs[1]),
+            _ => return None,
+        })
+    }
+
+    fn tni_char_code_at(&mut self, s: Value, x: Value, done: ir::Block) {
+        let hp = self.mask_ptr(s);
+        let len32 = self.b.ins().load(types::I32, TRUSTED, hp, 8);
+        let len = self.b.ins().uextend(types::I64, len32);
+        let ptr = self.b.ins().load(types::I64, TRUSTED, hp, 16);
+        let xi = self.b.ins().fcvt_to_sint_sat(types::I64, x);
+        let inside = self.b.ins().icmp(IntCC::UnsignedLessThan, xi, len);
+        let read = self.blk();
+        let outside = self.blk();
+        self.b.ins().brif(inside, read, &[], outside, &[]);
+        self.b.switch_to_block(read);
+        let off = self.b.ins().ishl_imm_u(xi, 1);
+        let addr = self.b.ins().iadd(ptr, off);
+        let unit = self.b.ins().load(types::I16, TRUSTED, addr, 16);
+        let wide = self.b.ins().uextend(types::I64, unit);
+        let r = self.b.ins().fcvt_from_uint(types::F64, wide);
+        self.b.ins().jump(done, &[r.into()]);
+        self.b.switch_to_block(outside);
+        let nan = self.b.ins().f64const(f64::NAN);
+        self.b.ins().jump(done, &[nan.into()]);
+    }
+
+    fn tni_body(&mut self, id: u32, base: usize, opds: &[Opd], a: Value, fail: ir::Block, join: ir::Block) {
+        let d = tni::decl(id);
+        let vm = self.vm;
+        let mut args = vec![vm];
+        let this = self.pos(base + 1);
+        match d.recv {
+            Ty::Void => {}
+            Ty::Str => args.push(self.tni_word_param(this, Some(5), fail)),
+            Ty::Obj => args.push(self.tni_word_param(this, Some(7), fail)),
+            Ty::Any => args.push(self.tni_word_param(this, None, fail)),
+            _ => {
+                self.b.ins().jump(fail, &[]);
+                return;
+            }
+        }
+        let mut fs = Vec::new();
+        for (k, ty) in d.params.iter().enumerate() {
+            let p = self.pos(base + 2 + k);
+            let v = match ty {
+                Ty::F64 => {
+                    let x = self.tni_f64_param(opds[k], p, fail);
+                    fs.push(x);
+                    x
+                }
+                Ty::Str => self.tni_word_param(p, Some(5), fail),
+                Ty::Obj => self.tni_word_param(p, Some(7), fail),
+                Ty::Any => self.tni_word_param(p, None, fail),
+                _ => {
+                    self.b.ins().jump(fail, &[]);
+                    return;
+                }
+            };
+            args.push(v);
+        }
+        let nh: Vec<bool> = opds.iter().map(|o| matches!(o, Opd::Num(_) | Opd::Int(_) | Opd::Bool(_))).collect();
+        if d.ret == Ty::F64 && fs.len() == d.params.len() {
+            if let Some(r) = self.tni_inline_f64(d, &fs) {
+                self.box_num(a, r);
+                self.drop_call_args(base, &nh);
+                self.b.ins().jump(join, &[]);
+                return;
+            }
+            if d.lower == lower::CHAR_CODE_AT && d.recv == Ty::Str {
+                let done = self.blk();
+                self.b.append_block_param(done, types::F64);
+                self.tni_char_code_at(args[1], fs[0], done);
+                self.b.switch_to_block(done);
+                let r = self.b.block_params(done)[0];
+                self.box_num(a, r);
+                self.drop_call_args(base, &nh);
+                self.b.ins().jump(join, &[]);
+                return;
+            }
+        }
+        if d.eff.kills_memos() {
+            self.pre_call();
+        }
+        let f = self.hrefs[d.sym];
+        let c = self.b.ins().call(f, &args);
+        let r = self.b.inst_results(c).first().copied();
+        let nh2 = nh.clone();
+        self.tni_exc_check(d, &move |em: &mut Self| {
+            em.store_tag(a, 0);
+            em.drop_call_args(base, &nh2);
+        });
+        self.tni_store_result(d, a, r);
+        self.drop_call_args(base, &nh);
+        self.b.ins().jump(join, &[]);
+    }
+
+    pub(super) fn emit_tni_call(&mut self, pc: usize, base: usize, argc: u32, site: &TniSite) {
+        let n = self.stack.len();
+        let opds: Vec<Opd> = self.stack[base + 2..n].to_vec();
+        let nums: Option<Vec<Value>> = if argc <= 6 { opds.iter().map(|o| if let Opd::Num(x) = o { Some(*x) } else { None }).collect() } else { None };
+        let nh: Vec<bool> = opds.iter().map(|o| matches!(o, Opd::Num(_) | Opd::Bool(_))).collect();
+        for i in base..n {
+            self.materialize(i);
+        }
+        let a = self.pos(base);
+        let vm = self.vm;
+        let callee = self.load_word(a);
+        let tbl = self.b.ins().load(types::I64, TRUSTED, vm, overture_engine::fast::VM_TNI);
+        let join = self.blk();
+        let bail = self.spec && site.ns && site.cands.iter().all(|i| tni::decl(*i).holder == Holder::Math);
+        self.cold_on();
+        let generic = self.blk();
+        self.cold_off();
+        for (k, &id) in site.cands.iter().enumerate() {
+            let w = self.b.ins().load(types::I64, TRUSTED, tbl, (id as i32) * VSZ);
+            let hit = self.b.ins().icmp(IntCC::Equal, callee, w);
+            let yes = self.blk();
+            let next = if k + 1 < site.cands.len() { self.blk() } else { generic };
+            self.b.ins().brif(hit, yes, &[], next, &[]);
+            self.b.switch_to_block(yes);
+            self.tni_body(id, base, &opds, a, generic, join);
+            if next != generic {
+                self.b.switch_to_block(next);
+            }
+        }
+        self.b.switch_to_block(generic);
+        if bail {
+            self.emit_bail_ex(pc, false);
+        } else {
+            self.emit_call(base, argc, nums, nh);
+            self.b.ins().jump(join, &[]);
+        }
+        self.b.switch_to_block(join);
+    }
+
+    pub(super) fn emit_tni_op(&mut self, id: u32, argc: u32) {
+        let d = tni::decl(id);
+        let n = self.stack.len();
+        let base = n - argc as usize;
+        if matches!(d.lower, lower::HAS_DENSE | lower::DENSE_GET) && argc == 2 && self.layout.is_some() {
+            self.emit_tni_dense(id, base);
+            return;
+        }
+        let opds: Vec<Opd> = self.stack[base..n].to_vec();
+        for i in base..n {
+            self.materialize(i);
+        }
+        let a = self.pos(base);
+        let skip: Vec<bool> = opds.iter().map(|o| matches!(o, Opd::Num(_) | Opd::Int(_) | Opd::Bool(_))).collect();
+        self.tni_private_call(d, base, argc, &skip, a);
+        self.stack.truncate(base);
+        self.stack.push(Opd::Mem);
+    }
+
+    fn tni_private_call(&mut self, d: &Decl, base: usize, argc: u32, skip: &[bool], a: Value) {
+        let vm = self.vm;
+        let mut args = vec![vm];
+        for k in 0..argc as usize {
+            let p = self.pos(base + k);
+            let w = self.load_word(p);
+            args.push(w);
+        }
+        if d.eff.kills_memos() {
+            self.pre_call();
+        }
+        let f = self.hrefs[d.sym];
+        let c = self.b.ins().call(f, &args);
+        let r = self.b.inst_results(c)[0];
+        let sk = skip.to_vec();
+        self.tni_exc_check(d, &move |em: &mut Self| {
+            for (k, s) in sk.iter().enumerate() {
+                if !*s {
+                    let p = em.pos(base + k);
+                    em.drop_at(p);
+                }
+            }
+        });
+        for (k, s) in skip.iter().enumerate() {
+            if !*s {
+                let p = self.pos(base + k);
+                self.drop_at(p);
+            }
+        }
+        self.b.ins().store(TRUSTED, r, a, 0);
+    }
+
+    fn emit_tni_dense(&mut self, id: u32, base: usize) {
+        let d = tni::decl(id);
+        let l = self.layout.expect("layout");
+        let get = d.lower == lower::DENSE_GET;
+        self.materialize(base);
+        let oa = self.pos(base);
+        let kopd = self.stack[base + 1];
+        let slow = self.blk();
+        let join = self.blk();
+        if !get {
+            self.b.append_block_param(join, types::I8);
+        }
+        let o = self.guard_plain(&l, oa, slow);
+        let key: Key = self.num_key(base + 1, slow);
+        let (ii, ep) = self.elem_idx(&l, o, key, slow);
+        let kind = self.b.ins().load(types::I8, TRUSTED, o, l.elems_kind as i32);
+        let valb = self.blk();
+        let typed = self.blk();
+        self.b.ins().brif(kind, typed, &[], valb, &[]);
+        self.b.switch_to_block(valb);
+        let off = self.b.ins().imul_imm_s(ii, VSZ as i64);
+        let el = self.b.ins().iadd(ep, off);
+        let vt = self.load_tag(el);
+        let ok = self.value_ok(vt, el);
+        let rd = self.blk();
+        self.br(ok, rd, slow);
+        self.b.switch_to_block(rd);
+        let one = self.b.ins().iconst(types::I8, 1);
+        if get {
+            let w = self.b.ins().load(types::I64, TRUSTED, el, 0);
+            self.inc_if_heap(vt, w);
+            self.b.ins().store(TRUSTED, w, oa, 0);
+            self.b.ins().jump(join, &[]);
+        } else {
+            self.b.ins().jump(join, &[one.into()]);
+        }
+        self.b.switch_to_block(typed);
+        let isd = self.b.ins().icmp_imm_s(IntCC::Equal, kind, 1);
+        let kd = self.blk();
+        self.b.ins().brif(isd, kd, &[], slow, &[]);
+        self.b.switch_to_block(kd);
+        let off = self.b.ins().imul_imm_s(ii, 8);
+        let addr = self.b.ins().iadd(ep, off);
+        let x = self.load_f64_nohole(addr, slow);
+        if get {
+            self.box_num(oa, x);
+            self.b.ins().jump(join, &[]);
+        } else {
+            self.b.ins().jump(join, &[one.into()]);
+        }
+        self.b.switch_to_block(slow);
+        self.spill_key(base + 1);
+        if get {
+            self.tni_private_call(d, base, 2, &[true, true], oa);
+            self.b.ins().jump(join, &[]);
+        } else {
+            let vm = self.vm;
+            let ow = self.load_word(oa);
+            let kp = self.pos(base + 1);
+            let kw = self.load_word(kp);
+            let f = self.hrefs[d.sym];
+            let c = self.b.ins().call(f, &[vm, ow, kw]);
+            let r = self.b.inst_results(c)[0];
+            let tb = (overture_engine::value::T_BOOL << overture_engine::value::TAG_SHIFT) | 1;
+            let t = self.b.ins().iconst(types::I64, tb as i64);
+            let b = self.b.ins().icmp(IntCC::Equal, r, t);
+            self.b.ins().jump(join, &[b.into()]);
+        }
+        self.b.switch_to_block(join);
+        if !matches!(kopd, Opd::Num(_) | Opd::Int(_) | Opd::Bool(_)) {
+            let kp = self.pos(base + 1);
+            self.drop_at(kp);
+        }
+        self.stack.truncate(base);
+        if get {
+            self.stack.push(Opd::Mem);
+        } else {
+            let b = self.b.block_params(join)[0];
+            self.stack.push(Opd::Bool(b));
+        }
+    }
+
+    pub(super) fn emit_arg_count(&mut self) {
+        let w = self.argc;
+        let x = self.b.ins().fcvt_from_uint(types::F64, w);
+        self.stack.push(Opd::Num(x));
+    }
+}

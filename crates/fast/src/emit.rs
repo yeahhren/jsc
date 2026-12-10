@@ -17,6 +17,7 @@ mod calls;
 mod ic;
 mod poly;
 mod int;
+mod tni;
 
 const TRUSTED: MemFlagsData = MemFlagsData::trusted();
 const VSZ: i32 = 8;
@@ -5989,6 +5990,16 @@ impl<'a, 'b> Emitter<'a, 'b> {
                     self.stack.truncate(n - 2);
                 }
             }
+            Op::Call(argc) if self.tni_site(pc, *argc).is_some() => {
+                let n = self.stack.len();
+                let base = n - (*argc as usize + 2);
+                let site = self.tni_site(pc, *argc).unwrap();
+                self.emit_tni_call(pc, base, *argc, &site);
+                self.stack.truncate(base);
+                self.stack.push(Opd::Mem);
+            }
+            Op::Tni(id, argc) => self.emit_tni_op(*id, *argc),
+            Op::ArgCount => self.emit_arg_count(),
             Op::Call(argc) => {
                 let n = self.stack.len();
                 let base = n - (*argc as usize + 2);

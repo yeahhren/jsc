@@ -448,7 +448,8 @@ pub fn build_executable(src: &Path, out: &Path, opts: &CompileOptions, force_int
     let text = prepare(src)?.text;
     let t0 = Instant::now();
     let origin: Rc<str> = Rc::from(std::path::absolute(src).unwrap_or_else(|_| src.to_path_buf()).to_string_lossy().as_ref());
-    let mut code = overture_engine::compiler::compile_script_in(&text, origin).map_err(|e| anyhow!("{}", e.0))?;
+    let selfhost = overture_base::options().opt_selfhost;
+    let mut code = overture_engine::compiler::compile_script_with(&text, origin, selfhost).map_err(|e| anyhow!("{}", e.0))?;
     drop_completion_value(&mut code);
     crate::fast::inline::set_lto(opts.lto);
     let tree = crate::fast::inline::expand_tree(&code);

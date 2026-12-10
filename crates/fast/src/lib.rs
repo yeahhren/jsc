@@ -152,7 +152,37 @@ pub fn declare_helpers<M: Module>(module: &mut M, cc: CallConv) -> Result<HashMa
     for (name, params, ret) in HELPERS {
         m.insert(*name, module.declare_function(name, Linkage::Import, &helper_sig(cc, params, *ret))?);
     }
+    for d in overture_engine::tni::TABLE.iter() {
+        m.insert(d.sym, module.declare_function(d.sym, Linkage::Import, &tni_sig(cc, d))?);
+    }
     Ok(m)
+}
+
+pub fn tni_ty(t: overture_engine::tni::Ty) -> Option<types::Type> {
+    use overture_engine::tni::Ty;
+    match t {
+        Ty::Void => None,
+        Ty::F64 => Some(types::F64),
+        Ty::I32 | Ty::Bool => Some(types::I32),
+        Ty::Str | Ty::Obj | Ty::Any => Some(types::I64),
+    }
+}
+
+pub fn tni_sig(cc: CallConv, d: &overture_engine::tni::Decl) -> Signature {
+    let mut s = Signature::new(cc);
+    s.params.push(AbiParam::new(types::I64));
+    if let Some(t) = tni_ty(d.recv) {
+        s.params.push(AbiParam::new(t));
+    }
+    for p in d.params {
+        if let Some(t) = tni_ty(*p) {
+            s.params.push(AbiParam::new(t));
+        }
+    }
+    if let Some(t) = tni_ty(d.ret) {
+        s.returns.push(AbiParam::new(t));
+    }
+    s
 }
 
 pub fn numeric_arity(code: &FuncCode) -> Option<usize> {
@@ -176,7 +206,7 @@ pub fn numeric_arity(code: &FuncCode) -> Option<usize> {
         return None;
     }
     for (pc, op) in code.ops.iter().enumerate() {
-        if p.depth[pc] >= 0 && !inline::allowed(op) {
+        if p.depth[pc] >= 0 && (!inline::allowed(op) || matches!(op, Op::Tni(..) | Op::ArgCount)) {
             return None;
         }
     }

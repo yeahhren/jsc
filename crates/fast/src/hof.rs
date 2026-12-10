@@ -5,7 +5,7 @@ use overture_engine::string::JsStr;
 use overture_engine::vecloop::{encode, Kernel, Stmt, Tok};
 use std::rc::Rc;
 
-const NAMES: [&str; 8] = ["map", "filter", "forEach", "reduce", "some", "every", "find", "findIndex"];
+pub const NAMES: [&str; 8] = ["map", "filter", "forEach", "reduce", "some", "every", "find", "findIndex"];
 const MAX_SITES: usize = 12;
 const MAX_TOTAL_OPS: usize = 6000;
 

@@ -20,6 +20,7 @@ fn hoistable(kind: &Kind, effects: &[Effect]) -> bool {
         Kind::CheckShape { .. } | Kind::GetLength | Kind::CheckNum | Kind::CheckInt | Kind::LoadGlobal { .. } | Kind::CheckCallee(_) | Kind::GetByOffset { .. } | Kind::CheckGuard(..) | Kind::EnvCell(_) | Kind::EnvSlot(..) => {
             !effects.iter().any(|e| killed(e, kind))
         }
+        Kind::Tni(_) if kind.pure() || kind.tni_reads_only() => !effects.iter().any(|e| killed(e, kind)),
         _ => false,
     }
 }

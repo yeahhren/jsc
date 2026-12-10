@@ -213,6 +213,7 @@ pub fn compile_module(source: &str, origin: Rc<str>) -> CResult<ModuleCode> {
         origin,
         module: Some(Info { import_index, import_locals }),
         lines: crate::srcpos::LineMap::new(source),
+        selfhost: false,
     };
     let code = c.module_function(&ret.program)?;
     let has_tla = code.ops.iter().any(|o| matches!(o, Op::Await | Op::GetAsyncIterator | Op::ForAwaitNext));

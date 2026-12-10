@@ -22,6 +22,8 @@ fn class(k: &Kind) -> Class {
         | Kind::CheckInt
         | Kind::CheckCallee(_)
         | Kind::EnvCell(_) => Class::Pure,
+        Kind::Tni(_) if k.pure() => Class::Pure,
+        Kind::Tni(_) if k.tni_reads_only() => Class::Heap,
         Kind::CheckShape { .. }
         | Kind::GetByOffset { .. }
         | Kind::GetLength
@@ -58,9 +60,9 @@ pub fn killed(e: &Effect, k: &Kind) -> bool {
     match e {
         Effect::None => false,
         Effect::All => true,
-        Effect::Slot(i) => matches!(k, Kind::GetByOffset { idx, .. } if idx == i),
+        Effect::Slot(i) => matches!(k, Kind::GetByOffset { idx, .. } if idx == i) || k.tni_reads_only(),
         Effect::Env(s) => matches!(k, Kind::GetEnvVar(_, t, _) if t == s),
-        Effect::Elems => matches!(k, Kind::GetLength | Kind::LoadElem | Kind::LoadElemObj | Kind::GetByOffset { idx: 0, .. }),
+        Effect::Elems => matches!(k, Kind::GetLength | Kind::LoadElem | Kind::LoadElemObj | Kind::GetByOffset { idx: 0, .. }) || k.tni_reads_only(),
     }
 }
 

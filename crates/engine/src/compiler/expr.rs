@@ -1151,6 +1151,13 @@ impl<'s> Compiler<'s> {
         if matches!(c.callee, Expression::Super(_)) {
             return self.super_call(c);
         }
+        if self.selfhost {
+            if let Expression::Identifier(id) = &c.callee {
+                if id.name.as_str().starts_with("__ov_") {
+                    return self.privileged_call(id.name.as_str(), c);
+                }
+            }
+        }
         self.callee_and_this(&c.callee, sites)?;
         if c.optional {
             self.opt_jump_call(sites);
@@ -1175,6 +1182,37 @@ impl<'s> Compiler<'s> {
         let op = if direct_eval { Op::DirectEval(argc, self.eval_flags()) } else { Op::Call(argc) };
         self.mark(pos);
         self.emit(op);
+        Ok(())
+    }
+
+    fn privileged_call(&mut self, name: &str, c: &CallExpression<'_>) -> CResult<()> {
+        if has_spread(&c.arguments) || c.optional {
+            return fail(format!("SyntaxError: invalid privileged call {name}"));
+        }
+        let argc = c.arguments.len() as u32;
+        match name {
+            "__ov_argc" if argc == 0 => {
+                self.emit(Op::ArgCount);
+            }
+            "__ov_call" if argc >= 2 => {
+                for a in c.arguments.iter() {
+                    self.expr(a.to_expression())?;
+                }
+                self.emit(Op::Call(argc - 2));
+            }
+            _ => {
+                let Some(id) = crate::tni::private_id(name) else {
+                    return fail(format!("SyntaxError: unknown privileged intrinsic {name}"));
+                };
+                if crate::tni::decl(id).arity() != argc as usize {
+                    return fail(format!("SyntaxError: wrong argument count for {name}"));
+                }
+                for a in c.arguments.iter() {
+                    self.expr(a.to_expression())?;
+                }
+                self.emit(Op::Tni(id, argc));
+            }
+        }
         Ok(())
     }
 

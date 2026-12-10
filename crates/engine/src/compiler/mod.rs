@@ -197,6 +197,7 @@ pub struct Compiler<'s> {
     pub origin: Rc<str>,
     pub module: Option<module::Info>,
     pub lines: crate::srcpos::LineMap,
+    pub selfhost: bool,
 }
 
 impl<'s> Compiler<'s> {
@@ -285,6 +286,27 @@ pub use eval::compile_eval;
 pub use module::compile_module;
 
 pub fn compile_script_in(source: &str, origin: Rc<str>) -> CResult<Rc<FuncCode>> {
+    compile_script_with(source, origin, false)
+}
+
+pub fn compile_selfhost() -> CResult<Rc<FuncCode>> {
+    let source = crate::tni::selfhost_source();
+    let allocator = Allocator::default();
+    let ret = Parser::new(&allocator, source, SourceType::default().with_script(true)).parse();
+    if ret.fatal_error || ret.diagnostics.has_errors() {
+        let msg = ret.diagnostics.iter().next().map(|d| d.to_string()).unwrap_or_else(|| "parse error".into());
+        return fail(format!("SyntaxError: selfhost: {msg}"));
+    }
+    let origin: Rc<str> = Rc::from(crate::tni::SELFHOST_ORIGIN);
+    let mut c = Compiler { src: source, src_rc: Rc::from(source), fns: Vec::new(), origin, module: None, lines: crate::srcpos::LineMap::new(source), selfhost: true };
+    let root = c.program(&ret.program, false)?;
+    match root.funcs.first() {
+        Some(f) => Ok(f.clone()),
+        None => fail("SyntaxError: selfhost: no entry function"),
+    }
+}
+
+pub fn compile_script_with(source: &str, origin: Rc<str>, selfhost: bool) -> CResult<Rc<FuncCode>> {
     let allocator = Allocator::default();
     let options = ParseOptions { parse_regular_expression: true, ..ParseOptions::default() };
     let ret = Parser::new(&allocator, source, SourceType::default().with_script(true)).with_options(options).parse();
@@ -296,19 +318,29 @@ pub fn compile_script_in(source: &str, origin: Rc<str>) -> CResult<Rc<FuncCode>>
     if let Some(d) = semantic.diagnostics.first() {
         return fail(format!("SyntaxError: {d}"));
     }
-    let mut c = Compiler { src: source, src_rc: Rc::from(source), fns: Vec::new(), origin, module: None, lines: crate::srcpos::LineMap::new(source) };
-    let code = c.program(&ret.program)?;
+    let mut c = Compiler { src: source, src_rc: Rc::from(source), fns: Vec::new(), origin, module: None, lines: crate::srcpos::LineMap::new(source), selfhost: false };
+    let code = c.program(&ret.program, selfhost)?;
     crate::aot::on_compiled(&code);
     Ok(code)
 }
 
 impl<'s> Compiler<'s> {
-    fn program(&mut self, p: &Program<'_>) -> CResult<Rc<FuncCode>> {
+    fn program(&mut self, p: &Program<'_>, inject: bool) -> CResult<Rc<FuncCode>> {
         let strict = p.directives.iter().any(|d| d.directive.as_str() == "use strict");
         let mut st = FnState::new(ClosureKind::Normal, strict, true);
         st.name = JsStr::empty();
         st.span = (p.span.start, p.span.end);
         self.fns.push(st);
+        if inject {
+            let code = compile_selfhost()?;
+            let f = self.f();
+            f.funcs.push(code);
+            let idx = (f.funcs.len() - 1) as u32;
+            self.emit(Op::Closure(idx));
+            self.emit(Op::Undefined);
+            self.emit(Op::Call(0));
+            self.emit(Op::Pop);
+        }
         self.script_prologue(&p.body)?;
         for s in p.body.iter() {
             self.stmt(s)?;

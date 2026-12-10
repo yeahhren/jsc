@@ -2470,6 +2470,7 @@ impl<'a, 'b> Lower<'a, 'b> {
                 self.exit_if(bad, n);
                 None
             }
+            Kind::Tni(id) => Some(self.lower_tni(n, *id, &node.kids)),
             Kind::Intrinsic(id) => {
                 let x = self.fv(node.kids[0]);
                 let y = match node.kids.get(1) {
@@ -2574,6 +2575,64 @@ impl<'a, 'b> Lower<'a, 'b> {
         }
         let x = self.fv(e);
         self.b.ins().fcvt_to_sint_sat(types::I64, x)
+    }
+
+    fn lower_tni(&mut self, n: NodeId, id: u32, kids: &[Edge]) -> Value {
+        use overture_engine::tni::Ty;
+        let d = overture_engine::tni::decl(id);
+        let vm = self.vm;
+        let mut args = vec![vm];
+        let tys: Vec<Ty> = (d.recv != Ty::Void).then_some(d.recv).into_iter().chain(d.params.iter().copied()).collect();
+        for (k, e) in kids.iter().enumerate() {
+            let v = match tys.get(k) {
+                Some(Ty::F64) => self.fv(*e),
+                Some(Ty::I32 | Ty::Bool) => {
+                    let x = self.fv(*e);
+                    self.b.ins().fcvt_to_sint_sat(types::I32, x)
+                }
+                _ => self.val(*e),
+            };
+            args.push(v);
+        }
+        let r = self.call(d.sym, &args);
+        if d.eff.throws() {
+            let fl = self.b.ins().load(types::I8, T, vm, overture_engine::fast::VM_NFLAG);
+            let bad = self.b.create_block();
+            let cont = self.b.create_block();
+            self.b.set_cold_block(bad);
+            self.b.ins().brif(fl, bad, &[], cont, &[]);
+            self.b.switch_to_block(bad);
+            let nret = self.b.ins().iadd_imm_s(vm, overture_engine::fast::VM_NRET as i64);
+            let z8 = self.b.ins().iconst(types::I8, 0);
+            self.b.ins().store(T, z8, vm, overture_engine::fast::VM_NFLAG);
+            let w = self.ld(nret, 0);
+            let e = self.exc_addr();
+            self.st(w, e, 0);
+            let u = self.i64c(UNDEFINED_BITS as i64);
+            self.st(u, nret, 0);
+            self.fail_path(n, None);
+            self.b.switch_to_block(cont);
+        }
+        match (d.ret, r) {
+            (Ty::F64, Some(x)) => {
+                self.floats.insert(n, x);
+                let w = self.box_num(x);
+                self.canon(w)
+            }
+            (Ty::I32, Some(x)) => {
+                let f = self.b.ins().fcvt_from_sint(types::F64, x);
+                self.floats.insert(n, f);
+                self.box_num(f)
+            }
+            (Ty::Bool, Some(x)) => {
+                let w = self.b.ins().uextend(types::I64, x);
+                let nz = self.b.ins().icmp_imm(IntCC::NotEqual, w, 0);
+                let w = self.b.ins().uextend(types::I64, nz);
+                self.b.ins().bor_imm(w, (T_BOOL << TAG_SHIFT) as i64)
+            }
+            (_, Some(x)) => x,
+            _ => self.i64c(UNDEFINED_BITS as i64),
+        }
     }
 
     fn fv(&mut self, e: Edge) -> Value {

@@ -24,7 +24,7 @@ mod iterator;
 mod iterator_helpers;
 mod json;
 pub mod math;
-mod number;
+pub(crate) mod number;
 pub(crate) mod object;
 mod prelude;
 pub(crate) mod promise;
@@ -34,7 +34,7 @@ mod regexp;
 mod abstract_module_source;
 mod shadow_realm;
 mod simd;
-mod string;
+pub(crate) mod string;
 mod symbol;
 #[cfg(feature = "intl")]
 mod temporal;
@@ -149,6 +149,7 @@ pub fn init(vm: &mut Vm) {
     console::init(vm);
     prelude::init(vm);
     fastnative::install(vm);
+    crate::tni::install(vm);
     regexp::protect(vm);
     promise::protect(vm);
 }

@@ -332,6 +332,16 @@ pub fn step_slow(vm: &mut Vm, f: &mut Frame, code: &crate::bytecode::FuncCode) -
             a.borrow_mut().props.elems_mut().reserve_nums(cap);
             f.push(Value::Obj(a));
         }
+        Op::Tni(id, argc) => {
+            let n = f.stack.len() - *argc as usize;
+            let args: Vec<Value> = f.stack.drain(n..).collect();
+            let r = crate::tni::exec(vm, *id, &args)?;
+            f.push(r);
+        }
+        Op::ArgCount => {
+            let n = f.args.len();
+            f.push(Value::Num(n as f64));
+        }
         Op::HofElem(_) => {
             return vm.type_error("internal: tier-2 only opcode");
         }

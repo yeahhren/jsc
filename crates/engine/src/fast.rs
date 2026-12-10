@@ -337,6 +337,7 @@ pub const VM_NRET: i32 = std::mem::offset_of!(Vm, nret) as i32;
 pub const VM_TA_EPOCH: i32 = std::mem::offset_of!(Vm, ta_epoch) as i32;
 pub const VM_NFLAG: i32 = std::mem::offset_of!(Vm, nflag) as i32;
 pub const VM_SINGLES: i32 = std::mem::offset_of!(Vm, singles) as i32;
+pub const VM_TNI: i32 = std::mem::offset_of!(Vm, tni) as i32;
 const _: () = assert!(std::mem::offset_of!(CallCache, nobj) == CC_NOBJ as usize);
 const _: () = assert!(std::mem::offset_of!(CallCache, intr) == CC_INTR as usize);
 const _: () = assert!(std::mem::offset_of!(CallCache, narity) == CC_NARITY as usize);

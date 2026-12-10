@@ -6,7 +6,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 const MAGIC: [u8; 4] = *b"OVTI";
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 
 #[derive(Serialize, Deserialize)]
 struct WireLayout {
@@ -44,6 +44,7 @@ struct WireFunc {
     simple_params: bool,
     self_slot: Option<u32>,
     positions: Vec<(u32, u32, u32)>,
+    selfhost: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -92,6 +93,7 @@ fn func_out(c: &FuncCode) -> WireFunc {
         simple_params: c.simple_params,
         self_slot: c.self_slot,
         positions: c.positions.clone(),
+        selfhost: c.selfhost,
     }
 }
 
@@ -131,6 +133,7 @@ fn func_in(w: WireFunc, source: &Rc<str>, origin: &Rc<str>) -> Rc<FuncCode> {
         num: Cell::new(0),
         ctor_cap: Cell::new(0),
         hot: Cell::new(0),
+        selfhost: w.selfhost,
     })
 }
 

@@ -153,6 +153,7 @@ pub enum Kind {
     LoadGlobal { idx: u32, site: u64 },
     CheckCallee(u64),
     Intrinsic(u8),
+    Tni(u32),
     CheckNotEmpty,
     ForcePoint,
     Reprofile,
@@ -194,7 +195,21 @@ impl Kind {
         }
     }
 
+    pub fn tni_eff(&self) -> Option<overture_engine::tni::Eff> {
+        match self {
+            Kind::Tni(id) => Some(overture_engine::tni::decl(*id).eff),
+            _ => None,
+        }
+    }
+
+    pub fn tni_reads_only(&self) -> bool {
+        self.tni_eff().is_some_and(|e| e.0 == overture_engine::tni::Eff::READS.0)
+    }
+
     pub fn may_throw(&self) -> bool {
+        if let Some(e) = self.tni_eff() {
+            return e.throws();
+        }
         matches!(
             self,
             Kind::Binop(_)
@@ -242,11 +257,17 @@ impl Kind {
     }
 
     pub fn writes_heap(&self) -> bool {
+        if let Some(e) = self.tni_eff() {
+            return e.writes() || e.calls_js() || e.side() || e.allocs();
+        }
         self.may_throw() && !matches!(self, Kind::Binop(_) | Kind::Cmp(_) | Kind::Unop(_))
             || matches!(self, Kind::ArrayPush | Kind::NewObject(_) | Kind::NewArray | Kind::Closure(_) | Kind::VecLoop(_) | Kind::HofElem | Kind::PushNum | Kind::SetEnvVar(..))
     }
 
     pub fn pure(&self) -> bool {
+        if let Some(e) = self.tni_eff() {
+            return e.is_pure();
+        }
         matches!(
             self,
             Kind::Const(_)
@@ -303,6 +324,12 @@ impl Kind {
             Kind::NumBinop(_) | Kind::CheckNum | Kind::Intrinsic(_) => SpecType::NUMBER,
             Kind::GetByOffset { num: true, .. } | Kind::GetEnvVar(_, _, true) | Kind::PushNum | Kind::CharCodeAt => SpecType::NUMBER,
             Kind::FromCharCode => SpecType::STRING,
+            Kind::Tni(id) => match overture_engine::tni::decl(*id).ret {
+                overture_engine::tni::Ty::F64 | overture_engine::tni::Ty::I32 => SpecType::NUMBER,
+                overture_engine::tni::Ty::Bool => SpecType::BOOL,
+                overture_engine::tni::Ty::Str => SpecType::STRING,
+                _ => SpecType::TOP,
+            },
             Kind::NumCmp(_) | Kind::Cmp(_) | Kind::Not => SpecType::BOOL,
             Kind::NewObject(_) => SpecType::OBJ_ORDINARY,
             Kind::NewArray => SpecType::ARRAY,

@@ -150,6 +150,8 @@ define_options! {
     opt_dce: bool = true, "opt.dce", "Remove unused top-level declarations from bundled modules";
     opt_adce: bool = false, "opt.adce", "Also remove exports no importer uses, across the whole module graph (assumes bundled modules are never looked up at run time; implied by build.aot)";
     opt_inline: bool = true, "opt.inline", "Inline small functions";
+    opt_selfhost: bool = true, "opt.selfhost", "Compile self-hosted built-ins (Array callback methods) into the program";
+    opt_tni: bool = true, "opt.tni", "Call typed native entries of known built-ins directly from compiled code";
     opt_escape: bool = true, "opt.escape-analysis", "Remove allocations that never escape";
     opt_hof: bool = true, "opt.hof", "Inline map/filter/reduce and friends into loops";
     opt_hof_kernels: bool = true, "opt.hof-kernels", "Run numeric map/filter callbacks as vector kernels";

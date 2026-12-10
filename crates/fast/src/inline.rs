@@ -225,6 +225,8 @@ pub(super) fn allowed(op: &Op) -> bool {
             | Return
             | Throw
             | GuardCall(..)
+            | Tni(..)
+            | ArgCount
     )
 }
 
@@ -244,7 +246,7 @@ pub(super) fn callee_plan_ex(c: &FuncCode, caller_strict: bool, fb: bool, outer:
     if !matches!(c.kind, ClosureKind::Normal | ClosureKind::Arrow | ClosureKind::Method) {
         return None;
     }
-    if c.ops.len() > max_callee_ops() || c.strict != caller_strict {
+    if c.ops.len() > max_callee_ops() || (c.strict != caller_strict && !c.selfhost) {
         return None;
     }
     if c.home_slot.is_some() || c.args_slot.is_some() || c.new_target_slot.is_some() || c.func_slot.is_some() || c.self_slot.is_some() || c.has_fields {
@@ -501,6 +503,7 @@ pub(super) fn copy_code(c: &FuncCode, mut ops: Vec<Op>, strs: Vec<JsStr>, layout
         num: Cell::new(c.num.get()),
         ctor_cap: Cell::new(0),
         hot: Cell::new(0),
+        selfhost: c.selfhost,
     }
 }
 
@@ -569,6 +572,9 @@ pub fn expand_round(all: &[Rc<FuncCode>], ix: &Index, idx: usize, definable: &[b
         }
         let ci = cands[0];
         if ci == idx || !definable[ci] {
+            continue;
+        }
+        if all[ci].selfhost && pc > 0 && matches!(caller.ops[pc - 1], Op::Closure(_)) && crate::hof::NAMES.iter().any(|h| name_is(name, h)) {
             continue;
         }
         if round > 0 && all[ci].ops.iter().any(|o| matches!(o, Op::GuardCall(..))) {
@@ -917,6 +923,7 @@ pub(super) fn emit_site(
             }
             Op::GetVar(h, sl) if site.outer > 0 && resolve(&cp.scopes[k], *h).is_err() => out.push(Op::GetVar(h + site.outer + direct.is_none() as u32, *sl)),
             Op::SetVar(h, sl) if site.outer > 0 && resolve(&cp.scopes[k], *h).is_err() => out.push(Op::SetVar(h + site.outer + direct.is_none() as u32, *sl)),
+            Op::ArgCount => out.push(Op::Num(n as f64)),
             Op::GetVar(h, sl) if fb => match resolve(&cp.scopes[k], *h) {
                 Ok(_) => out.push(op.clone()),
                 Err(r) => out.push(Op::GetVarEnv(tidx, r, *sl)),

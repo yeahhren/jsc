@@ -174,7 +174,7 @@ pub fn compile_eval(source: &str, origin: Rc<str>, flags: u32, privates: &[Strin
     if wrap.is_some() && has_return(statements) {
         return fail("SyntaxError: Illegal return statement");
     }
-    let mut c = Compiler { src: &text, src_rc: Rc::from(text.as_str()), fns: Vec::new(), origin, module: None, lines: crate::srcpos::LineMap::new(&text) };
+    let mut c = Compiler { src: &text, src_rc: Rc::from(text.as_str()), fns: Vec::new(), origin, module: None, lines: crate::srcpos::LineMap::new(&text), selfhost: false };
     c.eval_program(directives, usize::from(injected), statements, flags)
 }
 
