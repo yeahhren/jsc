@@ -344,7 +344,11 @@ impl<'s> Compiler<'s> {
                 if kind == ScopeKind::With && !special {
                     return Res::Dynamic;
                 }
+                let shadowable = !special && si < self.fns[fi].var_scope && self.fns[fi].sloppy_eval;
                 if let Some(slot) = self.fns[fi].scopes[si].find(name) {
+                    if shadowable {
+                        return Res::Dynamic;
+                    }
                     if si == 0 && self.fns[fi].is_module {
                         if let Some(&idx) = self.fns[fi].imports.get(name) {
                             let host = self.fns[fi].scopes[0].find(&JsStr::from("%imports")).unwrap_or(0) as u32;
@@ -365,6 +369,9 @@ impl<'s> Compiler<'s> {
                     let slot = self.fns[fi].scopes[0].add(name.clone(), false, false);
                     if let Some(p) = self.fns[fi].args_placeholder {
                         self.fns[fi].ops[p] = Op::CreateArguments;
+                    }
+                    if shadowable {
+                        return Res::Dynamic;
                     }
                     return Res::Local { hops, slot: slot as u32, konst: false };
                 }
