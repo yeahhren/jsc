@@ -55,16 +55,6 @@ impl Layout {
     }
 }
 
-fn vec_words<T>(v: &Vec<T>) -> Option<(u32, u32, u32)> {
-    let words = unsafe { std::slice::from_raw_parts(v as *const Vec<T> as *const usize, 3) };
-    let ptr = words.iter().position(|w| *w == v.as_ptr() as usize)?;
-    let len = words.iter().enumerate().position(|(i, w)| i != ptr && *w == v.len())?;
-    if v.capacity() == v.len() {
-        return None;
-    }
-    Some((ptr as u32 * 8, len as u32 * 8, (3 - ptr - len) as u32 * 8))
-}
-
 fn measure_env() -> Option<(u32, u32)> {
     use crate::bytecode::ScopeLayout;
     use crate::env::Env;
@@ -72,13 +62,15 @@ fn measure_env() -> Option<(u32, u32)> {
     let names: Vec<JsStr> = (0..3).map(|i| JsStr::from(format!("v{i}").as_str())).collect();
     let parent = Env::new(ScopeLayout::empty(), None);
     let e = Env::new(ScopeLayout::new(names, vec![false; 3], vec![0; 3]), Some(parent));
-    e.borrow_mut().vars.reserve(5);
     let raw = e.cell_ptr() as usize;
     let d = e.borrow();
     let dbase = &*d as *const _ as usize;
     let hdr = dbase - raw;
-    let (vp, _, _) = vec_words(&d.vars)?;
-    let vars_off = hdr + std::ptr::addr_of!(d.vars) as usize - dbase + vp as usize;
+    let vars_off = hdr + std::ptr::addr_of!(d.vars) as usize - dbase;
+    let vp = unsafe { *(dbase as *const usize).byte_add(vars_off - hdr) };
+    if vp != d.vars.as_ptr() as usize || vp != raw + crate::env::ENV_INLINE - crate::env::ENV_HEADER {
+        return None;
+    }
     let par_off = hdr + std::ptr::addr_of!(d.parent) as usize - dbase;
     let pw = unsafe { *((dbase + (std::ptr::addr_of!(d.parent) as usize - dbase)) as *const usize) };
     let prm = d.parent.as_ref().map(|p| unsafe { *(p as *const Env as *const usize) });
