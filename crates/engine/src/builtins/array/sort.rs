@@ -17,10 +17,31 @@ fn order(vm: &mut Vm, r: Value) -> JsResult<bool> {
 }
 
 fn sort_with(vm: &mut Vm, cmp: &Value, items: &mut Vec<Value>) -> JsResult<()> {
+    let prep = cmp.as_object().and_then(|f| vm.prepare(f));
+    if let Some(p) = &prep {
+        if let Some(nc) = p.numeric(2) {
+            if items.iter().all(|v| v.is_num()) {
+                let mut xs: Vec<f64> = items.iter().map(|v| v.as_num().unwrap_or(0.0)).collect();
+                sort_by(&mut xs, |x, y| {
+                    let r = match vm.call_numeric2(&nc, x, y) {
+                        Some(r) => r?,
+                        None => vm.call_prepared(p, &Value::Undefined, &[Value::Num(x), Value::Num(y)])?,
+                    };
+                    order(vm, r)
+                })?;
+                items.clear();
+                items.extend(xs.into_iter().map(Value::Num));
+                return Ok(());
+            }
+        }
+    }
     let mut raw: Vec<u64> = items.iter().map(|v| v.to_bits()).collect();
     sort_by(&mut raw, |x, y| {
         let args = ManuallyDrop::new(unsafe { [Value::from_bits(x), Value::from_bits(y)] });
-        let r = vm.call(cmp, &Value::Undefined, &args[..])?;
+        let r = match &prep {
+            Some(p) => vm.call_prepared(p, &Value::Undefined, &args[..])?,
+            None => vm.call(cmp, &Value::Undefined, &args[..])?,
+        };
         order(vm, r)
     })?;
     let out: Vec<Value> = raw.iter().map(|b| unsafe { (*(b as *const u64 as *const Value)).clone() }).collect();

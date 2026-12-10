@@ -205,6 +205,24 @@ impl Vm {
         Some(if fl == 1 { Err(v) } else { Ok(v) })
     }
 
+    #[inline(always)]
+    pub fn call_numeric2(&mut self, c: &NumCall, a: f64, b: f64) -> Option<JsResult<Value>> {
+        if c.k != 2 || self.depth >= self.max_depth {
+            return None;
+        }
+        type F2 = unsafe extern "C" fn(*mut Vm, usize, usize, usize, f64, f64) -> f64;
+        self.depth += 1;
+        let r = unsafe { std::mem::transmute::<usize, F2>(c.nf)(self as *mut Vm, c.code, c.env, c.func, a, b) };
+        self.depth -= 1;
+        if self.nflag == 0 {
+            return Some(Ok(Value::Num(r)));
+        }
+        let fl = self.nflag;
+        self.nflag = 0;
+        let v = std::mem::replace(&mut self.nret, Value::Undefined);
+        Some(if fl == 1 { Err(v) } else { Ok(v) })
+    }
+
     pub fn prepare(&self, f: &Obj) -> Option<Prepared> {
         let fd = unsafe { &*f.0.data.as_ptr() };
         let Class::Function(k) = &fd.class else { return None };
