@@ -406,12 +406,18 @@ unsafe fn finish_young() -> usize {
             continue;
         }
         let unswept = r.flags & RF_UNSWEPT != 0;
+        let mut alive = false;
         for_each_cell(ri, |cp, h| {
-            if h.has(F_DEAD | F_OLD) {
+            if h.has(F_DEAD) {
+                return;
+            }
+            if h.has(F_OLD) {
+                alive = true;
                 return;
             }
             let p = cp as usize;
             if h.has(F_MARK) {
+                alive = true;
                 h.clear_flag(F_MARK | F_REMEMBERED);
                 h.set_flag(F_OLD);
                 if MARKING {
@@ -425,7 +431,7 @@ unsafe fn finish_young() -> usize {
                 finalize(p);
             }
         });
-        if rebuild_holes(ri) == 0 {
+        if !alive || rebuild_holes(ri) == 0 {
             release_region(ri);
         }
     }
