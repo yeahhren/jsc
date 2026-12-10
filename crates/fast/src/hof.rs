@@ -1,4 +1,4 @@
-use super::inline::{callee_plan, copy_code, emit_site, set_target, Site};
+use super::inline::{callee_plan_ex, copy_code, emit_site, set_target, Site};
 use super::plan;
 use overture_engine::bytecode::{FuncCode, Op, ScopeLayout};
 use overture_engine::string::JsStr;
@@ -6,7 +6,7 @@ use overture_engine::vecloop::{encode, Kernel, Stmt, Tok};
 use std::rc::Rc;
 
 const NAMES: [&str; 8] = ["map", "filter", "forEach", "reduce", "some", "every", "find", "findIndex"];
-const MAX_SITES: usize = 6;
+const MAX_SITES: usize = 12;
 const MAX_TOTAL_OPS: usize = 6000;
 
 const ARR: u32 = 0;
@@ -117,6 +117,10 @@ fn find_sites(code: &FuncCode, p: &plan::Plan) -> Vec<HofSite> {
     sites
 }
 
+fn dbg_on() -> bool {
+    overture_base::log::enabled(overture_base::log::Level::Debug, "hof")
+}
+
 fn intern(strs: &mut Vec<JsStr>, s: &str) -> u32 {
     let js = JsStr::from(s);
     if let Some(i) = strs.iter().position(|x| x.units() == js.units()) {
@@ -162,8 +166,11 @@ pub fn rewrite(code: &FuncCode) -> Option<FuncCode> {
     if !overture_base::options().opt_hof {
         return None;
     }
-    let p = plan::build(code)?;
-    if p.env_mode {
+    let p = lazy_plan(code)?;
+    if p.env_mode && !overture_base::options().opt_reg_scopes {
+        if dbg_on() {
+            overture_base::log::debug("hof", format_args!("hof {}: env mode", code.name.to_string()));
+        }
         return None;
     }
     let found = find_sites(code, &p);
@@ -180,7 +187,7 @@ pub fn rewrite(code: &FuncCode) -> Option<FuncCode> {
             }
             continue;
         }
-        let Some(cp) = callee_plan(cf, code.strict, false) else {
+        let Some(cp) = callee_plan_ex(cf, code.strict, false, true) else {
             if dbg {
                 overture_base::log::debug("hof", format_args!("hof reject callee_plan strict={}/{} ops={} kind={:?}", cf.strict, code.strict, cf.ops.len(), cf.kind));
             }
@@ -243,7 +250,25 @@ pub fn rewrite(code: &FuncCode) -> Option<FuncCode> {
         }
         return None;
     }
+    if p.env_mode {
+        let rp = lazy_plan(&rewritten)?;
+        let ok = !rp.env_mode || rewritten.ops.iter().enumerate().all(|(pc, o)| !matches!(o, Op::PushScope(l) if *l == loop_layout) || rp.depth[pc] < 0 || rp.reg_scope(pc));
+        if !ok {
+            if dbg {
+                overture_base::log::debug("hof", format_args!("hof {}: loop scope not in registers", code.name.to_string()));
+            }
+            return None;
+        }
+    }
     Some(rewritten)
+}
+
+fn lazy_plan(code: &FuncCode) -> Option<plan::Plan> {
+    if overture_base::options().opt_lazy_env {
+        plan::build_lazy(code, &[])
+    } else {
+        plan::build(code)
+    }
 }
 
 fn kernel_of(callee: &FuncCode, cp: &plan::Plan, kind: Hof) -> Option<Kernel> {
@@ -441,7 +466,7 @@ fn emit_hof(
     if argc > base + 1 {
         out.push(Op::GetVar(0, ARR));
     }
-    let cs = Site { pc: 0, argc, callee: 0, absorb: None, closed: false };
+    let cs = Site { pc: 0, argc, callee: 0, absorb: None, closed: false, outer: 1 };
     emit_site(out, layouts, strs, &mut Vec::new(), &cs, callee, cp, None, 0, false, &mut Vec::new(), false);
     match kind {
         Hof::Map => {

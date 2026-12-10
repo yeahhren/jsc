@@ -237,6 +237,10 @@ fn blacklisted_in_literal(op: &Op) -> bool {
 }
 
 pub(super) fn callee_plan(c: &FuncCode, caller_strict: bool, fb: bool) -> Option<Plan> {
+    callee_plan_ex(c, caller_strict, fb, false)
+}
+
+pub(super) fn callee_plan_ex(c: &FuncCode, caller_strict: bool, fb: bool, outer: bool) -> Option<Plan> {
     if !matches!(c.kind, ClosureKind::Normal | ClosureKind::Arrow | ClosureKind::Method) {
         return None;
     }
@@ -262,6 +266,7 @@ pub(super) fn callee_plan(c: &FuncCode, caller_strict: bool, fb: bool) -> Option
         }
         match op {
             Op::GetVar(h, _) | Op::SetVar(h, _) if fb => {}
+            Op::GetVar(_, _) | Op::SetVar(_, _) if outer => {}
             Op::GetVar(h, _) | Op::SetVar(h, _) | Op::InitVar(h, _) => {
                 if resolve(&p.scopes[pc], *h).is_err() {
                     return None;
@@ -340,6 +345,7 @@ pub(super) struct Site {
     pub(super) callee: usize,
     pub(super) absorb: Option<usize>,
     pub(super) closed: bool,
+    pub(super) outer: u32,
 }
 
 pub(super) struct Obj {
@@ -577,7 +583,7 @@ pub fn expand_round(all: &[Rc<FuncCode>], ix: &Index, idx: usize, definable: &[b
             }
         }
         let closed = aggressive && matches!(kind, Kind::Global) && ix.closed && ix.decl.get(&key) == Some(&ci) && !ix.prop_written.contains(&key);
-        sites.push(Site { pc, argc: n, callee: ci, absorb: None, closed });
+        sites.push(Site { pc, argc: n, callee: ci, absorb: None, closed, outer: 0 });
     }
     if sites.len() > max_sites() {
         let mut ranked: Vec<(usize, usize, usize)> = sites.iter().enumerate().map(|(i, s)| (i, loop_depth(caller, &plan, s.pc), all[s.callee].ops.len())).collect();
@@ -909,6 +915,8 @@ pub(super) fn emit_site(
                     out.push(Op::Undefined);
                 }
             }
+            Op::GetVar(h, sl) if site.outer > 0 && resolve(&cp.scopes[k], *h).is_err() => out.push(Op::GetVar(h + site.outer + direct.is_none() as u32, *sl)),
+            Op::SetVar(h, sl) if site.outer > 0 && resolve(&cp.scopes[k], *h).is_err() => out.push(Op::SetVar(h + site.outer + direct.is_none() as u32, *sl)),
             Op::GetVar(h, sl) if fb => match resolve(&cp.scopes[k], *h) {
                 Ok(_) => out.push(op.clone()),
                 Err(r) => out.push(Op::GetVarEnv(tidx, r, *sl)),
@@ -1052,7 +1060,7 @@ pub fn expand_fb(all: &[Rc<FuncCode>], idx: usize, chosen: &[(usize, usize)], ba
                 None => continue,
             }
         }
-        sites.push(Site { pc, argc: n, callee: ci, absorb: None, closed: false });
+        sites.push(Site { pc, argc: n, callee: ci, absorb: None, closed: false, outer: 0 });
     }
     if sites.is_empty() {
         return None;
