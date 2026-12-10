@@ -1,5 +1,6 @@
 "use strict";
 const EventEmitter = require("events");
+const eeEmit = EventEmitter.prototype.emit;
 
 const kShapeMode = __host.fn("events.shapeKey")();
 const kPreset = Symbol("kPreset");
@@ -40,7 +41,7 @@ function makeReadableState(options, isDuplex) {
     errorEmitted: false, emitClose: options.emitClose !== false, autoDestroy: options.autoDestroy !== false,
     destroyed: false, errored: null, closed: false, closeEmitted: false,
     defaultEncoding: options.defaultEncoding || "utf8", readingMore: false, dataEmitted: false,
-    decoder: null, encoding: null,
+    decoder: null, encoding: null, pipeData: null,
   };
 }
 
@@ -84,10 +85,10 @@ function readableAddChunk(stream, chunk, encoding, addToFront) {
 }
 
 function addChunk(stream, s, chunk, addToFront) {
-  if (s.flowing && s.length === 0 && !s.sync && stream.listenerCount("data") > 0) {
+  if (s.flowing && s.length === 0 && !s.sync && hasData(stream)) {
     if (s.multiAwaitDrain) s.awaitDrainWriters.clear();
-    else s.awaitDrainWriters = null;
-    s.dataEmitted = true;
+    else if (s.awaitDrainWriters) s.awaitDrainWriters = null;
+    if (!s.dataEmitted) s.dataEmitted = true;
     stream.emit("data", chunk);
   } else {
     s.length += s.objectMode ? 1 : chunk.length;
@@ -98,6 +99,12 @@ function addChunk(stream, s, chunk, addToFront) {
     if (s.needReadable) emitReadable(stream);
   }
   maybeReadMore(stream, s);
+}
+
+function hasData(stream) {
+  const e = stream._events;
+  if (!e) return stream.listenerCount("data") > 0;
+  return e.data !== undefined;
 }
 
 function callRead(stream, s) {
@@ -310,6 +317,17 @@ class Readable extends Stream {
     const s = this._readableState;
     if (s.objectMode && chunk !== null && !s.ended && !s.destroyed && !s.errored && !s.decoder) {
       if (s.reading) s.reading = false;
+      const e = this._events;
+      if (s.flowing && s.length === 0 && !s.sync && e && e.data !== undefined) {
+        if (s.multiAwaitDrain) s.awaitDrainWriters.clear();
+        else if (s.awaitDrainWriters) s.awaitDrainWriters = null;
+        if (!s.dataEmitted) s.dataEmitted = true;
+        const d = e.data;
+        if (d === s.pipeData && this.emit === eeEmit) d(chunk);
+        else this.emit("data", chunk);
+        if (!s.readingMore && s.constructed) { s.readingMore = true; process.nextTick(maybeReadMoreNT, this, s); }
+        return !s.ended && (s.length < s.highWaterMark || s.length === 0);
+      }
       addChunk(this, s, chunk, false);
       return !s.ended && (s.length < s.highWaterMark || s.length === 0);
     }
@@ -458,6 +476,7 @@ class Readable extends Stream {
       src.removeListener("end", onend);
       src.removeListener("end", unpipe);
       src.removeListener("data", ondata);
+      if (s.pipeData === ondata) s.pipeData = null;
       cleanedUp = true;
       if (ondrain && s.awaitDrainWriters && (!dest._writableState || dest._writableState.needDrain)) ondrain();
     }
@@ -473,6 +492,7 @@ class Readable extends Stream {
     else src.once("end", endFn);
     dest.on("unpipe", onunpipe);
     src.on("data", ondata);
+    s.pipeData = ondata;
     if (typeof dest.prependListener === "function") dest.prependListener("error", onerror);
     else dest.on("error", onerror);
     dest.once("close", onclose);
@@ -511,11 +531,35 @@ class Readable extends Stream {
     const isAsync = !!iterable[Symbol.asyncIterator];
     const it = isAsync ? iterable[Symbol.asyncIterator]() : iterable[Symbol.iterator]();
     let reading = false;
+    let asyncValues = isAsync;
     const readable = new Readable({
       objectMode: true, highWaterMark: 1, ...opts,
-      read() { if (!reading) { reading = true; next(); } },
+      read() { if (!reading) { reading = true; if (asyncValues) next(); else nextSync(); } },
       destroy(e, cb) { if (typeof it.return === "function") Promise.resolve(it.return()).then(() => cb(e), () => cb(e)); else cb(e); },
     });
+    function nextSync() {
+      for (;;) {
+        try {
+          const { value, done } = it.next();
+          if (done) readable.push(null);
+          else if (value && typeof value.then === "function") { asyncValues = true; firstAsync(value); }
+          else {
+            if (value === null) { reading = false; throw err("ERR_STREAM_NULL_VALUES", "May not write null values to stream", TypeError); }
+            if (readable.push(value)) continue;
+            reading = false;
+          }
+        } catch (e) { readable.destroy(e); }
+        break;
+      }
+    }
+    async function firstAsync(value) {
+      try {
+        const res = await value;
+        if (res === null) { reading = false; throw err("ERR_STREAM_NULL_VALUES", "May not write null values to stream", TypeError); }
+        if (readable.push(res)) { next(); return; }
+        reading = false;
+      } catch (e) { readable.destroy(e); }
+    }
     async function next() {
       for (;;) {
         try {
@@ -676,7 +720,7 @@ function makeWritableState(options, isDuplex) {
     onwrite: null, writecb: null, writelen: 0, afterWriteTickInfo: null,
     queue: [], queueIndex: 0, allBuffers: true, allNoop: true, pendingcb: 0, constructed: true,
     prefinished: false, errorEmitted: false, emitClose: options.emitClose !== false, autoDestroy: options.autoDestroy !== false,
-    errored: null, closed: false, closeEmitted: false, onFinished: null,
+    errored: null, closed: false, closeEmitted: false, onFinished: null, tlen: 0, tcb: null,
   };
 }
 
@@ -761,7 +805,11 @@ function write(chunk, encoding, cb) {
   s.writecb = nop;
   s.writing = true;
   s.sync = true;
-  this._write(chunk, s.defaultEncoding, s.onwrite || onwriteOf(this, s));
+  if (this._write === transformWrite) {
+    const r = this._readableState;
+    s.tlen = r.length;
+    this._transform(chunk, s.defaultEncoding, s.tcb || transformCbOf(this, r, s));
+  } else this._write(chunk, s.defaultEncoding, s.onwrite || onwriteOf(this, s));
   s.sync = false;
   const ret = s.length < s.highWaterMark || s.length === 0;
   if (!ret) s.needDrain = true;
@@ -1041,6 +1089,22 @@ function transformFinal(cb) {
     if (cb) cb();
   }
 }
+function transformCbOf(stream, rState, wState) {
+  const callback = wState.onwrite || onwriteOf(stream, wState);
+  return (wState.tcb = (e, val) => {
+    if (e) { callback(e); return; }
+    if (val !== undefined && val !== null) stream.push(val);
+    if (rState.ended) process.nextTick(callback);
+    else if (wState.ended || wState.tlen === rState.length || rState.length < rState.highWaterMark) {
+      if (wState.writecb !== nop || !wState.sync || wState.afterWriteTickInfo === null || wState.queue.length > wState.queueIndex || stream._writableState !== wState) { callback(); return; }
+      wState.writing = false;
+      wState.writecb = null;
+      wState.length -= wState.writelen;
+      wState.pendingcb--;
+    }
+    else stream[kCallback] = callback;
+  });
+}
 function transformPrefinish() { if (this._final !== transformFinal) transformFinal.call(this); }
 class Transform extends Duplex {
   constructor(options = {}) {
@@ -1056,6 +1120,11 @@ class Transform extends Duplex {
     const rState = this._readableState;
     const wState = this._writableState;
     const length = rState.length;
+    if (callback === wState.onwrite && callback !== null) {
+      wState.tlen = length;
+      this._transform(chunk, encoding, wState.tcb || transformCbOf(this, rState, wState));
+      return;
+    }
     this._transform(chunk, encoding, (e, val) => {
       if (e) { callback(e); return; }
       if (val !== undefined && val !== null) this.push(val);
@@ -1070,6 +1139,7 @@ class Transform extends Duplex {
   }
 }
 Transform.prototype._final = transformFinal;
+const transformWrite = Transform.prototype._write;
 class PassThrough extends Transform {
   _transform(chunk, enc, cb) { cb(null, chunk); }
 }
