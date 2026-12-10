@@ -44,6 +44,9 @@ pub struct Layout {
     pub fn_tag: u32,
     pub fn_box: u32,
     pub rc_val: u32,
+    pub ty_cls: u32,
+    pub ty_fn: u32,
+    pub ty_px: u32,
 }
 
 pub const SIZE: usize = std::mem::size_of::<Layout>();
@@ -184,6 +187,34 @@ fn measure_fn(hdr: usize) -> [u32; 4] {
     [class_off as u32, tag as u32, (class_off + slot) as u32, rc_val as u32]
 }
 
+fn measure_cls(hdr: usize) -> Option<[u32; 3]> {
+    use crate::object::{BoundFunc, FuncKind, ProxyData};
+    if std::mem::size_of::<Class>() > 24 {
+        return None;
+    }
+    let tag_of = |c: Class| -> (usize, u8) {
+        let o = Obj::new(None, c);
+        let d = o.borrow();
+        let base = &*d as *const _ as usize;
+        let cls = &d.class as *const Class as usize;
+        (cls - base, unsafe { *(cls as *const u8) })
+    };
+    let target = Obj::new(None, Class::Ordinary);
+    let (off, f) = tag_of(Class::Function(crate::object::FuncBox::new(FuncKind::Bound(BoundFunc { target, this: Value::Undefined, args: Vec::new() }))));
+    let (off2, p) = tag_of(Class::Proxy(Box::new(ProxyData { target: None, handler: None })));
+    if off != off2 || f == p {
+        return None;
+    }
+    let spread = |t: u8| f64::from_bits(t as u64 * 0x0101_0101_0101_0101);
+    for c in [Class::Ordinary, Class::Array, Class::Error(None), Class::Arguments, Class::Boolean(true), Class::Number(spread(f)), Class::Number(spread(p)), Class::Date(spread(f))] {
+        let (o2, t) = tag_of(c);
+        if o2 != off || t == f || t == p {
+            return None;
+        }
+    }
+    Some([(hdr + off) as u32, f as u32, p as u32])
+}
+
 pub fn measure() -> Option<Layout> {
     let o = Obj::new(None, Class::Ordinary);
     {
@@ -225,6 +256,7 @@ pub fn measure() -> Option<Layout> {
     let rel = |x: usize| (hdr + props_off + x) as u32;
     let ta = measure_ta(|_, _| hdr).unwrap_or([0; 8]);
     let fnl = measure_fn(hdr);
+    let cl = measure_cls(hdr).unwrap_or([0, u32::MAX, u32::MAX]);
     let l = Layout {
         shape: base + shape_off as u32,
         vals_ptr: rel(vals_off) + vp,
@@ -265,6 +297,9 @@ pub fn measure() -> Option<Layout> {
         fn_tag: fnl[1],
         fn_box: fnl[2],
         rc_val: fnl[3],
+        ty_cls: cl[0],
+        ty_fn: cl[1],
+        ty_px: cl[2],
     };
     if l.rc_hdr != 0 {
         return None;

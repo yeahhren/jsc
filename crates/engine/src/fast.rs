@@ -231,6 +231,21 @@ pub unsafe extern "C" fn ov_f_getglobal_cached(
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn ov_f_typeofglobal(vm: *mut Vm, ctx: *const FastCtx, idx: u32, dst: *mut Value, exc: *mut Value) -> u32 {
+    let name = code(ctx).strs[idx as usize].clone();
+    done((*vm).get_global(&name, true), dst, exc)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ov_f_typeof_obj(a: *const Value) -> u32 {
+    match (*a).as_object() {
+        Some(o) if o.is_html_dda() => 2,
+        Some(o) if o.is_callable() => 1,
+        _ => 0,
+    }
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn ov_f_setglobal(vm: *mut Vm, ctx: *const FastCtx, idx: u32, src: *mut Value, exc: *mut Value) -> u32 {
     let c = code(ctx);
     let name = c.strs[idx as usize].clone();
@@ -1179,6 +1194,8 @@ fn symbols_core() -> Vec<(&'static str, usize)> {
         ("ov_f_truthy_ref", ov_f_truthy_ref as usize),
         ("ov_f_getglobal", ov_f_getglobal as usize),
         ("ov_f_setglobal", ov_f_setglobal as usize),
+        ("ov_f_typeofglobal", ov_f_typeofglobal as usize),
+        ("ov_f_typeof_obj", ov_f_typeof_obj as usize),
         ("ov_f_getglobal_cached", ov_f_getglobal_cached as usize),
         ("ov_f_getprop", ov_f_getprop as usize),
         ("ov_f_setprop", ov_f_setprop as usize),

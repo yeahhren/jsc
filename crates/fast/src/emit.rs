@@ -14,6 +14,7 @@ mod envalloc;
 pub(crate) mod heap;
 mod args;
 mod calls;
+mod cmp;
 mod ic;
 mod poly;
 mod int;
@@ -5341,6 +5342,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
         }
         match op {
             Op::Nop => {}
+            Op::Typeof | Op::TypeofGlobal(_) | Op::Str(_) if self.try_typeof_fused(pc) => {}
+            Op::Eq | Op::Ne | Op::StrictEq | Op::StrictNe if self.try_const_eq(pc, op) => {}
             Op::CopyScope if !self.env_mode || self.plan.scopes[pc].last().is_some_and(|s| self.plan.reg_scope(*s)) => {}
             Op::GetGlobal(_) if self.pure_self.is_some() => {
                 let i = self.stack.len();

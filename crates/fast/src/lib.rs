@@ -44,6 +44,8 @@ pub const HELPERS: &[(&str, &str, bool)] = &[
     ("ov_f_truthy_ref", "p", true),
     ("ov_f_getglobal", "ppipp", true),
     ("ov_f_setglobal", "ppipp", true),
+    ("ov_f_typeofglobal", "ppipp", true),
+    ("ov_f_typeof_obj", "p", true),
     ("ov_f_getglobal_cached", "ppippp", true),
     ("ov_f_getprop", "ppipp", true),
     ("ov_f_setprop", "ppipp", true),
