@@ -1,0 +1,23 @@
+"use strict";
+const { URL } = require("node:url");
+const u = new URL("/a?x=1&y=2&x=3", "http://h");
+console.log(JSON.stringify(Object.fromEntries(u.searchParams)));
+console.log(JSON.stringify(Object.fromEntries([["a", 1], ["b", [2]]])));
+console.log(JSON.stringify(Object.fromEntries(new Map([["m", 2]]))));
+const cols = ["id", "name"];
+const rows = [{ id: 1, name: "a", x: 9 }, { id: 2, name: "b", x: 8 }].map((r) => Object.fromEntries(cols.map((c) => [c, r[c]])));
+console.log(JSON.stringify(rows));
+const g = Object.groupBy([1, 2, 3, 4, 5], (n) => (n % 2 ? "odd" : "even"));
+console.log(JSON.stringify(g), Object.getPrototypeOf(g));
+const o = {};
+o.__defineGetter__("v", () => 7);
+console.log(o.v, typeof o.__lookupGetter__("v"));
+console.log(typeof Promise.try, typeof RegExp.escape, typeof Iterator, typeof Array.fromAsync);
+function* gen() { yield 1; yield 2; yield 3; yield 4; }
+console.log(JSON.stringify(gen().map((x) => x * 10).filter((x) => x > 10).take(2).toArray()));
+console.log(gen().reduce((a, b) => a + b, 0), gen().some((x) => x > 3), gen().drop(2).toArray().join());
+const { promise, resolve } = Promise.withResolvers();
+promise.then((v) => console.log("resolved", v));
+resolve(5);
+Promise.try(() => 6).then((v) => console.log("try", v));
+Array.fromAsync([Promise.resolve(1), 2]).then((a) => console.log("fromAsync", a.join()));

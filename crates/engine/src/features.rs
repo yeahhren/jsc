@@ -170,10 +170,24 @@ pub fn compiler() -> Option<&'static CompileTable> {
 
 const NO_COMPILER: &str = "code generation from strings is not linked into this build";
 
+static PRECOMPILED: std::sync::OnceLock<Vec<(&'static str, &'static [u8])>> = std::sync::OnceLock::new();
+
+pub fn install_precompiled(scripts: Vec<(&'static str, &'static [u8])>) {
+    let _ = PRECOMPILED.set(scripts);
+}
+
+fn precompiled(source: &str) -> Option<Rc<FuncCode>> {
+    let (_, img) = PRECOMPILED.get()?.iter().find(|(s, _)| std::ptr::eq(s.as_ptr(), source.as_ptr()) && s.len() == source.len())?;
+    crate::image::decode(img).ok()
+}
+
 pub fn compile_script(source: &str, origin: Rc<str>) -> Result<Rc<FuncCode>, CompileError> {
     match compiler() {
         Some(t) => (t.script)(source, origin),
-        None => Err(CompileError(format!("EvalError: {NO_COMPILER}"))),
+        None => match precompiled(source) {
+            Some(c) => Ok(c),
+            None => Err(CompileError(format!("EvalError: {NO_COMPILER}"))),
+        },
     }
 }
 

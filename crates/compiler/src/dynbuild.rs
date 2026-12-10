@@ -272,6 +272,17 @@ pub fn native_object(root: &Rc<FuncCode>, image: &[u8], inline_targets: &[Vec<us
     d.define((fb.len() as u64).to_le_bytes().to_vec().into_boxed_slice());
     d.set_align(8);
     module.define_data(fdl, &d)?;
+    let pb = prelude_image()?;
+    let pd = module.declare_data("ov_prelude", Linkage::Export, false, false)?;
+    let mut d = DataDescription::new();
+    d.define(pb.clone().into_boxed_slice());
+    d.set_align(8);
+    module.define_data(pd, &d)?;
+    let pdl = module.declare_data("ov_prelude_len", Linkage::Export, false, false)?;
+    let mut d = DataDescription::new();
+    d.define((pb.len() as u64).to_le_bytes().to_vec().into_boxed_slice());
+    d.set_align(8);
+    module.define_data(pdl, &d)?;
     let baked = overture_base::options().baked();
     let ob = module.declare_data("ov_options", Linkage::Export, false, false)?;
     let mut d = DataDescription::new();
@@ -307,6 +318,23 @@ pub fn native_object(root: &Rc<FuncCode>, image: &[u8], inline_targets: &[Vec<us
     module.finish().emit().map_err(|e| anyhow!("object emission failed: {e}"))
 }
 
+fn prelude_image() -> Result<Vec<u8>> {
+    let o = overture_base::options();
+    let mut out = vec![0u8; 8];
+    if o.runtime_eval && !o.build_aot {
+        return Ok(out);
+    }
+    let srcs = overture_engine::builtins::prelude::named_sources();
+    out[..4].copy_from_slice(&(srcs.len() as u32).to_le_bytes());
+    for (name, s) in srcs {
+        let code = overture_engine::compiler::compile_script_in(s, Rc::from(overture_engine::builtins::prelude::ORIGIN)).map_err(|e| anyhow!("prelude {name}: {}", e.0))?;
+        let img = overture_engine::image::encode(&code).map_err(|e| anyhow!(e))?;
+        out.extend_from_slice(&(img.len() as u32).to_le_bytes());
+        out.extend_from_slice(&img);
+    }
+    Ok(out)
+}
+
 fn devirtualize(tree: crate::fast::inline::Tree) -> Result<crate::fast::inline::Tree> {
     let o = overture_base::options();
     let fb = o.opt_inline && o.tier_fb_inline;
@@ -327,7 +355,7 @@ fn devirtualize(tree: crate::fast::inline::Tree) -> Result<crate::fast::inline::
             })
             .collect();
         let (t2, n, _) = crate::fast::inline::expand_chosen(&tree.root, &tree.targets, &chosen);
-        overture_base::log::debug("facts", format_args!("facts: devirtualized_sites={n}"));
+        overture_base::log::debug("facts", format_args!("facts: devirtualized_sites={n} spec {}", facts.summary()));
         tree = t2;
     }
     Ok(tree)

@@ -29,6 +29,8 @@ extern "C" {
     static ov_prime_len: u64;
     static ov_facts: u8;
     static ov_facts_len: u64;
+    static ov_prelude: u8;
+    static ov_prelude_len: u64;
     static ov_options: u8;
     static ov_options_len: u64;
     static ov_stackmap: u8;
@@ -112,6 +114,28 @@ fn init_options() {
     overture_base::crash::install("overture", env!("CARGO_PKG_VERSION"));
 }
 
+fn install_prelude() {
+    let bytes: &'static [u8] = unsafe { std::slice::from_raw_parts(&ov_prelude as *const u8, ov_prelude_len as usize) };
+    if bytes.len() < 8 {
+        return;
+    }
+    let n = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;
+    let srcs = overture_engine::builtins::prelude::sources();
+    if n != srcs.len() {
+        return;
+    }
+    let mut at = 8;
+    let mut out = Vec::with_capacity(n);
+    for s in srcs {
+        let Some(len) = bytes.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize) else { return };
+        at += 4;
+        let Some(img) = bytes.get(at..at + len) else { return };
+        at += len;
+        out.push((s, img));
+    }
+    overture_engine::features::install_precompiled(out);
+}
+
 fn run() -> i32 {
     init_options();
     activate_features();
@@ -136,6 +160,7 @@ fn run() -> i32 {
         }
     }
     register_stackmap(&code);
+    install_prelude();
     #[cfg(windows)]
     let sampler = prof::start();
     let mut vm = Vm::new();

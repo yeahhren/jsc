@@ -26,7 +26,7 @@ mod json;
 pub mod math;
 pub(crate) mod number;
 pub(crate) mod object;
-mod prelude;
+pub mod prelude;
 pub(crate) mod promise;
 mod proxy;
 mod reflect;
