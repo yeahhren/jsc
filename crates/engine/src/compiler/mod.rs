@@ -135,6 +135,7 @@ pub struct FnState {
     pub field_init: bool,
     pub param_slots: Vec<u32>,
     pub simple_params: bool,
+    pub var_scope: usize,
     pub positions: Vec<(u32, u32, u32)>,
 }
 
@@ -171,6 +172,7 @@ impl FnState {
             field_init: false,
             param_slots: Vec::new(),
             simple_params: true,
+            var_scope: 0,
             positions: Vec::new(),
         }
     }

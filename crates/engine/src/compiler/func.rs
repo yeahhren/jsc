@@ -1,6 +1,7 @@
 use super::dispose::{using_kind, DISPOSABLES};
 use super::scope::{bound_names, collect_annexb, AnnexB, collect_lexicals, collect_vars, function_decls, name_of};
 use super::stmt::BindKind;
+use super::scope::Res;
 use super::{CResult, Compiler, FnState, Scope, ScopeKind};
 use crate::bytecode::Op;
 use crate::object::ClosureKind;
@@ -175,6 +176,54 @@ impl<'s> Compiler<'s> {
         }
     }
 
+    fn body_var_scope(&mut self, vars: &[JsStr], using: bool, fnames: &[JsStr], lex: &[(JsStr, bool)], params: &[JsStr]) {
+        let mut sc = Scope::new(ScopeKind::Function);
+        for v in vars {
+            sc.add(v.clone(), false, false);
+        }
+        if using {
+            sc.add(name_of(DISPOSABLES), false, false);
+        }
+        for f in fnames {
+            sc.add(f.clone(), false, false);
+        }
+        for (n, konst) in lex {
+            match sc.find(n) {
+                Some(i) => {
+                    sc.tdz[i] = true;
+                    sc.konst[i] = *konst;
+                }
+                None => {
+                    sc.add(n.clone(), true, *konst);
+                }
+            }
+        }
+        let args = JsStr::from("arguments");
+        let arrow = self.f().is_arrow();
+        let mut copies: Vec<(u32, u32)> = Vec::new();
+        let mut seen: Vec<JsStr> = Vec::new();
+        for v in vars {
+            if seen.contains(v) || fnames.contains(v) {
+                continue;
+            }
+            seen.push(v.clone());
+            if !(params.contains(v) || (*v == args && !arrow)) {
+                continue;
+            }
+            if let Res::Local { hops: 0, slot, .. } = self.resolve(v) {
+                copies.push((slot, sc.find(v).unwrap() as u32));
+            }
+        }
+        let idx = self.add_layout(sc.layout());
+        self.f().scopes.push(sc);
+        self.emit(Op::PushScope(idx));
+        self.f().var_scope = self.f().scopes.len() - 1;
+        for (from, to) in copies {
+            self.emit(Op::GetVar(1, from));
+            self.emit(Op::InitVar(0, to));
+        }
+    }
+
     pub fn compile_function(&mut self, spec: FnSpec<'_, '_>) -> CResult<u32> {
         let parent_strict = self.fns.last().map(|f| f.strict).unwrap_or(false);
         let body_strict = match &spec.body {
@@ -316,7 +365,15 @@ impl<'s> Compiler<'s> {
         }
         self.f().in_params = false;
         if has_defaults {
-            self.declare_body_names(&vars, using.is_some(), &funcs, &lex);
+            let fnames: Vec<JsStr> = funcs.iter().filter_map(|f| f.id.as_ref().map(|i| name_of(i.name.as_str()))).collect();
+            let args = JsStr::from("arguments");
+            let arrow = self.f().is_arrow();
+            let clash = vars.iter().chain(fnames.iter()).any(|v| simple_names.contains(v) || (*v == args && !arrow));
+            if !is_module && (clash || self.f().sloppy_eval) {
+                self.body_var_scope(&vars, using.is_some(), &fnames, &lex, &simple_names);
+            } else {
+                self.declare_body_names(&vars, using.is_some(), &funcs, &lex);
+            }
         }
         for n in spec.param_props.iter() {
             let i = self.str_idx(n);

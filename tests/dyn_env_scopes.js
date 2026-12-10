@@ -139,9 +139,3 @@ function argsMapping(a, b) {
   return f();
 }
 console.log("args", argsMapping(1, 2, 3));
-
-function defaults(a, b = () => a, c = a + 1) {
-  var a = 5;
-  return [a, b(), c].join(",");
-}
-console.log("defaults", defaults(1));

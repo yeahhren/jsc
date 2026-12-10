@@ -86,7 +86,7 @@ impl<'s> Compiler<'s> {
         let Some(id) = &f.id else { return };
         let name = name_of(id.name.as_str());
         let depth = self.f().scopes.len();
-        let nested = if self.f().is_script { depth >= 1 } else { depth >= 2 };
+        let nested = if self.f().is_script { depth >= 1 } else { depth >= 2 + self.f().var_scope };
         if !nested || !self.f().annexb_spans.contains(&f.span.start) || f.generator || f.r#async {
             return;
         }

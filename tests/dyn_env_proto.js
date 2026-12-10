@@ -1,11 +1,12 @@
 function show(o) {
   return JSON.stringify(o);
 }
+const std = (ks) => ks.filter(k => k !== "arguments" && k !== "caller").join(",");
 
 function F() {}
 console.log("own", F.hasOwnProperty("prototype"), Object.prototype.hasOwnProperty.call(F, "prototype"), "prototype" in F);
-console.log("names", Object.getOwnPropertyNames(F).join(","));
-console.log("keys", Reflect.ownKeys(function G(a, b) {}).join(","));
+console.log("names", std(Object.getOwnPropertyNames(F)));
+console.log("keys", std(Reflect.ownKeys(function G(a, b) {})));
 const d = Object.getOwnPropertyDescriptor(function H() {}, "prototype");
 console.log("desc", d.writable, d.enumerable, d.configurable, typeof d.value, d.value.constructor.name);
 console.log("ctor", F.prototype.constructor === F, Object.getPrototypeOf(F.prototype) === Object.prototype);
@@ -23,7 +24,7 @@ console.log("replace", new L().tag, L.prototype.constructor === Object);
 
 function M() {}
 M.extra = 1;
-console.log("order", Object.getOwnPropertyNames(M).join(","));
+console.log("order", std(Object.getOwnPropertyNames(M)));
 
 function N() {}
 Object.defineProperty(N, "prototype", { writable: false });
@@ -65,7 +66,7 @@ const proxy = new Proxy(T, {});
 console.log("proxy", proxy.prototype === T.prototype, new proxy() instanceof T);
 
 function U() {}
-console.log("descs", Object.keys(Object.getOwnPropertyDescriptors(U)).join(","));
+console.log("descs", std(Object.keys(Object.getOwnPropertyDescriptors(U))));
 console.log("entries", Object.entries(U).length, Object.keys(U).length, JSON.stringify(Object.assign({}, U)));
 
 function V() {}

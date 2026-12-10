@@ -507,10 +507,11 @@ impl<'s> Compiler<'s> {
             return;
         }
         let script = self.f().is_script;
-        let found = self.f().scopes.first().and_then(|s| s.find(name));
+        let vs = self.f().var_scope;
+        let found = self.f().scopes.get(vs).and_then(|s| s.find(name));
         match (script, found) {
             (false, Some(slot)) => {
-                let hops = (self.f().scopes.len() - 1) as u32;
+                let hops = (self.f().scopes.len() - 1 - vs) as u32;
                 self.emit(Op::SetVar(hops, slot as u32));
             }
             _ => {
