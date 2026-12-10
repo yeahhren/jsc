@@ -3780,7 +3780,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let arg = self.b.ins().iadd_imm_s(a, 2 * VSZ as i64);
         let n1 = self.inline_append(l, this, arg, None, fail);
         self.drop_range(base + 1, base + 3);
-        self.box_num(a, n1);
+        self.tni_box_f64(a, n1);
         self.kill_after_push();
         self.b.ins().jump(join, &[]);
     }

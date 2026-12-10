@@ -182,12 +182,12 @@ pub unsafe extern "C" fn ov_tni_num_is_finite(_: *mut Vm, v: u64) -> i32 {
 
 #[no_mangle]
 pub unsafe extern "C" fn ov_tni_num_is_integer(_: *mut Vm, v: u64) -> i32 {
-    matches!(view(&v), View::Num(n) if integral(*n)) as i32
+    matches!(view(&v), View::Num(n) if integral(n)) as i32
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn ov_tni_num_is_safe_integer(_: *mut Vm, v: u64) -> i32 {
-    matches!(view(&v), View::Num(n) if integral(*n) && n.abs() <= 9007199254740991.0) as i32
+    matches!(view(&v), View::Num(n) if integral(n) && n.abs() <= 9007199254740991.0) as i32
 }
 
 #[no_mangle]
@@ -254,7 +254,7 @@ pub unsafe extern "C" fn ov_tni_str_code_point_at(_: *mut Vm, s: u64, i: f64) ->
     let u = sref(&s).units();
     let k = to_int(i);
     if k >= 0.0 && k < u.len() as f64 {
-        out(Value::Num(crate::builtins::string::code_point_at(u, k as usize).0 as f64))
+        out(super::number(crate::builtins::string::code_point_at(u, k as usize).0 as f64))
     } else {
         UNDEFINED_BITS
     }
@@ -421,7 +421,7 @@ pub unsafe extern "C" fn ov_tni_arr_push(vm: *mut Vm, o: u64, v: u64) -> u64 {
         let mut d = ob.borrow_mut();
         if d.props.extensible && d.props.array_push(val(&v).clone()) {
             let n = d.props.array_len().unwrap_or(0) as f64;
-            return out(Value::Num(n));
+            return out(super::number(n));
         }
     }
     let args = [val(&v).clone()];
@@ -465,7 +465,7 @@ unsafe fn scan(vm: *mut Vm, o: &u64, needle: &Value, from: Option<f64>, zero: bo
         }
     };
     if let (Some(xs), View::Num(n)) = (e.f64s(), needle.view()) {
-        let n = *n;
+        let n = n;
         if zero && n.is_nan() {
             return Scan::Done(xs[start..].iter().position(|x| x.is_nan() && x.to_bits() != crate::elems::HOLE_BITS).map(|i| i + start));
         }

@@ -257,6 +257,16 @@ pub(crate) unsafe fn finish(vm: *mut Vm, r: JsResult<Value>) -> u64 {
 }
 
 #[inline(always)]
+pub fn number(x: f64) -> Value {
+    let i = x as i32;
+    if i as f64 == x && (i != 0 || x.to_bits() == 0) {
+        Value::int(i)
+    } else {
+        Value::Num(x)
+    }
+}
+
+#[inline(always)]
 pub(crate) fn out(v: Value) -> u64 {
     let b = v.to_bits();
     std::mem::forget(v);

@@ -2616,13 +2616,22 @@ impl<'a, 'b> Lower<'a, 'b> {
         match (d.ret, r) {
             (Ty::F64, Some(x)) => {
                 self.floats.insert(n, x);
+                let i = self.b.ins().fcvt_to_sint_sat(types::I32, x);
+                let back = self.b.ins().fcvt_from_sint(types::F64, i);
+                let eq = self.b.ins().fcmp(FloatCC::Equal, back, x);
                 let w = self.box_num(x);
-                self.canon(w)
+                let pos = self.b.ins().icmp_imm(IntCC::NotEqual, w, i64::MIN);
+                let ok = self.b.ins().band(eq, pos);
+                let wi = self.b.ins().uextend(types::I64, i);
+                let wi = self.b.ins().bor_imm(wi, overture_engine::value::INT_BASE as i64);
+                let wd = self.canon(w);
+                self.b.ins().select(ok, wi, wd)
             }
             (Ty::I32, Some(x)) => {
                 let f = self.b.ins().fcvt_from_sint(types::F64, x);
                 self.floats.insert(n, f);
-                self.box_num(f)
+                let wi = self.b.ins().uextend(types::I64, x);
+                self.b.ins().bor_imm(wi, overture_engine::value::INT_BASE as i64)
             }
             (Ty::Bool, Some(x)) => {
                 let w = self.b.ins().uextend(types::I64, x);

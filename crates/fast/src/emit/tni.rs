@@ -1,6 +1,6 @@
 use super::ic::Key;
 use super::{Emitter, Opd, TRUSTED, VSZ};
-use cranelift_codegen::ir::condcodes::IntCC;
+use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::{self, types, InstBuilder, Value};
 use overture_engine::bytecode::Op;
 use overture_engine::tni::{self, lower, Decl, Holder, Ty};
@@ -105,11 +105,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
 
     fn tni_store_result(&mut self, d: &Decl, a: Value, r: Option<Value>) {
         match (d.ret, r) {
-            (Ty::F64, Some(r)) => self.box_num(a, r),
-            (Ty::I32, Some(r)) => {
-                let f = self.b.ins().fcvt_from_sint(types::F64, r);
-                self.box_num(a, f);
-            }
+            (Ty::F64, Some(r)) => self.tni_box_f64(a, r),
+            (Ty::I32, Some(r)) => self.box_i32(a, r),
             (Ty::Bool, Some(r)) => {
                 let b = self.b.ins().icmp_imm_s(IntCC::NotEqual, r, 0);
                 self.store_bool(a, b);
@@ -266,10 +263,27 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.drop_call_args(base, nh);
             self.b.ins().jump(join, &[r.into()]);
         } else {
-            self.box_num(a, r);
+            self.tni_box_f64(a, r);
             self.drop_call_args(base, nh);
             self.b.ins().jump(join, &[]);
         }
+    }
+
+    pub(super) fn tni_box_f64(&mut self, a: Value, x: Value) {
+        use overture_engine::value::{CANON_NAN, INT_BASE};
+        let i = self.b.ins().fcvt_to_sint_sat(types::I32, x);
+        let back = self.b.ins().fcvt_from_sint(types::F64, i);
+        let eq = self.b.ins().fcmp(FloatCC::Equal, back, x);
+        let bits = self.b.ins().bitcast(types::I64, ir::MemFlagsData::new(), x);
+        let pos = self.b.ins().icmp_imm_s(IntCC::NotEqual, bits, i64::MIN);
+        let ok = self.b.ins().band(eq, pos);
+        let wi = self.b.ins().uextend(types::I64, i);
+        let wi = self.b.ins().bor_imm_s(wi, INT_BASE as i64);
+        let big = self.b.ins().icmp_imm_s(IntCC::UnsignedGreaterThanOrEqual, bits, INT_BASE as i64);
+        let c = self.b.ins().iconst(types::I64, CANON_NAN as i64);
+        let wd = self.b.ins().select(big, c, bits);
+        let w = self.b.ins().select(ok, wi, wd);
+        self.b.ins().store(TRUSTED, w, a, 0);
     }
 
     pub(super) fn emit_tni_call(&mut self, pc: usize, base: usize, argc: u32, site: &TniSite) {

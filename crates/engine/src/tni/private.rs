@@ -40,7 +40,7 @@ fn to_object(vm: &mut Vm, a: &[Value]) -> JsResult<Value> {
 
 fn len_of(vm: &mut Vm, a: &[Value]) -> JsResult<Value> {
     let o = obj_of(vm, &arg(a, 0))?;
-    Ok(Value::Num(length_of(vm, &o)?))
+    Ok(super::number(length_of(vm, &o)?))
 }
 
 fn is_callable(_: &mut Vm, a: &[Value]) -> JsResult<Value> {
@@ -54,12 +54,12 @@ fn cb_arity(_: &mut Vm, a: &[Value]) -> JsResult<Value> {
         if let Class::Function(k) = &o.borrow().class {
             if let FuncKind::Closure(c) = &**k {
                 if c.code.simple_params && c.code.args_slot.is_none() {
-                    return Ok(Value::Num((c.code.param_count as f64).min(max)));
+                    return Ok(super::number((c.code.param_count as f64).min(max)));
                 }
             }
         }
     }
-    Ok(Value::Num(max))
+    Ok(super::number(max))
 }
 
 fn throw_type_error(vm: &mut Vm, a: &[Value]) -> JsResult<Value> {
@@ -178,7 +178,7 @@ fn new_array(vm: &mut Vm, a: &[Value]) -> JsResult<Value> {
 }
 
 fn to_integer(vm: &mut Vm, a: &[Value]) -> JsResult<Value> {
-    Ok(Value::Num(vm.to_integer_or_infinity(&arg(a, 0))?))
+    Ok(super::number(vm.to_integer_or_infinity(&arg(a, 0))?))
 }
 
 fn svz(_: &mut Vm, a: &[Value]) -> JsResult<Value> {
@@ -186,7 +186,7 @@ fn svz(_: &mut Vm, a: &[Value]) -> JsResult<Value> {
 }
 
 fn str_len(_: &mut Vm, a: &[Value]) -> JsResult<Value> {
-    Ok(Value::Num(arg(a, 0).as_str().map_or(0.0, |s| s.len() as f64)))
+    Ok(super::number(arg(a, 0).as_str().map_or(0.0, |s| s.len() as f64)))
 }
 
 fn str_unit(_: &mut Vm, a: &[Value]) -> JsResult<Value> {
@@ -196,7 +196,7 @@ fn str_unit(_: &mut Vm, a: &[Value]) -> JsResult<Value> {
         Some(s) if k >= 0.0 && k < s.len() as f64 => s.units()[k as usize] as f64,
         _ => f64::NAN,
     };
-    Ok(Value::Num(r))
+    Ok(super::number(r))
 }
 
 fn own_get(vm: &mut Vm, a: &[Value]) -> JsResult<Value> {
@@ -235,7 +235,7 @@ fn install(vm: &mut Vm, a: &[Value]) -> JsResult<Value> {
     };
     let f = obj_of(vm, &arg(a, 2))?;
     let len = num_of(&arg(a, 3));
-    f.set_raw("length", Value::Num(len), CONFIGURABLE);
+    f.set_raw("length", super::number(len), CONFIGURABLE);
     f.set_raw("name", Value::str(&name), CONFIGURABLE);
     holder.set_raw(name.as_str(), Value::Obj(f), HIDDEN);
     if let Some(k) = hof_key(&name) {
@@ -270,7 +270,7 @@ impl Hof {
     }
 
     fn call(&self, vm: &mut Vm, v: Value, k: f64) -> JsResult<Value> {
-        vm.call(&self.cb, &self.this, &[v, Value::Num(k), Value::Obj(self.o)])
+        vm.call(&self.cb, &self.this, &[v, super::number(k), Value::Obj(self.o)])
     }
 }
 
@@ -343,11 +343,11 @@ fn find_from(vm: &mut Vm, a: &[Value]) -> JsResult<Value> {
     while k < h.len {
         let v = get_index(vm, &h.o, k)?;
         if h.call(vm, v.clone(), k)?.to_boolean() {
-            return Ok(if index { Value::Num(k) } else { v });
+            return Ok(if index { super::number(k) } else { v });
         }
         k += 1.0;
     }
-    Ok(if index { Value::Num(-1.0) } else { Value::Undefined })
+    Ok(if index { Value::int(-1) } else { Value::Undefined })
 }
 
 fn reduce_from(vm: &mut Vm, a: &[Value]) -> JsResult<Value> {
@@ -359,7 +359,7 @@ fn reduce_from(vm: &mut Vm, a: &[Value]) -> JsResult<Value> {
     let h = Hof { o, len, cb: cb.clone(), this: Value::Undefined };
     while k < len {
         if let Some(v) = h.present(vm, k)? {
-            acc = vm.call(&cb, &Value::Undefined, &[acc, v, Value::Num(k), Value::Obj(o)])?;
+            acc = vm.call(&cb, &Value::Undefined, &[acc, v, super::number(k), Value::Obj(o)])?;
         }
         k += 1.0;
     }
@@ -373,7 +373,7 @@ fn reduce_start(vm: &mut Vm, a: &[Value]) -> JsResult<Value> {
     let mut k = 0.0;
     while k < len {
         if let Some(v) = h.present(vm, k)? {
-            let pair = vm.new_array(vec![v, Value::Num(k + 1.0)]);
+            let pair = vm.new_array(vec![v, super::number(k + 1.0)]);
             return Ok(Value::Obj(pair));
         }
         k += 1.0;
