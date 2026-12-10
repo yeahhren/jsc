@@ -237,12 +237,41 @@ fn origin(vm: &mut Vm, _: &Value, args: &[Value], _: Option<&Obj>) -> JsResult<V
 
 fn domain_to_ascii(vm: &mut Vm, _: &Value, args: &[Value], _: Option<&Obj>) -> JsResult<Value> {
     let d = usv(vm, &args.first().cloned().unwrap_or(Value::Undefined))?;
-    Ok(js(&quirks::domain_to_ascii(&d)))
+    let r = quirks::domain_to_ascii(&d);
+    if !r.is_empty() {
+        return Ok(js(&r));
+    }
+    match xn_host(&d) {
+        Some((sub, low)) if quirks::domain_to_ascii(&sub) == sub => Ok(js(&low)),
+        _ => Ok(js(&r)),
+    }
+}
+
+fn to_unicode(d: &str) -> String {
+    let r = quirks::domain_to_unicode(d);
+    if !r.is_empty() {
+        return r;
+    }
+    let Some((sub, low)) = xn_host(d) else { return r };
+    if quirks::domain_to_ascii(&sub) != sub {
+        return r;
+    }
+    low.split('.')
+        .map(|l| {
+            if l.starts_with("xn--") {
+                let u = quirks::domain_to_unicode(l);
+                if u.is_empty() { l.to_string() } else { u }
+            } else {
+                l.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(".")
 }
 
 fn domain_to_unicode(vm: &mut Vm, _: &Value, args: &[Value], _: Option<&Obj>) -> JsResult<Value> {
     let d = usv(vm, &args.first().cloned().unwrap_or(Value::Undefined))?;
-    Ok(js(&quirks::domain_to_unicode(&d)))
+    Ok(js(&to_unicode(&d)))
 }
 
 fn hexval(b: u8) -> Option<u8> {
@@ -474,7 +503,7 @@ fn file_path(vm: &mut Vm, _: &Value, args: &[Value], _: Option<&Obj>) -> JsResul
         return Ok(Value::Str(JsStr::new(decoded)));
     }
     if !hostname.is_empty() {
-        let host = quirks::domain_to_unicode(&units_to_string(hostname.units()));
+        let host = to_unicode(&units_to_string(hostname.units()));
         let mut out: Vec<u16> = vec![BACKSLASH, BACKSLASH];
         out.extend(host.encode_utf16());
         out.extend_from_slice(&decoded);

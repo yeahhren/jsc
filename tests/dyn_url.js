@@ -88,7 +88,8 @@ show("xn set host", () => { const u = new URL("https://a.com/p"); u.host = "XN--
 show("xn set hostname", () => { const u = new URL("https://a.com:9/p"); u.hostname = "xn--b.net"; return parts(u); });
 show("xn set path keeps", () => { const u = new URL("https://xn--a.com/p"); u.pathname = "/q"; u.searchParams.append("k", "v"); return parts(u); });
 show("xn set bad", () => { const u = new URL("https://a.com/p"); u.hostname = "xn--münchen.de"; return u.href; });
-show("xn file", () => url.fileURLToPath("file://xn--a.com/share/x", { windows: true }));
+show("xn domain", () => ["xn--a.com", "XN--A.com", "xn--ls8h.xn--a", "xn--münchen.de", "ex ample", "xn--zz"].map((d) => url.domainToUnicode(d) + "/" + url.domainToASCII(d)).join(" "));
+show("xn file",() => url.fileURLToPath("file://xn--a.com/share/x", { windows: true }));
 show("rel base URL obj", () => new URL("x", new URL("https://a.com/b/")).href);
 show("rel opaque base", () => new URL("x", "mailto:a@b"));
 show("err props", () => { try { new URL("nope", "bad"); } catch (e) { return e.code + " " + e.input + " " + e.base; } });
