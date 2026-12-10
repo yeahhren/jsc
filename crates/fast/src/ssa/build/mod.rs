@@ -1244,7 +1244,12 @@ impl<'a> Builder<'a> {
                 self.finish(Term::Branch { cond: Edge::of(st), t: tt, f: ft });
                 return Ok(true);
             }
-            _ => match crate::plan::generic_effect(op) {
+            _ => match match op {
+                Op::IterNextValue | Op::IterRest => Some((2, 3)),
+                Op::IterNextValueAt(k) | Op::IterRestAt(k) => Some((*k as usize + 2, *k as usize + 3)),
+                Op::InitFields => Some((2, 1)),
+                _ => crate::plan::generic_effect(op),
+            } {
                 Some((pops, pushes)) => {
                     if pops > 255 || pushes > 255 {
                         return unsupported("wide generic op");
