@@ -3,6 +3,7 @@ use crate::object::{Class, Obj, ObjData};
 use crate::property::{Prop, PropKey, ALL, WRITABLE};
 use crate::value::{JsResult, Value, View};
 use crate::vm::Vm;
+use std::cell::Cell;
 use std::hash::Hasher;
 
 pub const MAXD: usize = 8;
@@ -10,6 +11,7 @@ const POLY: usize = 8;
 const SAMPLE: u32 = 32;
 const K0: u32 = 16;
 const KMAX: u32 = 1 << 16;
+const MEGA_BITS: u32 = 12;
 const NONE: usize = usize::MAX;
 const STR_RECV: usize = 2;
 
@@ -45,6 +47,8 @@ pub struct Site {
     n: usize,
     ents: [Ent; POLY],
     hits: [u32; POLY],
+    mega: bool,
+    khash: u64,
     key: PropKey,
     miss: u32,
     k: u32,
@@ -101,6 +105,14 @@ pub fn key_hash(key: &PropKey) -> u64 {
         PropKey::Index(i) => h.write_u32(*i),
     }
     h.finish() | 1
+}
+
+fn key_eq(a: &PropKey, b: &PropKey) -> bool {
+    match (a, b) {
+        (PropKey::Str(x), PropKey::Str(y)) => x.ptr_eq(y) || x.units() == y.units(),
+        (PropKey::Sym(x), PropKey::Sym(y)) => x == y,
+        _ => false,
+    }
 }
 
 unsafe fn recv_shape(recv: &Value) -> usize {
@@ -326,12 +338,64 @@ pub unsafe fn exec_has(vm: &Vm, recv: &Value, e: &Ent) -> Option<bool> {
     }
 }
 
+struct MegaEnt {
+    op: u8,
+    khash: u64,
+    key: Option<PropKey>,
+    e: Ent,
+}
+
+thread_local! {
+    static MEGA: Cell<*mut MegaEnt> = const { Cell::new(std::ptr::null_mut()) };
+}
+
+fn mega_table() -> *mut MegaEnt {
+    MEGA.with(|m| {
+        let p = m.get();
+        if !p.is_null() {
+            return p;
+        }
+        let v: Vec<MegaEnt> = (0..1usize << MEGA_BITS).map(|_| MegaEnt { op: 0, khash: 0, key: None, e: EMPTY_ENT }).collect();
+        let p = Box::into_raw(v.into_boxed_slice()) as *mut MegaEnt;
+        m.set(p);
+        p
+    })
+}
+
+#[inline(always)]
+fn mega_index(op: Op, shape: usize, khash: u64) -> usize {
+    let x = (shape as u64 >> 3) ^ khash.rotate_left(17) ^ ((op as u64) << 7);
+    (x.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> (64 - MEGA_BITS)) as usize
+}
+
+pub unsafe fn mega_get(op: Op, shape: usize, khash: u64, key: &PropKey) -> Option<Ent> {
+    let t = mega_table();
+    let m = &*t.add(mega_index(op, shape, khash));
+    if m.op == op as u8 + 1 && m.e.shape == shape && m.khash == khash && m.key.as_ref().is_some_and(|k| key_eq(k, key)) {
+        return Some(m.e);
+    }
+    None
+}
+
+pub unsafe fn mega_put(op: Op, khash: u64, key: &PropKey, e: &Ent) {
+    let t = mega_table();
+    let m = &mut *t.add(mega_index(op, e.shape, khash));
+    m.op = op as u8 + 1;
+    m.khash = khash;
+    if !m.key.as_ref().is_some_and(|k| key_eq(k, key)) {
+        m.key = Some(key.clone());
+    }
+    m.e = *e;
+}
+
 unsafe fn site<'a>(c: &mut PropCache, key: &PropKey) -> &'a mut Site {
     if c.poly == 0 {
         let s = Box::new(Site {
             n: 0,
             ents: [EMPTY_ENT; POLY],
             hits: [0; POLY],
+            mega: false,
+            khash: key_hash(key),
             key: key.clone(),
             miss: 0,
             k: K0,
@@ -354,11 +418,14 @@ fn projectable(e: &Ent) -> bool {
 }
 
 impl Site {
-    fn add(&mut self, _op: Op, e: &Ent) {
+    fn add(&mut self, op: Op, e: &Ent) {
         if self.n < POLY {
             self.ents[self.n] = *e;
             self.hits[self.n] = 0;
             self.n += 1;
+        } else {
+            self.mega = true;
+            unsafe { mega_put(op, self.khash, &self.key, e) };
         }
     }
 
@@ -444,6 +511,13 @@ pub unsafe fn get(vm: *mut Vm, c: &mut PropCache, key: impl FnOnce() -> PropKey,
         if t.ents[i].shape == sh {
             let e = t.ents[i];
             if let Some(r) = exec_get_counted(vm, t, c, recv, &e) {
+                return Out::Done(r);
+            }
+        }
+    }
+    if t.mega && sh != 0 {
+        if let Some(e) = mega_get(Op::Get, sh, t.khash, &t.key) {
+            if let Some(r) = exec_get(vm, recv, &e) {
                 return Out::Done(r);
             }
         }
@@ -549,6 +623,13 @@ pub unsafe fn set(vm: *mut Vm, c: &mut PropCache, key: impl FnOnce() -> PropKey,
                 if let Some(r) = exec_set(vm, recv, v, &e) {
                     return Out::Done(r.map(|_| Value::Undefined));
                 }
+            }
+        }
+    }
+    if t.mega && sh != 0 {
+        if let Some(e) = mega_get(Op::Set, sh, t.khash, &t.key) {
+            if let Some(r) = exec_set(vm, recv, v, &e) {
+                return Out::Done(r.map(|_| Value::Undefined));
             }
         }
     }
