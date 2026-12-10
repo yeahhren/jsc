@@ -555,14 +555,8 @@ unsafe fn with_table<R>(o: &u64, is_map: bool, f: impl FnOnce(&mut crate::builti
 
 #[inline(always)]
 unsafe fn read_table<R>(o: &u64, is_map: bool, f: impl FnOnce(&crate::builtins::collections::Table) -> R) -> Option<R> {
-    use crate::builtins::collections::{MapData, SetData};
     let ob = val(o).as_object()?;
-    let d = ob.borrow();
-    match &d.class {
-        Class::Host(h) if is_map => h.downcast_ref::<MapData>().map(|m| f(&m.0)),
-        Class::Host(h) => h.downcast_ref::<SetData>().map(|s| f(&s.0)),
-        _ => None,
-    }
+    crate::builtins::collections::with_table_ref(ob, is_map, f)
 }
 
 #[no_mangle]
@@ -633,6 +627,34 @@ pub unsafe extern "C" fn ov_tni_json_parse(vm: *mut Vm, text: u64) -> u64 {
 #[no_mangle]
 pub unsafe extern "C" fn ov_tni_json_stringify(vm: *mut Vm, v: u64) -> u64 {
     finish(vm, call_original(&mut *vm, JSON_STRINGIFY, &Value::Undefined, std::slice::from_ref(val(&v))))
+}
+
+const OBJ_KEYS: usize = id_of("ov_tni_obj_keys");
+const OBJ_VALUES: usize = id_of("ov_tni_obj_values");
+const OBJ_ENTRIES: usize = id_of("ov_tni_obj_entries");
+
+unsafe fn own_list(vm: *mut Vm, o: u64, kind: u8, id: usize) -> u64 {
+    if let Some(ob) = val(&o).as_object() {
+        if let Some(v) = crate::builtins::object::own_list_fast(&mut *vm, ob, kind) {
+            return out(v);
+        }
+    }
+    finish(vm, call_original(&mut *vm, id, &Value::Undefined, std::slice::from_ref(val(&o))))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ov_tni_obj_keys(vm: *mut Vm, o: u64) -> u64 {
+    own_list(vm, o, 0, OBJ_KEYS)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ov_tni_obj_values(vm: *mut Vm, o: u64) -> u64 {
+    own_list(vm, o, 1, OBJ_VALUES)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ov_tni_obj_entries(vm: *mut Vm, o: u64) -> u64 {
+    own_list(vm, o, 2, OBJ_ENTRIES)
 }
 
 unsafe fn slow_bool(vm: *mut Vm, id: usize, o: &u64, args: &[Value]) -> i32 {
@@ -737,6 +759,9 @@ table! {
     ov_tni_set_delete, SetProto, "delete", Obj, [Any], Bool, MW, l::NONE;
     ov_tni_json_parse, Json, "parse", Void, [Str], Any, PJ, l::NONE;
     ov_tni_json_stringify, Json, "stringify", Void, [Any], Any, J, l::NONE;
+    ov_tni_obj_keys, ObjectCtor, "keys", Void, [Obj], Any, J, l::NONE;
+    ov_tni_obj_values, ObjectCtor, "values", Void, [Obj], Any, J, l::NONE;
+    ov_tni_obj_entries, ObjectCtor, "entries", Void, [Obj], Any, J, l::NONE;
 }
 
 const _: () = assert!(ARR_PUSH != usize::MAX && ARR_POP != usize::MAX && ARR_INDEX_OF2 != usize::MAX && ARR_INCLUDES2 != usize::MAX);

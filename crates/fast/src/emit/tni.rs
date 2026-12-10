@@ -16,6 +16,7 @@ fn holder_of(name: &[u16]) -> Option<Holder> {
         "Math" => Some(Holder::Math),
         "Number" => Some(Holder::Number),
         "JSON" => Some(Holder::Json),
+        "Object" => Some(Holder::ObjectCtor),
         _ => None,
     }
 }

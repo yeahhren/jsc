@@ -149,6 +149,16 @@ unsafe extern "C" fn fast_entries_of(vm: *mut Vm, _: *const Value, args: *const 
     fast_own(vm, args, argc, out, Kind::Entries)
 }
 
+pub(crate) fn own_list_fast(vm: &mut Vm, o: &Obj, kind: u8) -> Option<Value> {
+    let k = match kind {
+        0 => Kind::Keys,
+        1 => Kind::Values,
+        _ => Kind::Entries,
+    };
+    let items = enumerable_own_fast(vm, o, &k)?;
+    Some(Value::Obj(vm.new_array(items)))
+}
+
 pub fn fast_entries() -> [(&'static str, FastFn); 3] {
     [("keys", fast_keys as FastFn), ("values", fast_values as FastFn), ("entries", fast_entries_of as FastFn)]
 }

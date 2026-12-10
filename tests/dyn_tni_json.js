@@ -34,4 +34,19 @@ out.push(p);
 JSON.parse = saved;
 for (let i = 0; i < 300; i++) p = JSON.parse('[7]');
 out.push(JSON.stringify(p));
+const objs = [{ a: 1, b: 'x' }, [5, 6], { 2: 'two', 1: 'one', z: 0 }, Object.create({ inh: 1 }, { own: { value: 1, enumerable: true }, hid: { value: 2 } }), { get g() { return 'got'; } }, new Proxy({ p: 1 }, { ownKeys: () => ['p', 'q'], getOwnPropertyDescriptor: (t, k) => ({ value: k, enumerable: true, configurable: true }) })];
+let ol = '';
+for (let rep = 0; rep < 300; rep++) {
+  ol = '';
+  for (let i = 0; i < objs.length; i++) ol += JSON.stringify(Object.keys(objs[i])) + JSON.stringify(Object.values(objs[i])) + JSON.stringify(Object.entries(objs[i])) + ' ';
+}
+out.push(ol);
+out.push(JSON.stringify(Object.keys('ab')) + JSON.stringify(Object.values('ab')) + JSON.stringify(Object.entries(7)));
+try { Object.keys(null); } catch (e) { out.push(e.constructor.name); }
+const savedKeys = Object.keys;
+Object.keys = () => ['patched'];
+let pk;
+for (let i = 0; i < 300; i++) pk = Object.keys({ a: 1 });
+Object.keys = savedKeys;
+out.push(pk.join(',') + ' ' + Object.keys({ b: 2 }).join(','));
 console.log(out.join('\n'));

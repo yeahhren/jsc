@@ -81,6 +81,7 @@ pub enum Holder {
     Json,
     BufferProto,
     BufferCtor,
+    ObjectCtor,
 }
 
 #[derive(Clone, Copy)]
@@ -202,6 +203,7 @@ fn holder_obj(vm: &mut Vm, h: Holder) -> Option<Obj> {
         Holder::MapProto => vm.intr.protos.get("Map.prototype").cloned(),
         Holder::SetProto => vm.intr.protos.get("Set.prototype").cloned(),
         Holder::BufferProto | Holder::BufferCtor => None,
+        Holder::ObjectCtor => vm.intr.ctors.get("Object").cloned(),
     }
 }
 
