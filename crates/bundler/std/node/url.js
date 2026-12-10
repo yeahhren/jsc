@@ -48,6 +48,11 @@ function missingArgs(a, b) {
   return e;
 }
 
+const cProtocol = (c) => c[0].slice(0, c[1] + 1);
+const cHostname = (c) => c[0].slice(c[6], c[7]);
+const cPath = (c) => c[0].slice(c[10], c[11]);
+const cSearch = (c) => (c[12] - c[11] > 1 ? c[0].slice(c[11], c[12]) : "");
+
 let attachParams;
 let resetParams;
 let paramsList;
@@ -301,9 +306,12 @@ class URL {
     if (this.#dirty) this.#flush();
     const c = nUpdate(this.#c[0], kind, v);
     if (c === null) return;
-    const old = this.#c[8];
+    const old = cSearch(this.#c);
     this.#c = c;
-    if (this.#sp !== null && c[8] !== old) resetParams(this.#sp, c[8]);
+    if (this.#sp !== null) {
+      const s = cSearch(c);
+      if (s !== old) resetParams(this.#sp, s);
+    }
   }
   get href() {
     if (this.#dirty) this.#flush();
@@ -315,46 +323,46 @@ class URL {
     if (c === null) throw invalidUrl(v);
     this.#dirty = false;
     this.#c = c;
-    if (this.#sp !== null) resetParams(this.#sp, c[8]);
+    if (this.#sp !== null) resetParams(this.#sp, cSearch(c));
   }
   get origin() {
     const c = this.#c;
-    const p = c[1];
+    const p = cProtocol(c);
     const d = special[p];
-    if (d !== undefined && p !== "file:") return p + "//" + c[4];
-    if (p === "blob:" && c[7].length > 0) {
-      const out = URL.parse(c[7]);
+    if (d !== undefined && p !== "file:") return p + "//" + c[0].slice(c[6], c[9]);
+    if (p === "blob:" && c[11] > c[10]) {
+      const out = URL.parse(cPath(c));
       if (out !== null && (out.protocol === "http:" || out.protocol === "https:")) return out.protocol + "//" + out.host;
     }
     return "null";
   }
-  get protocol() { return this.#c[1]; }
+  get protocol() { return cProtocol(this.#c); }
   set protocol(v) { this.#set(1, `${v}`); }
-  get username() { return this.#c[2]; }
+  get username() { const c = this.#c; return c[0].slice(c[2], c[3]); }
   set username(v) { this.#set(2, `${v}`); }
-  get password() { return this.#c[3]; }
+  get password() { const c = this.#c; return c[0].slice(c[4], c[5]); }
   set password(v) { this.#set(3, `${v}`); }
-  get host() { return this.#c[4]; }
+  get host() { const c = this.#c; return c[0].slice(c[6], c[9]); }
   set host(v) { this.#set(4, `${v}`); }
-  get hostname() { return this.#c[5]; }
+  get hostname() { return cHostname(this.#c); }
   set hostname(v) { this.#set(5, `${v}`); }
-  get port() { return this.#c[6]; }
+  get port() { const c = this.#c; return c[0].slice(c[8], c[9]); }
   set port(v) { this.#set(6, `${v}`); }
-  get pathname() { return this.#c[7]; }
+  get pathname() { return cPath(this.#c); }
   set pathname(v) { this.#set(7, `${v}`); }
   get search() {
     if (this.#dirty) this.#flush();
-    return this.#c[8];
+    return cSearch(this.#c);
   }
   set search(v) { this.#set(8, `${v}`); }
   get searchParams() {
     if (this.#sp === null) {
-      this.#sp = new URLSearchParams(this.#c[8]);
+      this.#sp = new URLSearchParams(cSearch(this.#c));
       attachParams(this.#sp, this);
     }
     return this.#sp;
   }
-  get hash() { return this.#c[9]; }
+  get hash() { const c = this.#c; return c[0].length - c[12] > 1 ? c[0].slice(c[12]) : ""; }
   set hash(v) { this.#set(9, `${v}`); }
   toString() {
     if (this.#dirty) this.#flush();
@@ -397,8 +405,8 @@ function fileURLToPath(u, opts) {
   if (typeof u === "string") {
     const c = nParse(u);
     if (c === null) throw invalidUrl(u);
-    if (c[1] !== "file:") throw schemeError();
-    return nFilePath(c[7], c[5], win);
+    if (cProtocol(c) !== "file:") throw schemeError();
+    return nFilePath(cPath(c), cHostname(c), win);
   }
   if (!(u != null && u.href && u.protocol)) {
     const e = new TypeError('The "path" argument must be of type string or an instance of URL. Received ' + received(u));

@@ -21,36 +21,73 @@ fn units_to_string(u: &[u16]) -> String {
 }
 
 fn js(s: &str) -> Value {
-    if s.is_ascii() {
-        Value::Str(JsStr::from_latin1(s.as_bytes()))
-    } else {
-        Value::Str(JsStr::new(s.encode_utf16().collect()))
+    Value::Str(super::codec::str_to_js(s))
+}
+
+thread_local! {
+    static BASE: std::cell::RefCell<Option<(Vec<u16>, Url)>> = const { std::cell::RefCell::new(None) };
+}
+
+fn js_str(vm: &mut Vm, v: &Value) -> JsResult<JsStr> {
+    match v.view() {
+        View::Str(s) => Ok(s.clone()),
+        _ => vm.to_string(v),
     }
 }
 
-fn parse_url(vm: &mut Vm, args: &[Value]) -> JsResult<Option<Url>> {
-    let input = usv(vm, &args.first().cloned().unwrap_or(Value::Undefined))?;
+fn parse_url(vm: &mut Vm, args: &[Value]) -> JsResult<(Option<Url>, JsStr)> {
+    let input = js_str(vm, &args.first().cloned().unwrap_or(Value::Undefined))?;
+    let text = units_to_string(input.units());
     let base = args.get(1).cloned().unwrap_or(Value::Undefined);
     if base.is_undefined() {
-        return Ok(Url::parse(&input).ok());
+        return Ok((Url::parse(&text).ok(), input));
     }
-    let base = usv(vm, &base)?;
-    let Ok(b) = Url::parse(&base) else { return Ok(None) };
-    Ok(b.join(&input).ok())
+    let base = js_str(vm, &base)?;
+    let r = BASE.with(|c| {
+        let mut c = c.borrow_mut();
+        if let Some((k, b)) = c.as_ref() {
+            if k.as_slice() == base.units() {
+                return b.join(&text).ok();
+            }
+        }
+        let b = Url::parse(&units_to_string(base.units())).ok()?;
+        let r = b.join(&text).ok();
+        *c = Some((base.units().to_vec(), b));
+        r
+    });
+    Ok((r, input))
 }
 
-fn parts(vm: &mut Vm, u: &Url) -> Value {
+fn same(i: &[u16], s: &str) -> bool {
+    i.len() == s.len() && i.iter().zip(s.bytes()).all(|(&a, b)| a == b as u16)
+}
+
+fn parts(vm: &mut Vm, u: &Url, input: Option<&JsStr>) -> Value {
+    use ::url::Position as P;
+    let s = u.as_str();
+    let href = match input {
+        Some(i) if same(i.units(), s) => Value::Str(i.clone()),
+        _ => js(s),
+    };
+    let ascii = s.is_ascii();
+    let at = |p: P| -> Value {
+        let b = u[..p].len();
+        Value::Num(if ascii { b } else { s[..b].encode_utf16().count() } as f64)
+    };
     let items = vec![
-        js(quirks::href(u)),
-        js(quirks::protocol(u)),
-        js(quirks::username(u)),
-        js(quirks::password(u)),
-        js(quirks::host(u)),
-        js(quirks::hostname(u)),
-        js(quirks::port(u)),
-        js(quirks::pathname(u)),
-        js(quirks::search(u)),
-        js(quirks::hash(u)),
+        href,
+        at(P::AfterScheme),
+        at(P::BeforeUsername),
+        at(P::AfterUsername),
+        at(P::BeforePassword),
+        at(P::AfterPassword),
+        at(P::BeforeHost),
+        at(P::AfterHost),
+        at(P::BeforePort),
+        at(P::AfterPort),
+        at(P::BeforePath),
+        at(P::AfterPath),
+        at(P::AfterQuery),
     ];
     Value::Obj(vm.new_array(items))
 }
@@ -73,13 +110,13 @@ pub fn plain(name: &str) -> Option<(Native, u32, &'static str)> {
 
 fn parse(vm: &mut Vm, _: &Value, args: &[Value], _: Option<&Obj>) -> JsResult<Value> {
     match parse_url(vm, args)? {
-        Some(u) => Ok(parts(vm, &u)),
-        None => Ok(Value::Null),
+        (Some(u), input) => Ok(parts(vm, &u, Some(&input))),
+        (None, _) => Ok(Value::Null),
     }
 }
 
 fn can_parse(vm: &mut Vm, _: &Value, args: &[Value], _: Option<&Obj>) -> JsResult<Value> {
-    Ok(Value::Bool(parse_url(vm, args)?.is_some()))
+    Ok(Value::Bool(parse_url(vm, args)?.0.is_some()))
 }
 
 fn update(vm: &mut Vm, _: &Value, args: &[Value], _: Option<&Obj>) -> JsResult<Value> {
@@ -112,7 +149,7 @@ fn update(vm: &mut Vm, _: &Value, args: &[Value], _: Option<&Obj>) -> JsResult<V
     if !ok || u.as_str() == href {
         return Ok(Value::Null);
     }
-    Ok(parts(vm, &u))
+    Ok(parts(vm, &u, None))
 }
 
 fn origin(vm: &mut Vm, _: &Value, args: &[Value], _: Option<&Obj>) -> JsResult<Value> {
