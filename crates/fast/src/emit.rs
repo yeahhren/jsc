@@ -2995,6 +2995,17 @@ impl<'a, 'b> Emitter<'a, 'b> {
 
     fn emit_suspend(&mut self, pc: usize) {
         self.materialize_all();
+        if matches!(self.code.ops[pc], Op::Await) && matches!(self.code.kind, overture_engine::object::ClosureKind::Async | overture_engine::object::ClosureKind::AsyncArrow) {
+            let vm = self.vm;
+            let rec = self.b.use_var(self.co.unwrap());
+            let i = self.stack.len() - 1;
+            let src = self.pos(i);
+            let now = self.call("ov_r_await_now", &[vm, rec, src]).unwrap();
+            let g = self.blocks[&(pc + 1)];
+            let sus = self.blk();
+            self.b.ins().brif(now, g, &[], sus, &[]);
+            self.b.switch_to_block(sus);
+        }
         let out = self.out;
         if matches!(self.code.ops[pc], Op::GeneratorStart) {
             self.store_tag(out, 0);

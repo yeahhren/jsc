@@ -55,6 +55,39 @@ fn with_data<R>(o: &Obj, f: impl FnOnce(&mut PromiseData) -> R) -> Option<R> {
     }
 }
 
+thread_local! {
+    static CTOR_KEY: crate::property::PropKey = crate::property::PropKey::name("constructor");
+}
+
+pub fn promise_intact(vm: &Vm) -> bool {
+    let (Some(pp), Some(pc)) = (vm.intr.protos.get("Promise.prototype"), vm.intr.ctors.get("Promise")) else { return false };
+    let Some(p) = CTOR_KEY.with(|k| pp.get_own(k)) else { return false };
+    match p.into_slot() {
+        crate::property::Slot::Data(v) => matches!(v.view(), View::Obj(o) if o.ptr_eq(pc)),
+        _ => false,
+    }
+}
+
+pub fn fulfilled_plain(vm: &Vm, o: &Obj) -> Option<Value> {
+    let pp = vm.intr.protos.get("Promise.prototype")?;
+    {
+        let d = o.borrow();
+        if !d.proto.is_some_and(|p| p.ptr_eq(pp)) || CTOR_KEY.with(|k| d.props.get(k).is_some()) {
+            return None;
+        }
+    }
+    if !promise_intact(vm) {
+        return None;
+    }
+    with_data(o, |d| match &d.state {
+        State::Fulfilled(v) => {
+            d.handled = true;
+            Some(v.clone())
+        }
+        _ => None,
+    })?
+}
+
 pub fn is_promise(v: &Value) -> bool {
     matches!(v.view(), View::Obj(o) if with_data(o, |_| ()).is_some())
 }

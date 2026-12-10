@@ -122,6 +122,7 @@ pub struct Vm {
     pub await_callee: u64,
     pub await_realm: u32,
     pub await_serial: u32,
+    pub inline_rec: usize,
 }
 
 #[inline(never)]
@@ -212,6 +213,7 @@ impl Vm {
             await_callee: 0,
             await_realm: 0,
             await_serial: 0,
+            inline_rec: 0,
         };
         vm.sync_proto_words();
         vm.intr.array_proto.set_raw("length", Value::Num(0.0), crate::property::WRITABLE);

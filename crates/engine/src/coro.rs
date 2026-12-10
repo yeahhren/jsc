@@ -188,8 +188,27 @@ pub unsafe extern "C" fn ov_r_unwind(base: *mut Value, total: u32, exc: *mut Val
     st
 }
 
+#[no_mangle]
+pub unsafe extern "C" fn ov_r_await_now(vm: *mut Vm, rec: *mut CoRec, slot: *mut Value) -> u32 {
+    let vm = &mut *vm;
+    if vm.inline_rec != rec as usize || !vm.jobs.is_empty() {
+        return 0;
+    }
+    match (*slot).view() {
+        crate::value::View::Obj(o) => match crate::promise::fulfilled_plain(vm, o) {
+            Some(v) => {
+                *slot = v;
+                1
+            }
+            None => 0,
+        },
+        _ => 1,
+    }
+}
+
 pub fn symbols() -> Vec<(&'static str, usize)> {
     vec![
+        ("ov_r_await_now", ov_r_await_now as usize),
         ("ov_r_enter", ov_r_enter as usize),
         ("ov_r_restore", ov_r_restore as usize),
         ("ov_r_try", ov_r_try as usize),

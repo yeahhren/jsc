@@ -98,6 +98,7 @@ pub const HELPERS: &[(&str, &str, bool)] = &[
     ("ov_f_await_mark", "pp", false),
     ("ov_r_enter", "p;", false),
     ("ov_r_restore", "pppp", true),
+    ("ov_r_await_now", "ppp", true),
     ("ov_r_try", "pi;", false),
     ("ov_r_val", "pp", false),
     ("ov_r_save", "ppippi", false),

@@ -93,18 +93,7 @@ fn step_native(vm: &mut Vm, co: &AsyncCo, p: *mut CoRec, mode: Option<Resume>, a
     finish(vm, co, out)
 }
 
-thread_local! {
-    static CTOR_KEY: PropKey = PropKey::name("constructor");
-}
-
-fn promise_intact(vm: &Vm) -> bool {
-    let (Some(pp), Some(pc)) = (vm.intr.protos.get("Promise.prototype"), vm.intr.ctors.get("Promise")) else { return false };
-    let Some(p) = CTOR_KEY.with(|k| pp.get_own(k)) else { return false };
-    match p.into_slot() {
-        crate::property::Slot::Data(v) => matches!(v.view(), crate::value::View::Obj(o) if o.ptr_eq(pc)),
-        _ => false,
-    }
-}
+use crate::promise::promise_intact;
 
 pub fn start_native(vm: &mut Vm, f: &Obj, code: Rc<crate::bytecode::FuncCode>, cenv: Option<crate::env::Env>, this: &Value, rf: crate::fast::FastFn, args: &[Value], direct: bool) -> JsResult<Value> {
     let rec = CoRec::new(code, cenv, this.clone(), *f, rf);
@@ -134,7 +123,12 @@ impl HandlerFn for AsyncCo {
     fn resume(&self, vm: &mut Vm, v: Value, rejected: bool) -> JsResult<Value> {
         let mode = if rejected { Resume::Throw(v) } else { Resume::Next(v) };
         let pending = match self.rec_ptr() {
-            Some(p) => step_native(vm, self, p, Some(mode), &[]),
+            Some(p) => {
+                let prev = std::mem::replace(&mut vm.inline_rec, p as usize);
+                let r = step_native(vm, self, p, Some(mode), &[]);
+                vm.inline_rec = prev;
+                r
+            }
             None => {
                 let Some(frame) = self.frame.borrow_mut().take() else {
                     return Ok(Value::Undefined);
