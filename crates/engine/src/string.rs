@@ -24,7 +24,118 @@ thread_local! {
 struct Handle {
     rc: Cell<usize>,
     len: u32,
+    meta: Cell<u32>,
     buf: NonNull<Header>,
+}
+
+const M_ATOM: u32 = 1;
+const M_HASHED: u32 = 2;
+const M_SHIFT: u32 = 2;
+
+#[inline]
+fn hash_units(units: &[u16]) -> u32 {
+    let mut h: u64 = units.len() as u64;
+    let mut chunks = units.chunks_exact(4);
+    for c in &mut chunks {
+        let w = c[0] as u64 | (c[1] as u64) << 16 | (c[2] as u64) << 32 | (c[3] as u64) << 48;
+        h = (h.rotate_left(5) ^ w).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
+    }
+    for &u in chunks.remainder() {
+        h = (h.rotate_left(5) ^ u as u64).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
+    }
+    ((h >> 32) ^ h) as u32 >> M_SHIFT
+}
+
+struct Atoms {
+    slots: std::mem::ManuallyDrop<Vec<usize>>,
+    used: usize,
+}
+
+const TOMB: usize = 1;
+
+thread_local! {
+    static ATOMS: std::cell::UnsafeCell<Atoms> = const { std::cell::UnsafeCell::new(Atoms { slots: std::mem::ManuallyDrop::new(Vec::new()), used: 0 }) };
+}
+
+impl Atoms {
+    #[inline]
+    unsafe fn handle<'a>(p: usize) -> &'a Handle {
+        &*(p as *const Handle)
+    }
+
+    unsafe fn find(&self, units: &[u16], hash: u32) -> Option<usize> {
+        if self.slots.is_empty() {
+            return None;
+        }
+        let mask = self.slots.len() - 1;
+        let mut i = hash as usize & mask;
+        loop {
+            let p = *self.slots.get_unchecked(i);
+            if p == 0 {
+                return None;
+            }
+            if p != TOMB {
+                let h = Self::handle(p);
+                if h.meta.get() >> M_SHIFT == hash && h.len as usize == units.len() {
+                    let data = std::slice::from_raw_parts((h.buf.as_ptr() as *const u8).add(HEADER) as *const u16, h.len as usize);
+                    if data == units {
+                        return Some(p);
+                    }
+                }
+            }
+            i = (i + 1) & mask;
+        }
+    }
+
+    unsafe fn grow(&mut self) {
+        let live = self.slots.iter().filter(|p| **p > TOMB).count();
+        let cap = ((live + 1) * 2).next_power_of_two().max(256);
+        let old = std::mem::replace(&mut *self.slots, vec![0; cap]);
+        self.used = 0;
+        for p in old {
+            if p > TOMB {
+                self.put(p);
+            }
+        }
+    }
+
+    unsafe fn put(&mut self, p: usize) {
+        let mask = self.slots.len() - 1;
+        let mut i = (Self::handle(p).meta.get() >> M_SHIFT) as usize & mask;
+        while *self.slots.get_unchecked(i) > TOMB {
+            i = (i + 1) & mask;
+        }
+        if *self.slots.get_unchecked(i) == 0 {
+            self.used += 1;
+        }
+        *self.slots.get_unchecked_mut(i) = p;
+    }
+
+    unsafe fn insert(&mut self, p: usize) {
+        if (self.used + 1) * 4 >= self.slots.len() * 3 {
+            self.grow();
+        }
+        self.put(p);
+    }
+
+    unsafe fn remove(&mut self, p: usize) {
+        if self.slots.is_empty() {
+            return;
+        }
+        let mask = self.slots.len() - 1;
+        let mut i = (Self::handle(p).meta.get() >> M_SHIFT) as usize & mask;
+        loop {
+            let q = *self.slots.get_unchecked(i);
+            if q == 0 {
+                return;
+            }
+            if q == p {
+                *self.slots.get_unchecked_mut(i) = TOMB;
+                return;
+            }
+            i = (i + 1) & mask;
+        }
+    }
 }
 
 use crate::value::{PTR_MASK, T_STR, TAG_SHIFT};
@@ -39,7 +150,7 @@ fn new_handle(len: u32, buf: NonNull<Header>) -> NonNull<Handle> {
 }
 
 fn new_handle_raw(len: u32, buf: NonNull<Header>) -> NonNull<Handle> {
-    let h = Handle { rc: Cell::new(1), len, buf };
+    let h = Handle { rc: Cell::new(1), len, meta: Cell::new(0), buf };
     let head = FREE.with(|f| f.get());
     unsafe {
         if head.is_null() {
@@ -253,6 +364,76 @@ impl JsStr {
     pub fn ptr_eq(&self, other: &JsStr) -> bool {
         self.raw() == other.raw() && self.n() == other.n()
     }
+
+    #[inline(always)]
+    fn addr(&self) -> usize {
+        (self.ptr.as_ptr() as u64 & PTR_MASK) as usize
+    }
+
+    #[inline]
+    pub fn hash32(&self) -> u32 {
+        let m = self.h().meta.get();
+        if m & M_HASHED != 0 {
+            return m >> M_SHIFT;
+        }
+        self.hash_slow()
+    }
+
+    #[cold]
+    fn hash_slow(&self) -> u32 {
+        let h = hash_units(self.units());
+        let m = self.h().meta.get();
+        self.h().meta.set(m | M_HASHED | (h << M_SHIFT));
+        h
+    }
+
+    #[inline(always)]
+    pub fn is_atom(&self) -> bool {
+        self.h().meta.get() & M_ATOM != 0
+    }
+
+    #[inline(always)]
+    pub fn same(&self, other: &JsStr) -> bool {
+        self.ptr == other.ptr
+    }
+
+    pub fn atomize(self) -> JsStr {
+        if self.is_atom() {
+            return self;
+        }
+        let hash = self.hash32();
+        ATOMS.with(|a| unsafe {
+            let a = &mut *a.get();
+            if let Some(p) = a.find(self.units(), hash) {
+                let h = Atoms::handle(p);
+                h.rc.set(h.rc.get() + 1);
+                return JsStr { ptr: NonNull::new_unchecked((p as u64 | (T_STR << TAG_SHIFT)) as *mut Handle) };
+            }
+            let m = self.h().meta.get();
+            self.h().meta.set(m | M_ATOM);
+            a.insert(self.addr());
+            self
+        })
+    }
+
+    pub fn intern(units: &[u16]) -> JsStr {
+        let hash = hash_units(units);
+        ATOMS.with(|a| unsafe {
+            let a = &mut *a.get();
+            if let Some(p) = a.find(units, hash) {
+                let h = Atoms::handle(p);
+                h.rc.set(h.rc.get() + 1);
+                return JsStr { ptr: NonNull::new_unchecked((p as u64 | (T_STR << TAG_SHIFT)) as *mut Handle) };
+            }
+            let s = if units.len() == 1 && units[0] < 256 { Self::single(units[0]) } else { Self::from_slice(units) };
+            if s.is_atom() {
+                return s;
+            }
+            s.h().meta.set(M_ATOM | M_HASHED | (hash << M_SHIFT));
+            a.insert(s.addr());
+            s
+        })
+    }
 }
 
 struct Interned {
@@ -344,6 +525,10 @@ impl Drop for JsStr {
         let n = h.rc.get() - 1;
         if n == 0 {
             let buf = h.buf;
+            if h.meta.get() & M_ATOM != 0 {
+                let p = self.addr();
+                ATOMS.with(|a| unsafe { (*a.get()).remove(p) });
+            }
             free_handle(unsafe { NonNull::new_unchecked((self.ptr.as_ptr() as u64 & PTR_MASK) as *mut Handle) });
             release_buf(buf);
         } else {

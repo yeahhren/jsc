@@ -27,6 +27,7 @@ struct Parser<'a> {
     src: &'a [u16],
     pos: usize,
     record: bool,
+    fields: Vec<(PropKey, Value)>,
 }
 
 type PResult<T> = Result<T, String>;
@@ -121,8 +122,28 @@ impl<'a> Parser<'a> {
                 return self.error();
             }
         }
-        let text: String = self.src[start..self.pos].iter().map(|u| *u as u8 as char).collect();
-        Ok(Value::Num(text.parse::<f64>().unwrap_or(f64::NAN)))
+        let lit = &self.src[start..self.pos];
+        let (neg, ds) = if lit[0] == b'-' as u16 { (true, &lit[1..]) } else { (false, lit) };
+        if ds.len() <= 15 && ds.iter().all(|c| (b'0' as u16..=b'9' as u16).contains(c)) {
+            let mut n: i64 = 0;
+            for &c in ds {
+                n = n * 10 + (c - b'0' as u16) as i64;
+            }
+            let x = n as f64;
+            return Ok(Value::Num(if neg { -x } else { x }));
+        }
+        let mut buf = [0u8; 64];
+        let text: String;
+        let s = if lit.len() <= buf.len() {
+            for (o, u) in buf.iter_mut().zip(lit) {
+                *o = *u as u8;
+            }
+            unsafe { std::str::from_utf8_unchecked(&buf[..lit.len()]) }
+        } else {
+            text = lit.iter().map(|u| *u as u8 as char).collect();
+            text.as_str()
+        };
+        Ok(Value::Num(s.parse::<f64>().unwrap_or(f64::NAN)))
     }
 
     fn hex4(&mut self) -> PResult<u16> {
@@ -138,8 +159,39 @@ impl<'a> Parser<'a> {
         Ok(v)
     }
 
+    fn plain_end(&self) -> Option<usize> {
+        let rest = &self.src[self.pos..];
+        let i = rest.iter().position(|&c| c == 0x22 || c == 0x5C || c < 0x20)?;
+        if rest[i] == 0x22 {
+            Some(self.pos + i)
+        } else {
+            None
+        }
+    }
+
+    fn key(&mut self) -> PResult<PropKey> {
+        self.expect(b'"')?;
+        if let Some(end) = self.plain_end() {
+            let k = PropKey::from_units(&self.src[self.pos..end]);
+            self.pos = end + 1;
+            return Ok(k);
+        }
+        self.pos -= 1;
+        Ok(PropKey::from_jsstr(self.string()?))
+    }
+
     fn string(&mut self) -> PResult<JsStr> {
         self.expect(b'"')?;
+        if let Some(end) = self.plain_end() {
+            let units = &self.src[self.pos..end];
+            let s = match units.len() {
+                0 => JsStr::empty(),
+                1 => JsStr::single(units[0]),
+                _ => JsStr::from_slice(units),
+            };
+            self.pos = end + 1;
+            return Ok(s);
+        }
         let mut out: Vec<u16> = Vec::new();
         loop {
             let Some(c) = self.peek() else { return self.error() };
@@ -209,36 +261,53 @@ impl<'a> Parser<'a> {
 
     fn object(&mut self, vm: &mut Vm) -> PResult<(Value, Rec)> {
         self.expect(b'{')?;
-        let o = vm.new_object();
+        let base = self.fields.len();
         let mut entries = Vec::new();
         self.skip_ws();
         if self.peek() == Some(b'}' as u16) {
             self.pos += 1;
-            return Ok(self.finish_object(o, entries));
+            return Ok(self.finish_object(vm, base, entries));
         }
         loop {
             self.skip_ws();
-            let key = PropKey::from_jsstr(self.string()?);
+            let key = self.key()?;
             self.skip_ws();
             self.expect(b':')?;
-            let (v, r) = self.value(vm)?;
-            o.set_raw(key.clone(), v, crate::property::ALL);
+            let (v, r) = match self.value(vm) {
+                Ok(x) => x,
+                Err(e) => {
+                    self.fields.truncate(base);
+                    return Err(e);
+                }
+            };
             if self.record {
-                entries.push((key, r));
+                entries.push((key.clone(), r));
             }
+            self.fields.push((key, v));
             self.skip_ws();
             match self.peek() {
                 Some(c) if c == b',' as u16 => self.pos += 1,
                 Some(c) if c == b'}' as u16 => {
                     self.pos += 1;
-                    return Ok(self.finish_object(o, entries));
+                    return Ok(self.finish_object(vm, base, entries));
                 }
-                _ => return self.error(),
+                _ => {
+                    self.fields.truncate(base);
+                    return self.error();
+                }
             }
         }
     }
 
-    fn finish_object(&self, o: Obj, entries: Vec<(PropKey, Rec)>) -> (Value, Rec) {
+    fn finish_object(&mut self, vm: &mut Vm, base: usize, entries: Vec<(PropKey, Rec)>) -> (Value, Rec) {
+        let n = self.fields.len() - base;
+        let o = Obj::with_inline(Some(vm.intr.object_proto.clone()), crate::object::Class::Ordinary, n.max(2));
+        {
+            let mut d = o.borrow_mut();
+            for (k, v) in self.fields.drain(base..) {
+                d.props.insert(k, crate::property::Prop::data(v, crate::property::ALL));
+            }
+        }
         let v = Value::Obj(o);
         let rec = if self.record { Rec { value: v.clone(), source: None, elements: Vec::new(), entries } } else { Rec::none() };
         (v, rec)
@@ -290,7 +359,7 @@ fn revive_property(vm: &mut Vm, o: &Obj, key: PropKey, reviver: &Value, rec: &Re
 }
 
 fn parse_with(vm: &mut Vm, text: &JsStr, record: bool) -> JsResult<(Value, Rec)> {
-    let mut p = Parser { src: text.units(), pos: 0, record };
+    let mut p = Parser { src: text.units(), pos: 0, record, fields: Vec::new() };
     let result = p.value(vm).and_then(|v| {
         p.skip_ws();
         if p.pos < p.src.len() {

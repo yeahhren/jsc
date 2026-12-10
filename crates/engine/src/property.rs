@@ -14,19 +14,66 @@ pub const CONFIGURABLE: u8 = 4;
 pub const ALL: u8 = WRITABLE | ENUMERABLE | CONFIGURABLE;
 pub const HIDDEN: u8 = WRITABLE | CONFIGURABLE;
 
-#[derive(Clone, PartialEq, Eq, Hash)]
+#[derive(Clone)]
 pub enum PropKey {
     Index(u32),
     Str(JsStr),
     Sym(Symbol),
 }
 
+impl PartialEq for PropKey {
+    #[inline]
+    fn eq(&self, other: &PropKey) -> bool {
+        match (self, other) {
+            (PropKey::Str(a), PropKey::Str(b)) => a.same(b) || (!(a.is_atom() && b.is_atom()) && a == b),
+            (PropKey::Index(a), PropKey::Index(b)) => a == b,
+            (PropKey::Sym(a), PropKey::Sym(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+
+impl Eq for PropKey {}
+
+impl std::hash::Hash for PropKey {
+    #[inline]
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        match self {
+            PropKey::Index(i) => {
+                state.write_u8(0);
+                state.write_u32(*i);
+            }
+            PropKey::Str(s) => {
+                state.write_u8(1);
+                state.write_u32(s.hash32());
+            }
+            PropKey::Sym(s) => {
+                state.write_u8(2);
+                s.hash(state);
+            }
+        }
+    }
+}
+
 impl PropKey {
+    #[inline]
     pub fn from_jsstr(s: JsStr) -> PropKey {
+        if s.is_atom() {
+            return PropKey::Str(s);
+        }
         match s.array_index() {
             Some(i) => PropKey::Index(i),
-            None => PropKey::Str(s),
+            None => PropKey::Str(s.atomize()),
         }
+    }
+
+    pub fn from_units(units: &[u16]) -> PropKey {
+        if let Some(&c) = units.first() {
+            if (b'0' as u16..=b'9' as u16).contains(&c) {
+                return PropKey::from_jsstr(JsStr::from_slice(units));
+            }
+        }
+        PropKey::Str(JsStr::intern(units))
     }
 
     pub fn name(s: &str) -> PropKey {
