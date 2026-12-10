@@ -19,12 +19,13 @@ pub struct HttpState {
     pub pending: Vec<u8>,
     pub body: Body,
     pub failed: bool,
+    pub drop_rest: bool,
     pub fields: Vec<(Span, Span)>,
 }
 
 impl Default for HttpState {
     fn default() -> Self {
-        HttpState { pending: Vec::new(), body: Body::None, failed: false, fields: Vec::new() }
+        HttpState { pending: Vec::new(), body: Body::None, failed: false, drop_rest: false, fields: Vec::new() }
     }
 }
 
@@ -35,12 +36,11 @@ pub enum Fed {
 }
 
 impl Vm {
-    fn http_emit(&mut self, cb: &Value, this: &Value, ctx: &Value, args: &[Value]) -> JsResult<()> {
+    fn http_emit(&mut self, cb: &Value, this: &Value, ctx: &Value, args: &[Value]) -> JsResult<Value> {
         let prev = std::mem::replace(&mut self.async_ctx, ctx.clone());
         let r = self.call(cb, this, args);
         self.async_ctx = prev;
-        r?;
-        Ok(())
+        r
     }
 
     fn http_buf(&mut self, b: &[u8]) -> Value {
@@ -73,6 +73,10 @@ impl Vm {
                     pos += k;
                     let ev = if last { EV_BODY | EV_END } else { EV_BODY };
                     self.http_emit(cb, this, ctx, &[Value::Num(ev as f64), b])?;
+                    if last && st.drop_rest {
+                        st.drop_rest = false;
+                        return Ok(Fed::Consumed(input.len()));
+                    }
                 }
                 Body::Chunked(c) => {
                     if pos == input.len() {
@@ -91,10 +95,15 @@ impl Vm {
                             pos = p;
                             st.body = Body::None;
                             self.http_emit(cb, this, ctx, &[Value::Num(EV_END as f64)])?;
+                            if st.drop_rest {
+                                st.drop_rest = false;
+                                return Ok(Fed::Consumed(input.len()));
+                            }
                         }
                         Step::Error(code) => {
                             st.failed = true;
                             st.body = Body::None;
+                            st.drop_rest = false;
                             self.http_emit(cb, this, ctx, &[Value::Num(EV_ERROR as f64), Value::str(code)])?;
                             return Ok(Fed::Consumed(input.len()));
                         }
@@ -122,8 +131,16 @@ impl Vm {
                     pos += h.used;
                     if bits & B_UPGRADE != 0 {
                         let rest = self.http_buf(&input[pos..]);
-                        self.http_emit(cb, this, ctx, &[Value::Num(EV_UPGRADE as f64), method, url, Value::Num(bits as f64), Value::Obj(cap), rest])?;
-                        return Ok(Fed::Upgraded);
+                        let r = self.http_emit(cb, this, ctx, &[Value::Num(EV_UPGRADE as f64), method, url, Value::Num(bits as f64), Value::Obj(cap), rest])?;
+                        if !matches!(r.view(), View::Bool(true)) {
+                            return Ok(Fed::Upgraded);
+                        }
+                        if bits & B_BODY == 0 {
+                            return Ok(Fed::Consumed(input.len()));
+                        }
+                        st.body = if h.chunked { Body::Chunked(Chunked::default()) } else { Body::Length(h.content_length.unwrap_or(0)) };
+                        st.drop_rest = true;
+                        continue;
                     }
                     if bits & B_BODY != 0 {
                         st.body = if h.chunked { Body::Chunked(Chunked::default()) } else { Body::Length(h.content_length.unwrap_or(0)) };

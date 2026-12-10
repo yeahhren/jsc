@@ -46,6 +46,7 @@ class Parser {
     this.chunkState = "size";
     this.headReq = false;
     this.upgraded = false;
+    this.dropRest = false;
   }
   feed(data) {
     this.buf = this.buf.length ? Buffer.concat([this.buf, data]) : data;
@@ -114,6 +115,7 @@ class Parser {
   _end() {
     this.state = "head";
     this.chunkState = "size";
+    if (this.dropRest) { this.dropRest = false; this.buf = EMPTY; }
     this.h.onEnd();
   }
   finish() {
@@ -131,10 +133,12 @@ class Parser {
     const noBody = this.kind === "response" && (this.headReq || info.status === 204 || info.status === 304 || info.status === 101);
     const skip = this.h.onHead(info);
     if (info.upgrade && (this.kind === "request" || info.status === 101)) {
-      this.upgraded = true;
-      this.h.onUpgrade(this.buf);
-      this.buf = EMPTY;
-      return false;
+      if (this.h.onUpgrade(this.buf) !== true) {
+        this.upgraded = true;
+        this.buf = EMPTY;
+        return false;
+      }
+      this.dropRest = true;
     }
     if (noBody || skip) { this._end(); return true; }
     if (chunked) { this.state = "chunked"; this.chunkState = "size"; }
@@ -1070,22 +1074,13 @@ function onUpgradeHead(st, req, bits, rest) {
   if (server.listenerCount(ev) > 0) {
     detachConn(st);
     server.emit(ev, req, sock, rest);
-    return;
+    return false;
   }
-  if (connect) { sock.destroy(); return; }
+  if (connect) { sock.destroy(); return false; }
   req.upgrade = false;
-  if (st.native) {
-    st.native = false;
-    sock._httpOff();
-    const parser = makeParser(st);
-    headCommon(st, req, bits & ~B_UPGRADE);
-    onBodyEnd(st);
-    if (rest.length) parser.feed(rest);
-    sock._setRaw((d) => parser.feed(d));
-    return;
-  }
   headCommon(st, req, bits & ~B_UPGRADE);
-  onBodyEnd(st);
+  if (st.native && (bits & B_BODY) === 0 && !st.dead) onBodyEnd(st);
+  return true;
 }
 
 function onNativeHttp(f, a, b, c, d, e) {
@@ -1102,7 +1097,7 @@ function onNativeHttp(f, a, b, c, d, e) {
   }
   if ((f & EV_BODY) !== 0) { onBodyChunk(st, a); if ((f & EV_END) !== 0) onBodyEnd(st); return; }
   if (f === EV_END) { onBodyEnd(st); return; }
-  if (f === EV_UPGRADE) { onUpgradeHead(st, newIncoming(st.sock, a, b, c, d), c, e); return; }
+  if (f === EV_UPGRADE) return onUpgradeHead(st, newIncoming(st.sock, a, b, c, d), c, e);
   if (f === EV_ERROR) parseError(st, a);
 }
 
@@ -1122,7 +1117,7 @@ function makeParser(st) {
     },
     onBody(chunk) { onBodyChunk(st, chunk); },
     onEnd() { onBodyEnd(st); },
-    onUpgrade(rest) { onUpgradeHead(st, st.req, upBits, rest); },
+    onUpgrade(rest) { return onUpgradeHead(st, st.req, upBits, rest); },
     onError(e) { parseError(st, e.code); },
   });
   return parser;
