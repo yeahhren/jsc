@@ -288,26 +288,44 @@ pub fn str_to_js(s: &str) -> JsStr {
     if a == bytes.len() {
         return JsStr::from_latin1(bytes);
     }
-    let rest = &bytes[a..];
-    let n = a + rest.iter().filter(|&&b| (b as i8) >= -0x40).count() + rest.iter().filter(|&&b| b >= 0xF0).count();
-    JsStr::build(n, |d| {
-        for (o, &b) in d[..a].iter_mut().zip(&bytes[..a]) {
-            *o = b as u16;
+    let n = bytes.len();
+    let mut out: Vec<u16> = Vec::with_capacity(n);
+    unsafe {
+        let d = out.as_mut_ptr();
+        for k in 0..a {
+            *d.add(k) = bytes[k] as u16;
         }
+        let mut w = a;
         let mut i = a;
-        for c in s[a..].chars() {
-            let c = c as u32;
-            if c < 0x10000 {
-                d[i] = c as u16;
+        while i < n {
+            let b0 = *bytes.get_unchecked(i);
+            if b0 < 0x80 {
+                *d.add(w) = b0 as u16;
+                w += 1;
                 i += 1;
-            } else {
-                let c = c - 0x10000;
-                d[i] = 0xD800 | (c >> 10) as u16;
-                d[i + 1] = 0xDC00 | (c & 0x3FF) as u16;
+            } else if b0 < 0xE0 {
+                let b1 = *bytes.get_unchecked(i + 1);
+                *d.add(w) = ((b0 as u16 & 0x1F) << 6) | (b1 as u16 & 0x3F);
+                w += 1;
                 i += 2;
+            } else if b0 < 0xF0 {
+                let b1 = *bytes.get_unchecked(i + 1);
+                let b2 = *bytes.get_unchecked(i + 2);
+                *d.add(w) = ((b0 as u16 & 0x0F) << 12) | ((b1 as u16 & 0x3F) << 6) | (b2 as u16 & 0x3F);
+                w += 1;
+                i += 3;
+            } else {
+                let c = ((b0 as u32 & 0x07) << 18) | ((*bytes.get_unchecked(i + 1) as u32 & 0x3F) << 12) | ((*bytes.get_unchecked(i + 2) as u32 & 0x3F) << 6) | (*bytes.get_unchecked(i + 3) as u32 & 0x3F);
+                let c = c - 0x10000;
+                *d.add(w) = 0xD800 | (c >> 10) as u16;
+                *d.add(w + 1) = 0xDC00 | (c & 0x3FF) as u16;
+                w += 2;
+                i += 4;
             }
         }
-    })
+        out.set_len(w);
+    }
+    JsStr::new(out)
 }
 
 pub fn utf8_decode_into(bytes: &[u8], out: &mut Vec<u16>) {

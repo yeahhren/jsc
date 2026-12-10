@@ -126,6 +126,9 @@ fn run(vm: &mut Vm, b: &[u8], kind: u32, fatal: bool, ignore_bom: bool, stream: 
         0 => {
             let b = if !ignore_bom && b.starts_with(&[0xEF, 0xBB, 0xBF]) { &b[3..] } else { b };
             if !stream {
+                if b.is_ascii() {
+                    return Ok((Value::Str(JsStr::from_latin1(b)), 0));
+                }
                 if let Ok(s) = std::str::from_utf8(b) {
                     return Ok((Value::Str(codec::str_to_js(s)), 0));
                 }
