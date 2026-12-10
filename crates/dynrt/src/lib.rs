@@ -27,6 +27,8 @@ extern "C" {
     static ov_shape_keys_len: u64;
     static ov_prime: u8;
     static ov_prime_len: u64;
+    static ov_facts: u8;
+    static ov_facts_len: u64;
     static ov_options: u8;
     static ov_options_len: u64;
     static ov_stackmap: u8;
@@ -127,6 +129,12 @@ fn run() -> i32 {
         }
     };
     attach_native(&code);
+    unsafe {
+        let fb = std::slice::from_raw_parts(&ov_facts as *const u8, ov_facts_len as usize);
+        if let Some(f) = overture_fast::facts::Facts::decode(fb) {
+            overture_fast::facts::install(f);
+        }
+    }
     register_stackmap(&code);
     #[cfg(windows)]
     let sampler = prof::start();

@@ -171,6 +171,7 @@ define_options! {
     opt_poly_inline: bool = true, "opt.poly-inline", "Probe polymorphic property caches and call accessors inline in native code";
     opt_arg_elim: bool = true, "opt.arg-elim", "Read non-escaping arguments and rest parameters from the frame and forward them to calls without allocating";
     opt_call_link: bool = true, "opt.call-link", "Call any closure of a compiled function directly from call sites";
+    opt_facts: bool = true, "opt.facts", "Run the whole-program fact analysis (call graph, argument and return types, constant bindings)";
     opt_fast: bool = true, "opt.fast", "Use the native code tier";
     opt_fast_max: usize = usize::MAX, "opt.fast-max", "Compile at most this many functions natively";
     opt_fast_skip: Vec<String> = Vec::new(), "opt.fast-skip", "Functions to leave out of the native tier (names separated by +)";

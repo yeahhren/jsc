@@ -1,5 +1,6 @@
 pub mod argelim;
 pub mod emit;
+pub mod facts;
 pub mod pcmap;
 pub mod tier;
 pub mod plan;

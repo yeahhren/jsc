@@ -37,6 +37,10 @@ pub fn native_object(root: &Rc<FuncCode>, image: &[u8], inline_targets: &[Vec<us
     let mut site_rows: Vec<[Option<cranelift_module::DataId>; crate::fast::SITE_COLS]> = Vec::with_capacity(all.len());
     let predict_on = overture_base::options().opt_predict;
     let prediction = if predict_on { crate::fast::predict::run(&all) } else { crate::fast::predict::Prediction::default() };
+    let facts = crate::fast::facts::analyze(&all);
+    if overture_base::log::enabled(overture_base::log::Level::Debug, "facts") {
+        overture_base::log::debug("facts", format_args!("{}", facts.summary()));
+    }
     if overture_base::log::enabled(overture_base::log::Level::Debug, "predict") {
         overture_base::log::debug("predict", format_args!("predict: {} shapes {:?}", prediction.shapes.len(), prediction.shapes));
         for (i, f) in prediction.funcs.iter().enumerate() {
@@ -256,6 +260,17 @@ pub fn native_object(root: &Rc<FuncCode>, image: &[u8], inline_targets: &[Vec<us
     d.define((prime.len() as u64).to_le_bytes().to_vec().into_boxed_slice());
     d.set_align(8);
     module.define_data(prl, &d)?;
+    let fb = facts.encode();
+    let fd = module.declare_data("ov_facts", Linkage::Export, false, false)?;
+    let mut d = DataDescription::new();
+    d.define(fb.clone().into_boxed_slice());
+    d.set_align(8);
+    module.define_data(fd, &d)?;
+    let fdl = module.declare_data("ov_facts_len", Linkage::Export, false, false)?;
+    let mut d = DataDescription::new();
+    d.define((fb.len() as u64).to_le_bytes().to_vec().into_boxed_slice());
+    d.set_align(8);
+    module.define_data(fdl, &d)?;
     let baked = overture_base::options().baked();
     let ob = module.declare_data("ov_options", Linkage::Export, false, false)?;
     let mut d = DataDescription::new();
