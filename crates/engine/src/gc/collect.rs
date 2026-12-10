@@ -220,6 +220,7 @@ unsafe fn finalize(p: usize) {
 
 struct Minor<'a> {
     work: &'a mut Vec<usize>,
+    surv: &'a mut Vec<usize>,
 }
 
 impl Minor<'_> {
@@ -231,6 +232,7 @@ impl Minor<'_> {
         }
         (*h).set_flag(F_MARK);
         self.work.push(p);
+        self.surv.push(p);
     }
 }
 
@@ -358,7 +360,9 @@ pub unsafe fn minor(vm: &mut Vm) {
     let mut stack_idx: Vec<usize> = Vec::new();
     scan_stack(&mut |w| handle_roots(w, &mut |i| stack_idx.push(i)));
     scan_ranges(&mut |w| handle_roots(w, &mut |i| stack_idx.push(i)));
-    let mut m = Minor { work: &mut work };
+    let mut surv = std::mem::take(&mut *std::ptr::addr_of_mut!(SURV));
+    surv.clear();
+    let mut m = Minor { work: &mut work, surv: &mut surv };
     for i in stack_idx.iter() {
         m.visit(*i);
     }
@@ -386,7 +390,8 @@ pub unsafe fn minor(vm: &mut Vm) {
         !(*h).has(F_OLD | F_MARK)
     });
     crate::coro::clear_dirty();
-    let promoted = finish_young();
+    let promoted = finish_young(&surv, std::mem::replace(&mut *std::ptr::addr_of_mut!(EAGER), false));
+    *std::ptr::addr_of_mut!(SURV) = surv;
     c.promoted += promoted;
     c.minors += 1;
     GC_REQUESTED = false;
@@ -399,49 +404,128 @@ pub unsafe fn minor(vm: &mut Vm) {
     }
 }
 
-unsafe fn finish_young() -> usize {
+static mut SURV: Vec<usize> = Vec::new();
+pub static mut EAGER: bool = false;
+
+unsafe fn finish_young(surv: &[usize], eager: bool) -> usize {
     let sp = &mut *SPACE.get();
-    let touched = std::mem::take(&mut sp.touched);
+    for &(a, b) in sp.young.iter() {
+        space::clear_starts(a, b);
+    }
+    sp.young.clear();
     let mut promoted = 0usize;
-    for ri in touched {
+    for &p in surv {
+        let h = header(p);
+        let unswept = sp.regions[region_index(p)].flags & RF_UNSWEPT != 0;
+        (*h).clear_flag(F_MARK | F_REMEMBERED);
+        (*h).set_flag(F_OLD);
+        if MARKING {
+            (*h).set_flag(F_MARK | F_GRAY);
+            coll().gray.push(p);
+        } else if unswept {
+            (*h).set_flag(F_MARK);
+        }
+        promoted += (*h).size as usize;
+        space::set_start(p);
+    }
+    let old = std::mem::take(&mut sp.lazy);
+    for ri in old {
+        let r = sp.regions[ri as usize];
+        if r.kind == R_FREE || r.flags & RF_LAZY == 0 || r.flags & RF_TOUCHED != 0 {
+            continue;
+        }
+        complete_lazy(ri, true);
+    }
+    let touched = std::mem::take(&mut sp.touched);
+    for &ri in touched.iter() {
         let r = &mut sp.regions[ri as usize];
         r.flags &= !RF_TOUCHED;
         if r.kind == R_FREE {
             continue;
         }
-        let unswept = r.flags & RF_UNSWEPT != 0;
-        let mut alive = false;
-        for_each_cell(ri, |cp, h| {
-            if h.has(F_DEAD) {
-                return;
+        r.flags = (r.flags | RF_LAZY) & !RF_QUEUED;
+        r.sweep = 0;
+        sp.holes[ri as usize].clear();
+        sp.lazy.push(ri);
+    }
+    sp.touched = touched;
+    sp.touched.clear();
+    if eager {
+        let all = std::mem::take(&mut sp.lazy);
+        for ri in all {
+            if sp.regions[ri as usize].flags & RF_LAZY != 0 {
+                complete_lazy(ri, true);
             }
-            if h.has(F_OLD) {
-                alive = true;
-                return;
-            }
-            let p = cp as usize;
-            if h.has(F_MARK) {
-                alive = true;
-                h.clear_flag(F_MARK | F_REMEMBERED);
-                h.set_flag(F_OLD);
-                if MARKING {
-                    h.set_flag(F_MARK | F_GRAY);
-                    coll().gray.push(p);
-                } else if unswept {
-                    h.set_flag(F_MARK);
-                }
-                promoted += h.size as usize;
-            } else {
-                finalize(p);
-            }
-        });
-        if !alive || rebuild_holes(ri) == 0 {
-            release_region(ri);
         }
     }
     sp.young_bytes = 0;
     sp.old_bytes += promoted;
     promoted
+}
+
+pub(crate) unsafe fn complete_lazy(ri: u32, rebuild: bool) {
+    let sp = &mut *SPACE.get();
+    let start = region_start(ri as usize);
+    let top = sp.regions[ri as usize].top as usize;
+    let mut off = sp.regions[ri as usize].sweep as usize;
+    while off < top {
+        let h = (start + off) as *mut Header;
+        let size = (*h).size as usize;
+        if !(*h).has(F_DEAD | F_OLD) {
+            finalize(start + off + HEADER);
+        }
+        off += size;
+    }
+    sp.regions[ri as usize].flags &= !RF_LAZY;
+    if rebuild && rebuild_holes(ri) == 0 && sp.buf_region != ri {
+        release_region(ri);
+    }
+}
+
+pub(crate) unsafe fn lazy_next(ri: u32, want: usize) -> Option<(usize, usize, bool)> {
+    let sp = &mut *SPACE.get();
+    let start = region_start(ri as usize);
+    let top = sp.regions[ri as usize].top as usize;
+    let mut off = sp.regions[ri as usize].sweep as usize;
+    let need = want.max(LAZY_CHUNK);
+    let small = want.max(MIN_HOLE);
+    let mut run = usize::MAX;
+    while off < top {
+        let h = (start + off) as *mut Header;
+        let size = (*h).size as usize;
+        if (*h).has(F_DEAD) || !(*h).has(F_OLD) {
+            if !(*h).has(F_DEAD) {
+                finalize(start + off + HEADER);
+            }
+            if run == usize::MAX {
+                run = off;
+            }
+            off += size;
+            if off - run >= need {
+                sp.regions[ri as usize].sweep = off as u32;
+                return Some((start + run, start + off, false));
+            }
+        } else {
+            if run != usize::MAX {
+                if off - run >= small {
+                    sp.regions[ri as usize].sweep = off as u32;
+                    return Some((start + run, start + off, false));
+                }
+                space::filler(start + run, off - run);
+                run = usize::MAX;
+            }
+            off += size;
+        }
+    }
+    let tail = if run == usize::MAX { top } else { run };
+    let r = &mut sp.regions[ri as usize];
+    r.flags &= !RF_LAZY;
+    r.top = tail as u32;
+    r.sweep = tail as u32;
+    if REGION - tail >= want {
+        return Some((start + tail, start + REGION, true));
+    }
+    None
 }
 
 pub unsafe fn start_major(vm: &mut Vm) {
@@ -536,6 +620,7 @@ unsafe fn drain(budget_us: u64, m: &mut Major) -> bool {
 
 unsafe fn finish_marking(vm: &mut Vm) {
     let c = coll();
+    EAGER = true;
     minor(vm);
     let mut stack_idx: Vec<usize> = Vec::new();
     scan_stack(&mut |w| handle_roots(w, &mut |i| stack_idx.push(i)));
@@ -596,6 +681,9 @@ unsafe fn sweep_step(budget_us: u64) -> bool {
         let sp = &mut *SPACE.get();
         if sp.regions[ri as usize].kind == R_FREE || sp.regions[ri as usize].flags & RF_UNSWEPT == 0 {
             continue;
+        }
+        if sp.regions[ri as usize].flags & RF_LAZY != 0 {
+            complete_lazy(ri, false);
         }
         let mut live = 0usize;
         let mut freed = 0usize;
@@ -788,7 +876,9 @@ pub unsafe fn verify_heap(label: &'static str) {
             }
             let idx = _p as usize;
             if !space::is_cell_start(idx) {
-                stale += 1;
+                if !space::lazy_dead(idx, h) {
+                    stale += 1;
+                }
                 return;
             }
             if c.phase == P_SWEEP && unswept_dead(h) {
@@ -846,6 +936,9 @@ pub fn poll(vm: &mut Vm) {
             }
         }
         if want {
+            if !space::requested() {
+                EAGER = true;
+            }
             if c.verify {
                 verify_heap("pre-minor");
             }

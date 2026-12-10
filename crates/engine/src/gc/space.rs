@@ -15,6 +15,8 @@ pub const RF_PINNED: u8 = 1;
 pub const RF_TOUCHED: u8 = 2;
 pub const RF_UNSWEPT: u8 = 4;
 pub const RF_QUEUED: u8 = 8;
+pub const RF_LAZY: u8 = 16;
+pub const LAZY_CHUNK: usize = 16 << 10;
 
 #[derive(Clone, Copy)]
 pub struct Region {
@@ -22,6 +24,7 @@ pub struct Region {
     pub flags: u8,
     pub top: u32,
     pub live: u32,
+    pub sweep: u32,
 }
 
 pub struct Space {
@@ -32,6 +35,8 @@ pub struct Space {
     pub free: Vec<u32>,
     pub recycle: Vec<u32>,
     pub touched: Vec<u32>,
+    pub lazy: Vec<u32>,
+    pub young: Vec<(usize, usize)>,
     pub committed_regions: usize,
     pub committed: Vec<bool>,
     pub cur: usize,
@@ -54,6 +59,8 @@ pub static SPACE: Global<Space> = Global::new(Space {
     free: Vec::new(),
     recycle: Vec::new(),
     touched: Vec::new(),
+    lazy: Vec::new(),
+    young: Vec::new(),
     committed_regions: 0,
     committed: Vec::new(),
     cur: 0,
@@ -98,7 +105,7 @@ pub unsafe fn init(young_mb: usize) {
         std::process::abort();
     }
     s.starts = bm as usize;
-    s.regions = vec![Region { kind: R_FREE, flags: 0, top: 0, live: 0 }; n];
+    s.regions = vec![Region { kind: R_FREE, flags: 0, top: 0, live: 0, sweep: 0 }; n];
     s.committed = vec![false; n];
     s.holes = (0..n).map(|_| Vec::new()).collect();
     s.free = (0..n as u32).rev().collect();
@@ -156,7 +163,7 @@ unsafe fn take_region(s: &mut Space) -> u32 {
         s.committed[i as usize] = true;
     }
     std::ptr::write_bytes((s.starts + (i as usize) * BITMAP) as *mut u8, 0, BITMAP);
-    s.regions[i as usize] = Region { kind: R_USED, flags: 0, top: 0, live: 0 };
+    s.regions[i as usize] = Region { kind: R_USED, flags: 0, top: 0, live: 0, sweep: 0 };
     s.used_regions += 1;
     i
 }
@@ -190,7 +197,7 @@ pub unsafe fn release_region(i: u32) {
     if r.kind == R_FREE {
         return;
     }
-    *r = Region { kind: R_FREE, flags: 0, top: 0, live: 0 };
+    *r = Region { kind: R_FREE, flags: 0, top: 0, live: 0, sweep: 0 };
     s.used_regions -= 1;
     s.holes[i as usize].clear();
     if s.buf_region == i {
@@ -202,7 +209,7 @@ pub unsafe fn release_region(i: u32) {
 }
 
 #[inline(always)]
-unsafe fn filler(addr: usize, size: usize) {
+pub unsafe fn filler(addr: usize, size: usize) {
     (addr as *mut Header).write(Header::new(0, 0, F_DEAD, size));
 }
 
@@ -218,6 +225,9 @@ pub unsafe fn close_alloc() {
         filler(s.cur, s.lim - s.cur);
     }
     s.young_bytes += s.cur - s.buf_start;
+    if s.cur > s.buf_start {
+        s.young.push((s.buf_start, s.cur));
+    }
     s.buf_region = u32::MAX;
     s.cur = 0;
     s.lim = 0;
@@ -258,6 +268,24 @@ unsafe fn alloc_young_slow(size: usize) -> *mut u8 {
     close_alloc();
     if s.young_bytes >= s.young_budget {
         GC_REQUESTED = true;
+    }
+    while let Some(&ri) = s.lazy.last() {
+        let r = s.regions[ri as usize];
+        if r.kind == R_FREE || r.flags & RF_LAZY == 0 {
+            s.lazy.pop();
+            continue;
+        }
+        match super::collect::lazy_next(ri, size) {
+            Some((a, b, fresh)) => {
+                open_buf(s, ri, a, b, fresh);
+                let p = s.cur;
+                s.cur += size;
+                return p as *mut u8;
+            }
+            None => {
+                s.lazy.pop();
+            }
+        }
     }
     while let Some(&ri) = s.recycle.last() {
         let r = s.regions[ri as usize];
@@ -380,6 +408,31 @@ pub unsafe fn clear_start(p: usize) {
     let s = &*SPACE.get();
     let o = (p - s.base) >> 4;
     *(s.starts as *mut u64).add(o >> 6) &= !(1u64 << (o & 63));
+}
+
+pub unsafe fn clear_starts(a: usize, b: usize) {
+    let s = &*SPACE.get();
+    let bm = s.starts as *mut u64;
+    let mut o = (a + HEADER - s.base) >> 4;
+    let e = (b - s.base) >> 4;
+    while o < e {
+        let w = o >> 6;
+        let lo = o & 63;
+        let n = (e - o).min(64 - lo);
+        let m = if n == 64 { u64::MAX } else { ((1u64 << n) - 1) << lo };
+        *bm.add(w) &= !m;
+        o += n;
+    }
+}
+
+pub unsafe fn lazy_dead(p: usize, h: &Header) -> bool {
+    let s = &*SPACE.get();
+    let i = region_index(p);
+    if i >= s.regions.len() {
+        return false;
+    }
+    let r = s.regions[i];
+    r.flags & RF_LAZY != 0 && p - HEADER - region_start(i) >= r.sweep as usize && !h.has(super::handle::F_OLD)
 }
 
 pub fn find_cell(a: usize) -> Option<usize> {
