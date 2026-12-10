@@ -257,6 +257,14 @@ pub unsafe extern "C" fn ov_f_typeofglobal(vm: *mut Vm, ctx: *const FastCtx, idx
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn ov_f_str_eq(ctx: *const FastCtx, idx: u32, a: *const Value) -> u32 {
+    match (*a).as_str() {
+        Some(x) => (*x == code(ctx).strs[idx as usize]) as u32,
+        None => 0,
+    }
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn ov_f_typeof_obj(a: *const Value) -> u32 {
     match (*a).as_object() {
         Some(o) if o.is_html_dda() => 2,
@@ -1218,6 +1226,7 @@ fn symbols_core() -> Vec<(&'static str, usize)> {
         ("ov_f_setglobal_cached", ov_f_setglobal_cached as usize),
         ("ov_f_typeofglobal", ov_f_typeofglobal as usize),
         ("ov_f_typeof_obj", ov_f_typeof_obj as usize),
+        ("ov_f_str_eq", ov_f_str_eq as usize),
         ("ov_f_getglobal_cached", ov_f_getglobal_cached as usize),
         ("ov_f_getprop", ov_f_getprop as usize),
         ("ov_f_setprop", ov_f_setprop as usize),

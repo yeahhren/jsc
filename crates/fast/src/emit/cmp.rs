@@ -118,6 +118,92 @@ impl<'a, 'b> Emitter<'a, 'b> {
         }
     }
 
+    pub(super) fn try_str_eq(&mut self, pc: usize) -> bool {
+        let ops = &self.code.ops;
+        let Op::Str(k) = ops[pc] else { return false };
+        if self.pure_self.is_some() {
+            return false;
+        }
+        let (eq_pc, reverse) = match (ops.get(pc + 1), ops.get(pc + 2)) {
+            (Some(o), _) if eq_kind(o).is_some() && !self.stack.is_empty() => (pc + 1, false),
+            (Some(Op::GetVar(..) | Op::GetArg(_)), Some(o)) if eq_kind(o).is_some() => (pc + 2, true),
+            _ => return false,
+        };
+        let Some((strict, neg)) = eq_kind(&ops[eq_pc]) else { return false };
+        if !self.calm(pc + 1, eq_pc) || (reverse && !strict) {
+            return false;
+        }
+        if !reverse && !strict && !matches!(self.stack.last(), Some(Opd::Mem | Opd::Ref(..))) {
+            return false;
+        }
+        if reverse {
+            self.cur_pc = pc + 1;
+            self.op(pc + 1);
+        }
+        self.cur_pc = eq_pc;
+        self.unwind = self.catch_block(eq_pc);
+        let xi = self.stack.len() - 1;
+        let r = match self.stack[xi] {
+            Opd::Num(_) | Opd::Int(_) | Opd::Bool(_) => self.b.ins().iconst(types::I8, 0),
+            x => {
+                let a = match x {
+                    Opd::Ref(_, src) => src,
+                    _ => self.pos(xi),
+                };
+                let w = self.b.ins().load(types::I64, TRUSTED, a, 0);
+                let is_str = self.tag_is(w, T_STR);
+                let sb = self.blk();
+                let other = self.blk();
+                let join = self.blk();
+                self.b.append_block_param(join, types::I8);
+                self.b.ins().brif(is_str, sb, &[], other, &[]);
+                self.b.switch_to_block(sb);
+                let ctx = self.ctx;
+                let kv = self.iconst32(k as i64);
+                let f = self.hrefs["ov_f_str_eq"];
+                let c = self.b.ins().call(f, &[ctx, kv, a]);
+                let e = self.b.inst_results(c)[0];
+                let e8 = self.b.ins().ireduce(types::I8, e);
+                if let Opd::Mem = x {
+                    self.drop_at(a);
+                }
+                self.b.ins().jump(join, &[e8.into()]);
+                self.b.switch_to_block(other);
+                if strict {
+                    if let Opd::Mem = x {
+                        self.drop_at(a);
+                    }
+                    let z = self.b.ins().iconst(types::I8, 0);
+                    self.b.ins().jump(join, &[z.into()]);
+                } else {
+                    let own = self.pos(xi);
+                    if let Opd::Ref(_, src) = x {
+                        self.copy_or_clone(own, src);
+                    }
+                    let kd = self.pos(xi + 1);
+                    let kv = self.iconst32(k as i64);
+                    self.call("ov_f_str", &[ctx, kv, kd]);
+                    let (vm, exc) = (self.vm, self.exc());
+                    let code = self.iconst32(0);
+                    let r = self.call("ov_f_cmp", &[vm, code, own, kd, exc]).unwrap();
+                    let err = self.b.ins().icmp_imm(IntCC::Equal, r, 2);
+                    let okb = self.blk();
+                    self.b.ins().brif(err, self.unwind, &[], okb, &[]);
+                    self.b.switch_to_block(okb);
+                    let r8 = self.b.ins().ireduce(types::I8, r);
+                    self.b.ins().jump(join, &[r8.into()]);
+                }
+                self.b.switch_to_block(join);
+                self.b.block_params(join)[0]
+            }
+        };
+        let r = if neg { self.b.ins().bxor_imm_u(r, 1) } else { r };
+        self.stack.pop();
+        self.stack.push(Opd::Bool(r));
+        self.skip_to = Some(eq_pc);
+        true
+    }
+
     pub(super) fn try_typeof_value(&mut self) -> bool {
         if self.pure_self.is_some() || self.stack.is_empty() {
             return false;
