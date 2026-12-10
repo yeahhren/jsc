@@ -20,6 +20,7 @@ mod ic;
 mod poly;
 mod int;
 mod tni;
+mod hoist;
 
 const TRUSTED: MemFlagsData = MemFlagsData::trusted();
 const VSZ: i32 = 8;
@@ -214,6 +215,8 @@ pub struct Emitter<'a, 'b> {
     mathmemo: HashMap<(u64, u32, u64), Variable>,
     elmemo: HashMap<usize, (Variable, Variable)>,
     pmemo: HashMap<usize, (Variable, Variable, Variable)>,
+    hmemo: HashMap<(usize, u32), hoist::HasMemo>,
+    loop_latch: HashMap<usize, usize>,
     elem_ref: Option<usize>,
     memo_ready: std::collections::HashSet<usize>,
     math_shapes: Vec<u64>,
@@ -427,6 +430,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
             mathmemo: HashMap::new(),
             elmemo: HashMap::new(),
             pmemo: HashMap::new(),
+            hmemo: HashMap::new(),
+            loop_latch: HashMap::new(),
             elem_ref: None,
             memo_ready: std::collections::HashSet::new(),
             math_shapes: Vec::new(),
@@ -1008,7 +1013,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.known.clear();
         self.wchk.clear();
         self.fwd.clear();
-        if self.lenmemo.is_empty() && self.objmemo.is_empty() && self.fcache.is_empty() && self.cgmemo.is_empty() && self.evc.is_empty() && self.mathmemo.is_empty() && self.elmemo.is_empty() && self.pmemo.is_empty() {
+        if self.lenmemo.is_empty() && self.objmemo.is_empty() && self.fcache.is_empty() && self.cgmemo.is_empty() && self.evc.is_empty() && self.mathmemo.is_empty() && self.elmemo.is_empty() && self.pmemo.is_empty() && self.hmemo.is_empty() {
             return;
         }
         let z = self.b.ins().iconst(types::I8, 0);
@@ -1023,6 +1028,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         vars.extend(self.mathmemo.values().copied());
         vars.extend(self.elmemo.values().map(|v| v.0));
         vars.extend(self.pmemo.values().map(|v| v.0));
+        vars.extend(self.hmemo.values().map(|m| m.valid));
         for v in vars {
             self.b.def_var(v, z);
         }
@@ -1059,6 +1065,10 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.b.def_var(v, z);
         }
         self.fc_kill(|k| k.0 == l);
+        let hm: Vec<Variable> = self.hmemo.iter().filter(|(k, _)| k.0 == l).map(|(_, m)| m.valid).collect();
+        for v in hm {
+            self.b.def_var(v, z);
+        }
         let cg: Vec<Variable> = self.cgmemo.iter().filter(|(k, _)| k.0 == l).map(|(_, v)| *v).collect();
         for v in cg {
             self.b.def_var(v, z);
@@ -1204,6 +1214,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 }
             }
         }
+        self.declare_has_memos();
         self.declare_call_memos();
     }
 
@@ -2261,6 +2272,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 if let Some(blk) = self.blocks.get(&pc).copied() {
                     if !self.terminated {
                         self.materialize_all();
+                        self.preheader(pc);
                         self.b.ins().jump(blk, &[]);
                         self.terminated = true;
                     }
@@ -6105,14 +6117,23 @@ impl<'a, 'b> Emitter<'a, 'b> {
             }
             Op::HasProp(idx) => {
                 let i = self.stack.len() - 1;
-                self.materialize(i);
-                self.emit_has(Some(*idx), i);
+                let memo = match self.stack[i] {
+                    Opd::Ref(l, _) => self.hmemo.get(&(l, *idx)).copied(),
+                    _ => None,
+                };
+                match memo {
+                    Some(m) => self.emit_has_memo(*idx, i, m),
+                    None => {
+                        self.materialize(i);
+                        self.emit_has(Some(*idx), i, None);
+                    }
+                }
             }
             Op::In => {
                 let n = self.stack.len();
                 self.materialize(n - 2);
                 self.materialize(n - 1);
-                self.emit_has(None, n - 2);
+                self.emit_has(None, n - 2, None);
             }
             Op::GetProp(idx) => {
                 let i = self.stack.len() - 1;

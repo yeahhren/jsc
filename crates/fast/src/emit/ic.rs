@@ -325,7 +325,56 @@ impl<'a, 'b> Emitter<'a, 'b> {
         g2
     }
 
-    pub(super) fn emit_has(&mut self, idx: Option<u32>, i: usize) {
+    pub(super) fn has_probe(&mut self, a: Value, key: Option<Value>, cache: Value, hit: ir::Block, miss: ir::Block) {
+        let Some(l) = self.layout else {
+            self.b.ins().jump(miss, &[]);
+            return;
+        };
+        let c1 = self.blk();
+        let isobj = self.is_obj_tag(a);
+        let go = match key {
+            Some(k) => {
+                let kw = self.b.ins().load(types::I64, TRUSTED, k, 0);
+                let want = self.b.ins().load(types::I64, TRUSTED, cache, PC_TO);
+                let same = self.b.ins().icmp(IntCC::Equal, kw, want);
+                self.b.ins().band(isobj, same)
+            }
+            None => isobj,
+        };
+        self.br(go, c1, miss);
+        self.b.switch_to_block(c1);
+        let o = self.load_obj(a);
+        let sh = self.load_shape(o, &l);
+        let cs = self.b.ins().load(types::I64, TRUSTED, cache, PC_SHAPE);
+        let eq = self.b.ins().icmp(IntCC::Equal, sh, cs);
+        let c2 = self.blk();
+        self.br(eq, c2, miss);
+        self.b.switch_to_block(c2);
+        let named = self.b.ins().load(types::I8, TRUSTED, o, l.named as i32);
+        let c3 = self.blk();
+        self.br(named, c3, miss);
+        self.b.switch_to_block(c3);
+        let kind = self.b.ins().load(types::I32, TRUSTED, cache, PC_KIND);
+        let own = self.b.ins().icmp_imm(IntCC::Equal, kind, KIND_HAS_OWN);
+        let ownb = self.blk();
+        let notown = self.blk();
+        self.br(own, ownb, notown);
+        self.b.switch_to_block(ownb);
+        let one = self.b.ins().iconst(types::I8, 1);
+        self.b.ins().jump(hit, &[one.into()]);
+        self.b.switch_to_block(notown);
+        let isp = self.b.ins().icmp_imm(IntCC::Equal, kind, KIND_HAS_PROTO);
+        let isa = self.b.ins().icmp_imm(IntCC::Equal, kind, KIND_HAS_ABSENT);
+        let anyk = self.b.ins().bor(isp, isa);
+        let p1 = self.blk();
+        self.br(anyk, p1, miss);
+        self.b.switch_to_block(p1);
+        let p2 = self.proto_guard(&l, o, cache, miss);
+        self.b.switch_to_block(p2);
+        self.b.ins().jump(hit, &[isp.into()]);
+    }
+
+    pub(super) fn emit_has(&mut self, idx: Option<u32>, i: usize, memo: Option<super::hoist::HasMemo>) {
         let dst = self.pos(i);
         let a = if idx.is_some() { dst } else { self.pos(i + 1) };
         let cache = self.prop_site();
@@ -334,61 +383,22 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.append_block_param(hit, types::I8);
         let join = self.blk();
         self.b.append_block_param(join, types::I8);
-        if let Some(l) = self.layout {
-            let c1 = self.blk();
-            let isobj = self.is_obj_tag(a);
-            let go = if idx.is_none() {
-                let kw = self.b.ins().load(types::I64, TRUSTED, dst, 0);
-                let want = self.b.ins().load(types::I64, TRUSTED, cache, PC_TO);
-                let same = self.b.ins().icmp(IntCC::Equal, kw, want);
-                self.b.ins().band(isobj, same)
-            } else {
-                isobj
-            };
-            self.br(go, c1, slow);
-            self.b.switch_to_block(c1);
-            let o = self.load_obj(a);
-            let sh = self.load_shape(o, &l);
-            let cs = self.b.ins().load(types::I64, TRUSTED, cache, PC_SHAPE);
-            let eq = self.b.ins().icmp(IntCC::Equal, sh, cs);
-            let c2 = self.blk();
-            self.br(eq, c2, slow);
-            self.b.switch_to_block(c2);
-            let named = self.b.ins().load(types::I8, TRUSTED, o, l.named as i32);
-            let c3 = self.blk();
-            self.br(named, c3, slow);
-            self.b.switch_to_block(c3);
-            let kind = self.b.ins().load(types::I32, TRUSTED, cache, PC_KIND);
-            let own = self.b.ins().icmp_imm(IntCC::Equal, kind, KIND_HAS_OWN);
-            let ownb = self.blk();
-            let notown = self.blk();
-            self.br(own, ownb, notown);
-            self.b.switch_to_block(ownb);
-            let one = self.b.ins().iconst(types::I8, 1);
-            self.b.ins().jump(hit, &[one.into()]);
-            self.b.switch_to_block(notown);
-            let isp = self.b.ins().icmp_imm(IntCC::Equal, kind, KIND_HAS_PROTO);
-            let isa = self.b.ins().icmp_imm(IntCC::Equal, kind, KIND_HAS_ABSENT);
-            let anyk = self.b.ins().bor(isp, isa);
-            let p1 = self.blk();
-            self.br(anyk, p1, slow);
-            self.b.switch_to_block(p1);
-            let p2 = self.proto_guard(&l, o, cache, slow);
-            self.b.switch_to_block(p2);
-            self.b.ins().jump(hit, &[isp.into()]);
-        } else {
-            self.b.ins().jump(slow, &[]);
-        }
+        self.has_probe(a, if idx.is_none() { Some(dst) } else { None }, cache, hit, slow);
         self.b.switch_to_block(hit);
         let r = self.b.block_params(hit)[0];
         if idx.is_none() {
             self.drop_at(dst);
         }
+        if let Some(m) = memo {
+            let one = self.b.ins().iconst(types::I8, 1);
+            self.b.def_var(m.valid, one);
+            self.b.def_var(m.res, r);
+        }
         self.b.ins().jump(join, &[r.into()]);
         self.b.switch_to_block(slow);
         if idx.is_some() && self.poly_on() {
             let helper = self.blk();
-            self.poly_has(a, cache, join, helper);
+            self.poly_has(a, cache, hit, helper);
             self.b.switch_to_block(helper);
         } else {
             self.b.set_cold_block(slow);
