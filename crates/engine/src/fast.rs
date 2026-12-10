@@ -150,7 +150,7 @@ pub unsafe extern "C" fn ov_f_unop(vm: *mut Vm, op: u32, a: *mut Value, exc: *mu
         1 => vm.to_number(&v).map(Value::Num),
         2 => Ok(Value::Bool(!v.to_boolean())),
         3 => vm.op_bitnot(v),
-        4 => Ok(Value::str(vm.typeof_value(&v))),
+        4 => Ok(vm.typeof_str(&v)),
         5 => vm.op_inc(v, 1.0),
         6 => vm.op_inc(v, -1.0),
         _ => vm.to_numeric(&v),
@@ -373,6 +373,7 @@ pub const VM_TA_EPOCH: i32 = std::mem::offset_of!(Vm, ta_epoch) as i32;
 pub const VM_NFLAG: i32 = std::mem::offset_of!(Vm, nflag) as i32;
 pub const VM_SINGLES: i32 = std::mem::offset_of!(Vm, singles) as i32;
 pub const VM_TNI: i32 = std::mem::offset_of!(Vm, tni) as i32;
+pub const VM_TYPEOFS: i32 = std::mem::offset_of!(Vm, typeofs) as i32;
 const _: () = assert!(std::mem::offset_of!(CallCache, nobj) == CC_NOBJ as usize);
 const _: () = assert!(std::mem::offset_of!(CallCache, intr) == CC_INTR as usize);
 const _: () = assert!(std::mem::offset_of!(CallCache, narity) == CC_NARITY as usize);

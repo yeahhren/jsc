@@ -298,6 +298,28 @@ impl Vm {
         Ok(n.clamp(0.0, 9007199254740991.0))
     }
 
+    pub fn typeof_str(&self, v: &Value) -> Value {
+        let i = match v.view() {
+            View::Undefined | View::Empty => 0,
+            View::Null => 1,
+            View::Bool(_) => 2,
+            View::Num(_) => 3,
+            View::Str(_) => 4,
+            View::Sym(_) => 5,
+            View::BigInt(_) => 6,
+            View::Obj(o) => {
+                if o.is_html_dda() {
+                    0
+                } else if o.is_callable() {
+                    7
+                } else {
+                    1
+                }
+            }
+        };
+        unsafe { (*self.typeofs.add(i)).clone() }
+    }
+
     pub fn typeof_value(&self, v: &Value) -> &'static str {
         match v.view() {
             View::Undefined | View::Empty => "undefined",
@@ -400,4 +422,15 @@ impl Vm {
         }
         Ok(false)
     }
+}
+
+pub const TYPEOF_NAMES: [&str; 8] = ["undefined", "object", "boolean", "number", "string", "symbol", "bigint", "function"];
+
+pub fn typeof_table() -> *const Value {
+    thread_local! {
+        static TABLE: &'static [Value] = Box::leak(
+            TYPEOF_NAMES.iter().map(|n| Value::Str(crate::string::JsStr::intern(&n.encode_utf16().collect::<Vec<u16>>()))).collect::<Vec<_>>().into_boxed_slice(),
+        );
+    }
+    TABLE.with(|t| t.as_ptr())
 }

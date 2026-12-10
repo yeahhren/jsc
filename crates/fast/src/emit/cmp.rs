@@ -118,6 +118,93 @@ impl<'a, 'b> Emitter<'a, 'b> {
         }
     }
 
+    pub(super) fn try_typeof_value(&mut self) -> bool {
+        if self.pure_self.is_some() || self.stack.is_empty() {
+            return false;
+        }
+        let i = self.stack.len() - 1;
+        let x = self.stack[i];
+        let idx = match x {
+            Opd::Num(_) | Opd::Int(_) => self.b.ins().iconst(types::I64, 3),
+            Opd::Bool(_) => self.b.ins().iconst(types::I64, 2),
+            Opd::Mem | Opd::Ref(..) => {
+                let a = match x {
+                    Opd::Ref(_, src) => src,
+                    _ => self.pos(i),
+                };
+                let w = self.b.ins().load(types::I64, TRUSTED, a, 0);
+                let r = self.typeof_index(a, w);
+                if let Opd::Mem = x {
+                    self.drop_at(a);
+                }
+                r
+            }
+        };
+        let vm = self.vm;
+        let table = self.b.ins().load(types::I64, TRUSTED, vm, overture_engine::fast::VM_TYPEOFS);
+        let off = self.b.ins().ishl_imm(idx, 3);
+        let src = self.b.ins().iadd(table, off);
+        let dst = self.pos(i);
+        self.copy_val(dst, src);
+        let sp = self.load_ptr(src);
+        let rc = self.b.ins().load(types::I64, TRUSTED, sp, 0);
+        let rc1 = self.b.ins().iadd_imm_s(rc, 1);
+        self.b.ins().store(TRUSTED, rc1, sp, 0);
+        self.stack[i] = Opd::Mem;
+        true
+    }
+
+    fn typeof_index(&mut self, a: Value, w: Value) -> Value {
+        let join = self.blk();
+        self.b.append_block_param(join, types::I64);
+        let num = self.b.ins().icmp_imm(IntCC::UnsignedLessThan, w, NUM_LIMIT as i64);
+        let three = self.b.ins().iconst(types::I64, 3);
+        let tagged = self.blk();
+        self.b.ins().brif(num, join, &[three.into()], tagged, &[]);
+        self.b.switch_to_block(tagged);
+        let t = self.b.ins().ushr_imm(w, TAG_SHIFT as i64);
+        let one = self.b.ins().iconst(types::I64, 1);
+        let objb = self.blk();
+        let prim = self.blk();
+        let is_obj = self.b.ins().icmp_imm(IntCC::Equal, t, T_OBJ as i64);
+        self.b.ins().brif(is_obj, objb, &[], prim, &[]);
+        self.b.switch_to_block(prim);
+        let mut r = self.b.ins().iconst(types::I64, 0);
+        for (tag, k) in [(T_BOOL, 2), (T_STR, 4), (T_SYM, 5), (T_BIG, 6)] {
+            let hit = self.b.ins().icmp_imm(IntCC::Equal, t, tag as i64);
+            let kv = self.b.ins().iconst(types::I64, k);
+            r = self.b.ins().select(hit, kv, r);
+        }
+        let isnull = self.b.ins().icmp_imm(IntCC::Equal, w, NULL_BITS as i64);
+        let r = self.b.ins().select(isnull, one, r);
+        self.b.ins().jump(join, &[r.into()]);
+        self.b.switch_to_block(objb);
+        let cls = self.layout.filter(|l| l.ty_fn != u32::MAX).map(|l| (l.ty_cls, l.ty_fn, l.ty_px));
+        if let Some((off, ft, pt)) = cls {
+            let o = self.mask_ptr(w);
+            let d = self.b.ins().load(types::I8, TRUSTED, o, off as i32);
+            let d = self.b.ins().uextend(types::I32, d);
+            let isf = self.b.ins().icmp_imm(IntCC::Equal, d, ft as i64);
+            let isp = self.b.ins().icmp_imm(IntCC::Equal, d, pt as i64);
+            let special = self.b.ins().bor(isf, isp);
+            let slow = self.blk();
+            self.b.set_cold_block(slow);
+            self.b.ins().brif(special, slow, &[], join, &[one.into()]);
+            self.b.switch_to_block(slow);
+        }
+        let k = self.typeof_obj_call(a);
+        let k = self.b.ins().uextend(types::I64, k);
+        let seven = self.b.ins().iconst(types::I64, 7);
+        let zero = self.b.ins().iconst(types::I64, 0);
+        let isfn = self.b.ins().icmp_imm(IntCC::Equal, k, OBJ_FUNCTION);
+        let isdda = self.b.ins().icmp_imm(IntCC::Equal, k, OBJ_DDA);
+        let r = self.b.ins().select(isfn, seven, one);
+        let r = self.b.ins().select(isdda, zero, r);
+        self.b.ins().jump(join, &[r.into()]);
+        self.b.switch_to_block(join);
+        self.b.block_params(join)[0]
+    }
+
     fn push_global_or_undef(&mut self, g: u32) {
         let p = self.stack.len();
         self.stack.push(Opd::Mem);

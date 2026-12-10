@@ -581,8 +581,8 @@ pub fn step_slow(vm: &mut Vm, f: &mut Frame, code: &crate::bytecode::FuncCode) -
         }
         Op::Typeof => {
             let v = f.pop();
-            let t = vm.typeof_value(&v);
-            f.push(Value::str(t));
+            let t = vm.typeof_str(&v);
+            f.push(t);
         }
         Op::Inc => {
             let v = f.pop();
