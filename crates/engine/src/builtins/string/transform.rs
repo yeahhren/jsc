@@ -23,10 +23,10 @@ pub fn find(hay: &[u16], needle: &[u16], from: usize) -> Option<usize> {
     if needle.is_empty() {
         return if from <= hay.len() { Some(from) } else { None };
     }
-    if needle.len() > hay.len() {
+    if needle.len() > hay.len() || from > hay.len() - needle.len() {
         return None;
     }
-    (from..=hay.len() - needle.len()).find(|&i| &hay[i..i + needle.len()] == needle)
+    crate::regexp::find_text(hay, needle, from)
 }
 
 fn rfind(hay: &[u16], needle: &[u16], from: usize) -> Option<usize> {

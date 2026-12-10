@@ -1,7 +1,9 @@
-use super::charset::{self, CharSet};
+use super::casefold;
+use super::charset::{self, CharSet, ClassTable};
 use super::classset::ClassSet;
 use super::props;
 use super::program::{Flags, Inst, Mode, Program};
+use super::analyze;
 use oxc_allocator::Allocator;
 use oxc_regular_expression::ast::*;
 use oxc_regular_expression::{LiteralParser, Options};
@@ -63,13 +65,26 @@ pub fn compile(pattern: &str, flags: &Flags) -> Result<Program, String> {
     c.disjunction(&ast.body, false)?;
     c.emit(Inst::Save(1));
     c.emit(Inst::Match);
+    let unicode = flags.is_unicode();
+    let mut insts = c.insts;
+    let info = analyze::run(&mut insts, &c.sets, unicode);
+    let finder = |units: &[u16]| {
+        (units.len() >= 2).then(|| memchr::memmem::Finder::new(&analyze::unit_bytes(units)).into_owned())
+    };
+    let prefix_finder = finder(&info.prefix);
+    let required_finder = finder(&info.required);
     Ok(Program {
-        insts: c.insts,
-        sets: c.sets,
+        sets: c.sets.iter().map(ClassTable::new).collect(),
+        insts,
         group_count: c.next_group,
         names: c.names,
         registers: c.registers,
-        unicode: flags.is_unicode(),
+        unicode,
+        info,
+        prefix_finder,
+        required_finder,
+        jit: std::cell::Cell::new(None),
+        jit_hits: std::cell::Cell::new(0),
     })
 }
 
@@ -158,9 +173,23 @@ impl Compiler {
     }
 
     fn class_inst(&mut self, set: CharSet, negate: bool, back: bool) {
+        let set = if self.mode.ignore_case { casefold::fold(self.unicode).close(&set) } else { set };
+        if !negate {
+            if let Some(c) = set.single() {
+                self.plain_char(c, back);
+                return;
+            }
+        }
         let id = self.add_set(set);
-        let ic = self.mode.ignore_case;
-        self.emit(Inst::Class { id, negate, ic, back });
+        self.emit(Inst::Class { id, negate, back });
+    }
+
+    fn plain_char(&mut self, c: u32, back: bool) {
+        if c <= 0xFFFF && !(self.unicode && (0xD800..0xE000).contains(&c)) {
+            self.emit(Inst::Unit { u: c as u16, back });
+        } else {
+            self.emit(Inst::Char { c, back });
+        }
     }
 
     fn term(&mut self, t: &Term<'_>, back: bool) -> Result<(), String> {
@@ -216,7 +245,7 @@ impl Compiler {
                 self.emit(Inst::Any { dot_all, back });
             }
             Term::CharacterClassEscape(e) => {
-                let (set, negate) = escape_set(e.kind);
+                let (set, negate) = escape_set(e.kind, false);
                 self.class_inst(set, negate, back);
             }
             Term::UnicodePropertyEscape(p) => {
@@ -265,8 +294,20 @@ impl Compiler {
     }
 
     fn character(&mut self, value: u32, back: bool) {
-        let ic = self.mode.ignore_case;
-        self.emit(Inst::Char { c: value, ic, back });
+        if self.mode.ignore_case {
+            if let Some(vs) = casefold::fold(self.unicode).variants(value) {
+                let unit = |c: u32| c <= 0xFFFF && !(self.unicode && (0xD800..0xE000).contains(&c));
+                if vs.len() == 2 && unit(vs[0]) && unit(vs[1]) {
+                    self.emit(Inst::Unit2 { a: vs[0] as u16, b: vs[1] as u16, back });
+                } else {
+                    let ranges: Vec<(u32, u32)> = vs.iter().map(|&v| (v, v)).collect();
+                    let id = self.add_set(CharSet::from_ranges(&ranges));
+                    self.emit(Inst::Class { id, negate: false, back });
+                }
+                return;
+            }
+        }
+        self.plain_char(value, back);
     }
 
     fn quantifier(&mut self, q: &Quantifier<'_>, back: bool) -> Result<(), String> {
@@ -287,11 +328,14 @@ impl Compiler {
             return Ok(());
         }
         if q.greedy && !back {
-            let at = self.emit(Inst::Repeat { min: q.min, max: q.max });
+            let at = self.emit(Inst::Repeat { min: q.min, max: q.max, possessive: false, cont: None });
             self.term(&q.body, back)?;
             let simple = self.insts.len() == at + 2
                 && self.next_group == first_group
-                && matches!(self.insts[at + 1], Inst::Char { .. } | Inst::Any { .. } | Inst::Class { .. });
+                && matches!(
+                    self.insts[at + 1],
+                    Inst::Unit { .. } | Inst::Unit2 { .. } | Inst::Char { .. } | Inst::Any { .. } | Inst::Class { .. }
+                );
             if simple {
                 return Ok(());
             }
@@ -382,7 +426,7 @@ impl Compiler {
                 ClassSet::from_chars(CharSet::from_ranges(&[(real(r.min.value), real(r.max.value))]))
             }
             CharacterClassContents::CharacterClassEscape(e) => {
-                let (set, negate) = escape_set(e.kind);
+                let (set, negate) = escape_set(e.kind, self.mode.ignore_case && self.unicode);
                 ClassSet::from_chars(if negate { set.negate() } else { set })
             }
             CharacterClassContents::UnicodePropertyEscape(p) => {
@@ -425,14 +469,22 @@ fn apply_modifiers(mode: &mut Mode, m: Modifier, on: bool) {
     }
 }
 
-fn escape_set(kind: CharacterClassEscapeKind) -> (CharSet, bool) {
+fn escape_set(kind: CharacterClassEscapeKind, unicode_ic: bool) -> (CharSet, bool) {
+    let word = || {
+        let w = charset::word();
+        if unicode_ic {
+            w.union(&CharSet::from_ranges(&[(0x17F, 0x17F), (0x212A, 0x212A)]))
+        } else {
+            w
+        }
+    };
     match kind {
         CharacterClassEscapeKind::D => (charset::digits(), false),
         CharacterClassEscapeKind::NegativeD => (charset::digits(), true),
         CharacterClassEscapeKind::S => (charset::space(), false),
         CharacterClassEscapeKind::NegativeS => (charset::space(), true),
-        CharacterClassEscapeKind::W => (charset::word(), false),
-        CharacterClassEscapeKind::NegativeW => (charset::word(), true),
+        CharacterClassEscapeKind::W => (word(), false),
+        CharacterClassEscapeKind::NegativeW => (word(), true),
     }
 }
 

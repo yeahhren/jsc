@@ -123,6 +123,8 @@ define_options! {
     tier_threads: Option<usize> = None, "tier.threads", "Background compiler threads";
     tier_opt: String = "speed".to_string(), "tier.opt", "Optimization level of the hot-code compiler (none, speed, speed_and_size)";
     tier_regalloc: String = "backtracking".to_string(), "tier.regalloc", "Register allocator of the hot-code compiler (backtracking, single_pass)";
+    regex_jit: bool = true, "regex.jit", "Compile hot regular expressions to native code";
+    regex_jit_hot: usize = 8, "regex.jit-hot", "Executions of a regular expression before it is compiled to native code";
     tier_fb_inline: bool = true, "tier.fallback-inline", "Inline calls to fallback functions in hot code";
 
     opt_dce: bool = true, "opt.dce", "Remove unused top-level declarations from bundled modules";

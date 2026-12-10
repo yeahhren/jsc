@@ -85,35 +85,64 @@ impl CharSet {
             .is_ok()
     }
 
-    pub fn matches(&self, c: u32, ignore_case: bool, unicode: bool) -> bool {
-        if self.contains(c) {
-            return true;
+    pub fn ranges(&self) -> &[(u32, u32)] {
+        &self.ranges
+    }
+
+    pub fn single(&self) -> Option<u32> {
+        match self.ranges.as_slice() {
+            [(lo, hi)] if lo == hi => Some(*lo),
+            _ => None,
         }
-        if !ignore_case {
-            return false;
-        }
-        let canon = canonicalize(c, unicode);
-        if self.contains(canon) {
-            return true;
-        }
-        if unicode {
-            for (a, b) in [(0x1FD3u32, 0x390u32), (0x1FE3, 0x3B0), (0xFB05, 0xFB06)] {
-                if (c == a || c == b) && (self.contains(a) || self.contains(b)) {
-                    return true;
-                }
-            }
-        }
-        let Some(ch) = char::from_u32(c) else {
-            return false;
-        };
-        let variants = ch.to_lowercase().chain(ch.to_uppercase());
-        variants
-            .filter_map(|v| single(v.to_string().chars()))
-            .any(|v| canonicalize(v as u32, unicode) == canon && self.contains(v as u32))
+    }
+
+    pub fn count(&self) -> u64 {
+        self.ranges.iter().map(|(lo, hi)| (hi - lo + 1) as u64).sum()
     }
 }
 
-fn single(mut it: impl Iterator<Item = char>) -> Option<char> {
+#[derive(Clone, Debug)]
+pub struct ClassTable {
+    pub lo: [u64; 4],
+    pub hi: Box<[(u32, u32)]>,
+}
+
+impl ClassTable {
+    pub fn new(set: &CharSet) -> ClassTable {
+        let mut lo = [0u64; 4];
+        let mut hi = Vec::new();
+        for &(a, b) in set.ranges() {
+            if a < 256 {
+                for c in a..=b.min(255) {
+                    lo[(c >> 6) as usize] |= 1 << (c & 63);
+                }
+            }
+            if b >= 256 {
+                hi.push((a.max(256), b));
+            }
+        }
+        ClassTable { lo, hi: hi.into_boxed_slice() }
+    }
+
+    #[inline(always)]
+    pub fn contains(&self, c: u32) -> bool {
+        if c < 256 {
+            return self.lo[(c >> 6) as usize] >> (c & 63) & 1 != 0;
+        }
+        self.contains_hi(c)
+    }
+
+    fn contains_hi(&self, c: u32) -> bool {
+        let r = &self.hi;
+        if r.len() <= 4 {
+            return r.iter().any(|&(a, b)| a <= c && c <= b);
+        }
+        let i = r.partition_point(|&(_, b)| b < c);
+        i < r.len() && r[i].0 <= c
+    }
+}
+
+fn single_char(mut it: impl Iterator<Item = char>) -> Option<char> {
     let first = it.next()?;
     if it.next().is_some() {
         None
@@ -133,10 +162,10 @@ pub fn canonicalize(c: u32, unicode: bool) -> u32 {
             0xFB05 => return 0xFB06,
             _ => {}
         }
-        let upper = single(ch.to_uppercase()).unwrap_or(ch);
-        return single(upper.to_lowercase()).map_or(c, |l| l as u32);
+        let upper = single_char(ch.to_uppercase()).unwrap_or(ch);
+        return single_char(upper.to_lowercase()).map_or(c, |l| l as u32);
     }
-    match single(ch.to_uppercase()) {
+    match single_char(ch.to_uppercase()) {
         Some(u) if !(c >= 128 && (u as u32) < 128) => u as u32,
         _ => c,
     }
