@@ -102,6 +102,24 @@ let ms = 0;
 m.forEach((v, k) => { junk(300); ms += v.v + k.id; });
 out.push("mapForEach " + ms);
 
+function mkFresh(i) {
+  const box = { v: i };
+  return (x) => x + box.v;
+}
+let fc = 0;
+for (let i = 0; i < 20000; i++) {
+  const f = mkFresh(i);
+  fc = (fc + f(1)) % 1000003;
+  if (i % 97 === 0) junk(200);
+}
+out.push("freshClosures " + fc);
+let fb = 0;
+for (let i = 0; i < 5000; i++) {
+  fb += Math.max.bind(null, i)(3);
+  if (i % 53 === 0) junk(200);
+}
+out.push("freshBound " + fb);
+
 class Obj {
   constructor(v) { this.v = v; }
   async step(n) {

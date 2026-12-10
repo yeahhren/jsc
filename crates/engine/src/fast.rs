@@ -350,7 +350,7 @@ pub struct CallCache {
     pub env: usize,
     pub realm: u32,
     pub pad: u32,
-    pub keep: Option<Obj>,
+    pub keep: Option<std::rc::Rc<FuncCode>>,
     pub nobj: usize,
     pub intr: u32,
     pub narity: u32,
@@ -413,17 +413,31 @@ pub const FC_PARAMS: i32 = std::mem::offset_of!(FuncCode, param_count) as i32;
 pub const FC_CTOR: i32 = std::mem::offset_of!(FuncCode, is_class_constructor) as i32;
 
 
-static mut ROOTED_CACHES: Option<std::collections::HashSet<usize>> = None;
+static mut FILLED_CACHES: Vec<usize> = Vec::new();
 
 unsafe fn root_cache(cache: *mut CallCache) {
-    let set = (*std::ptr::addr_of_mut!(ROOTED_CACHES)).get_or_insert_with(Default::default);
-    if set.insert(cache as usize) {
-        crate::gc::pin_addr(cache as usize, std::mem::size_of::<CallCache>());
+    if (*cache).spare == 0 {
+        (*cache).spare = 1;
+        (*std::ptr::addr_of_mut!(FILLED_CACHES)).push(cache as usize);
+    }
+}
+
+pub unsafe fn clear_dead_call_caches(dead: &dyn Fn(usize) -> bool) {
+    for &a in (*std::ptr::addr_of!(FILLED_CACHES)).iter() {
+        let c = &mut *(a as *mut CallCache);
+        if c.obj != 0 && dead(c.obj & crate::gc::handle::PTR_MASK as usize) {
+            c.obj = 0;
+            c.env = 0;
+        }
+        if c.nobj != 0 && dead(c.nobj & crate::gc::handle::PTR_MASK as usize) {
+            c.nobj = 0;
+            c.nctx = 0;
+        }
     }
 }
 
 pub fn new_call_cache() -> usize {
-    crate::gc::pin(Box::new(CallCache { obj: 0, ff: 0, code: 0, env: 0, realm: 0, pad: 0, keep: None, nobj: 0, intr: 0, narity: 0, nf: 0, nfast: 0, nctx: 0, mono: 0, spare: 0, link: 0 })) as usize
+    Box::into_raw(Box::new(CallCache { obj: 0, ff: 0, code: 0, env: 0, realm: 0, pad: 0, keep: None, nobj: 0, intr: 0, narity: 0, nf: 0, nfast: 0, nctx: 0, mono: 0, spare: 0, link: 0 })) as usize
 }
 
 unsafe fn fill_cache(cache: *mut CallCache, o: &Obj) {
@@ -438,7 +452,6 @@ unsafe fn fill_cache(cache: *mut CallCache, o: &Obj) {
         cache.nctx = n as *const crate::object::NativeFunc as usize;
         drop(b);
         root_cache(cache);
-        cache.keep = Some(o.clone());
         return;
     }
     let crate::object::FuncKind::Closure(c) = &**k else { return };
@@ -456,9 +469,11 @@ unsafe fn fill_cache(cache: *mut CallCache, o: &Obj) {
     cache.realm = c.realm;
     cache.nf = c.code.num.get();
     cache.narity = c.code.param_count;
+    if cache.keep.as_ref().map_or(true, |k| !std::rc::Rc::ptr_eq(k, &c.code)) {
+        cache.keep = Some(c.code.clone());
+    }
     drop(b);
     root_cache(cache);
-    cache.keep = Some(o.clone());
 }
 
 #[no_mangle]

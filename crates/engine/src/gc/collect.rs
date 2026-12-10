@@ -381,6 +381,10 @@ pub unsafe fn minor(vm: &mut Vm) {
         trace_cell_minor(p, &mut m);
     }
     let t_trace = t0.elapsed().as_micros() as u64;
+    crate::fast::clear_dead_call_caches(&|p| {
+        let h = header(p);
+        !(*h).has(F_OLD | F_MARK)
+    });
     crate::coro::clear_dirty();
     let promoted = finish_young();
     c.promoted += promoted;
@@ -564,6 +568,10 @@ unsafe fn finish_marking(vm: &mut Vm) {
         }
     }
     c.ephem.clear();
+    crate::fast::clear_dead_call_caches(&|p| {
+        let h = header(p);
+        (*h).has(F_OLD) && !(*h).has(F_MARK)
+    });
     MARKING = false;
     let sp = &mut *SPACE.get();
     c.sweep.clear();
