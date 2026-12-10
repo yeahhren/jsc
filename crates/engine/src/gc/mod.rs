@@ -48,6 +48,7 @@ pub fn init_engine_thread() -> bool {
     }
     let o = overture_base::options();
     collect::init(o.gc_nursery_mb.max(1), o.gc_min_mb.max(1));
+    crate::inline_alloc::init();
     true
 }
 

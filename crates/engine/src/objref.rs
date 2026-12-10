@@ -13,6 +13,8 @@ pub struct ObjBox {
 }
 
 pub const HEADER: usize = std::mem::offset_of!(ObjBox, cell);
+pub const OBJ_BASE: usize = std::mem::size_of::<ObjBox>();
+pub const OBJ_INLINE: usize = std::mem::offset_of!(ObjBox, inline);
 
 #[derive(Clone, Copy)]
 #[repr(transparent)]

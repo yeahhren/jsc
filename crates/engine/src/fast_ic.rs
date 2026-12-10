@@ -14,6 +14,7 @@ pub const KIND_STR_PROTO: u32 = 7;
 pub const KIND_TA_LEN: u32 = 8;
 pub const KIND_ABSENT: u32 = 9;
 pub const KIND_ADD_CHAIN: u32 = 10;
+pub const KIND_LIT: u32 = 11;
 
 #[derive(Clone, Copy)]
 #[repr(C)]

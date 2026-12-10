@@ -36,6 +36,10 @@ pub struct Layout {
     pub v_epoch: u32,
     pub v_ptr: u32,
     pub v_len: u32,
+    pub obj_base: u32,
+    pub obj_inline: u32,
+    pub vm_object_proto: u32,
+    pub vm_array_proto: u32,
 }
 
 pub const SIZE: usize = std::mem::size_of::<Layout>();
@@ -196,6 +200,10 @@ pub fn measure() -> Option<Layout> {
         v_epoch: ta[5],
         v_ptr: ta[6],
         v_len: ta[7],
+        obj_base: (crate::objref::OBJ_BASE - crate::objref::HEADER) as u32,
+        obj_inline: (crate::objref::OBJ_INLINE - crate::objref::HEADER) as u32,
+        vm_object_proto: (std::mem::offset_of!(crate::vm::Vm, intr) + std::mem::offset_of!(crate::vm::Intrinsics, object_proto)) as u32,
+        vm_array_proto: (std::mem::offset_of!(crate::vm::Vm, intr) + std::mem::offset_of!(crate::vm::Intrinsics, array_proto)) as u32,
     };
     if l.rc_hdr != 16 {
         return None;

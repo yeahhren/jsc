@@ -9,6 +9,7 @@ use cranelift_frontend::{FunctionBuilder, Variable};
 use overture_engine::bytecode::{FuncCode, Op};
 use std::collections::HashMap;
 
+mod alloc;
 pub(crate) mod heap;
 mod ic;
 mod int;
@@ -176,6 +177,7 @@ pub struct Emitter<'a, 'b> {
     ctx_code: Option<usize>,
     osr_map: Option<OsrMap>,
     layout: Option<overture_engine::layout::Layout>,
+    alloc: alloc::AllocState,
     skip: Option<usize>,
     env_mode: bool,
     cur_env: Variable,
@@ -372,6 +374,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             ctx_code: None,
             osr_map: None,
             layout: None,
+            alloc: alloc::AllocState::default(),
             skip: None,
             env_mode: plan.env_mode,
             cur_env,
@@ -1200,7 +1203,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.ins().store(TRUSTED, m, o, l.elems_lo as i32);
     }
     fn gc_barrier_if_ref(&mut self, cell: Value, opd: Opd) {
-        if !matches!(opd, Opd::Num(_) | Opd::Int(_) | Opd::Bool(_)) {
+        if !self.alloc.skip_wb && !matches!(opd, Opd::Num(_) | Opd::Int(_) | Opd::Bool(_)) {
             self.gc_barrier(cell);
         }
     }
@@ -5229,6 +5232,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
                     }
                 }
             }
+            Op::NewObject if self.emit_new_object(pc) => {}
+            Op::InitProp(_) if self.emit_lit_store(pc) => {}
             Op::NewObject => {
                 let p = self.stack.len();
                 self.stack.push(Opd::Mem);
@@ -5259,7 +5264,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 let n = self.stack.len();
                 self.materialize(n - 1);
                 self.materialize(n - 2);
+                self.alloc.skip_wb = self.fresh_target(pc);
                 self.emit_initprop(*idx as u32, n);
+                self.alloc.skip_wb = false;
                 self.stack.pop();
             }
             Op::GetGlobal(idx) => {

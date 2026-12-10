@@ -51,6 +51,8 @@ pub const HELPERS: &[(&str, &str, bool)] = &[
     ("ov_f_initprop_ic", "ppippp", true),
     ("ov_f_newobject", "ppi", false),
     ("ov_f_newarray", "pp", false),
+    ("ov_f_cell_alloc", "ip;", false),
+    ("ov_f_newlit", "pppppip", false),
     ("ov_f_restargs", "ppiip", false),
     ("ov_f_createargs", "pppip", false),
     ("ov_f_derived_ret", "pppp", true),
@@ -534,6 +536,10 @@ pub fn define<M: Module>(
         let refs = targets.iter().map(|t| module.declare_func_in_func(*t, em.b.func)).collect();
         em.set_inline_targets(refs);
         em.set_layout(layout());
+        if let Ok(d) = module.declare_data(overture_engine::inline_alloc::SYMBOL, Linkage::Import, true, false) {
+            let gv = module.declare_data_in_func(d, em.b.func);
+            em.set_alloc_symbol(gv);
+        }
         match &mut mode {
             Mode::Fast => em.run(frontend),
             Mode::Osr { pc, map } => {

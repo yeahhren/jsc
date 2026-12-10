@@ -155,6 +155,7 @@ define_options! {
     opt_vectorize: bool = true, "opt.vectorize", "Run simple numeric loops as vector kernels";
     opt_guard_memo: bool = true, "opt.guard-memo", "Cache array length guards across loop iterations";
     opt_object_memo: bool = true, "opt.object-memo", "Cache object shape guards across loop iterations";
+    opt_inline_alloc: bool = true, "opt.inline-alloc", "Allocate objects inline in native code";
     opt_field_cache: bool = true, "opt.field-cache", "Cache field slot lookups across loop iterations";
     opt_integral_index: bool = true, "opt.integral-index", "Skip exactness checks for provably integer indexes";
     opt_int_typing: bool = false, "opt.int-typing", "Keep provably integer locals in integer registers";
