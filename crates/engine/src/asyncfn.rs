@@ -12,6 +12,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 pub fn await_value(vm: &mut Vm, v: Value, on_ok: NativeHandler, on_err: NativeHandler) {
+    vm.temp_roots.push(on_ok.clone());
+    vm.temp_roots.push(on_err.clone());
     let promise = match vm.intrinsic_promise_ctor() {
         Some(ctor) => vm.promise_resolve(&ctor, v),
         None => {
@@ -20,6 +22,7 @@ pub fn await_value(vm: &mut Vm, v: Value, on_ok: NativeHandler, on_err: NativeHa
             Ok(Value::Obj(p))
         }
     };
+    vm.temp_roots.truncate(vm.temp_roots.len() - 2);
     match promise {
         Ok(p) if p.is_object() => vm.perform_then(p.as_object().unwrap(), Handler::Native(on_ok), Handler::Native(on_err), None),
         Ok(_) => {}
@@ -110,6 +113,7 @@ pub fn start_native(vm: &mut Vm, f: &Obj, code: Rc<crate::bytecode::FuncCode>, c
         }
     }
     if let Some(v) = finish(vm, &co, out) {
+        co.promise(vm);
         suspend(vm, co.clone(), v);
     }
     Ok(Value::Obj(co.promise(vm)))
@@ -207,6 +211,7 @@ fn suspend(vm: &mut Vm, co: Rc<AsyncCo>, v: Value) {
         }));
         return;
     }
+    vm.temp_roots.push(h.clone());
     let promise = match vm.intrinsic_promise_ctor() {
         Some(ctor) => vm.promise_resolve(&ctor, v),
         None => {
@@ -215,6 +220,7 @@ fn suspend(vm: &mut Vm, co: Rc<AsyncCo>, v: Value) {
             Ok(Value::Obj(p))
         }
     };
+    vm.temp_roots.pop();
     match promise {
         Ok(p) if p.is_object() => vm.perform_then(p.as_object().unwrap(), Handler::Resume(h.clone()), Handler::Resume(h), None),
         Ok(_) => {}
