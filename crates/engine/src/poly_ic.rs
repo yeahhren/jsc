@@ -67,6 +67,7 @@ pub const ME_KID: i32 = std::mem::offset_of!(MegaEnt, kid) as i32;
 pub const ME_E: i32 = std::mem::offset_of!(MegaEnt, e) as i32;
 pub const MEGA_SHIFT: u32 = 64 - MEGA_BITS;
 pub const MEGA_MUL: u64 = 0x9E37_79B9_7F4A_7C15;
+pub const PK_ROT: u32 = 23;
 
 pub struct Site {
     n: usize,
@@ -121,7 +122,7 @@ fn is_length(key: &PropKey) -> bool {
 pub fn key_hash(key: &PropKey) -> u64 {
     let mut h = rustc_hash::FxHasher::default();
     match key {
-        PropKey::Str(s) => h.write_u32(s.hash32()),
+        PropKey::Str(s) => return (s.hash32() as u64).wrapping_mul(MEGA_MUL).rotate_left(32) | 1,
         PropKey::Sym(s) => std::hash::Hash::hash(s, &mut h),
         PropKey::Index(i) => h.write_u32(*i),
     }
@@ -140,6 +141,14 @@ fn key_eq(a: &PropKey, b: &PropKey) -> bool {
         (PropKey::Str(x), PropKey::Str(y)) => x.ptr_eq(y) || x.units() == y.units(),
         (PropKey::Sym(x), PropKey::Sym(y)) => x == y,
         _ => false,
+    }
+}
+
+#[inline(always)]
+unsafe fn recv_pk(recv: &Value) -> usize {
+    match recv.view() {
+        View::Obj(o) => dat(o).proto.as_ref().map_or(0, crate::fast_ic::obj_raw),
+        _ => 0,
     }
 }
 
@@ -389,23 +398,27 @@ fn mega_table() -> *mut MegaEnt {
 }
 
 #[inline(always)]
-fn mega_index(op: Op, shape: usize, khash: u64) -> usize {
-    let x = (shape as u64 >> 3) ^ khash.rotate_left(17) ^ ((op as u64) << 7);
+fn mega_index(op: Op, shape: usize, pk: usize, khash: u64) -> usize {
+    let x = (shape as u64 >> 3) ^ (pk as u64).rotate_left(PK_ROT) ^ khash.rotate_left(17) ^ ((op as u64) << 7);
     (x.wrapping_mul(MEGA_MUL) >> MEGA_SHIFT) as usize
 }
 
-pub unsafe fn mega_get(op: Op, shape: usize, khash: u64, key: &PropKey) -> Option<Ent> {
-    let t = mega_table();
-    let m = &*t.add(mega_index(op, shape, khash));
+pub unsafe fn mega_get(op: Op, shape: usize, pk: usize, khash: u64, key: &PropKey) -> Option<Ent> {
+    mega_get_at(mega_table(), op, shape, pk, khash, key)
+}
+
+#[inline(always)]
+unsafe fn mega_get_at(t: *mut MegaEnt, op: Op, shape: usize, pk: usize, khash: u64, key: &PropKey) -> Option<Ent> {
+    let m = &*t.add(mega_index(op, shape, pk, khash));
     if m.op == op as u8 + 1 && m.e.shape == shape && m.khash == khash && m.key.as_ref().is_some_and(|k| key_eq(k, key)) {
         return Some(m.e);
     }
     None
 }
 
-pub unsafe fn mega_put(op: Op, khash: u64, key: &PropKey, e: &Ent) {
+pub unsafe fn mega_put(op: Op, pk: usize, khash: u64, key: &PropKey, e: &Ent) {
     let t = mega_table();
-    let m = &mut *t.add(mega_index(op, e.shape, khash));
+    let m = &mut *t.add(mega_index(op, e.shape, pk, khash));
     m.op = op as u8 + 1;
     m.khash = khash;
     if !m.key.as_ref().is_some_and(|k| key_eq(k, key)) {
@@ -459,14 +472,14 @@ fn projectable(e: &Ent) -> bool {
 }
 
 impl Site {
-    fn add(&mut self, op: Op, e: &Ent) {
+    fn add(&mut self, op: Op, e: &Ent, pk: usize) {
         if self.n < POLY {
             self.ents[self.n] = *e;
             self.hits[self.n] = 0;
             self.n += 1;
         } else {
             self.mega = true;
-            unsafe { mega_put(op, self.khash, &self.key, e) };
+            unsafe { mega_put(op, pk, self.khash, &self.key, e) };
         }
     }
 
@@ -505,7 +518,7 @@ pub unsafe fn get(vm: *mut Vm, c: &mut PropCache, key: impl FnOnce() -> PropKey,
         let key = key();
         let Some(e) = classify(&*vm, recv, &key, Op::Get) else { return Out::Legacy };
         let t = site(c, &key);
-        t.add(Op::Get, &e);
+        t.add(Op::Get, &e, recv_pk(recv));
         return match exec_get(vm, recv, &e) {
             Some(r) => Out::Done(r),
             None => Out::Generic,
@@ -557,7 +570,7 @@ pub unsafe fn get(vm: *mut Vm, c: &mut PropCache, key: impl FnOnce() -> PropKey,
         }
     }
     if t.mega && sh != 0 {
-        if let Some(e) = mega_get(Op::Get, sh, t.khash, &t.key) {
+        if let Some(e) = mega_get_at(t.mtab as *mut MegaEnt, Op::Get, sh, recv_pk(recv), t.khash, &t.key) {
             if let Some(r) = exec_get(vm, recv, &e) {
                 return Out::Done(r);
             }
@@ -568,14 +581,14 @@ pub unsafe fn get(vm: *mut Vm, c: &mut PropCache, key: impl FnOnce() -> PropKey,
 
 pub unsafe fn register_get(vm: *mut Vm, c: &mut PropCache, key: &PropKey, recv: &Value) -> Option<JsResult<Value>> {
     let e = classify(&*vm, recv, key, Op::Get)?;
-    site(c, key).add(Op::Get, &e);
+    site(c, key).add(Op::Get, &e, recv_pk(recv));
     exec_get(vm, recv, &e)
 }
 
 pub unsafe fn register_set(vm: *mut Vm, c: &mut PropCache, key: &PropKey, recv: &Value) {
     if let Some(e) = classify(&*vm, recv, key, Op::Set) {
         if e.kind == S_DATA || e.kind == S_SETTER {
-            site(c, key).add(Op::Set, &e);
+            site(c, key).add(Op::Set, &e, recv_pk(recv));
         }
     }
 }
@@ -602,7 +615,7 @@ fn bump(t: &mut Site, c: &mut PropCache) {
 unsafe fn slow_get(vm: *mut Vm, t: &mut Site, recv: &Value, sampling: bool) -> Out {
     let key = t.key.clone();
     let Some(e) = classify(&*vm, recv, &key, Op::Get) else { return if sampling { Out::Generic } else { Out::Legacy } };
-    t.add(Op::Get, &e);
+    t.add(Op::Get, &e, recv_pk(recv));
     match exec_get(vm, recv, &e) {
         Some(r) => Out::Done(r),
         None => Out::Generic,
@@ -668,7 +681,7 @@ pub unsafe fn set(vm: *mut Vm, c: &mut PropCache, key: impl FnOnce() -> PropKey,
         }
     }
     if t.mega && sh != 0 {
-        if let Some(e) = mega_get(Op::Set, sh, t.khash, &t.key) {
+        if let Some(e) = mega_get_at(t.mtab as *mut MegaEnt, Op::Set, sh, recv_pk(recv), t.khash, &t.key) {
             if let Some(r) = exec_set(vm, recv, v, &e) {
                 return Out::Done(r.map(|_| Value::Undefined));
             }
@@ -690,12 +703,12 @@ unsafe fn slow_set(vm: *mut Vm, t: &mut Site, recv: &Value, v: &Value, strict: b
             let after = d.props.shape_addr();
             if after > 1 && after != before && !d.props.has_dict() && d.props.named_count() == n0 + 1 && d.props.find_named(&key) == Some(n0) {
                 e.to = after;
-                t.add(Op::Set, &e);
+                t.add(Op::Set, &e, recv_pk(recv));
             }
         }
         return Out::Done(r.map(|_| Value::Undefined));
     }
-    t.add(Op::Set, &e);
+    t.add(Op::Set, &e, recv_pk(recv));
     match exec_set(vm, recv, v, &e) {
         Some(r) => Out::Done(r.map(|_| Value::Undefined)),
         None => Out::Generic,
@@ -708,7 +721,8 @@ pub unsafe fn get_key(vm: *mut Vm, recv: &Value, key: &PropKey, word: Option<&Js
         return None;
     }
     let kh = key_hash(key);
-    if let Some(e) = mega_get(Op::Get, sh, kh, key) {
+    let pk = recv_pk(recv);
+    if let Some(e) = mega_get(Op::Get, sh, pk, kh, key) {
         if let Some(w) = word {
             word_put(Op::Get, w, &e);
         }
@@ -717,7 +731,7 @@ pub unsafe fn get_key(vm: *mut Vm, recv: &Value, key: &PropKey, word: Option<&Js
         }
     }
     let e = classify(&*vm, recv, key, Op::Get)?;
-    mega_put(Op::Get, kh, key, &e);
+    mega_put(Op::Get, pk, kh, key, &e);
     if let Some(w) = word {
         word_put(Op::Get, w, &e);
     }
@@ -730,7 +744,8 @@ pub unsafe fn set_key(vm: *mut Vm, recv: &Value, key: &PropKey, word: Option<&Js
         return None;
     }
     let kh = key_hash(key);
-    if let Some(e) = mega_get(Op::Set, sh, kh, key) {
+    let pk = recv_pk(recv);
+    if let Some(e) = mega_get(Op::Set, sh, pk, kh, key) {
         if let Some(w) = word {
             word_put(Op::Set, w, &e);
         }
@@ -749,7 +764,7 @@ pub unsafe fn set_key(vm: *mut Vm, recv: &Value, key: &PropKey, word: Option<&Js
             let after = d.props.shape_addr();
             if after > 1 && after != before && !d.props.has_dict() && d.props.named_count() == n0 + 1 && d.props.find_named(key) == Some(n0) {
                 e.to = after;
-                mega_put(Op::Set, kh, key, &e);
+                mega_put(Op::Set, pk, kh, key, &e);
                 if let Some(w) = word {
                     word_put(Op::Set, w, &e);
                 }
@@ -757,7 +772,7 @@ pub unsafe fn set_key(vm: *mut Vm, recv: &Value, key: &PropKey, word: Option<&Js
         }
         return Some(r);
     }
-    mega_put(Op::Set, kh, key, &e);
+    mega_put(Op::Set, pk, kh, key, &e);
     if let Some(w) = word {
         word_put(Op::Set, w, &e);
     }
@@ -842,13 +857,14 @@ pub unsafe fn has_key(vm: &Vm, recv: &Value, key: &PropKey) -> Option<bool> {
         return None;
     }
     let kh = key_hash(key);
-    if let Some(e) = mega_get(Op::Has, sh, kh, key) {
+    let pk = recv_pk(recv);
+    if let Some(e) = mega_get(Op::Has, sh, pk, kh, key) {
         if let Some(r) = exec_has(vm, recv, &e) {
             return Some(r);
         }
     }
     let e = classify(vm, recv, key, Op::Has)?;
-    mega_put(Op::Has, kh, key, &e);
+    mega_put(Op::Has, pk, kh, key, &e);
     exec_has(vm, recv, &e)
 }
 
@@ -897,11 +913,12 @@ pub unsafe fn instance_of(vm: *mut Vm, v: &Value, target: &Value) -> Option<bool
     if tsh == 0 {
         return None;
     }
-    let e = match mega_get(Op::Get, tsh, hik, hi) {
+    let tpk = recv_pk(target);
+    let e = match mega_get(Op::Get, tsh, tpk, hik, hi) {
         Some(e) => e,
         None => {
             let e = classify(&*vm, target, hi, Op::Get)?;
-            mega_put(Op::Get, hik, hi, &e);
+            mega_put(Op::Get, tpk, hik, hi, &e);
             e
         }
     };
@@ -916,11 +933,11 @@ pub unsafe fn instance_of(vm: *mut Vm, v: &Value, target: &Value) -> Option<bool
         Err(_) => return None,
     }
     let View::Obj(o) = v.view() else { return Some(false) };
-    let pe = match mega_get(Op::Get, tsh, pkh, pk) {
+    let pe = match mega_get(Op::Get, tsh, tpk, pkh, pk) {
         Some(e) => e,
         None => {
             let e = classify(&*vm, target, pk, Op::Get)?;
-            mega_put(Op::Get, pkh, pk, &e);
+            mega_put(Op::Get, tpk, pkh, pk, &e);
             e
         }
     };

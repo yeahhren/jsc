@@ -2,14 +2,14 @@ use super::{fast_sig, Emitter, TRUSTED, VSZ};
 use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::{self, types, InstBuilder, StackSlotData, StackSlotKind, Value};
 use overture_engine::layout::Layout;
-use overture_engine::poly_ic::{ME_E, ME_KHASH, ME_KID, ME_OP, ME_SIZE, MEGA_MUL, MEGA_SHIFT, SITE_KHASH, SITE_KID, SITE_MEGA, SITE_MTAB, ACC_GET, ACC_SET, ENT_CHAIN, ENT_DEPTH, ENT_IDX, ENT_KIND, ENT_SHAPE, ENT_SIZE, G_DATA, G_GETTER, PC_POLY, POLY_ENTS, SITE_ENTS, SITE_SAMPLING, S_DATA, S_SETTER};
+use overture_engine::poly_ic::{ME_E, ME_KHASH, ME_KID, ME_OP, ME_SIZE, MEGA_MUL, MEGA_SHIFT, PK_ROT, SITE_KHASH, SITE_KID, SITE_MEGA, SITE_MTAB, ACC_GET, ACC_SET, ENT_CHAIN, ENT_DEPTH, ENT_IDX, ENT_KIND, ENT_SHAPE, ENT_SIZE, G_ABSENT, G_DATA, G_GETTER, PC_POLY, POLY_ENTS, SITE_ENTS, SITE_SAMPLING, S_DATA, S_SETTER};
 
 impl<'a, 'b> Emitter<'a, 'b> {
     pub(super) fn poly_on(&self) -> bool {
         self.layout.is_some() && overture_base::options().opt_poly_inline
     }
 
-    fn poly_match(&mut self, l: &Layout, a: Value, cache: Value, named: bool, miss: ir::Block) -> (Value, Value) {
+    fn poly_find(&mut self, l: &Layout, a: Value, cache: Value, named: bool, miss: ir::Block) -> (Value, Value, Value) {
         let tag = self.load_tag(a);
         let isobj = self.tag_cmp(tag, 7);
         let c0 = self.blk();
@@ -29,27 +29,50 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.br(smp, miss, c3);
         self.b.switch_to_block(c3);
         let sh = self.load_shape(o, l);
-        let matched = self.blk();
-        self.b.append_block_param(matched, types::I64);
+        let pk = self.b.ins().load(types::I64, TRUSTED, o, l.proto as i32);
+        let lp = self.blk();
+        self.b.append_block_param(lp, types::I64);
+        let body = self.blk();
         let mega = self.blk();
-        for i in 0..POLY_ENTS {
-            let e = self.b.ins().iadd_imm_s(ps, (SITE_ENTS + i as i32 * ENT_SIZE) as i64);
-            let s = self.b.ins().load(types::I64, TRUSTED, e, ENT_SHAPE);
-            let eq = self.b.ins().icmp(IntCC::Equal, s, sh);
-            let next = if i + 1 == POLY_ENTS { mega } else { self.blk() };
-            self.b.ins().brif(eq, matched, &[e.into()], next, &[]);
-            if i + 1 < POLY_ENTS {
-                self.b.switch_to_block(next);
-            }
-        }
+        let fail = self.blk();
+        self.b.append_block_param(fail, types::I64);
+        let walk = self.blk();
+        self.b.append_block_param(walk, types::I64);
+        self.b.append_block_param(walk, types::I64);
+        let found = self.blk();
+        self.b.append_block_param(found, types::I64);
+        self.b.append_block_param(found, types::I64);
+        let zero = self.b.ins().iconst(types::I64, 0);
+        self.b.ins().jump(lp, &[zero.into()]);
+        self.b.switch_to_block(lp);
+        let i = self.b.block_params(lp)[0];
+        let end = self.b.ins().icmp_imm(IntCC::Equal, i, POLY_ENTS as i64);
+        self.br(end, mega, body);
+        self.b.switch_to_block(body);
+        let off = self.b.ins().imul_imm(i, ENT_SIZE as i64);
+        let e = self.b.ins().iadd(ps, off);
+        let e = self.b.ins().iadd_imm_s(e, SITE_ENTS as i64);
+        let s = self.b.ins().load(types::I64, TRUSTED, e, ENT_SHAPE);
+        let eq = self.b.ins().icmp(IntCC::Equal, s, sh);
+        self.b.ins().brif(eq, walk, &[e.into(), i.into()], fail, &[i.into()]);
+        self.b.switch_to_block(fail);
+        let fi = self.b.block_params(fail)[0];
+        let i1 = self.b.ins().iadd_imm_s(fi, 1);
+        let over = self.b.ins().icmp_imm(IntCC::UnsignedGreaterThan, i1, POLY_ENTS as i64);
+        self.b.ins().brif(over, miss, &[], lp, &[i1.into()]);
         self.b.switch_to_block(mega);
-        self.mega_probe(ps, sh, if named { 0 } else { 1 }, matched, miss);
-        self.b.switch_to_block(matched);
-        let e = self.b.block_params(matched)[0];
-        (o, e)
+        self.mega_probe(ps, sh, pk, if named { 0 } else { 1 }, walk, miss);
+        self.b.switch_to_block(walk);
+        let we = self.b.block_params(walk)[0];
+        let wi = self.b.block_params(walk)[1];
+        self.poly_holder(l, o, we, wi, fail, found);
+        self.b.switch_to_block(found);
+        let fe = self.b.block_params(found)[0];
+        let fh = self.b.block_params(found)[1];
+        (o, fe, fh)
     }
 
-    fn mega_probe(&mut self, ps: Value, sh: Value, op: i64, matched: ir::Block, miss: ir::Block) {
+    fn mega_probe(&mut self, ps: Value, sh: Value, pk: Value, op: i64, walk: ir::Block, miss: ir::Block) {
         let on = self.b.ins().load(types::I8, TRUSTED, ps, SITE_MEGA);
         let kid = self.b.ins().load(types::I64, TRUSTED, ps, SITE_KID);
         let c0 = self.blk();
@@ -61,6 +84,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let kh = self.b.ins().load(types::I64, TRUSTED, ps, SITE_KHASH);
         let tab = self.b.ins().load(types::I64, TRUSTED, ps, SITE_MTAB);
         let s3 = self.b.ins().ushr_imm(sh, 3);
+        let pr = self.b.ins().rotl_imm(pk, PK_ROT as i64);
+        let s3 = self.b.ins().bxor(s3, pr);
         let r = self.b.ins().rotl_imm(kh, 17);
         let x = self.b.ins().bxor(s3, r);
         let x = self.b.ins().bxor_imm(x, op << 7);
@@ -81,17 +106,16 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let b1 = self.b.ins().band(a1, a2);
         let b2 = self.b.ins().band(a3, a4);
         let ok = self.b.ins().band(b1, b2);
-        self.b.ins().brif(ok, matched, &[e.into()], miss, &[]);
+        let last = self.b.ins().iconst(types::I64, POLY_ENTS as i64);
+        self.b.ins().brif(ok, walk, &[e.into(), last.into()], miss, &[]);
     }
 
-    fn poly_holder(&mut self, l: &Layout, o: Value, e: Value, miss: ir::Block) -> Value {
+    fn poly_holder(&mut self, l: &Layout, o: Value, e: Value, i: Value, fail: ir::Block, found: ir::Block) {
         let d8 = self.b.ins().load(types::I8, TRUSTED, e, ENT_DEPTH);
         let depth = self.b.ins().uextend(types::I64, d8);
         let hdr = self.blk();
         self.b.append_block_param(hdr, types::I64);
         self.b.append_block_param(hdr, types::I64);
-        let out = self.blk();
-        self.b.append_block_param(out, types::I64);
         let zero = self.b.ins().iconst(types::I64, 0);
         self.b.ins().jump(hdr, &[o.into(), zero.into()]);
         self.b.switch_to_block(hdr);
@@ -99,16 +123,16 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let j = self.b.block_params(hdr)[1];
         let done = self.b.ins().icmp(IntCC::Equal, j, depth);
         let step = self.blk();
-        self.b.ins().brif(done, out, &[cur.into()], step, &[]);
+        self.b.ins().brif(done, found, &[e.into(), cur.into()], step, &[]);
         self.b.switch_to_block(step);
         let p = self.b.ins().load(types::I64, TRUSTED, cur, l.proto as i32);
         let s1 = self.blk();
-        self.br(p, s1, miss);
+        self.b.ins().brif(p, s1, &[], fail, &[i.into()]);
         self.b.switch_to_block(s1);
         let pp = self.obj_ptr(p);
         let nm = self.b.ins().load(types::I8, TRUSTED, pp, l.named as i32);
         let s2 = self.blk();
-        self.br(nm, s2, miss);
+        self.b.ins().brif(nm, s2, &[], fail, &[i.into()]);
         self.b.switch_to_block(s2);
         let psh = self.load_shape(pp, l);
         let off = self.b.ins().ishl_imm(j, 3);
@@ -116,9 +140,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let want = self.b.ins().load(types::I64, TRUSTED, ea, ENT_CHAIN);
         let eq = self.b.ins().icmp(IntCC::Equal, psh, want);
         let j1 = self.b.ins().iadd_imm_s(j, 1);
-        self.b.ins().brif(eq, hdr, &[pp.into(), j1.into()], miss, &[]);
-        self.b.switch_to_block(out);
-        self.b.block_params(out)[0]
+        self.b.ins().brif(eq, hdr, &[pp.into(), j1.into()], fail, &[i.into()]);
     }
 
     fn poly_slot(&mut self, l: &Layout, holder: Value, e: Value) -> Value {
@@ -131,9 +153,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
 
     pub(super) fn poly_get(&mut self, a: Value, dst: Value, cache: Value, hit: ir::Block, post: ir::Block, want_num: bool, miss: ir::Block) {
         let l = self.layout.unwrap();
-        let (o, e) = self.poly_match(&l, a, cache, true, miss);
+        let (_o, e, holder) = self.poly_find(&l, a, cache, true, miss);
         let kind = self.b.ins().load(types::I8, TRUSTED, e, ENT_KIND);
-        let holder = self.poly_holder(&l, o, e, miss);
         let slot = self.poly_slot(&l, holder, e);
         let isdata = self.b.ins().icmp_imm(IntCC::Equal, kind, G_DATA as i64);
         let data = self.blk();
@@ -161,7 +182,24 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.switch_to_block(acc);
         let isget = self.b.ins().icmp_imm(IntCC::Equal, kind, G_GETTER as i64);
         let gb = self.blk();
-        self.br(isget, gb, miss);
+        let nb = self.blk();
+        self.br(isget, gb, nb);
+        self.b.switch_to_block(nb);
+        let isabs = self.b.ins().icmp_imm(IntCC::Equal, kind, G_ABSENT as i64);
+        let ab = self.blk();
+        self.br(isabs, ab, miss);
+        self.b.switch_to_block(ab);
+        if want_num {
+            self.b.ins().jump(miss, &[]);
+        } else {
+            let hp = self.b.ins().load(types::I64, TRUSTED, holder, l.proto as i32);
+            let ub = self.blk();
+            self.br(hp, miss, ub);
+            self.b.switch_to_block(ub);
+            let u = self.b.ins().iconst(types::I64, overture_engine::value::UNDEFINED_BITS as i64);
+            self.b.ins().store(TRUSTED, u, dst, 0);
+            self.b.ins().jump(hit, &[]);
+        }
         self.b.switch_to_block(gb);
         if !self.can_link() {
             self.b.ins().jump(miss, &[]);
@@ -244,9 +282,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
     pub(super) fn poly_set(&mut self, a: Value, ab: Value, vi: usize, cache: Value, stmt: bool, join: ir::Block, miss: ir::Block) {
         let l = self.layout.unwrap();
         let v = self.pos(vi);
-        let (o, e) = self.poly_match(&l, ab, cache, false, miss);
+        let (_o, e, holder) = self.poly_find(&l, ab, cache, false, miss);
         let kind = self.b.ins().load(types::I8, TRUSTED, e, ENT_KIND);
-        let holder = self.poly_holder(&l, o, e, miss);
         let slot = self.poly_slot(&l, holder, e);
         let isdata = self.b.ins().icmp_imm(IntCC::Equal, kind, S_DATA as i64);
         let data = self.blk();
