@@ -107,6 +107,7 @@ pub struct Lower<'a, 'b> {
     exit_blocks: HashMap<NodeId, ir::Block>,
     casts: HashMap<Value, Value>,
     ints: HashMap<NodeId, Value>,
+    floats: HashMap<NodeId, Value>,
     force: u64,
     srcloc: bool,
 }
@@ -199,6 +200,7 @@ impl<'a, 'b> Lower<'a, 'b> {
             exit_blocks: HashMap::new(),
             casts: HashMap::new(),
             ints: HashMap::new(),
+            floats: HashMap::new(),
             force: o.ssa_force_exit as u64,
             srcloc: crate::pcmap::enabled(),
         }
@@ -1854,9 +1856,9 @@ impl<'a, 'b> Lower<'a, 'b> {
                 Some(self.set_int(n, r))
             }
             Kind::NumBinop(c) => {
-                let (a, b) = (self.val(node.kids[0]), self.val(node.kids[1]));
-                let (x, y) = (self.f(a), self.f(b));
+                let (x, y) = (self.fv(node.kids[0]), self.fv(node.kids[1]));
                 let r = if *c == 4 || (6..=11).contains(c) { self.int_op(*c, x, y) } else { self.fop(*c, x, y) };
+                self.floats.insert(n, r);
                 Some(self.i(r))
             }
             Kind::CharCodeAt => {
@@ -1948,8 +1950,7 @@ impl<'a, 'b> Lower<'a, 'b> {
                 let t = match (ia, ib) {
                     (Some(x), Some(y)) => self.b.ins().icmp(Self::icc(*c), x, y),
                     _ => {
-                        let (a, b) = (self.val(node.kids[0]), self.val(node.kids[1]));
-                        let (x, y) = (self.f(a), self.f(b));
+                        let (x, y) = (self.fv(node.kids[0]), self.fv(node.kids[1]));
                         self.b.ins().fcmp(Self::fcc(*c), x, y)
                     }
                 };
@@ -2284,7 +2285,10 @@ impl<'a, 'b> Lower<'a, 'b> {
                 Some(self.get_by_offset(n, node.kids[0], *idx, *holder, *hshape, *num))
             }
             Kind::PutByOffset { idx, boxed, old_num } => {
-                let v = self.val(node.kids[1]);
+                let v = match self.floats.get(&node.kids[1].node()) {
+                    Some(&x) if !*boxed => x,
+                    _ => self.val(node.kids[1]),
+                };
                 self.put_by_offset(n, node.kids[0], v, *idx, *boxed, *old_num);
                 None
             }
@@ -2303,18 +2307,19 @@ impl<'a, 'b> Lower<'a, 'b> {
                 None
             }
             Kind::Intrinsic(id) => {
-                let x = self.val(node.kids[0]);
-                let x = self.f(x);
+                let x = self.fv(node.kids[0]);
                 let y = match node.kids.get(1) {
-                    Some(e) => {
-                        let v = self.val(*e);
-                        Some(self.f(v))
-                    }
+                    Some(e) => Some(self.fv(*e)),
                     None => None,
                 };
                 let r = self.intr_calc(*id as i64, x, y);
                 let rb = self.box_num(r);
-                let rb = self.canon(rb);
+                let rb = if (1..=7).contains(id) {
+                    self.floats.insert(n, r);
+                    rb
+                } else {
+                    self.canon(rb)
+                };
                 Some(rb)
             }
             Kind::LoadElem => Some(self.load_elem(n, node.kids[0], node.kids[1], false)),
@@ -2403,9 +2408,16 @@ impl<'a, 'b> Lower<'a, 'b> {
         if let Some(v) = self.int_of(e) {
             return v;
         }
-        let v = self.val(e);
-        let x = self.f(v);
+        let x = self.fv(e);
         self.b.ins().fcvt_to_sint_sat(types::I64, x)
+    }
+
+    fn fv(&mut self, e: Edge) -> Value {
+        if let Some(&x) = self.floats.get(&e.node()) {
+            return x;
+        }
+        let v = self.val(e);
+        self.f(v)
     }
 
     fn set_int(&mut self, n: NodeId, r: Value) -> Value {
@@ -2462,10 +2474,7 @@ impl<'a, 'b> Lower<'a, 'b> {
         for (k, e) in t.args.iter().enumerate() {
             let v = match params.get(k).copied() {
                 Some(p) if self.int_phi(p) => self.int_or_conv(*e),
-                Some(p) if self.num_phi(p) => {
-                    let v = self.val(*e);
-                    self.f(v)
-                }
+                Some(p) if self.num_phi(p) => self.fv(*e),
                 _ => self.val(*e),
             };
             out.push(v.into());
@@ -2578,6 +2587,7 @@ impl<'a, 'b> Lower<'a, 'b> {
                         self.vals[p.idx()] = Some(v);
                     } else if self.num_phi(p) {
                         let x = self.b.append_block_param(cb, types::F64);
+                        self.floats.insert(p, x);
                         let v = self.i(x);
                         self.vals[p.idx()] = Some(v);
                     } else {

@@ -161,6 +161,13 @@ fn define_ssa(
             eprintln!("{v}");
         }
     }
+    if overture_base::options().ssa_dump.iter().any(|d| d == "bin") {
+        if let Some(c) = j.ctx.compiled_code() {
+            static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            let k = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let _ = std::fs::write(format!("ssa_{k}.bin"), c.code_buffer());
+        }
+    }
     if crate::pcmap::enabled() {
         if let Some(c) = j.ctx.compiled_code() {
             crate::pcmap::record(id, crate::pcmap::unit_of(&j.ctx.func, c));
