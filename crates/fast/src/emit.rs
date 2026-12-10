@@ -2061,17 +2061,38 @@ impl<'a, 'b> Emitter<'a, 'b> {
             }
             Kind::Mod => {
                 let xi = self.b.ins().fcvt_to_sint_sat(types::I64, x);
-                let r = match self.const_f64(y).and_then(Self::pow2) {
-                    Some(c) => self.b.ins().band_imm(xi, c as i64 - 1),
+                let r = match self.const_f64(y).filter(|c| c.fract() == 0.0 && *c != 0.0 && c.abs() < 2e9) {
+                    Some(c) => {
+                        let ci = self.b.ins().iconst(types::I64, c.abs() as i64);
+                        self.b.ins().srem(xi, ci)
+                    }
                     None => {
-                        let yi = match self.const_f64(y).filter(|c| c.fract() == 0.0 && *c != 0.0 && c.abs() < 2e9) {
-                            Some(c) => self.b.ins().iconst(types::I64, c as i64),
-                            None => self.b.ins().fcvt_to_sint_sat(types::I64, y),
-                        };
-                        self.b.ins().srem(xi, yi)
+                        let yi = self.b.ins().fcvt_to_sint_sat(types::I64, y);
+                        let x32 = self.b.ins().ireduce(types::I32, xi);
+                        let y32 = self.b.ins().ireduce(types::I32, yi);
+                        let xs = self.b.ins().sextend(types::I64, x32);
+                        let ys = self.b.ins().sextend(types::I64, y32);
+                        let fx = self.b.ins().icmp(IntCC::Equal, xs, xi);
+                        let fy = self.b.ins().icmp(IntCC::Equal, ys, yi);
+                        let nm = self.b.ins().icmp_imm(IntCC::NotEqual, y32, -1);
+                        let f2 = self.b.ins().band(fx, fy);
+                        let fits = self.b.ins().band(f2, nm);
+                        let (n32, n64, j) = (self.blk(), self.blk(), self.blk());
+                        self.b.append_block_param(j, types::I64);
+                        self.b.ins().brif(fits, n32, &[], n64, &[]);
+                        self.b.switch_to_block(n32);
+                        let r32 = self.b.ins().srem(x32, y32);
+                        let r = self.b.ins().sextend(types::I64, r32);
+                        self.b.ins().jump(j, &[r.into()]);
+                        self.b.switch_to_block(n64);
+                        let r = self.b.ins().srem(xi, yi);
+                        self.b.ins().jump(j, &[r.into()]);
+                        self.b.switch_to_block(j);
+                        self.b.block_params(j)[0]
                     }
                 };
-                self.b.ins().fcvt_from_sint(types::F64, r)
+                let rf = self.b.ins().fcvt_from_sint(types::F64, r);
+                self.b.ins().fcopysign(rf, x)
             }
             _ => {
                 let xi = self.b.ins().fcvt_to_sint_sat(types::I64, x);
@@ -2113,15 +2134,19 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.ins().fcmp(FloatCC::Equal, back, x)
     }
 
+    fn mod_ok(&mut self, x: Value, y: Value) -> Value {
+        let xi = self.b.ins().fcvt_to_sint_sat(types::I64, x);
+        let yi = self.b.ins().fcvt_to_sint_sat(types::I64, y);
+        let ynz = self.b.ins().icmp_imm(IntCC::NotEqual, yi, 0);
+        let xnm = self.b.ins().icmp_imm(IntCC::NotEqual, xi, i64::MIN);
+        self.b.ins().band(ynz, xnm)
+    }
+
     fn spec_numeric(&mut self, k: Kind, x: Value, y: Value) -> Value {
         let (e1, e2) = (self.exact_int(x), self.exact_int(y));
         let mut e = self.b.ins().band(e1, e2);
         if k == Kind::Mod {
-            let z = self.b.ins().f64const(0.0);
-            let xbits = self.b.ins().bitcast(types::I64, MemFlagsData::new(), x);
-            let xp = self.b.ins().icmp_imm(IntCC::SignedGreaterThanOrEqual, xbits, 0);
-            let yp = self.b.ins().fcmp(FloatCC::GreaterThan, y, z);
-            let p = self.b.ins().band(xp, yp);
+            let p = self.mod_ok(x, y);
             e = self.b.ins().band(e, p);
         }
         let fast = self.blk();
@@ -2259,11 +2284,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 let (e1, e2) = (self.exact_int(x), self.exact_int(y));
                 let mut e = self.b.ins().band(e1, e2);
                 if kind == Some(Kind::Mod) {
-                    let z = self.b.ins().f64const(0.0);
-                    let xbits = self.b.ins().bitcast(types::I64, MemFlagsData::new(), x);
-                    let xp = self.b.ins().icmp_imm(IntCC::SignedGreaterThanOrEqual, xbits, 0);
-                    let yp = self.b.ins().fcmp(FloatCC::GreaterThan, y, z);
-                    let p = self.b.ins().band(xp, yp);
+                    let p = self.mod_ok(x, y);
                     e = self.b.ins().band(e, p);
                 }
                 self.b.ins().brif(e, fastb, &[], slow, &[]);
