@@ -19,6 +19,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 const AGE_PER_MS: u64 = 64;
+const MAX_RETRY: u32 = 2;
 
 struct Row {
     calls: usize,
@@ -147,6 +148,7 @@ struct Main {
     flights: HashMap<usize, Flight>,
     next_id: u64,
     closed: bool,
+    retries: HashMap<usize, u32>,
 }
 
 struct Worker {
@@ -589,6 +591,26 @@ impl Main {
         }
     }
 
+    fn retry(&mut self, code: usize, osr: bool) -> bool {
+        let n = self.retries.entry(code).or_insert(0);
+        if *n >= MAX_RETRY {
+            return false;
+        }
+        *n += 1;
+        let k = *n;
+        if verbose() {
+            overture_base::log::debug("tier", format_args!("tier: feedback changed for {code:#x}, retry {k}{}", if osr { " osr" } else { "" }));
+        }
+        let c = code as *const FuncCode;
+        if osr {
+            unsafe { overture_engine::tier::retry_osr(c) };
+        } else {
+            self.cancel(code);
+            unsafe { overture_engine::tier::requeue(c, overture_engine::tier::threshold().saturating_mul(1 << k)) };
+        }
+        true
+    }
+
     fn heat(&self, code: usize, n: u32) {
         if let Some(f) = self.flights.get(&code) {
             let _ = f.heat.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |h| Some(h.saturating_add(n)));
@@ -603,6 +625,11 @@ impl Main {
                 overture_base::log::debug("tier", format_args!("tier: dropped stale result for {:#x}", d.code));
             }
             return;
+        }
+        if let (Ok(_), Some(fb)) = (&d.result, &d.fb) {
+            if !unsafe { fb.holds() } && self.retry(d.code, d.osr_pc.is_some()) {
+                return;
+            }
         }
         if verbose() && d.result.is_ok() {
             overture_base::log::debug("tier", format_args!("tier: installed {:#x}{} {:?} after submit", d.code, if d.osr_pc.is_some() { " osr" } else { "" }, d.born.elapsed()));
@@ -726,7 +753,7 @@ pub unsafe fn init(root: &Rc<FuncCode>, site_table: *const usize, targets: &[u8]
     overture_engine::tier::set_shutdown(shutdown);
     overture_engine::tier::attach_hot(root, &hots);
     MAIN.with(|m| {
-        let mut main = Main { pending: Pending { codes, rows, targets: tg }, index, keep: Vec::new(), queue: None, rx: None, workers: Vec::new(), flights: HashMap::new(), next_id: 0, closed: false };
+        let mut main = Main { pending: Pending { codes, rows, targets: tg }, index, keep: Vec::new(), queue: None, rx: None, workers: Vec::new(), flights: HashMap::new(), next_id: 0, closed: false, retries: HashMap::new() };
         if overture_engine::tier::enabled() {
             main.spawn();
         }
@@ -833,6 +860,46 @@ mod tests {
         assert_eq!(h.join().unwrap(), None);
         assert!(!q.push(job(5, false, 1, 0)));
         assert!(q.pop().is_none());
+    }
+
+    fn prop_cache(shape: usize, kind: u32, idx: u32) -> usize {
+        Box::into_raw(Box::new(overture_engine::fast_ic::PropCache { shape, to: 0, holder: 0, hshape: 0, h2shape: 0, idx, kind, h2: 0, chain: 0, poly: 0 })) as usize
+    }
+
+    fn set_prop(a: usize, shape: usize, kind: u32, idx: u32) {
+        let c = unsafe { &mut *(a as *mut overture_engine::fast_ic::PropCache) };
+        c.shape = shape;
+        c.kind = kind;
+        c.idx = idx;
+    }
+
+    #[test]
+    fn feedback_holds_until_a_used_site_changes() {
+        let (a, b) = (prop_cache(0x1000, 1, 2), prop_cache(0x2000, 1, 0));
+        let fb = unsafe { Feedback::capture(&[], &[], &[a, b], Vec::new()) };
+        assert_eq!(fb.prop(a).shape, 0x1000);
+        set_prop(b, 0x3000, 1, 4);
+        assert!(unsafe { fb.holds() });
+        set_prop(a, 0x1000, 1, 2);
+        assert!(unsafe { fb.holds() });
+        set_prop(a, 0x4000, 1, 2);
+        assert!(!unsafe { fb.holds() });
+        set_prop(a, 0, 0, 0);
+        assert!(unsafe { fb.holds() });
+    }
+
+    #[test]
+    fn empty_snapshots_hold() {
+        let a = prop_cache(0, 0, 0);
+        let fb = unsafe { Feedback::capture(&[], &[], &[a], Vec::new()) };
+        assert_eq!(fb.prop(a).kind, 0);
+        set_prop(a, 0x5000, 3, 1);
+        assert!(unsafe { fb.holds() });
+        let s = crate::CallSnap { nobj: 7, intr: 1, ..Default::default() };
+        assert!(s.same(&crate::CallSnap::default()));
+        assert!(s.same(&crate::CallSnap { nobj: 7, intr: 1, ..Default::default() }));
+        assert!(!s.same(&crate::CallSnap { nobj: 9, intr: 1, ..Default::default() }));
+        assert!(crate::CallSnap::default().same(&crate::CallSnap { nobj: 9, intr: 2, ..Default::default() }));
     }
 
     #[test]

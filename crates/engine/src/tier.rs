@@ -84,6 +84,26 @@ pub unsafe fn bump_gen(code: *const FuncCode) -> u32 {
     }
 }
 
+pub unsafe fn requeue(code: *const FuncCode, count: i32) {
+    let Some(h) = hot_of(code) else { return };
+    h.gen = h.gen.wrapping_add(1);
+    if h.state == STATE_QUEUED {
+        h.state = STATE_COUNTING;
+        h.count = count.max(1);
+        if h.osr_fn == 0 {
+            h.osr_tried = 0;
+        }
+    }
+}
+
+pub unsafe fn retry_osr(code: *const FuncCode) {
+    if let Some(h) = hot_of(code) {
+        if h.osr_fn == 0 {
+            h.osr_tried = 0;
+        }
+    }
+}
+
 pub fn signal_ready() {
     READY.store(true, Ordering::Release);
 }

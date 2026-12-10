@@ -325,6 +325,10 @@ impl IcSnap {
         let c = &overture_engine::poly_ic::mono_view(&*(a as *const overture_engine::fast_ic::PropCache));
         IcSnap { shape: c.shape, to: c.to, holder: c.holder, hshape: c.hshape, h2shape: c.h2shape, idx: c.idx, kind: c.kind, h2: c.h2, chain: c.chain }
     }
+
+    pub fn same(&self, live: &IcSnap) -> bool {
+        self.shape == 0 || live.shape == 0 || (live.shape == self.shape && live.kind == self.kind && live.idx == self.idx && live.hshape == self.hshape)
+    }
 }
 
 impl CallSnap {
@@ -332,12 +336,21 @@ impl CallSnap {
         let c = &*(a as *const overture_engine::fast::CallCache);
         CallSnap { obj: c.obj, ff: c.ff, code: c.code, env: c.env, realm: c.realm, nobj: c.nobj, intr: c.intr, narity: c.narity, nf: c.nf }
     }
+
+    pub fn same(&self, live: &CallSnap) -> bool {
+        let empty = |c: &CallSnap| c.obj == 0 && c.nobj == 0;
+        empty(self) || empty(live) || (live.code == self.code && live.nobj == self.nobj && live.intr == self.intr)
+    }
 }
 
 impl GlobalSnap {
     pub unsafe fn read(a: usize) -> Self {
         let c = &*(a as *const overture_engine::fast::GlobalCache);
         GlobalSnap { slot: c.slot, gen: c.gen, epoch: c.epoch, realm: c.realm }
+    }
+
+    pub fn same(&self, live: &GlobalSnap) -> bool {
+        self.slot == 0 || live.slot == 0 || (live.slot == self.slot && live.epoch == self.epoch && live.realm == self.realm)
     }
 }
 
@@ -386,6 +399,14 @@ impl Feedback {
 
     pub fn used(&self) -> Vec<(u8, usize)> {
         self.used.lock().map(|u| u.clone()).unwrap_or_default()
+    }
+
+    pub unsafe fn holds(&self) -> bool {
+        self.used().iter().all(|(k, a)| match k {
+            2 => self.props.get(a).is_none_or(|s| s.same(&IcSnap::read(*a))),
+            1 => self.calls.get(a).is_none_or(|s| s.same(&CallSnap::read(*a))),
+            _ => self.globals.get(a).is_none_or(|s| s.same(&GlobalSnap::read(*a))),
+        })
     }
 
 }
