@@ -165,8 +165,8 @@ pub struct ObjData {
 
 fn default_inline(c: &Class) -> usize {
     match c {
-        Class::Ordinary | Class::Error(_) | Class::Arguments => 2,
-        Class::Function(_) => 3,
+        Class::Ordinary | Class::Arguments => 2,
+        Class::Function(_) | Class::Error(_) => 3,
         Class::Array => 1,
         _ => 0,
     }

@@ -42,6 +42,10 @@ impl Trace for Intrinsics {
             o.trace(t);
         }
         self.promise.trace(t);
+        if let Some((g, s, _, _)) = &self.error_stack {
+            g.trace(t);
+            s.trace(t);
+        }
     }
 }
 

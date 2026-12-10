@@ -53,6 +53,7 @@ pub use inspect::{inspect, inspect_with, util_format, util_inspect_hidden, util_
 pub use inspect::format_args as format_log;
 pub use regexp::legacy::LegacyRegExp;
 pub use regexp::literal as regexp_literal;
+pub use error::install_stack;
 
 pub type NativeCall = dyn Fn(&mut Vm, &Value, &[Value], Option<&Obj>) -> JsResult<Value>;
 

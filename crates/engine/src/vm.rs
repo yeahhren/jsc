@@ -38,6 +38,7 @@ pub struct Intrinsics {
     pub collection_next: Vec<Obj>,
     pub iter_fast: Option<[Obj; 4]>,
     pub promise: crate::promise::PromiseIntr,
+    pub error_stack: Option<(Obj, Obj, Symbol, Symbol)>,
 }
 
 pub struct WellKnown {
@@ -176,6 +177,7 @@ pub fn blank_realm() -> RealmState {
         collection_next: Vec::new(),
         iter_fast: None,
         promise: Default::default(),
+        error_stack: None,
         object_proto: object_proto.clone(),
         function_proto,
     };
@@ -256,6 +258,7 @@ impl Vm {
     pub fn make_error(&mut self, kind: ErrorKind, msg: &str) -> Value {
         let proto = self.error_proto(kind);
         let e = Obj::new(Some(proto), Class::Error(crate::stackmap::capture_for_error(self)));
+        crate::builtins::install_stack(self, &e);
         e.set_raw("message", Value::str(msg), HIDDEN);
         Value::Obj(e)
     }
