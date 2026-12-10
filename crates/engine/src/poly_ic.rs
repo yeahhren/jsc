@@ -472,15 +472,15 @@ fn mega_index(op: Op, shape: usize, pk: usize, khash: u64) -> usize {
     (x.wrapping_mul(MEGA_MUL) >> MEGA_SHIFT) as usize
 }
 
-pub unsafe fn mega_get(op: Op, shape: usize, pk: usize, khash: u64, key: &PropKey) -> Option<Ent> {
+pub unsafe fn mega_get<'a>(op: Op, shape: usize, pk: usize, khash: u64, key: &PropKey) -> Option<&'a Ent> {
     mega_get_at(mega_table(), op, shape, pk, khash, key)
 }
 
 #[inline(always)]
-unsafe fn mega_get_at(t: *mut MegaEnt, op: Op, shape: usize, pk: usize, khash: u64, key: &PropKey) -> Option<Ent> {
+unsafe fn mega_get_at<'a>(t: *mut MegaEnt, op: Op, shape: usize, pk: usize, khash: u64, key: &PropKey) -> Option<&'a Ent> {
     let m = &*t.add(mega_index(op, shape, pk, khash));
     if m.op == op as u8 + 1 && m.e.shape == shape && m.khash == khash && m.key.as_ref().is_some_and(|k| key_eq(k, key)) {
-        return Some(m.e);
+        return Some(&m.e);
     }
     None
 }
@@ -630,7 +630,7 @@ pub unsafe fn get(vm: *mut Vm, c: &mut PropCache, key: impl FnOnce() -> PropKey,
             return Out::Done(Ok(v));
         }
         if let Some(i) = found {
-            let e = t.ents[i];
+            let e = &*(&t.ents[i] as *const Ent);
             if let Some(r) = exec_get(vm, recv, &e) {
                 return Out::Done(r);
             }
@@ -644,7 +644,7 @@ pub unsafe fn get(vm: *mut Vm, c: &mut PropCache, key: impl FnOnce() -> PropKey,
     }
     for i in 0..t.n {
         if t.ents[i].shape == sh {
-            let e = t.ents[i];
+            let e = &*(&t.ents[i] as *const Ent);
             if let Some(r) = exec_get_counted(vm, t, c, recv, &e) {
                 return Out::Done(r);
             }
@@ -738,7 +738,7 @@ pub unsafe fn set(vm: *mut Vm, c: &mut PropCache, key: impl FnOnce() -> PropKey,
             t.decide(c);
         }
         if let Some(i) = found {
-            let e = t.ents[i];
+            let e = &*(&t.ents[i] as *const Ent);
             if let Some(r) = exec_set(vm, recv, v, &e) {
                 return Out::Done(r.map(|_| Value::Undefined));
             }
@@ -752,7 +752,7 @@ pub unsafe fn set(vm: *mut Vm, c: &mut PropCache, key: impl FnOnce() -> PropKey,
     }
     for i in 0..t.n {
         if t.ents[i].shape == sh {
-            let e = t.ents[i];
+            let e = &*(&t.ents[i] as *const Ent);
             if verify(&*vm, recv, &e).is_some() {
                 bump(t, c);
                 if let Some(r) = exec_set(vm, recv, v, &e) {
@@ -1083,7 +1083,7 @@ pub unsafe fn instance_of(vm: *mut Vm, v: &Value, target: &Value) -> Option<bool
     }
     let tpk = recv_pk(target);
     let e = match mega_get(Op::Get, tsh, tpk, hik, hi) {
-        Some(e) => e,
+        Some(e) => *e,
         None => {
             let e = classify(&*vm, target, hi, Op::Get)?;
             mega_put(Op::Get, tpk, hik, hi, &e);
@@ -1102,7 +1102,7 @@ pub unsafe fn instance_of(vm: *mut Vm, v: &Value, target: &Value) -> Option<bool
     }
     let View::Obj(o) = v.view() else { return Some(false) };
     let pe = match mega_get(Op::Get, tsh, tpk, pkh, pk) {
-        Some(e) => e,
+        Some(e) => *e,
         None => {
             let e = classify(&*vm, target, pk, Op::Get)?;
             mega_put(Op::Get, tpk, pkh, pk, &e);
