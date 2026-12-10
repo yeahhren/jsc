@@ -21,6 +21,9 @@ extern "system" {
     fn SymInitialize(p: *mut c_void, path: *const u8, invade: i32) -> i32;
     fn SymSetOptions(o: u32) -> u32;
     fn SymFromAddr(p: *mut c_void, addr: u64, disp: *mut u64, sym: *mut u8) -> i32;
+    fn SymFunctionTableAccess64(p: *mut c_void, addr: u64) -> *mut c_void;
+    fn SymGetModuleBase64(p: *mut c_void, addr: u64) -> u64;
+    fn StackWalk64(machine: u32, p: *mut c_void, t: *mut c_void, frame: *mut u8, ctx: *mut c_void, read: *const c_void, ft: unsafe extern "system" fn(*mut c_void, u64) -> *mut c_void, mb: unsafe extern "system" fn(*mut c_void, u64) -> u64, tr: *const c_void) -> i32;
 }
 
 struct Handle(*mut c_void);
@@ -28,7 +31,7 @@ unsafe impl Send for Handle {}
 
 pub struct Sampler {
     stop: Arc<AtomicBool>,
-    join: Option<std::thread::JoinHandle<(HashMap<u64, u32>, HashMap<u64, u32>)>>,
+    join: Option<std::thread::JoinHandle<(HashMap<u64, u32>, HashMap<u64, u32>, HashMap<[u64; 8], u32>)>>,
 }
 
 pub fn start() -> Option<Sampler> {
@@ -49,11 +52,17 @@ pub fn start() -> Option<Sampler> {
         let target = target;
         let mut counts: HashMap<u64, u32> = HashMap::new();
         let mut callers: HashMap<u64, u32> = HashMap::new();
+        let mut chains: HashMap<[u64; 8], u32> = HashMap::new();
+        unsafe {
+            SymSetOptions(0x2 | 0x10);
+            SymInitialize(GetCurrentProcess(), std::ptr::null(), 1);
+        }
         let mut ctx = Context([0; 1232]);
         while !flag.load(Ordering::Relaxed) {
             std::thread::sleep(std::time::Duration::from_micros(500));
             let mut rip = 0u64;
             let mut caller = 0u64;
+            let mut chain = [0u64; 8];
             unsafe {
                 if SuspendThread(target.0) == u32::MAX {
                     continue;
@@ -81,6 +90,29 @@ pub fn start() -> Option<Sampler> {
                         }
                     }
                 }
+                if overture_base::options().debug_profile_callers && rip != 0 {
+                    let mut fr = [0u8; 512];
+                    let rsp = u64::from_le_bytes(ctx.0[0x98..0xA0].try_into().unwrap());
+                    let rbp = u64::from_le_bytes(ctx.0[0xA0..0xA8].try_into().unwrap());
+                    fr[0..8].copy_from_slice(&rip.to_le_bytes());
+                    fr[12..16].copy_from_slice(&3u32.to_le_bytes());
+                    fr[32..40].copy_from_slice(&rbp.to_le_bytes());
+                    fr[44..48].copy_from_slice(&3u32.to_le_bytes());
+                    fr[48..56].copy_from_slice(&rsp.to_le_bytes());
+                    fr[60..64].copy_from_slice(&3u32.to_le_bytes());
+                    chain[0] = rip;
+                    for k in 1..8 {
+                        let ok = StackWalk64(0x8664, GetCurrentProcess(), target.0, fr.as_mut_ptr(), ctx.0.as_mut_ptr() as *mut c_void, std::ptr::null(), SymFunctionTableAccess64, SymGetModuleBase64, std::ptr::null());
+                        if ok == 0 {
+                            break;
+                        }
+                        let pc = u64::from_le_bytes(fr[0..8].try_into().unwrap());
+                        if pc == 0 {
+                            break;
+                        }
+                        chain[k] = pc;
+                    }
+                }
                 ResumeThread(target.0);
             }
             if rip != 0 {
@@ -89,8 +121,11 @@ pub fn start() -> Option<Sampler> {
             if caller != 0 {
                 *callers.entry(caller).or_insert(0) += 1;
             }
+            if chain[0] != 0 {
+                *chains.entry(chain).or_insert(0) += 1;
+            }
         }
-        (counts, callers)
+        (counts, callers, chains)
     });
     Some(Sampler { stop, join: Some(join) })
 }
@@ -99,7 +134,7 @@ impl Sampler {
     pub fn finish(mut self) {
         self.stop.store(true, Ordering::Relaxed);
         let Some(join) = self.join.take() else { return };
-        let Ok((counts, callers)) = join.join() else { return };
+        let Ok((counts, callers, chains)) = join.join() else { return };
         let total: u32 = counts.values().sum();
         if let Some(path) = overture_base::options().debug_profile_dump.clone() {
             let mut t = String::new();
@@ -150,6 +185,37 @@ impl Sampler {
                     format!("{:#x}", addr >> 12 << 12)
                 };
                 *crow.entry(name).or_insert(0) += n;
+            }
+        }
+        unsafe {
+            let p = GetCurrentProcess();
+            let name_of = |addr: u64| -> String {
+                if addr == 0 {
+                    return String::new();
+                }
+                let mut buf = vec![0u8; 88 + 512];
+                buf[0..4].copy_from_slice(&88u32.to_le_bytes());
+                buf[80..84].copy_from_slice(&512u32.to_le_bytes());
+                let mut disp = 0u64;
+                if SymFromAddr(p, addr, &mut disp, buf.as_mut_ptr()) != 0 {
+                    let len = u32::from_le_bytes(buf[76..80].try_into().unwrap()) as usize;
+                    let n = String::from_utf8_lossy(&buf[84..84 + len.min(512)]).to_string();
+                    n.chars().take(50).collect()
+                } else {
+                    format!("{:#x}", addr >> 12 << 12)
+                }
+            };
+            let mut agg: HashMap<String, u32> = HashMap::new();
+            for (ch, n) in &chains {
+                let names: Vec<String> = ch.iter().take_while(|a| **a != 0).map(|a| name_of(*a)).collect();
+                if names[0].contains("WaitForAlert") || names[0].contains("NtDeviceIoControl") {
+                    *agg.entry(names.join(" < ")).or_insert(0) += n;
+                }
+            }
+            let mut av: Vec<_> = agg.into_iter().collect();
+            av.sort_by(|a, b| b.1.cmp(&a.1));
+            for (k, n) in av.iter().take(14) {
+                eprintln!("  chain {:5}  {}", n, k);
             }
         }
         let mut cr: Vec<_> = crow.into_iter().collect();
