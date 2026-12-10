@@ -1,4 +1,4 @@
-use super::{Emitter, TRUSTED};
+use super::{Emitter, Pool, TRUSTED};
 use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::{types, InstBuilder, Value};
 use overture_engine::bytecode::Op;
@@ -10,19 +10,40 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.code.ops.iter().enumerate().position(|(q, o)| self.plan.depth[q] >= 0 && matches!(o, Op::GetGlobal(j) if self.code.strs[*j as usize] == *name))
     }
 
-    pub(super) fn emit_setglobal(&mut self, idx: u32, src: Value) {
-        let found = match self.layout {
-            Some(l) if self.pure_self.is_none() => self.sibling_get(idx).map(|g| (l, g)),
-            _ => None,
+    fn write_site(&mut self) -> Option<Value> {
+        let pc = self.cur_pc;
+        let k = crate::write_globals(self.code).iter().position(|&q| q == pc)?;
+        let rank = self.code.ops.iter().filter(|o| matches!(o, Op::GetGlobal(_))).count() + k;
+        let s = match self.global_sites.as_ref() {
+            Some(p @ Pool::Packed(..)) => p.at(rank, "cache"),
+            Some(p @ Pool::Addrs(v)) if rank < v.len() => p.at(rank, "cache"),
+            Some(_) => return None,
+            None => super::Site::Addr(overture_engine::fast::new_global_cache() as i64),
         };
-        let Some((l, gpc)) = found else {
+        Some(self.site_value(s))
+    }
+
+    pub(super) fn emit_setglobal(&mut self, idx: u32, src: Value) {
+        let Some(l) = self.layout.filter(|_| self.pure_self.is_none()) else {
             self.helper_stmt("ov_f_setglobal", &[idx as i64], src, true);
             return;
         };
-        let saved = self.cur_pc;
-        self.cur_pc = gpc;
-        let cache = self.site(false);
-        self.cur_pc = saved;
+        let (cache, own) = match self.sibling_get(idx) {
+            Some(gpc) => {
+                let saved = self.cur_pc;
+                self.cur_pc = gpc;
+                let c = self.site(false);
+                self.cur_pc = saved;
+                (c, false)
+            }
+            None => match self.write_site() {
+                Some(c) => (c, true),
+                None => {
+                    self.helper_stmt("ov_f_setglobal", &[idx as i64], src, true);
+                    return;
+                }
+            },
+        };
         let slow = self.blk();
         let join = self.blk();
         let (ok, slot) = self.global_guard(cache);
@@ -71,7 +92,14 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.ins().jump(join, &[]);
 
         self.b.switch_to_block(slow);
-        self.helper_stmt("ov_f_setglobal", &[idx as i64], src, true);
+        if own {
+            let (vm, ctx, exc) = (self.vm, self.ctx, self.exc());
+            let iv = self.iconst32(idx as i64);
+            let st = self.call("ov_f_setglobal_cached", &[vm, ctx, iv, src, exc, cache]).unwrap();
+            self.check(st);
+        } else {
+            self.helper_stmt("ov_f_setglobal", &[idx as i64], src, true);
+        }
         self.b.ins().jump(join, &[]);
         self.b.switch_to_block(join);
     }

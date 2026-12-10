@@ -68,3 +68,35 @@ console.log(str.length, str.slice(0, 12));
 let ob = { n: 0 };
 for (let i = 0; i < 1000; i++) ob = { n: ob.n + 1 };
 console.log(ob.n, gone);
+
+let wLast = 0;
+var wVar = 0;
+const wConst = 1;
+function* wGen(n) { for (let i = 0; i < n; i++) { wLast = i; wVar = i * 2; yield i; } }
+let gs = 0;
+for (const v of wGen(2000)) gs += v;
+console.log("gen", gs, wLast, wVar);
+function wSet(v) { wConst2 = v; }
+for (let i = 0; i < 3; i++) { try { wSet(i); } catch (e) { console.log("tdz-only-write", e.constructor.name); } }
+let wConst2 = 5;
+for (let i = 0; i < 1000; i++) wSet(i);
+console.log(wConst2);
+function wC(v) { wConst = v; }
+for (let i = 0; i < 3; i++) { try { wC(i); } catch (e) { console.log("const-only-write", e.constructor.name); } }
+function wRo(v) { "use strict"; ro2 = v; }
+Object.defineProperty(globalThis, "ro2", { value: 7, writable: true, configurable: true });
+let roErr = 0;
+for (let i = 0; i < 1000; i++) { try { wRo(i); } catch (e) { if (e instanceof TypeError) roErr++; } if (i === 500) Object.defineProperty(globalThis, "ro2", { writable: false }); }
+console.log(ro2, roErr);
+let acc3 = 0;
+function wAcc(v) { accW = v; }
+globalThis.accW = 0;
+for (let i = 0; i < 100; i++) { wAcc(i); if (i === 50) Object.defineProperty(globalThis, "accW", { set(v) { acc3 += v; }, get() { return -1; }, configurable: true }); }
+console.log(acc3, accW);
+function wNew(v) { brandNew = v; }
+for (let i = 0; i < 100; i++) wNew(i);
+console.log(brandNew);
+function wStrict(v) { "use strict"; undeclaredStrict = v; }
+for (let i = 0; i < 3; i++) { try { wStrict(i); } catch (e) { console.log("strict", e.constructor.name); } }
+async function wAsync(n) { for (let i = 0; i < n; i++) { wLast = -i; if ((i & 63) === 0) await null; } }
+wAsync(1000).then(() => console.log("async", wLast));

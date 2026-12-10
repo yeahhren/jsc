@@ -216,22 +216,38 @@ pub unsafe extern "C" fn ov_f_getglobal_cached(
     }
     let r = vm.get_global(name, false);
     if r.is_ok() {
-        let gen = vm.global.borrow_mut().props.stable_gen();
-        let slot = if let Some(b) = vm.global_lex.get(name) {
-            Some((&b.value as *const Value as usize, if b.mutable { GK_LEX } else { 0 }))
-        } else {
-            let key = PropKey::from_jsstr(name.clone());
-            vm.global.borrow().props.dict_value_ptr(&key).map(|s| (s, GK_DICT))
-        };
-        if let Some((s, kind)) = slot {
-            c.slot = s;
-            c.kind = kind;
-            c.gen = gen;
-            c.epoch = vm.lex_epoch;
-            c.realm = vm.realm;
-        }
+        fill_global_cache(vm, name, c);
     }
     done(r, dst, exc)
+}
+
+unsafe fn fill_global_cache(vm: &mut Vm, name: &crate::string::JsStr, c: &mut GlobalCache) {
+    let gen = vm.global.borrow_mut().props.stable_gen();
+    let slot = if let Some(b) = vm.global_lex.get(name) {
+        Some((&b.value as *const Value as usize, if b.mutable { GK_LEX } else { 0 }))
+    } else {
+        let key = PropKey::from_jsstr(name.clone());
+        vm.global.borrow().props.dict_value_ptr(&key).map(|s| (s, GK_DICT))
+    };
+    if let Some((s, kind)) = slot {
+        c.slot = s;
+        c.kind = kind;
+        c.gen = gen;
+        c.epoch = vm.lex_epoch;
+        c.realm = vm.realm;
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ov_f_setglobal_cached(vm: *mut Vm, ctx: *const FastCtx, idx: u32, src: *mut Value, exc: *mut Value, cache: *mut GlobalCache) -> u32 {
+    let vm = &mut *vm;
+    let c = code(ctx);
+    let name = c.strs[idx as usize].clone();
+    let r = vm.set_global(&name, take(src), c.strict);
+    if r.is_ok() {
+        fill_global_cache(vm, &name, &mut *cache);
+    }
+    done_unit(r, exc)
 }
 
 #[no_mangle]
@@ -1198,6 +1214,7 @@ fn symbols_core() -> Vec<(&'static str, usize)> {
         ("ov_f_truthy_ref", ov_f_truthy_ref as usize),
         ("ov_f_getglobal", ov_f_getglobal as usize),
         ("ov_f_setglobal", ov_f_setglobal as usize),
+        ("ov_f_setglobal_cached", ov_f_setglobal_cached as usize),
         ("ov_f_typeofglobal", ov_f_typeofglobal as usize),
         ("ov_f_typeof_obj", ov_f_typeof_obj as usize),
         ("ov_f_getglobal_cached", ov_f_getglobal_cached as usize),
