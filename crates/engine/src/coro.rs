@@ -70,6 +70,10 @@ pub enum Step {
 }
 
 pub unsafe fn run(vm: &mut Vm, rec: *mut CoRec, args: &[Value]) -> JsResult<Step> {
+    let r = &mut *rec;
+    if let Some(f) = r.code.resume.get() {
+        r.ff = f;
+    }
     let r = &*rec;
     let ctx = FastCtx { code: &*r.code, env: &r.cenv, this: &r.this, func: &r.func, nt: std::ptr::null() };
     let ff = r.ff;

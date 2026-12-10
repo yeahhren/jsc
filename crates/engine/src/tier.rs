@@ -161,7 +161,7 @@ pub unsafe fn fire(code: *const FuncCode, pc: i32) {
     if h.state != STATE_COUNTING {
         return;
     }
-    if crate::coro::resumable(&*code) {
+    if crate::coro::resumable(&*code) && pc >= 0 {
         h.state = STATE_FAILED;
         return;
     }
@@ -215,6 +215,11 @@ pub unsafe fn install_osr(code: *const FuncCode, f: usize, pc: u32) {
 
 pub unsafe fn install(code: *const FuncCode, f: FastFn, calls: &[*mut CallCache]) {
     let Some(h) = hot_of(code) else { return };
+    if crate::coro::resumable(&*code) {
+        h.state = STATE_DONE;
+        (*code).resume.set(Some(f));
+        return;
+    }
     let old = (*code).fast.get().map(|p| p as usize).unwrap_or(0);
     h.tier2 = f as usize;
     h.state = STATE_DONE;

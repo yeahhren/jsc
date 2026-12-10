@@ -550,11 +550,11 @@ pub fn build_with(code: &FuncCode, hints: &[u8]) -> Option<Plan> {
     }
     let mut plan = Plan { depth, scopes, max_depth, locals, base, leaders, num_class, env_mode, spec_class: Vec::new(), int_class: Vec::new(), idx_class: Vec::new(), unread: Vec::new(), entry_da: HashMap::new(), spec: false, try_at, da_ok: Vec::new(), rets };
     classify(code, &mut plan, hints);
-    if env_mode || resumable(code) {
+    if env_mode {
         plan.num_class.iter_mut().for_each(|c| *c = false);
         plan.spec_class = vec![false; plan.locals.len()];
     }
-    plan.spec = spec_useful(code, &plan) && !resumable(code);
+    plan.spec = spec_useful(code, &plan) && !(resumable(code) && env_mode);
     if !plan.spec {
         plan.spec_class = plan.num_class.clone();
     }

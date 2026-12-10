@@ -330,3 +330,79 @@ function* throwInside() {
   try { it.next(); } catch (e) { console.log(e.message); }
   console.log(JSON.stringify(it.next()));
 }
+
+function* typedAcross(n) {
+  let a = 0.5, b = 1, c = 0;
+  for (let i = 0; i < n; i++) {
+    a = a * 1.5 + i;
+    b = (b * 3 + i) % 1000;
+    const got = yield a + b;
+    c += typeof got === "number" ? got : 1;
+    if (i % 7 === 3) {
+      try { yield -a; } finally { c += 0.25; }
+    }
+  }
+  return a + b + c;
+}
+{
+  const out = [];
+  for (let r = 0; r < 3; r++) {
+    const it = typedAcross(40);
+    let s = it.next();
+    let k = 0;
+    while (!s.done) { out.push(s.value); s = it.next(k++ % 3 === 0 ? k : undefined); }
+    out.push("ret", s.value);
+  }
+  console.log(out.length, out.slice(0, 12).join(), out.slice(-4).join());
+}
+async function typedAwait(n) {
+  let x = 1.25, y = 0;
+  for (let i = 0; i < n; i++) {
+    x = x * 1.01 + (await i);
+    y += await (i * 0.5);
+  }
+  return [x, y];
+}
+typedAwait(200).then((r) => console.log("typedAwait", r[0].toFixed(6), r[1]));
+
+function* specSums(arr, rounds) {
+  let s = 0;
+  for (let r = 0; r < rounds; r++) {
+    for (let i = 0; i < arr.length; i++) {
+      s += arr[i] * 2;
+      if ((i & 7) === 0) yield s;
+    }
+  }
+  return s;
+}
+async function specAsync(arr, rounds) {
+  let s = 0;
+  for (let r = 0; r < rounds; r++) {
+    for (let i = 0; i < arr.length; i++) {
+      s += arr[i] * 2;
+      if ((i & 7) === 0) s = await s;
+    }
+  }
+  return s;
+}
+{
+  const nums = [];
+  for (let i = 0; i < 64; i++) nums.push(i % 13);
+  const mixed = nums.slice();
+  mixed[37] = "4";
+  mixed[50] = { valueOf() { return 1.5; } };
+  const outs = [];
+  for (let k = 0; k < 30; k++) {
+    let lastv;
+    for (const v of specSums(k % 10 === 9 ? mixed : nums, 3)) lastv = v;
+    outs.push(lastv);
+  }
+  const it = specSums(nums, 2);
+  it.next();
+  it.next();
+  const early = specSums(mixed, 1);
+  const seen = [];
+  for (let s = early.next(); !s.done; s = early.next()) seen.push(s.value);
+  console.log(outs.join(","), JSON.stringify(it.next()), seen.join(","));
+  Promise.all([specAsync(nums, 3), specAsync(mixed, 2), specAsync(nums, 1)]).then((r) => console.log("specAsync", r.join(",")));
+}

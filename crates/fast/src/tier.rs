@@ -626,7 +626,8 @@ impl Main {
         let Some(&i) = self.index.get(&(code as usize)) else { return false };
         let Some(q) = self.queue.clone() else { return false };
         let mut attempts = Vec::new();
-        if let Some((fc, sites, map, outer)) = self.plan_fb(i, osr_pc) {
+        let co = overture_engine::coro::resumable(&self.pending.codes[i]);
+        if let Some((fc, sites, map, outer)) = if co { None } else { self.plan_fb(i, osr_pc) } {
             let osr = match (osr_pc, map) {
                 (Some(_), Some((pc, m))) => Some((pc, Some(m))),
                 _ => None,
