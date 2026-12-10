@@ -65,7 +65,7 @@ fn run_native(vm: &mut Vm, co: &AsyncCo, p: *mut CoRec, mode: Option<Resume>, ar
         }
     };
     let out = match r {
-        Ok(Step::Suspend(v)) => return Out::Pending(v),
+        Ok(Step::Suspend(v)) | Ok(Step::Raw(v)) => return Out::Pending(v),
         Ok(Step::Done(v)) => Out::Done(v),
         Err(e) => Out::Threw(e),
     };

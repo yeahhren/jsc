@@ -35,7 +35,7 @@ pub fn start_native(vm: &mut Vm, f: &Obj, code: std::rc::Rc<crate::bytecode::Fun
     let mut rec = CoRec::new(code, cenv, this.clone(), *f, rf);
     let p: *mut CoRec = &mut *rec;
     match unsafe { crate::coro::run(vm, p, args)? } {
-        Step::Suspend(_) => {}
+        Step::Suspend(_) | Step::Raw(_) => {}
         Step::Done(_) => return vm.type_error("generator did not start"),
     }
     gen_object(vm, f, GenState { frame: None, status: GenStatus::Start, co: Some(rec) })
@@ -107,6 +107,17 @@ pub fn step_fast(vm: &mut Vm, iter: &Value, next_fn: &Value) -> Option<JsResult<
             Ok(Step::Suspend(v)) => {
                 s.status = GenStatus::Suspended;
                 Ok(Some(v))
+            }
+            Ok(Step::Raw(r)) => {
+                s.status = GenStatus::Suspended;
+                match r.view() {
+                    View::Obj(ro) => match vm.get_str(ro, "done") {
+                        Ok(d) if d.to_boolean() => Ok(None),
+                        Ok(_) => vm.get_str(ro, "value").map(Some),
+                        Err(e) => Err(e),
+                    },
+                    _ => vm.type_error("Iterator result is not an object"),
+                }
             }
             Ok(Step::Done(_)) => {
                 s.status = GenStatus::Done;

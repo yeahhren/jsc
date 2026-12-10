@@ -41,6 +41,49 @@ fn forward(vm: &mut Vm, f: &mut Frame, mode: Resume) -> JsResult<(CallKind, Valu
     }
 }
 
+pub enum Delegated {
+    Done(Value),
+    Return(Value),
+    Yield(Value),
+}
+
+pub fn step_native(vm: &mut Vm, iter_slot: &mut Value, next_slot: &mut Value, mode: Resume) -> JsResult<Delegated> {
+    let iter = iter_slot.clone();
+    let (kind, result) = match mode {
+        Resume::Next(v) => {
+            let next = next_slot.clone();
+            (CallKind::Next, vm.call(&next, &iter, &[v])?)
+        }
+        Resume::Throw(e) => match vm.get_method(&iter, &PropKey::name("throw"))? {
+            Some(m) => (CallKind::Throw, vm.call(&m, &iter, &[e])?),
+            None => {
+                *iter_slot = Value::Undefined;
+                *next_slot = Value::Undefined;
+                vm.iterator_close(&iter)?;
+                return vm.type_error("The iterator does not provide a 'throw' method");
+            }
+        },
+        Resume::Return(v) => match vm.get_method(&iter, &PropKey::name("return"))? {
+            Some(m) => (CallKind::Return, vm.call(&m, &iter, &[v])?),
+            None => {
+                *iter_slot = Value::Undefined;
+                *next_slot = Value::Undefined;
+                return Ok(Delegated::Return(v));
+            }
+        },
+    };
+    let View::Obj(ro) = (&result).view() else {
+        return vm.type_error("Iterator result is not an object");
+    };
+    if vm.get_str(ro, "done")?.to_boolean() {
+        let value = vm.get_str(ro, "value")?;
+        *iter_slot = Value::Undefined;
+        *next_slot = Value::Undefined;
+        return Ok(if kind == CallKind::Return { Delegated::Return(value) } else { Delegated::Done(value) });
+    }
+    Ok(Delegated::Yield(result))
+}
+
 pub fn yield_delegate(vm: &mut Vm, f: &mut Frame) -> JsResult<Flow> {
     let is_async = f.code.kind == ClosureKind::AsyncGenerator;
     let input = match std::mem::replace(&mut f.delegate, Delegate::Idle) {

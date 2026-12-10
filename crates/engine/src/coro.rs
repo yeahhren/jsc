@@ -61,6 +61,7 @@ impl Trace for CoRec {
 
 pub enum Step {
     Suspend(Value),
+    Raw(Value),
     Done(Value),
 }
 
@@ -79,6 +80,7 @@ pub unsafe fn run(vm: &mut Vm, rec: *mut CoRec, args: &[Value]) -> JsResult<Step
     match st {
         0 => Ok(Step::Done(v)),
         2 => Ok(Step::Suspend(v)),
+        3 => Ok(Step::Raw(v)),
         _ => Err(v),
     }
 }
@@ -97,6 +99,7 @@ pub unsafe fn resume(vm: &mut Vm, rec: *mut CoRec, mode: Resume) -> JsResult<Ste
 pub unsafe fn resume_flow(vm: &mut Vm, rec: *mut CoRec, mode: Resume) -> JsResult<Flow> {
     match resume(vm, rec, mode)? {
         Step::Suspend(v) => Ok(Flow::Yield(v)),
+        Step::Raw(v) => Ok(Flow::YieldResult(v)),
         Step::Done(v) => Ok(Flow::Return(v)),
     }
 }
@@ -159,6 +162,52 @@ pub unsafe extern "C" fn ov_r_save(rec: *mut CoRec, base: *mut Value, live: u32,
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn ov_r_delegate(vm: *mut Vm, rec: *mut CoRec, base: *mut Value, ret: *mut Value, exc: *mut Value, out: *mut Value, first: u32) -> u32 {
+    let vm = &mut *vm;
+    let mode = if first != 0 {
+        let iterable = std::mem::replace(&mut *base, Value::Undefined);
+        match vm.get_iterator(&iterable) {
+            Ok(r) => {
+                *base = r.iter;
+                *base.add(1) = r.next;
+            }
+            Err(e) => {
+                std::ptr::write(exc, e);
+                return 1;
+            }
+        }
+        Resume::Next(Value::Undefined)
+    } else {
+        let r = &mut *rec;
+        let v = std::mem::replace(&mut r.val, Value::Undefined);
+        match r.mode {
+            MODE_THROW => Resume::Throw(v),
+            MODE_RETURN => Resume::Return(v),
+            _ => Resume::Next(v),
+        }
+    };
+    match crate::delegate::step_native(vm, &mut *base, &mut *base.add(1), mode) {
+        Ok(crate::delegate::Delegated::Done(v)) => {
+            *base = v;
+            0
+        }
+        Ok(crate::delegate::Delegated::Return(v)) => {
+            *ret = v;
+            std::ptr::write(exc, Value::Empty);
+            1
+        }
+        Ok(crate::delegate::Delegated::Yield(r)) => {
+            std::ptr::write(out, r);
+            2
+        }
+        Err(e) => {
+            std::ptr::write(exc, e);
+            1
+        }
+    }
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn ov_r_save_try(rec: *mut CoRec, k: u32, w: usize) {
     let r = &mut *rec;
     let k = k as usize;
@@ -211,6 +260,7 @@ pub fn symbols() -> Vec<(&'static str, usize)> {
         ("ov_r_try", ov_r_try as usize),
         ("ov_r_val", ov_r_val as usize),
         ("ov_r_save", ov_r_save as usize),
+        ("ov_r_delegate", ov_r_delegate as usize),
         ("ov_r_save_try", ov_r_save_try as usize),
         ("ov_r_unwind", ov_r_unwind as usize),
     ]

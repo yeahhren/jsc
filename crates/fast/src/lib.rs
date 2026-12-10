@@ -107,6 +107,7 @@ pub const HELPERS: &[(&str, &str, bool)] = &[
     ("ov_r_val", "pp", false),
     ("ov_r_save", "ppippi", false),
     ("ov_r_save_try", "pip", false),
+    ("ov_r_delegate", "ppppppi", true),
     ("ov_r_unwind", "pippp", true),
 ];
 

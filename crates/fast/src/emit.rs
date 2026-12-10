@@ -233,6 +233,7 @@ pub struct Emitter<'a, 'b> {
     tries: Vec<usize>,
     pads_done: Vec<(usize, ir::Block)>,
     gpads: Vec<(usize, ir::Block)>,
+    dloop: HashMap<usize, ir::Block>,
     forin_vars: HashMap<usize, Variable>,
     co_spill: Vec<(usize, usize)>,
 }
@@ -444,6 +445,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             tries: Vec::new(),
             pads_done: Vec::new(),
             gpads: Vec::new(),
+            dloop: HashMap::new(),
             forin_vars: HashMap::new(),
             co_spill,
         }
@@ -3039,7 +3041,14 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.def_var(cv, rec);
         self.co = Some(cv);
         let n = self.code.ops.len();
-        self.susp = (0..n).filter(|pc| self.plan.depth[*pc] >= 0 && matches!(self.code.ops[*pc], Op::Yield | Op::Await | Op::GeneratorStart)).collect();
+        self.susp = (0..n).filter(|pc| self.plan.depth[*pc] >= 0 && matches!(self.code.ops[*pc], Op::Yield | Op::Await | Op::GeneratorStart | Op::YieldDelegate)).collect();
+        for pc in self.susp.clone() {
+            if matches!(self.code.ops[pc], Op::YieldDelegate) {
+                let b = self.blk();
+                self.b.append_block_param(b, types::I32);
+                self.dloop.insert(pc, b);
+            }
+        }
         self.tries = if self.env_mode { (0..n).filter(|pc| self.plan.depth[*pc] >= 0 && matches!(self.code.ops[*pc], Op::TryStart(_))).collect() } else { Vec::new() };
         let zero = self.b.ins().iconst(types::I64, 0);
         for t in self.tries.clone() {
@@ -3089,6 +3098,11 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.ins().trap(TrapCode::unwrap_user(11));
         for (pc, blk) in sites {
             self.b.switch_to_block(blk);
+            if let Some(lp) = self.dloop.get(&pc).copied() {
+                let z = self.iconst32(0);
+                self.b.ins().jump(lp, &[z.into()]);
+                continue;
+            }
             let d = self.plan.depth[pc] as usize;
             let nb = self.blk();
             let other = self.blk();
@@ -3173,6 +3187,57 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 }
             }
         }
+    }
+
+    fn emit_delegate(&mut self, pc: usize) {
+        self.materialize_all();
+        let d = self.stack.len();
+        let lp = self.dloop[&pc];
+        let one = self.iconst32(1);
+        self.b.ins().jump(lp, &[one.into()]);
+        self.b.switch_to_block(lp);
+        let first = self.b.block_params(lp)[0];
+        let vm = self.vm;
+        let rec = self.b.use_var(self.co.unwrap());
+        let base = self.pos(d - 1);
+        let ra = self.addr(self.ret_idx.unwrap());
+        let exc = self.exc();
+        let out = self.out;
+        let st = self.call("ov_r_delegate", &[vm, rec, base, ra, exc, out, first]).unwrap();
+        let done = self.blk();
+        let more = self.blk();
+        let sus = self.blk();
+        self.b.ins().brif(st, more, &[], done, &[]);
+        self.b.switch_to_block(more);
+        let is2 = self.b.ins().icmp_imm(IntCC::Equal, st, 2);
+        self.b.ins().brif(is2, sus, &[], self.unwind, &[]);
+        self.b.switch_to_block(sus);
+        self.gen_cleanup();
+        let k = self.susp.iter().position(|p| *p == pc).unwrap() + 1;
+        let rec = self.b.use_var(self.co.unwrap());
+        for (j, t) in self.tries.clone().into_iter().enumerate() {
+            let v = self.try_env[&t];
+            let w = self.b.use_var(v);
+            let jv = self.iconst32(j as i64);
+            self.call("ov_r_save_try", &[rec, jv, w]);
+        }
+        for (l, idx) in self.co_spill.clone() {
+            if let Some(v) = self.var_of[l] {
+                let x = self.b.use_var(v);
+                let a = self.addr(idx);
+                self.box_num(a, x);
+            }
+        }
+        let fb = self.addr(0);
+        let lv = self.iconst32((self.stack_base + d + 1) as i64);
+        let ra = self.addr(self.ret_idx.unwrap());
+        let env = self.b.use_var(self.cur_env);
+        let kv = self.iconst32(k as i64);
+        self.call("ov_r_save", &[rec, fb, lv, ra, env, kv]);
+        let three = self.iconst32(3);
+        self.b.ins().return_(&[three]);
+        self.b.switch_to_block(done);
+        self.stack[d - 1] = Opd::Mem;
     }
 
     fn emit_suspend(&mut self, pc: usize) {
@@ -5703,6 +5768,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 self.terminated = true;
             }
             Op::Yield | Op::Await | Op::GeneratorStart if self.resumable => self.emit_suspend(pc),
+            Op::YieldDelegate if self.resumable && self.code.kind == overture_engine::object::ClosureKind::Generator => self.emit_delegate(pc),
             _ => match crate::plan::generic_effect(op) {
                 Some((pops, pushes)) => self.emit_generic(pc, pops, pushes),
                 None => {

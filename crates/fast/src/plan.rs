@@ -158,7 +158,7 @@ pub fn effect(op: &Op) -> Option<(usize, usize)> {
         HofElem(_) => (2, 1),
         ForOfNext(_) => (2, 3),
         ForInStart => (1, 1),
-        Yield | Await => (1, 1),
+        Yield | Await | YieldDelegate => (1, 1),
         GeneratorStart => (0, 0),
         ForInNext(_) => (1, 2),
         VecLoop(k, _) => ((*k & 0xff) as usize, ((*k >> 8) & 0xff) as usize),
@@ -297,6 +297,7 @@ pub fn is_leader_boundary(op: &Op) -> bool {
             | Op::ForOfNext(_)
             | Op::ForInNext(_)
             | Op::Yield
+            | Op::YieldDelegate
             | Op::Await
             | Op::GeneratorStart
             | Op::VecLoop(..)
@@ -410,6 +411,9 @@ pub fn build_with(code: &FuncCode, hints: &[u8]) -> Option<Plan> {
         }
         let nd = d - pops + pushes;
         max_depth = max_depth.max(nd).max(d);
+        if matches!(op, Op::YieldDelegate) {
+            max_depth = max_depth.max(d + 1);
+        }
         let mut sc = scopes[pc].clone();
         let mut hc = hs[pc].clone();
         match op {
@@ -554,7 +558,7 @@ pub fn build_with(code: &FuncCode, hints: &[u8]) -> Option<Plan> {
         plan.num_class.iter_mut().for_each(|c| *c = false);
         plan.spec_class = vec![false; plan.locals.len()];
     }
-    plan.spec = spec_useful(code, &plan) && !(resumable(code) && env_mode);
+    plan.spec = spec_useful(code, &plan) && !(resumable(code) && (env_mode || code.ops.iter().any(|o| matches!(o, Op::YieldDelegate))));
     if !plan.spec {
         plan.spec_class = plan.num_class.clone();
     }
