@@ -59,6 +59,7 @@ pub mod timers;
 pub mod value;
 pub mod vecloop;
 pub mod vm;
+pub mod watch;
 
 pub use value::{JsResult, Value};
 pub use vm::Vm;

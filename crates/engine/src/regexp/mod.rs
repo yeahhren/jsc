@@ -14,7 +14,7 @@ pub use program::{Flags, Program};
 
 use crate::string::JsStr;
 use rustc_hash::FxHashMap;
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -27,7 +27,6 @@ pub struct RegExpData {
 }
 
 thread_local! {
-    static DIRTY: Cell<bool> = const { Cell::new(false) };
     static CACHE: RefCell<FxHashMap<(Box<[u16]>, u8), Rc<Program>>> = RefCell::new(FxHashMap::default());
 }
 
@@ -49,12 +48,8 @@ pub(crate) fn jit_compile(p: &Program) -> Option<JitFn> {
     f(p)
 }
 
-pub fn touch() {
-    DIRTY.with(|d| d.set(true));
-}
-
 pub fn pristine_protos() -> bool {
-    !DIRTY.with(|d| d.get())
+    crate::watch::protected(crate::watch::P_REGEXP)
 }
 
 fn flag_bits(f: &Flags) -> u8 {

@@ -86,4 +86,5 @@ pub fn trace_vm(vm: &Vm, t: &mut dyn Tracer, minor: bool) {
     for m in vm.modules.values() {
         m.trace(t);
     }
+    crate::watch::trace(t);
 }

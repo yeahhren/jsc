@@ -153,6 +153,7 @@ pub fn init(vm: &mut Vm) {
     crate::tni::install(vm);
     regexp::protect(vm);
     promise::protect(vm);
+    crate::watch::prime(vm);
 }
 
 #[cfg(feature = "intl")]

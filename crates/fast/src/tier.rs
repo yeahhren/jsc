@@ -843,6 +843,7 @@ pub unsafe fn init(root: &Rc<FuncCode>, site_table: *const usize, targets: &[u8]
     overture_engine::tier::set_drain(drain);
     overture_engine::tier::set_heat(heat);
     overture_engine::tier::set_shutdown(shutdown);
+    overture_engine::watch::set_invalidate(invalidate);
     overture_engine::tier::attach_hot(root, &hots);
     MAIN.with(|m| {
         let mut main = Main { pending: Pending { codes, rows, targets: tg }, index, keep: Vec::new(), queue: None, rx: None, workers: Vec::new(), flights: HashMap::new(), next_id: 0, closed: false, retries: HashMap::new() };
@@ -956,7 +957,7 @@ mod tests {
     }
 
     fn prop_cache(shape: usize, kind: u32, idx: u32) -> usize {
-        Box::into_raw(Box::new(overture_engine::fast_ic::PropCache { shape, to: 0, holder: 0, hshape: 0, h2shape: 0, idx, kind, h2: 0, chain: 0, poly: 0 })) as usize
+        Box::into_raw(Box::new(overture_engine::fast_ic::PropCache { shape, to: 0, holder: 0, hshape: 0, h2shape: 0, idx, kind, h2: 0, chain: 0, poly: 0, wset: 0 })) as usize
     }
 
     fn set_prop(a: usize, shape: usize, kind: u32, idx: u32) {

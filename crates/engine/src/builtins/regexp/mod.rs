@@ -627,9 +627,28 @@ pub fn init(vm: &mut Vm) {
     vm.intr.regexp_proto = Some(proto);
 }
 
+const OBSERVED: [&str; 13] = ["exec", "flags", "global", "ignoreCase", "multiline", "dotAll", "unicode", "unicodeSets", "sticky", "hasIndices", "source", "constructor", "lastIndex"];
+
 pub fn protect(vm: &mut Vm) {
+    use crate::watch::Cond;
     let ctor = vm.intr.ctors.get("RegExp").cloned();
-    for o in vm.intr.regexp_proto.iter().chain(ctor.iter()) {
-        o.borrow_mut().props.watch_unique(crate::property::WATCH_REGEXP);
+    let Some(proto) = vm.intr.regexp_proto else { return };
+    let mut conds = Vec::new();
+    for o in std::iter::once(proto).chain(ctor) {
+        let keys: Vec<PropKey> = o.borrow().props.named_keys().cloned().collect();
+        for k in keys {
+            if let Some(c) = crate::watch::equals_now(&o, &k) {
+                conds.push((o, c));
+            }
+        }
+        conds.push((o, Cond::Proto(crate::watch::proto_word(&o.borrow()))));
     }
+    let syms = [&vm.sym.match_, &vm.sym.match_all, &vm.sym.replace, &vm.sym.search, &vm.sym.split, &vm.sym.species];
+    let extra = OBSERVED.iter().map(|n| PropKey::name(n)).chain(syms.into_iter().map(|s| PropKey::Sym(s.clone())));
+    for k in extra {
+        if proto.borrow().props.get(&k).is_none() {
+            conds.push((proto, Cond::Absent(k)));
+        }
+    }
+    crate::watch::arm(crate::watch::P_REGEXP, conds);
 }

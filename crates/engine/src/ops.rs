@@ -162,11 +162,12 @@ impl Vm {
             }
             p = x.proto();
         }
-        let w = o.borrow().props.watch;
+        let w = o.borrow().props.wbits;
         if w != 0 {
             crate::property::touch_watch(w);
         }
         o.borrow_mut().proto = proto;
+        crate::watch::on_proto(o);
         Ok(true)
     }
 

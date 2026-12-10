@@ -235,7 +235,7 @@ pub unsafe fn classify(vm: &Vm, recv: &Value, key: &PropKey, op: Op) -> Option<E
                     Op::Has => H_TRUE,
                     Op::Set => match p.val() {
                         Some(_) => {
-                            if p.flags & WRITABLE == 0 || !write_ok(&d.class) || (matches!(d.class, Class::Array) && is_length(key)) {
+                            if p.flags & WRITABLE == 0 || !write_ok(&d.class) || (matches!(d.class, Class::Array) && is_length(key)) || d.props.watch >= crate::watch::LEVEL_VALUE {
                                 return None;
                             }
                             S_DATA
@@ -302,7 +302,7 @@ pub unsafe fn classify(vm: &Vm, recv: &Value, key: &PropKey, op: Op) -> Option<E
                 return None;
             }
             let View::Obj(o) = recv.view() else { return None };
-            if !dat(o).props.extensible {
+            if !dat(o).props.extensible || dat(o).props.watch != 0 {
                 return None;
             }
             S_ADD
@@ -449,6 +449,15 @@ unsafe fn site<'a>(c: &mut PropCache, key: &PropKey) -> &'a mut Site {
         c.poly = Box::into_raw(s) as usize;
     }
     &mut *(c.poly as *mut Site)
+}
+
+pub unsafe fn forget_saved(c: &PropCache, id: usize) {
+    if c.poly != 0 {
+        let t = &mut *(c.poly as *mut Site);
+        if t.saved.wset == id {
+            crate::watch::reset_cache(&mut t.saved);
+        }
+    }
 }
 
 pub unsafe fn mono_view(c: &PropCache) -> PropCache {

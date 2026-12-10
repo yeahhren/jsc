@@ -849,6 +849,7 @@ pub fn step_slow(vm: &mut Vm, f: &mut Frame, code: &crate::bytecode::FuncCode) -
                     }
                     _ => {}
                 }
+                crate::watch::on_proto(&o);
             }
         }
         Op::ObjectSpread => {

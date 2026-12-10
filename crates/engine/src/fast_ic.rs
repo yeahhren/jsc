@@ -30,6 +30,7 @@ pub struct PropCache {
     pub h2: usize,
     pub chain: usize,
     pub poly: usize,
+    pub wset: usize,
 }
 
 pub const PC_SHAPE: i32 = 0;
@@ -44,7 +45,7 @@ pub const PC_H2SHAPE: i32 = 32;
 pub const PROP_CACHE_SIZE: usize = std::mem::size_of::<PropCache>();
 
 pub fn new_prop_cache() -> usize {
-    crate::gc::pin(Box::new(PropCache { shape: 0, to: 0, holder: 0, hshape: 0, h2shape: 0, idx: 0, kind: 0, h2: 0, chain: 0, poly: 0 })) as usize
+    crate::gc::pin(Box::new(PropCache { shape: 0, to: 0, holder: 0, hshape: 0, h2shape: 0, idx: 0, kind: 0, h2: 0, chain: 0, poly: 0, wset: 0 })) as usize
 }
 
 pub fn obj_raw(o: &Obj) -> usize {
@@ -410,7 +411,7 @@ unsafe fn fill_add_chain(o: &Obj, key: &PropKey, before: usize, c: &mut PropCach
     }
     let d = &*o.0.data.as_ptr();
     let after = d.props.shape_addr();
-    if after == 0 || after == before || !matches!(d.class, Class::Ordinary) || !d.props.extensible {
+    if after == 0 || after == before || !matches!(d.class, Class::Ordinary) || !d.props.extensible || d.props.watch != 0 {
         return;
     }
     let mut tmp = Chain { n: 0, v: [(0, 0); 8] };
@@ -441,7 +442,7 @@ unsafe fn fill_add_checked2(vm: &Vm, o: &Obj, key: &PropKey, before: usize, c: &
     }
     let d = &*o.0.data.as_ptr();
     let after = d.props.shape_addr();
-    if after == 0 || after == before || !matches!(d.class, Class::Ordinary) || !d.props.extensible {
+    if after == 0 || after == before || !matches!(d.class, Class::Ordinary) || !d.props.extensible || d.props.watch != 0 {
         return;
     }
     let Some(p) = &d.proto else { return };
@@ -548,7 +549,7 @@ pub unsafe extern "C" fn ov_f_setprop_ic(vm: *mut Vm, ctx: *const FastCtx, idx: 
             return done(r, base, exc);
         }
         before = d.props.shape_addr();
-        if before != 0 && named_ok(&d.class) && !matches!(key, PropKey::Index(_)) {
+        if before != 0 && named_ok(&d.class) && !matches!(key, PropKey::Index(_)) && d.props.watch < crate::watch::LEVEL_VALUE {
             if let Some(i) = d.props.find_named(&key) {
                 if let Some(p) = d.props.val_at(i).filter(|p| p.val().is_some()) {
                     if p.flags & WRITABLE != 0 && !(matches!(d.class, Class::Array) && i == 0) {
@@ -600,7 +601,7 @@ pub unsafe extern "C" fn ov_f_initprop_ic(vm: *mut Vm, ctx: *const FastCtx, idx:
         Ok(()) => {
             let d = &*o.0.data.as_ptr();
             let after = d.props.shape_addr();
-            if before != 0 && after > 1 && after != before && matches!(d.class, Class::Ordinary) && !matches!(key, PropKey::Index(_)) {
+            if before != 0 && after > 1 && after != before && matches!(d.class, Class::Ordinary) && !matches!(key, PropKey::Index(_)) && d.props.watch == 0 {
                 c.kind = KIND_ADD_PLAIN;
                 c.shape = if before == 1 { 0 } else { before };
                 c.to = after;

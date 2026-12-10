@@ -303,6 +303,10 @@ impl Prop {
     pub fn is_accessor(&self) -> bool {
         self.value.tag() == T_ACC
     }
+
+    pub fn bits(&self) -> u64 {
+        self.value.to_bits()
+    }
 }
 
 #[derive(Clone, Default)]
@@ -398,6 +402,7 @@ pub struct PropMap {
     pub named: bool,
     pub array: bool,
     pub watch: u8,
+    pub wbits: u8,
     pin: bool,
     flat: u8,
     gen: u32,
@@ -415,15 +420,11 @@ fn next_gen() -> u32 {
     })
 }
 
-pub const WATCH_REGEXP: u8 = 1;
 pub const WATCH_PROMISE: u8 = 2;
 
 #[cold]
 #[inline(never)]
 pub fn touch_watch(bits: u8) {
-    if bits & WATCH_REGEXP != 0 {
-        crate::regexp::touch();
-    }
     if bits & WATCH_PROMISE != 0 {
         crate::promise::touch();
     }
@@ -651,7 +652,7 @@ impl PropMap {
 
     #[inline]
     pub fn array_set_len(&mut self, n: u32) -> bool {
-        if self.sparse || self.dict.is_some() || self.watch != 0 {
+        if self.sparse || self.dict.is_some() || self.watch != 0 || self.wbits != 0 {
             return false;
         }
         let Some(p) = self.vals.first_mut() else { return false };
@@ -717,7 +718,7 @@ impl PropMap {
     }
 
     pub fn dict_set_data(&mut self, key: &PropKey, v: Value) -> Result<bool, Value> {
-        if self.watch != 0 {
+        if self.watch != 0 || self.wbits != 0 {
             return Err(v);
         }
         let Some(d) = self.dict.as_mut() else { return Err(v) };
@@ -811,7 +812,10 @@ impl PropMap {
 
     pub fn val_at_mut(&mut self, i: usize) -> Option<&mut Prop> {
         if self.watch != 0 {
-            touch_watch(self.watch);
+            crate::watch::on_props(self, crate::watch::Ev::SlotAt(i));
+        }
+        if self.wbits != 0 {
+            touch_watch(self.wbits);
         }
         self.vals.get_mut(i)
     }
@@ -824,14 +828,35 @@ impl PropMap {
     }
 
     pub unsafe fn push_with_shape(&mut self, to: usize, prop: Prop) {
-        if self.watch != 0 {
-            touch_watch(self.watch);
+        if self.wbits != 0 {
+            touch_watch(self.wbits);
         }
         self.shape = Some(&*((to + RC_HDR) as *const Shape));
         if prop.flags & WRITABLE == 0 {
             self.has_ro = true;
         }
         self.vals.push(prop);
+        if self.watch != 0 {
+            self.fire_last_add();
+        }
+    }
+
+    fn fire_last_add(&self) {
+        let n = self.vals.len();
+        if let Some(k) = n.checked_sub(1).and_then(|i| self.shaped_key_at(i)) {
+            crate::watch::on_props(self, crate::watch::Ev::Add(k));
+        } else {
+            crate::watch::on_props(self, crate::watch::Ev::Layout);
+        }
+    }
+
+    pub fn reshape_unique(&mut self) -> &'static Shape {
+        let fresh = match &self.shape {
+            Some(s) => s.unique(),
+            None => Shape::root().unique(),
+        };
+        self.shape = Some(fresh.clone());
+        fresh
     }
 
     pub fn shape_after_add(&self) -> usize {
@@ -896,7 +921,10 @@ impl PropMap {
 
     pub fn get_mut(&mut self, key: &PropKey) -> Option<&mut Prop> {
         if self.watch != 0 {
-            touch_watch(self.watch);
+            crate::watch::on_props(self, crate::watch::Ev::Slot(key));
+        }
+        if self.wbits != 0 {
+            touch_watch(self.wbits);
         }
         if matches!(key, PropKey::Index(_)) {
             self.spill();
@@ -987,7 +1015,7 @@ impl PropMap {
     }
 
     pub fn adopt_shape(&mut self, shape: &'static Shape, vals: impl Iterator<Item = Prop>) -> bool {
-        if self.shape.is_some() || self.dict.is_some() || self.vals.len() != 0 || self.watch != 0 || shape.len() == 0 {
+        if self.shape.is_some() || self.dict.is_some() || self.vals.len() != 0 || self.watch != 0 || self.wbits != 0 || shape.len() == 0 {
             return false;
         }
         self.vals.reserve_exact(shape.len());
@@ -999,9 +1027,25 @@ impl PropMap {
     }
 
     fn insert_stored(&mut self, key: PropKey, prop: Prop) -> Option<Prop> {
-        if self.watch != 0 {
-            touch_watch(self.watch);
+        if self.wbits != 0 {
+            touch_watch(self.wbits);
         }
+        if self.watch != 0 {
+            let was_dict = self.dict.is_some();
+            let k = key.clone();
+            let old = self.insert_stored_raw(key, prop);
+            let ev = match (&old, was_dict == self.dict.is_some()) {
+                (Some(_), _) => crate::watch::Ev::Slot(&k),
+                (None, true) => crate::watch::Ev::Add(&k),
+                (None, false) => crate::watch::Ev::Layout,
+            };
+            crate::watch::on_props(self, ev);
+            return old;
+        }
+        self.insert_stored_raw(key, prop)
+    }
+
+    fn insert_stored_raw(&mut self, key: PropKey, prop: Prop) -> Option<Prop> {
         if prop.flags & WRITABLE == 0 {
             self.has_ro = true;
         }
@@ -1043,9 +1087,17 @@ impl PropMap {
     }
 
     pub fn shift_remove(&mut self, key: &PropKey) -> Option<Prop> {
-        if self.watch != 0 {
-            touch_watch(self.watch);
+        if self.wbits != 0 {
+            touch_watch(self.wbits);
         }
+        let r = self.shift_remove_raw(key);
+        if self.watch != 0 && r.is_some() {
+            crate::watch::on_props(self, crate::watch::Ev::Layout);
+        }
+        r
+    }
+
+    fn shift_remove_raw(&mut self, key: &PropKey) -> Option<Prop> {
         if let PropKey::Index(i) = key {
             if !self.sparse {
                 let i = *i as usize;
@@ -1080,7 +1132,7 @@ impl PropMap {
     }
 
     pub fn try_flatten(&mut self) -> bool {
-        if self.flat != 1 || self.pin || self.watch != 0 {
+        if self.flat != 1 || self.pin || self.watch != 0 || self.wbits != 0 {
             return false;
         }
         self.flat = 2;
@@ -1103,13 +1155,16 @@ impl PropMap {
         if let Some(s) = self.shape {
             self.shape = Some(s.unique());
         }
-        self.watch |= bit;
+        self.wbits |= bit;
     }
 
     pub fn force_dict(&mut self) {
         self.pin = true;
         if self.dict.is_none() {
             self.to_dict();
+            if self.watch != 0 {
+                crate::watch::on_props(self, crate::watch::Ev::Layout);
+            }
         }
     }
 
@@ -1166,7 +1221,10 @@ impl PropMap {
 
     pub fn values_mut(&mut self) -> Box<dyn Iterator<Item = &mut Prop> + '_> {
         if self.watch != 0 {
-            touch_watch(self.watch);
+            crate::watch::on_props(self, crate::watch::Ev::All);
+        }
+        if self.wbits != 0 {
+            touch_watch(self.wbits);
         }
         self.spill();
         self.has_ro = true;
