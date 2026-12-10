@@ -282,6 +282,112 @@ pub struct SiteAddrs {
     pub codes: Vec<usize>,
     pub code_ptr: Option<usize>,
     pub hints: Vec<u8>,
+    pub fb: std::sync::Arc<Feedback>,
+    pub flag: usize,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct IcSnap {
+    pub shape: usize,
+    pub to: usize,
+    pub holder: usize,
+    pub hshape: usize,
+    pub h2shape: usize,
+    pub idx: u32,
+    pub kind: u32,
+    pub h2: usize,
+    pub chain: usize,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct CallSnap {
+    pub obj: usize,
+    pub ff: usize,
+    pub code: usize,
+    pub env: usize,
+    pub realm: u32,
+    pub nobj: usize,
+    pub intr: u32,
+    pub narity: u32,
+    pub nf: usize,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct GlobalSnap {
+    pub slot: usize,
+    pub gen: u32,
+    pub epoch: u32,
+    pub realm: u32,
+}
+
+impl IcSnap {
+    pub unsafe fn read(a: usize) -> Self {
+        let c = &*(a as *const overture_engine::fast_ic::PropCache);
+        IcSnap { shape: c.shape, to: c.to, holder: c.holder, hshape: c.hshape, h2shape: c.h2shape, idx: c.idx, kind: c.kind, h2: c.h2, chain: c.chain }
+    }
+}
+
+impl CallSnap {
+    pub unsafe fn read(a: usize) -> Self {
+        let c = &*(a as *const overture_engine::fast::CallCache);
+        CallSnap { obj: c.obj, ff: c.ff, code: c.code, env: c.env, realm: c.realm, nobj: c.nobj, intr: c.intr, narity: c.narity, nf: c.nf }
+    }
+}
+
+impl GlobalSnap {
+    pub unsafe fn read(a: usize) -> Self {
+        let c = &*(a as *const overture_engine::fast::GlobalCache);
+        GlobalSnap { slot: c.slot, gen: c.gen, epoch: c.epoch, realm: c.realm }
+    }
+}
+
+#[derive(Default)]
+pub struct Feedback {
+    pub props: HashMap<usize, IcSnap>,
+    pub calls: HashMap<usize, CallSnap>,
+    pub globals: HashMap<usize, GlobalSnap>,
+    pub prof: Vec<u8>,
+    used: std::sync::Mutex<Vec<(u8, usize)>>,
+}
+
+impl Feedback {
+    pub unsafe fn capture(calls: &[usize], globals: &[usize], props: &[usize], prof: Vec<u8>) -> Self {
+        Feedback {
+            props: props.iter().map(|a| (*a, IcSnap::read(*a))).collect(),
+            calls: calls.iter().map(|a| (*a, CallSnap::read(*a))).collect(),
+            globals: globals.iter().map(|a| (*a, GlobalSnap::read(*a))).collect(),
+            prof,
+            used: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+
+    fn mark(&self, kind: u8, a: usize) {
+        if let Ok(mut u) = self.used.lock() {
+            if !u.contains(&(kind, a)) {
+                u.push((kind, a));
+            }
+        }
+    }
+
+    pub fn prop(&self, a: usize) -> IcSnap {
+        self.mark(2, a);
+        self.props.get(&a).copied().unwrap_or_default()
+    }
+
+    pub fn call(&self, a: usize) -> CallSnap {
+        self.mark(1, a);
+        self.calls.get(&a).copied().unwrap_or_default()
+    }
+
+    pub fn global(&self, a: usize) -> GlobalSnap {
+        self.mark(0, a);
+        self.globals.get(&a).copied().unwrap_or_default()
+    }
+
+    pub fn used(&self) -> Vec<(u8, usize)> {
+        self.used.lock().map(|u| u.clone()).unwrap_or_default()
+    }
+
 }
 
 pub enum Sites<'a> {
@@ -380,6 +486,7 @@ pub fn define<M: Module>(
             Some(Sites::Addrs(sa)) => {
                 em.set_sites(emit::Pool::Addrs(sa.calls.clone()), emit::Pool::Addrs(sa.globals.clone()), emit::Pool::Addrs(sa.props.clone()), None, None);
                 em.set_inline_codes(sa.codes.clone());
+                em.set_feedback(sa.fb.clone(), sa.flag);
                 if let Some(p) = sa.code_ptr {
                     em.set_ctx_code(p);
                 }

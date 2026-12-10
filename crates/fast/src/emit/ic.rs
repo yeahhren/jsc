@@ -92,14 +92,19 @@ impl<'a, 'b> Emitter<'a, 'b> {
             return Some((crate::predict::sym(sp.shape), sp.idx));
         }
         let Some(super::Site::Addr(a)) = self.memo.get(&(2u8, self.cur_pc)).copied() else { return None };
-        let (shape, kind, idx) = unsafe {
-            let p = a as usize;
-            (*((p + PC_SHAPE as usize) as *const u64), *((p + PC_KIND as usize) as *const u32), *((p + PC_IDX as usize) as *const u32))
-        };
-        if shape == 0 || kind != want {
+        let s = self.prop_fb(a);
+        if s.shape == 0 || s.kind != want {
             return None;
         }
-        Some((shape, idx))
+        Some((s.shape as u64, s.idx))
+    }
+
+    pub(super) fn prop_fb(&self, a: i64) -> crate::IcSnap {
+        self.fb.as_ref().map(|f| f.prop(a as usize)).unwrap_or_default()
+    }
+
+    pub(super) fn call_fb(&self, a: i64) -> crate::CallSnap {
+        self.fb.as_ref().map(|f| f.call(a as usize)).unwrap_or_default()
     }
 
     fn t2_bail_block(&mut self, dst: Value, src: Value) -> ir::Block {

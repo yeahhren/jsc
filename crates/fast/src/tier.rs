@@ -1,4 +1,4 @@
-use crate::{emit, SiteAddrs, Sites};
+use crate::{emit, Feedback, SiteAddrs, Sites};
 use anyhow::{anyhow, Result};
 use cranelift_codegen::isa::{CallConv, OwnedTargetIsa, TargetFrontendConfig};
 use cranelift_codegen::settings::{self, Configurable};
@@ -12,6 +12,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::mpsc::{channel, Receiver, Sender};
 
 struct Row {
@@ -195,14 +196,30 @@ impl Main {
         let row = &self.pending.rows[i];
         let (c, g, p) = crate::site_counts(code);
         let list = |base: usize, n: usize, stride: usize| -> Vec<usize> { if base == 0 { Vec::new() } else { (0..n).map(|k| base + k * stride).collect() } };
+        let (calls, globals, props) = (list(row.calls, c, crate::CALL_STRIDE), list(row.globals, g, crate::GLOBAL_STRIDE), list(row.props, p, crate::PROP_STRIDE));
+        let fb = self.snapshot(&calls, &globals, &props, i);
         SiteAddrs {
-            calls: list(row.calls, c, crate::CALL_STRIDE),
-            globals: list(row.globals, g, crate::GLOBAL_STRIDE),
-            props: list(row.props, p, crate::PROP_STRIDE),
+            calls,
+            globals,
+            props,
             codes: self.pending.targets[i].iter().map(|t| &*self.pending.codes[*t] as *const FuncCode as usize).collect(),
             code_ptr: None,
             hints: self.hints_of(i),
+            fb,
+            flag: overture_engine::gc::pin(Box::new(0u64)) as usize,
         }
+    }
+
+    fn prof_of(&self, f: usize) -> Vec<u8> {
+        let p = self.pending.rows[f].prof;
+        if p == 0 {
+            return Vec::new();
+        }
+        unsafe { std::slice::from_raw_parts(p as *const u8, self.pending.codes[f].ops.len() * 2).to_vec() }
+    }
+
+    fn snapshot(&self, calls: &[usize], globals: &[usize], props: &[usize], f: usize) -> Arc<Feedback> {
+        Arc::new(unsafe { Feedback::capture(calls, globals, props, self.prof_of(f)) })
     }
 
     fn hint_at(&self, f: usize, pc: usize) -> u8 {
@@ -224,7 +241,7 @@ impl Main {
         let v: Vec<u8> = (0..self.pending.codes[i].ops.len()).map(|pc| self.hint_at(i, pc)).collect();
         if overture_base::log::enabled(overture_base::log::Level::Debug, "hints") {
             let p = self.pending.rows[i].prof;
-            let raw: Vec<u8> = if p == 0 { Vec::new() } else { (0..self.pending.codes[i].ops.len() * 2).map(|k| unsafe { *((p + k) as *const u8) }).collect() };
+            let raw = self.prof_of(i);
             overture_base::log::debug("tier", format_args!("hints fn#{i} prof={p:#x} hints={v:?} raw={raw:?}"));
         }
         v
@@ -327,6 +344,7 @@ impl Main {
             });
             [&mut calls, &mut globals, &mut props][kind].push(a);
         }
+        let fb = self.snapshot(&calls, &globals, &props, i);
         let sites = SiteAddrs {
             calls,
             globals,
@@ -334,6 +352,8 @@ impl Main {
             codes: ex.targets.iter().map(|t| &*self.pending.codes[*t] as *const FuncCode as usize).collect(),
             code_ptr: Some(&*code as *const FuncCode as usize),
             hints: ex.origin.iter().map(|o| o.map(|(f, pc)| self.hint_at(f, pc)).unwrap_or(0)).collect(),
+            fb,
+            flag: overture_engine::gc::pin(Box::new(0u64)) as usize,
         };
         let map = match osr {
             None => None,

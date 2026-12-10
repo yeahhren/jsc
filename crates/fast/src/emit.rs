@@ -143,6 +143,7 @@ pub struct Emitter<'a, 'b> {
     hot_site: Option<ir::GlobalValue>,
     prof_site: Option<ir::GlobalValue>,
     inline_codes: Option<Vec<usize>>,
+    fb: Option<std::sync::Arc<crate::Feedback>>,
     pub tier2: bool,
     pub trace_pcs: bool,
     pred: Option<std::rc::Rc<crate::predict::FnPred>>,
@@ -326,6 +327,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             hot_site: None,
             prof_site: None,
             inline_codes: None,
+            fb: None,
             tier2: false,
             trace_pcs: super::pcmap::enabled(),
             pred: None,
@@ -2726,6 +2728,13 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.inline_codes = Some(codes);
     }
 
+    pub fn set_feedback(&mut self, fb: std::sync::Arc<crate::Feedback>, flag: usize) {
+        self.fb = Some(fb);
+        if flag != 0 {
+            self.memo.insert((3u8, 0usize), Site::Addr(flag as i64));
+        }
+    }
+
     fn emit_hot_entry(&mut self) {
         let Some(gv) = self.hot_site else { return };
         let (vm, ctx) = (self.vm, self.ctx);
@@ -3265,7 +3274,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.append_block_param(fin, types::F64);
         let known: Option<i64> = if self.tier2 {
             match self.memo.get(&(1u8, self.cur_pc)).copied() {
-                Some(Site::Addr(ad)) => Some(unsafe { *((ad as usize + overture_engine::fast::CC_INTR as usize) as *const u32) } as i64),
+                Some(Site::Addr(ad)) => Some(self.call_fb(ad).intr as i64),
                 _ => None,
             }
         } else {
@@ -3367,7 +3376,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let _ = self.site(true);
         self.cur_pc = saved;
         let Some(Site::Addr(a)) = self.memo.get(&(1u8, pc)).copied() else { return None };
-        let (intr, nobj) = unsafe { (*((a as usize + overture_engine::fast::CC_INTR as usize) as *const u32), *((a as usize + overture_engine::fast::CC_NOBJ as usize) as *const usize)) };
+        let c = self.call_fb(a);
+        let (intr, nobj) = (c.intr, c.nobj);
         let id = intr as i64;
         let ok = if argc == 1 { matches!(id, 1..=5 | 8..=12 | 16 | 17 | 40..=55) } else { matches!(id, 6 | 7 | 13..=15 | 60) };
         if !ok || nobj == 0 {
@@ -3449,7 +3459,6 @@ impl<'a, 'b> Emitter<'a, 'b> {
 
     fn buf_macro(&mut self, pc: usize) -> bool {
         use overture_engine::builtins::stdnative::buffer::{intr_for_name, intr_info};
-        use overture_engine::fast_ic::{PC_HOLDER, PC_HSHAPE, PC_IDX, PC_KIND, PC_SHAPE};
         if !self.tier2 || !self.spec {
             return false;
         }
@@ -3504,19 +3513,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let _ = self.prop_site();
         self.cur_pc = saved;
         let (Some(Site::Addr(ca)), Some(Site::Addr(pa))) = (self.memo.get(&(1u8, callpc)).copied(), self.memo.get(&(2u8, pc + 1)).copied()) else { return false };
-        let (intr, nobj, shape, kind, holder, hshape, hidx) = unsafe {
-            let c = ca as usize;
-            let p = pa as usize;
-            (
-                *((c + overture_engine::fast::CC_INTR as usize) as *const u32),
-                *((c + overture_engine::fast::CC_NOBJ as usize) as *const u64),
-                *((p + PC_SHAPE as usize) as *const u64),
-                *((p + PC_KIND as usize) as *const u32),
-                *((p + PC_HOLDER as usize) as *const u64),
-                *((p + PC_HSHAPE as usize) as *const u64),
-                *((p + PC_IDX as usize) as *const u32),
-            )
-        };
+        let (c, p) = (self.call_fb(ca), self.prop_fb(pa));
+        let (intr, nobj, shape, kind, holder, hshape, hidx) = (c.intr, c.nobj as u64, p.shape as u64, p.kind, p.holder as u64, p.hshape as u64, p.idx);
         if intr != want as u32 || nobj == 0 || shape == 0 || kind != 2 || holder == 0 || hshape == 0 {
             return false;
         }
@@ -3599,7 +3597,6 @@ impl<'a, 'b> Emitter<'a, 'b> {
     }
 
     fn push_macro(&mut self, pc: usize) -> bool {
-        use overture_engine::fast_ic::{PC_HOLDER, PC_HSHAPE, PC_IDX, PC_KIND, PC_SHAPE};
         if !self.tier2 || !self.spec {
             return false;
         }
@@ -3643,19 +3640,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let _ = self.prop_site();
         self.cur_pc = saved;
         let (Some(Site::Addr(ca)), Some(Site::Addr(pa))) = (self.memo.get(&(1u8, callpc)).copied(), self.memo.get(&(2u8, pc + 1)).copied()) else { return false };
-        let (intr, nobj, shape, kind, holder, hshape, hidx) = unsafe {
-            let c = ca as usize;
-            let p = pa as usize;
-            (
-                *((c + overture_engine::fast::CC_INTR as usize) as *const u32),
-                *((c + overture_engine::fast::CC_NOBJ as usize) as *const u64),
-                *((p + PC_SHAPE as usize) as *const u64),
-                *((p + PC_KIND as usize) as *const u32),
-                *((p + PC_HOLDER as usize) as *const u64),
-                *((p + PC_HSHAPE as usize) as *const u64),
-                *((p + PC_IDX as usize) as *const u32),
-            )
-        };
+        let (c, p) = (self.call_fb(ca), self.prop_fb(pa));
+        let (intr, nobj, shape, kind, holder, hshape, hidx) = (c.intr, c.nobj as u64, p.shape as u64, p.kind, p.holder as u64, p.hshape as u64, p.idx);
         if overture_base::log::enabled(overture_base::log::Level::Debug, "emit") {
             overture_base::log::debug("emit", format_args!("push_macro pc={pc} intr={intr} nobj={nobj:#x} shape={shape:#x} kind={kind} holder={holder:#x} hshape={hshape:#x}"));
         }
