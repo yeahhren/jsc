@@ -160,14 +160,6 @@ unsafe fn verify<'a>(vm: &'a Vm, recv: &'a Value, e: &Ent) -> Option<Option<&'a 
 }
 
 pub unsafe fn classify(vm: &Vm, recv: &Value, key: &PropKey, op: Op) -> Option<Ent> {
-    let e = classify_any(vm, recv, key, op)?;
-    if matches!(e.kind, G_GETTER | S_SETTER) || (matches!(e.kind, G_DATA | H_TRUE) && e.depth > 1) {
-        return None;
-    }
-    Some(e)
-}
-
-unsafe fn classify_any(vm: &Vm, recv: &Value, key: &PropKey, op: Op) -> Option<Ent> {
     if numeric_key(key) {
         return None;
     }
