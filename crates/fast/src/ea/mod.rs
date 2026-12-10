@@ -32,12 +32,12 @@ fn boundary(p: &plan::Plan, mut s: usize) -> Option<usize> {
     }
 }
 
-fn pick_start(prog: &Prog, idx: usize) -> Option<usize> {
+fn pick_start(prog: &Prog, idx: usize, min: usize) -> Option<usize> {
     let code = &prog.all[idx];
     let p = prog.plan(idx)?;
     let sites = prog.sites_of(idx);
     let mut first = None;
-    for pc in 0..code.ops.len() {
+    for pc in min..code.ops.len() {
         if p.depth[pc] < 0 {
             continue;
         }
@@ -73,12 +73,33 @@ fn pick_start(prog: &Prog, idx: usize) -> Option<usize> {
             break;
         }
     }
+    if s < min {
+        return None;
+    }
     let has_loop = (s..code.ops.len()).any(|j| p.depth[j] >= 0 && target_of(&code.ops[j]).is_some_and(|t| (t as usize) <= j));
     if has_loop {
         Some(s)
     } else {
         None
     }
+}
+
+fn late_init(prog: &Prog, code: &overture_engine::bytecode::FuncCode, sim: &Sim, start: usize) -> Option<usize> {
+    let mut names: Vec<JsStr> = sim.gfn.iter().map(|g| g.global.clone()).collect();
+    for (g, _) in sim.f.names.iter() {
+        if let Some(c) = sim.f.class.get(g) {
+            names.push(prog.all[*c].name.clone());
+        }
+    }
+    code.ops
+        .iter()
+        .enumerate()
+        .skip(start)
+        .filter_map(|(pc, o)| match o {
+            Op::InitGlobalLex(s) if names.iter().any(|n| code.strs.get(*s as usize).is_some_and(|x| x.units() == n.units())) => Some(pc),
+            _ => None,
+        })
+        .max()
 }
 
 pub fn run(prog: &Prog, idx: usize) -> Option<Expanded> {
@@ -94,19 +115,26 @@ pub fn run(prog: &Prog, idx: usize) -> Option<Expanded> {
         return None;
     }
     let dbg = overture_base::log::enabled(overture_base::log::Level::Debug, "ea");
-    let Some(start) = pick_start(prog, idx) else {
-        if dbg {
-            overture_base::log::debug("ea", format_args!("ea {}: no start", code.name.to_string()));
+    let mut min = 0;
+    let (start, sim) = loop {
+        let Some(start) = pick_start(prog, idx, min) else {
+            if dbg {
+                overture_base::log::debug("ea", format_args!("ea {}: no start", code.name.to_string()));
+            }
+            return None;
+        };
+        let mut sim = Sim::new(prog, idx, start);
+        if !sim.solve() {
+            if dbg {
+                overture_base::log::debug("ea", format_args!("ea {}: solve failed start={start} bans={:?} virt={:?} unvirt={:?} allocs={}", code.name.to_string(), sim.f.bans, sim.f.virt, sim.f.unvirt, sim.allocs));
+            }
+            return None;
         }
-        return None;
+        match late_init(prog, &code, &sim, start) {
+            Some(q) => min = q + 1,
+            None => break (start, sim),
+        }
     };
-    let mut sim = Sim::new(prog, idx, start);
-    if !sim.solve() {
-        if dbg {
-            overture_base::log::debug("ea", format_args!("ea {}: solve failed start={start} bans={:?} virt={:?} unvirt={:?} allocs={}", code.name.to_string(), sim.f.bans, sim.f.virt, sim.f.unvirt, sim.allocs));
-        }
-        return None;
-    }
     let mut strs = sim.strs.clone();
     let mut guards: Vec<Op> = Vec::new();
     let proto = JsStr::from("prototype");
