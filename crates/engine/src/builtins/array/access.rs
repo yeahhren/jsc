@@ -307,19 +307,24 @@ fn join(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
 }
 
 fn join_elements(vm: &mut Vm, o: &Obj, len: f64, sep: &JsStr) -> JsResult<JsStr> {
-    let mut units: Vec<u16> = Vec::new();
+    let mut out = crate::string::StrBuf::new();
     let mut k = 0.0;
     while k < len {
         if k > 0.0 {
-            units.extend_from_slice(&sep.units());
+            out.push_str(sep);
         }
         let v = get_index(vm, o, k)?;
-        if !v.is_nullish() {
-            units.extend_from_slice(&vm.to_string(&v)?.units());
+        match v.view() {
+            View::Str(s) => out.push_str(s),
+            _ if v.is_nullish() => {}
+            _ => out.push_str(&vm.to_string(&v)?),
+        }
+        if out.len() > crate::builtins::string::MAX_STRING_LENGTH {
+            return vm.range_error("Invalid string length");
         }
         k += 1.0;
     }
-    Ok(JsStr::new(units))
+    Ok(out.finish())
 }
 
 fn to_locale_string(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
@@ -336,21 +341,21 @@ fn to_locale_string(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value
 
 fn locale_elements(vm: &mut Vm, o: &Obj, len: f64, args: &[Value]) -> JsResult<JsStr> {
     let locale_args = [arg(args, 0), arg(args, 1)];
-    let mut units: Vec<u16> = Vec::new();
+    let mut out = crate::string::StrBuf::new();
     let mut k = 0.0;
     while k < len {
         if k > 0.0 {
-            units.push(b',' as u16);
+            out.push(b',' as u16);
         }
         let v = get_index(vm, o, k)?;
         if !v.is_nullish() {
             let f = vm.get_v(&v, &PropKey::name("toLocaleString"))?;
             let r = vm.call(&f, &v, &locale_args)?;
-            units.extend_from_slice(&vm.to_string(&r)?.units());
+            out.push_str(&vm.to_string(&r)?);
         }
         k += 1.0;
     }
-    Ok(JsStr::new(units))
+    Ok(out.finish())
 }
 
 fn reverse(vm: &mut Vm, this: &Value) -> JsResult<Value> {

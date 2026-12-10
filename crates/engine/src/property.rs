@@ -84,6 +84,15 @@ impl PropKey {
         }
     }
 
+    pub fn from_repr(r: crate::string::Repr<'_>) -> PropKey {
+        if let Some(c) = r.get(0) {
+            if (b'0' as u16..=b'9' as u16).contains(&c) {
+                return PropKey::from_jsstr(JsStr::from_repr(r));
+            }
+        }
+        PropKey::Str(JsStr::intern_repr(r))
+    }
+
     pub fn from_units(units: &[u16]) -> PropKey {
         if let Some(&c) = units.first() {
             if (b'0' as u16..=b'9' as u16).contains(&c) {

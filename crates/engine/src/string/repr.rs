@@ -2,6 +2,7 @@ use std::cmp::Ordering;
 
 pub trait Unit: Copy + Eq + Ord + 'static {
     fn w(self) -> u16;
+    fn repr_of(s: &[Self]) -> Repr<'_>;
 }
 
 impl Unit for u8 {
@@ -9,12 +10,22 @@ impl Unit for u8 {
     fn w(self) -> u16 {
         self as u16
     }
+
+    #[inline(always)]
+    fn repr_of(s: &[u8]) -> Repr<'_> {
+        Repr::L(s)
+    }
 }
 
 impl Unit for u16 {
     #[inline(always)]
     fn w(self) -> u16 {
         self
+    }
+
+    #[inline(always)]
+    fn repr_of(s: &[u16]) -> Repr<'_> {
+        Repr::W(s)
     }
 }
 

@@ -84,7 +84,7 @@ fn supported(p: &Program) -> bool {
     p.insts.len() < 4000
 }
 
-pub fn compile(p: &Program) -> Option<JitFn> {
+pub fn compile(p: &Program, wide: bool) -> Option<JitFn> {
     if !supported(p) {
         return None;
     }
@@ -94,7 +94,7 @@ pub fn compile(p: &Program) -> Option<JitFn> {
             *j = make().ok();
         }
         let jit = j.as_mut()?;
-        let r = overture_base::crash::guarded(std::panic::AssertUnwindSafe(|| build(jit, p)));
+        let r = overture_base::crash::guarded(std::panic::AssertUnwindSafe(|| build(jit, p, wide)));
         match r {
             Ok(Ok(f)) => Some(f),
             _ => {
@@ -106,7 +106,7 @@ pub fn compile(p: &Program) -> Option<JitFn> {
     })
 }
 
-fn build(jit: &mut Jit, p: &Program) -> Result<JitFn> {
+fn build(jit: &mut Jit, p: &Program, wide: bool) -> Result<JitFn> {
     jit.counter += 1;
     let cc = jit.module.isa().default_call_conv();
     let mut sig = Signature::new(cc);
@@ -119,7 +119,7 @@ fn build(jit: &mut Jit, p: &Program) -> Result<JitFn> {
     {
         let frontend = jit.module.isa().frontend_config();
         let b = FunctionBuilder::new(&mut jit.ctx.func, &mut jit.fbc);
-        Gen::run(b, p, frontend);
+        Gen::run(b, p, frontend, wide);
     }
     jit.module.define_function(id, &mut jit.ctx).map_err(|e| anyhow!("regex codegen failed: {e:?}"))?;
     jit.module.clear_context(&mut jit.ctx);
@@ -137,6 +137,7 @@ struct Gen<'a, 'p> {
     ra: Variable,
     rb: Variable,
     input: Value,
+    wide: bool,
     len: Value,
     caps: Value,
     regs: Value,
@@ -148,7 +149,7 @@ struct Gen<'a, 'p> {
 }
 
 impl<'a, 'p> Gen<'a, 'p> {
-    fn run(mut b: FunctionBuilder<'a>, p: &'p Program, frontend: cranelift_codegen::isa::TargetFrontendConfig) {
+    fn run(mut b: FunctionBuilder<'a>, p: &'p Program, frontend: cranelift_codegen::isa::TargetFrontendConfig, wide: bool) {
         let entry = b.create_block();
         b.append_block_params_for_function_params(entry);
         b.switch_to_block(entry);
@@ -185,6 +186,7 @@ impl<'a, 'p> Gen<'a, 'p> {
             ra,
             rb,
             input: params[0],
+            wide,
             len: params[1],
             caps: params[3],
             regs: params[4],
@@ -219,6 +221,10 @@ impl<'a, 'p> Gen<'a, 'p> {
     }
 
     fn load_unit(&mut self, at: Value) -> Value {
+        if !self.wide {
+            let addr = self.b.ins().iadd(self.input, at);
+            return self.b.ins().uload8(types::I64, Self::mem(), addr, 0);
+        }
         let off = self.b.ins().ishl_imm_s(at, 1);
         let addr = self.b.ins().iadd(self.input, off);
         self.b.ins().uload16(types::I64, Self::mem(), addr, 0)

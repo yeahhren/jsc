@@ -4,8 +4,7 @@ use crate::native::arg;
 use crate::object::{Class, Obj};
 use crate::property::{PropKey, PropRef, SlotRef};
 use crate::shape::Shape;
-use crate::string::JsStr;
-
+use crate::string::{JsStr, Repr, StrBuf};
 use crate::value::{JsResult, Value};
 use crate::vm::Vm;
 
@@ -15,22 +14,57 @@ struct State {
     gap: Vec<u16>,
     indent: Vec<u16>,
     stack: crate::gc::root::Rooted<Vec<Obj>>,
-    out: Vec<u16>,
+    out: StrBuf,
 }
 
 thread_local! {
     static KEYS: (PropKey, PropKey) = (PropKey::name("toJSON"), PropKey::name("length"));
 }
 
-fn push_ascii(out: &mut Vec<u16>, s: &[u8]) {
-    out.extend(s.iter().map(|&b| b as u16));
+fn push_ascii(out: &mut StrBuf, s: &[u8]) {
+    out.push_latin1(s);
 }
 
-fn push_u_escape(out: &mut Vec<u16>, c: u16) {
+fn push_u_escape(out: &mut StrBuf, c: u16) {
     const HEX: &[u8; 16] = b"0123456789abcdef";
-    out.extend_from_slice(&[0x5C, b'u' as u16]);
-    for shift in [12, 8, 4, 0] {
-        out.push(HEX[((c >> shift) & 0xF) as usize] as u16);
+    let mut b = [b'\\', b'u', 0, 0, 0, 0];
+    for (k, shift) in [12, 8, 4, 0].into_iter().enumerate() {
+        b[2 + k] = HEX[((c >> shift) & 0xF) as usize];
+    }
+    out.push_latin1(&b);
+}
+
+fn push_escape(out: &mut StrBuf, c: u16) {
+    match c {
+        0x22 => push_ascii(out, b"\\\""),
+        0x5C => push_ascii(out, b"\\\\"),
+        0x08 => push_ascii(out, b"\\b"),
+        0x09 => push_ascii(out, b"\\t"),
+        0x0A => push_ascii(out, b"\\n"),
+        0x0C => push_ascii(out, b"\\f"),
+        0x0D => push_ascii(out, b"\\r"),
+        _ => push_u_escape(out, c),
+    }
+}
+
+fn quote_l(out: &mut StrBuf, b: &[u8]) {
+    out.push(0x22);
+    let mut start = 0;
+    for (i, &c) in b.iter().enumerate() {
+        if c < 0x20 || c == 0x22 || c == 0x5C {
+            out.push_latin1(&b[start..i]);
+            push_escape(out, c as u16);
+            start = i + 1;
+        }
+    }
+    out.push_latin1(&b[start..]);
+    out.push(0x22);
+}
+
+fn quote_repr(out: &mut StrBuf, r: Repr<'_>) {
+    match r {
+        Repr::L(b) => quote_l(out, b),
+        Repr::W(u) => quote_into(out, u),
     }
 }
 
@@ -38,8 +72,7 @@ fn needs_escape(c: u16) -> bool {
     c < 0x20 || c == 0x22 || c == 0x5C || (0xD800..0xE000).contains(&c)
 }
 
-fn quote_into(out: &mut Vec<u16>, units: &[u16]) {
-    out.reserve(units.len() + 2);
+fn quote_into(out: &mut StrBuf, units: &[u16]) {
     out.push(0x22);
     let mut start = 0;
     let mut i = 0;
@@ -49,30 +82,23 @@ fn quote_into(out: &mut Vec<u16>, units: &[u16]) {
             i += 1;
             continue;
         }
-        out.extend_from_slice(&units[start..i]);
+        out.push_units(&units[start..i]);
         match c {
-            0x22 => push_ascii(out, b"\\\""),
-            0x5C => push_ascii(out, b"\\\\"),
-            0x08 => push_ascii(out, b"\\b"),
-            0x09 => push_ascii(out, b"\\t"),
-            0x0A => push_ascii(out, b"\\n"),
-            0x0C => push_ascii(out, b"\\f"),
-            0x0D => push_ascii(out, b"\\r"),
             0xD800..=0xDBFF if i + 1 < units.len() && (0xDC00..=0xDFFF).contains(&units[i + 1]) => {
                 out.push(c);
                 out.push(units[i + 1]);
                 i += 1;
             }
-            _ => push_u_escape(out, c),
+            _ => push_escape(out, c),
         }
         i += 1;
         start = i;
     }
-    out.extend_from_slice(&units[start..]);
+    out.push_units(&units[start..]);
     out.push(0x22);
 }
 
-fn push_number(out: &mut Vec<u16>, n: f64) {
+fn push_number(out: &mut StrBuf, n: f64) {
     if !n.is_finite() {
         push_ascii(out, b"null");
     } else if n.fract() == 0.0 && n.abs() < 9.0e15 {
@@ -132,7 +158,7 @@ fn serialize(vm: &mut Vm, st: &mut State, holder: &Value, key: &PropKey, mut val
     if super::raw::is_raw_json(&value) {
         if let View::Obj(o) = (&value).view() {
             if let View::Str(s) = vm.get_str(o, "rawJSON")?.view() {
-                st.out.extend_from_slice(&s.units());
+                st.out.push_str(s);
                 return Ok(true);
             }
         }
@@ -161,7 +187,7 @@ fn serialize(vm: &mut Vm, st: &mut State, holder: &Value, key: &PropKey, mut val
         View::Null => push_ascii(&mut st.out, b"null"),
         View::Bool(true) => push_ascii(&mut st.out, b"true"),
         View::Bool(false) => push_ascii(&mut st.out, b"false"),
-        View::Str(s) => quote_into(&mut st.out, &s.units()),
+        View::Str(s) => quote_repr(&mut st.out, s.repr()),
         View::BigInt(_) => return vm.type_error("Do not know how to serialize a BigInt"),
         View::Num(n) => push_number(&mut st.out, n),
         View::Obj(o) if !o.is_callable() => {
@@ -192,7 +218,7 @@ fn open_item(st: &mut State, first: bool) {
     }
     if !st.gap.is_empty() {
         st.out.push(0x0A);
-        st.out.extend_from_slice(&st.indent);
+        st.out.push_units(&st.indent);
     }
 }
 
@@ -201,7 +227,7 @@ fn close(st: &mut State, any: bool, stepback: usize, close: u16) {
     st.indent.truncate(stepback);
     if any && !st.gap.is_empty() {
         st.out.push(0x0A);
-        st.out.extend_from_slice(&st.indent);
+        st.out.push_units(&st.indent);
     }
     st.out.push(close);
 }
@@ -273,8 +299,8 @@ fn serialize_object(vm: &mut Vm, st: &mut State, o: &Obj) -> JsResult<()> {
         let mark = st.out.len();
         open_item(st, first);
         match &k {
-            PropKey::Str(s) => quote_into(&mut st.out, &s.units()),
-            PropKey::Index(i) => quote_into(&mut st.out, &JsStr::from(i.to_string()).units()),
+            PropKey::Str(s) => quote_repr(&mut st.out, s.repr()),
+            PropKey::Index(i) => quote_l(&mut st.out, i.to_string().as_bytes()),
             PropKey::Sym(_) => quote_into(&mut st.out, &[]),
         }
         st.out.push(0x3A);
@@ -337,7 +363,7 @@ fn build_allowed(vm: &mut Vm, list: &Obj) -> JsResult<Vec<PropKey>> {
 }
 
 pub fn stringify(vm: &mut Vm, args: &[Value]) -> JsResult<Value> {
-    let mut st = State { replacer: None, allowed: None, gap: Vec::new(), indent: Vec::new(), stack: crate::gc::root::Rooted::new(Vec::new()), out: Vec::new() };
+    let mut st = State { replacer: None, allowed: None, gap: Vec::new(), indent: Vec::new(), stack: crate::gc::root::Rooted::new(Vec::new()), out: StrBuf::new() };
     if let View::Obj(r) = (&arg(args, 1)).view() {
         if r.is_callable() {
             st.replacer = Some(Value::Obj(r.clone()));
@@ -363,7 +389,7 @@ pub fn stringify(vm: &mut Vm, args: &[Value]) -> JsResult<Value> {
             let count = n.trunc().clamp(0.0, 10.0) as usize;
             st.gap = vec![0x20; count];
         }
-        View::Str(s) => st.gap = s.units().iter().take(10).copied().collect(),
+        View::Str(s) => st.gap = s.repr().iter().take(10).collect(),
         _ => {}
     }
     let holder = if st.replacer.is_some() {
@@ -375,7 +401,7 @@ pub fn stringify(vm: &mut Vm, args: &[Value]) -> JsResult<Value> {
     };
     let key = PropKey::name("");
     if serialize(vm, &mut st, &holder, &key, arg(args, 0))? {
-        Ok(Value::Str(JsStr::new(st.out)))
+        Ok(Value::Str(st.out.finish()))
     } else {
         Ok(Value::Undefined)
     }

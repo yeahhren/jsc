@@ -108,7 +108,7 @@ fn string_iterator_next(vm: &mut Vm, this: &Value) -> JsResult<Value> {
         if st.pos >= st.s.len() {
             return None;
         }
-        let (_, n) = code_point_at(&st.s.units(), st.pos);
+        let (_, n) = code_point_at_repr(st.s.repr(), st.pos);
         let piece = st.s.slice(st.pos, st.pos + n);
         st.pos += n;
         Some(piece)

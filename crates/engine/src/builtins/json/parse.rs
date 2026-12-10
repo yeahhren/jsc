@@ -3,7 +3,7 @@ use crate::native::arg;
 use crate::object::Obj;
 use crate::property::{Prop, PropKey, ALL};
 use crate::shape::Shape;
-use crate::string::JsStr;
+use crate::string::{JsStr, Repr, StrBuf, Unit};
 use std::cell::RefCell;
 
 use crate::value::{JsResult, Value};
@@ -36,21 +36,21 @@ thread_local! {
     static KEY_CACHE: RefCell<Vec<Option<(Box<[u16]>, PropKey)>>> = RefCell::new((0..128).map(|_| None).collect());
 }
 
-fn cached_key(units: &[u16]) -> PropKey {
+fn cached_key<T: Unit>(units: &[T]) -> PropKey {
     let n = units.len();
     if n == 0 || n > 32 {
-        return PropKey::from_units(units);
+        return PropKey::from_repr(T::repr_of(units));
     }
-    let h = (n * 7 + units[0] as usize * 31 + units[n - 1] as usize * 131 + units[n / 2] as usize) & 127;
+    let h = (n * 7 + units[0].w() as usize * 31 + units[n - 1].w() as usize * 131 + units[n / 2].w() as usize) & 127;
     KEY_CACHE.with(|c| {
         let mut c = c.borrow_mut();
         if let Some((s, k)) = &c[h] {
-            if **s == *units {
+            if s.len() == n && s.iter().zip(units).all(|(a, b)| *a == b.w()) {
                 return k.clone();
             }
         }
-        let k = PropKey::from_units(units);
-        c[h] = Some((units.into(), k.clone()));
+        let k = PropKey::from_repr(T::repr_of(units));
+        c[h] = Some((units.iter().map(|u| u.w()).collect(), k.clone()));
         k
     })
 }
@@ -62,8 +62,8 @@ fn shape_for(fields: &[(PropKey, Value)]) -> Option<&'static Shape> {
     Shape::literal(fields.iter().map(|(k, _)| k))
 }
 
-struct Parser<'a> {
-    src: &'a [u16],
+struct Parser<'a, T: Unit> {
+    src: &'a [T],
     pos: usize,
     record: bool,
     fields: Vec<(PropKey, Value)>,
@@ -71,12 +71,12 @@ struct Parser<'a> {
 
 type PResult<T> = Result<T, String>;
 
-impl<'a> Parser<'a> {
+impl<'a, T: Unit> Parser<'a, T> {
     fn peek(&self) -> Option<u16> {
-        self.src.get(self.pos).copied()
+        self.src.get(self.pos).map(|c| c.w())
     }
 
-    fn error<T>(&self) -> PResult<T> {
+    fn error<R>(&self) -> PResult<R> {
         match self.peek() {
             Some(c) => {
                 let ch = char::from_u32(c as u32).unwrap_or('\u{FFFD}');
@@ -122,7 +122,7 @@ impl<'a> Parser<'a> {
             _ => return self.error(),
         };
         let rec = if self.record {
-            Rec::leaf(v.clone(), JsStr::new(self.src[start..self.pos].to_vec()))
+            Rec::leaf(v.clone(), JsStr::from_repr(T::repr_of(&self.src[start..self.pos])))
         } else {
             Rec::none()
         };
@@ -134,7 +134,7 @@ impl<'a> Parser<'a> {
         if self.peek() == Some(b'-' as u16) {
             self.pos += 1;
         }
-        let digits = |p: &mut Parser<'_>| {
+        let digits = |p: &mut Parser<'_, T>| {
             let s = p.pos;
             while matches!(p.peek(), Some(c) if (b'0' as u16..=b'9' as u16).contains(&c)) {
                 p.pos += 1;
@@ -162,11 +162,11 @@ impl<'a> Parser<'a> {
             }
         }
         let lit = &self.src[start..self.pos];
-        let (neg, ds) = if lit[0] == b'-' as u16 { (true, &lit[1..]) } else { (false, lit) };
-        if ds.len() <= 15 && ds.iter().all(|c| (b'0' as u16..=b'9' as u16).contains(c)) {
+        let (neg, ds) = if lit[0].w() == b'-' as u16 { (true, &lit[1..]) } else { (false, lit) };
+        if ds.len() <= 15 && ds.iter().all(|c| (b'0' as u16..=b'9' as u16).contains(&c.w())) {
             let mut n: i64 = 0;
             for &c in ds {
-                n = n * 10 + (c - b'0' as u16) as i64;
+                n = n * 10 + (c.w() - b'0' as u16) as i64;
             }
             let v = if neg { -n } else { n };
             if v >= i32::MIN as i64 && v <= i32::MAX as i64 && !(neg && n == 0) {
@@ -179,11 +179,11 @@ impl<'a> Parser<'a> {
         let text: String;
         let s = if lit.len() <= buf.len() {
             for (o, u) in buf.iter_mut().zip(lit) {
-                *o = *u as u8;
+                *o = u.w() as u8;
             }
             unsafe { std::str::from_utf8_unchecked(&buf[..lit.len()]) }
         } else {
-            text = lit.iter().map(|u| *u as u8 as char).collect();
+            text = lit.iter().map(|u| u.w() as u8 as char).collect();
             text.as_str()
         };
         Ok(Value::Num(s.parse::<f64>().unwrap_or(f64::NAN)))
@@ -204,8 +204,8 @@ impl<'a> Parser<'a> {
 
     fn plain_end(&self) -> Option<usize> {
         let rest = &self.src[self.pos..];
-        let i = rest.iter().position(|&c| c == 0x22 || c == 0x5C || c < 0x20)?;
-        if rest[i] == 0x22 {
+        let i = rest.iter().position(|&c| c.w() == 0x22 || c.w() == 0x5C || c.w() < 0x20)?;
+        if rest[i].w() == 0x22 {
             Some(self.pos + i)
         } else {
             None
@@ -226,21 +226,16 @@ impl<'a> Parser<'a> {
     fn string(&mut self) -> PResult<JsStr> {
         self.expect(b'"')?;
         if let Some(end) = self.plain_end() {
-            let units = &self.src[self.pos..end];
-            let s = match units.len() {
-                0 => JsStr::empty(),
-                1 => JsStr::single(units[0]),
-                _ => JsStr::from_slice(units),
-            };
+            let s = JsStr::from_repr(T::repr_of(&self.src[self.pos..end]));
             self.pos = end + 1;
             return Ok(s);
         }
-        let mut out: Vec<u16> = Vec::new();
+        let mut out = StrBuf::new();
         loop {
             let Some(c) = self.peek() else { return self.error() };
             self.pos += 1;
             match c {
-                0x22 => return Ok(JsStr::new(out)),
+                0x22 => return Ok(out.finish()),
                 0x5C => {
                     let Some(e) = self.peek() else { return self.error() };
                     self.pos += 1;
@@ -408,16 +403,23 @@ fn revive_property(vm: &mut Vm, o: &Obj, key: PropKey, reviver: &Value, rec: &Re
     Ok(())
 }
 
-fn parse_with(vm: &mut Vm, text: &JsStr, record: bool) -> JsResult<(Value, Rec)> {
-    let mut p = Parser { src: &text.units(), pos: 0, record, fields: Vec::new() };
-    let result = p.value(vm).and_then(|v| {
+fn run<T: Unit>(vm: &mut Vm, src: &[T], record: bool) -> PResult<(Value, Rec)> {
+    let mut p = Parser { src, pos: 0, record, fields: Vec::new() };
+    p.value(vm).and_then(|v| {
         p.skip_ws();
         if p.pos < p.src.len() {
             p.error()
         } else {
             Ok(v)
         }
-    });
+    })
+}
+
+fn parse_with(vm: &mut Vm, text: &JsStr, record: bool) -> JsResult<(Value, Rec)> {
+    let result = match text.repr() {
+        Repr::L(s) => run(vm, s, record),
+        Repr::W(s) => run(vm, s, record),
+    };
     match result {
         Ok(v) => Ok(v),
         Err(msg) => vm.syntax_error(&msg),

@@ -16,7 +16,7 @@ use std::ptr::NonNull;
 
 use crate::value::{PTR_MASK, T_STR, TAG_SHIFT};
 
-const NARROW: bool = false;
+const NARROW: bool = true;
 
 #[repr(C)]
 struct Header {
@@ -437,6 +437,11 @@ impl JsStr {
     pub fn ptr_eq(&self, other: &JsStr) -> bool {
         let (a, b) = (self.h(), other.h());
         std::ptr::eq(a, b) || (a.data.get() == b.data.get() && a.len == b.len && a.meta.get() & M_WIDE == b.meta.get() & M_WIDE)
+    }
+
+    #[inline(always)]
+    pub fn data_addr(&self) -> usize {
+        self.h().data.get() as usize
     }
 
     #[inline(always)]

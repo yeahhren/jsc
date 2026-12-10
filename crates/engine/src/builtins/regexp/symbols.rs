@@ -1,7 +1,7 @@
 use crate::value::View;
 use super::{
     advance_index, captures_of, expand_replacement, groups_value, last_index_key, legacy, pristine, recycle_caps, regexp_exec,
-    set_last_index, take_caps, unicode_start, Compiled,
+    set_last_index, take_caps, unicode_start, unicode_start_r, Compiled,
 };
 use crate::builtins::string::get_substitution;
 use crate::regexp::UNSET;
@@ -11,7 +11,7 @@ use crate::convert::same_value;
 use crate::native::arg;
 use crate::object::{Class, Obj};
 use crate::property::{Prop, PropKey, HIDDEN};
-use crate::string::JsStr;
+use crate::string::{JsStr, StrBuf};
 use crate::value::{JsResult, Value};
 use crate::gc::trace::{Trace, Tracer};
 use crate::vm::Vm;
@@ -185,7 +185,7 @@ fn symbol_replace(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> 
             bump_last_index(vm, &rx, &s, unicode)?;
         }
     }
-    let mut out: Vec<u16> = Vec::new();
+    let mut out = StrBuf::new();
     let mut next = 0usize;
     for result in results.iter().cloned() {
         let View::Obj(ro) = (&result).view() else { continue };
@@ -202,8 +202,8 @@ fn symbol_replace(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> 
         let named = vm.get_str(ro, "groups")?;
         let replacement = expand_replacement(vm, &matched, &s, position, &captures, &named, &replace, &template)?;
         if position >= next {
-            out.extend_from_slice(&s.units()[next..position]);
-            out.extend_from_slice(&replacement);
+            out.push_repr(s.repr().sub(next, position));
+            out.push_units(&replacement);
             if out.len() > crate::builtins::string::MAX_STRING_LENGTH {
                 return vm.range_error("Invalid string length");
             }
@@ -211,9 +211,9 @@ fn symbol_replace(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> 
         }
     }
     if next < s.len() {
-        out.extend_from_slice(&s.units()[next..]);
+        out.push_repr(s.repr().sub(next, s.len()));
     }
-    Ok(Value::Str(JsStr::new(out)))
+    Ok(Value::Str(out.finish()))
 }
 
 fn symbol_search(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
@@ -221,7 +221,7 @@ fn symbol_search(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
     let s = vm.to_string(&arg(args, 0))?;
     if let Some(c) = pristine(vm, &rx) {
         let mut caps = take_caps();
-        let r = if c.program.exec(&s.units(), 0, c.flags.sticky, &mut caps) {
+        let r = if c.program.exec_repr(s.repr(), 0, c.flags.sticky, &mut caps) {
             legacy::record(vm, &rx, &s, &caps);
             caps[0] as f64
         } else {
@@ -316,15 +316,15 @@ fn symbol_split(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
 
 fn fast_match(vm: &mut Vm, rx: &Obj, s: &JsStr, c: &Compiled) -> JsResult<Value> {
     set_last_index(vm, rx, 0.0)?;
-    let units = s.units();
+    let units = s.repr();
     let unicode = c.flags.is_unicode();
     let mut li = 0usize;
     let mut caps = take_caps();
     let mut last = Vec::new();
     let mut matches = Vec::new();
     while li <= units.len() {
-        let start = if unicode { unicode_start(&units, li) } else { li };
-        if !c.program.exec(&units, start, c.flags.sticky, &mut caps) {
+        let start = if unicode { unicode_start_r(units, li) } else { li };
+        if !c.program.exec_repr(units, start, c.flags.sticky, &mut caps) {
             break;
         }
         li = caps[1];
@@ -344,7 +344,7 @@ fn fast_match(vm: &mut Vm, rx: &Obj, s: &JsStr, c: &Compiled) -> JsResult<Value>
 }
 
 fn fast_replace(vm: &mut Vm, rx: &Obj, s: &JsStr, c: &Compiled, replace: &Value, template: &JsStr) -> JsResult<Value> {
-    let units = s.units();
+    let units = s.repr();
     let len = units.len();
     let global = c.flags.global;
     let sticky = c.flags.sticky;
@@ -371,8 +371,8 @@ fn fast_replace(vm: &mut Vm, rx: &Obj, s: &JsStr, c: &Compiled, replace: &Value,
             li = 0;
             break;
         }
-        let start = if use_last && unicode { unicode_start(&units, index) } else { index };
-        if !c.program.exec(&units, start, sticky, &mut caps) {
+        let start = if use_last && unicode { unicode_start_r(units, index) } else { index };
+        if !c.program.exec_repr(units, start, sticky, &mut caps) {
             li = 0;
             break;
         }
@@ -394,8 +394,10 @@ fn fast_replace(vm: &mut Vm, rx: &Obj, s: &JsStr, c: &Compiled, replace: &Value,
     }
     legacy::record(vm, rx, s, &found[found.len() - stride..]);
     let functional = replace.is_callable();
-    let dollar = template.units().contains(&(b'$' as u16));
-    let mut out: Vec<u16> = Vec::with_capacity(len);
+    let dollar = template.repr().iter().any(|u| u == b'$' as u16);
+    let wide = if dollar && !functional { Some(s.units()) } else { None };
+    let tpl = if dollar { Some(template.units()) } else { None };
+    let mut out = StrBuf::with_capacity(len);
     let mut next = 0usize;
     for m in found.chunks(stride) {
         let (position, end) = (m[0], m[1]);
@@ -412,19 +414,19 @@ fn fast_replace(vm: &mut Vm, rx: &Obj, s: &JsStr, c: &Compiled, replace: &Value,
             let r = vm.call(replace, &Value::Undefined, &args)?;
             let r = vm.to_string(&r)?;
             if position >= next {
-                out.extend_from_slice(&units[next..position]);
-                out.extend_from_slice(&r.units());
+                out.push_repr(units.sub(next, position));
+                out.push_str(&r);
             }
         } else if position >= next {
-            out.extend_from_slice(&units[next..position]);
-            if dollar {
+            out.push_repr(units.sub(next, position));
+            if let (Some(w), Some(t)) = (&wide, &tpl) {
                 let captures = captures_of(s, m);
                 let groups = groups_value(vm, c, s, m);
                 let named = if groups.is_undefined() { groups } else { Value::Obj(vm.to_object(&groups)?) };
-                let r = get_substitution(vm, &units[position..end], &units, position, &captures, &named, &template.units())?;
-                out.extend_from_slice(&r);
+                let r = get_substitution(vm, &w[position..end], w, position, &captures, &named, t)?;
+                out.push_units(&r);
             } else {
-                out.extend_from_slice(&template.units());
+                out.push_str(template);
             }
         }
         if out.len() > crate::builtins::string::MAX_STRING_LENGTH {
@@ -435,9 +437,9 @@ fn fast_replace(vm: &mut Vm, rx: &Obj, s: &JsStr, c: &Compiled, replace: &Value,
         }
     }
     if next < len {
-        out.extend_from_slice(&units[next..]);
+        out.push_repr(units.sub(next, len));
     }
-    Ok(Value::Str(JsStr::new(out)))
+    Ok(Value::Str(out.finish()))
 }
 
 fn fast_split(vm: &mut Vm, s: &JsStr, c: &Compiled, lim: u32) -> JsResult<Value> {
@@ -445,12 +447,12 @@ fn fast_split(vm: &mut Vm, s: &JsStr, c: &Compiled, lim: u32) -> JsResult<Value>
     if lim == 0 {
         return Ok(Value::Obj(vm.new_array(parts)));
     }
-    let units = s.units();
+    let units = s.repr();
     let size = units.len();
     let unicode = c.flags.is_unicode();
     let mut caps = take_caps();
     if size == 0 {
-        if c.program.exec(&units, 0, true, &mut caps) {
+        if c.program.exec_repr(units, 0, true, &mut caps) {
             legacy::record_enabled(vm, s, &caps);
         } else {
             parts.push(Value::Str(s.clone()));
@@ -461,7 +463,7 @@ fn fast_split(vm: &mut Vm, s: &JsStr, c: &Compiled, lim: u32) -> JsResult<Value>
     let mut last: Vec<usize> = Vec::new();
     let (mut p, mut q) = (0usize, 0usize);
     while q < size {
-        if !c.program.exec(&units, q, false, &mut caps) || caps[0] >= size {
+        if !c.program.exec_repr(units, q, false, &mut caps) || caps[0] >= size {
             break;
         }
         q = caps[0];

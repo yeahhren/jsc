@@ -88,8 +88,18 @@ p("regexp2", "xÿyĀz".split(/[ÿĀ]/).join("|"), "AbCÀà".replace(/[a-zà]/gi,
 let rs = "";
 for (let i = 0; i < 200; i++) rs += i % 2 ? "abé " : "cd ";
 p("regexp3", rs.match(/\w+/g).length, rs.replace(/b./g, "#").slice(0, 30), [...rs.matchAll(/(c)(d)/g)].length, rs.lastIndexOf("é"));
+const fold = ["ÿ", "Ÿ", "µ", "Μ", "μ", "é", "É", "ß", "ẞ", "k", "K", "s", "ſ", "ÿab", "xxÿab", "XXŸAB"];
+const pats = [/Ÿ/i, /ÿ/i, /Μ/i, /μ/i, /µ/i, /É/i, /K/i, /ſ/i, /Ÿab/i, /ÿab/i, /Ÿab/iu, /k/iu, /s/iu, /[Ÿ-ſ]/i, /[^Ā-￿]/, /Ā|ÿ/, /x+ÿ/i, /ab$/i];
+for (const re of pats) p("fold", String(re), fold.map((s) => { const m = re.exec(s); return m ? m.index + ":" + m[0].length : "-"; }).join(" "));
+let lat = "";
+for (let i = 0; i < 300; i++) lat += String.fromCharCode(32 + (i * 7) % 224);
+p("bigre", lat.replace(/[À-ÿ]+/g, "<>").length, lat.split(/ÿ|Ā/).length, (lat + "Ā").match(/Ā$/).index, lat.search(/[à-ï]{2}/), /ÿ/.test(lat));
+p("bigsub", lat.slice(5, 200) === lat.substring(5, 200), (lat + "Ā").slice(1, 299) === lat.slice(1, 299), (lat + "Ā").slice(0, 300) === lat, new Set([lat, lat.slice(0), lat + ""]).size);
+const m2 = new Map();
+m2.set((lat + "Ā").slice(0, 300), 1);
+p("bigmap", m2.get(lat), m2.has(lat.slice(0, 299) + lat[299]), JSON.stringify(lat).length, JSON.parse(JSON.stringify(lat + "Ā ")) === lat + "Ā ");
 
-p("conv", String(12345), String(-0), String(1e21), (255).toString(16), Number("  42 "), Number("0x1f"), parseInt("ÿ12"), parseFloat("3.5e2x"), +"Ā");
+p("conv",String(12345), String(-0), String(1e21), (255).toString(16), Number("  42 "), Number("0x1f"), parseInt("ÿ12"), parseFloat("3.5e2x"), +"Ā");
 p("fromcc", String.fromCharCode(65, 255, 256, 0xd83d, 0xde00), String.fromCodePoint(0x1f600, 255).length, String.raw`a\n${1}`);
 p("iter", [..."aÿĀ" + astral].join("|"), Array.from("xé").length);
 p("locale", ["b", "é", "a", "z", "Ā"].sort().join(""), ["b", "é", "a", "z"].sort((x, y) => x.localeCompare(y)).join(""));

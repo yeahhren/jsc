@@ -73,6 +73,11 @@ pub fn compile(pattern: &str, flags: &Flags) -> Result<Program, String> {
     };
     let prefix_finder = finder(&info.prefix);
     let required_finder = finder(&info.required);
+    let finder8 = |units: &[u16]| {
+        (units.len() >= 2 && crate::string::narrow_ok(units)).then(|| memchr::memmem::Finder::new(&units.iter().map(|&u| u as u8).collect::<Vec<u8>>()).into_owned())
+    };
+    let prefix_finder8 = finder8(&info.prefix);
+    let required_finder8 = finder8(&info.required);
     Ok(Program {
         sets: c.sets.iter().map(ClassTable::new).collect(),
         insts,
@@ -83,8 +88,10 @@ pub fn compile(pattern: &str, flags: &Flags) -> Result<Program, String> {
         info,
         prefix_finder,
         required_finder,
-        jit: std::cell::Cell::new(None),
-        jit_hits: std::cell::Cell::new(0),
+        prefix_finder8,
+        required_finder8,
+        jit: Default::default(),
+        jit_hits: Default::default(),
     })
 }
 

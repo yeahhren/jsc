@@ -108,9 +108,9 @@ thread_local! {
 }
 
 pub fn literal(vm: &mut Vm, p: JsStr, f: JsStr) -> JsResult<Value> {
-    let key = (p.units().as_ptr() as usize, f.units().as_ptr() as usize);
+    let key = (p.data_addr(), f.data_addr());
     let hit = LITERALS.with(|l| {
-        l.borrow().get(&key).filter(|e| e.0.units().as_ptr() == p.units().as_ptr() && e.0.len() == p.len() && e.1.len() == f.len()).map(|e| (e.2.clone(), e.3))
+        l.borrow().get(&key).filter(|e| e.0.ptr_eq(&p) && e.1.ptr_eq(&f)).map(|e| (e.2.clone(), e.3))
     });
     if let (Some((program, flags)), Some(proto)) = (hit, vm.intr.regexp_proto.clone()) {
         let o = Obj::new(Some(proto), Class::RegExp(Box::new(RegExpData { source: p, flags, program, legacy: true, realm: vm.realm })));
@@ -213,6 +213,13 @@ fn is_trail(u: u16) -> bool {
     (0xDC00..0xE000).contains(&u)
 }
 
+pub fn unicode_start_r(r: crate::string::Repr<'_>, start: usize) -> usize {
+    match r {
+        crate::string::Repr::L(_) => start,
+        crate::string::Repr::W(w) => unicode_start(w, start),
+    }
+}
+
 pub fn unicode_start(units: &[u16], start: usize) -> usize {
     if start > 0 && start < units.len() && is_trail(units[start]) && is_lead(units[start - 1]) {
         start - 1
@@ -235,9 +242,9 @@ fn exec_raw(vm: &mut Vm, o: &Obj, c: &Compiled, input: &JsStr, caps: &mut Vec<us
     }
     let mut start = index as usize;
     if use_last && c.flags.is_unicode() {
-        start = unicode_start(&input.units(), start);
+        start = unicode_start_r(input.repr(), start);
     }
-    if !c.program.exec(&input.units(), start, c.flags.sticky, caps) {
+    if !c.program.exec_repr(input.repr(), start, c.flags.sticky, caps) {
         if use_last {
             set_last_index(vm, o, 0.0)?;
         }
@@ -529,8 +536,8 @@ pub fn advance_index(s: &JsStr, index: f64, unicode: bool) -> f64 {
     let i = index as usize;
     if unicode
         && i + 1 < s.len()
-        && (0xD800..0xDC00).contains(&s.units()[i])
-        && (0xDC00..0xE000).contains(&s.units()[i + 1])
+        && (0xD800..0xDC00).contains(&s.at(i))
+        && (0xDC00..0xE000).contains(&s.at(i + 1))
     {
         index + 2.0
     } else {

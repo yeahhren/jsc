@@ -8,7 +8,7 @@ mod props;
 pub mod program;
 
 pub use compile::compile;
-pub use exec::{find_text, UNSET};
+pub use exec::{find_text, Text, UNSET};
 pub use charset::ClassTable;
 pub use program::{Flags, Program};
 
@@ -30,8 +30,8 @@ thread_local! {
     static CACHE: RefCell<FxHashMap<(Box<[u16]>, u8), Rc<Program>>> = RefCell::new(FxHashMap::default());
 }
 
-pub type JitFn = unsafe extern "C" fn(*const u16, usize, usize, *mut usize, *mut usize, *mut usize, usize) -> usize;
-pub type JitHook = fn(&Program) -> Option<JitFn>;
+pub type JitFn = unsafe extern "C" fn(*const u8, usize, usize, *mut usize, *mut usize, *mut usize, usize) -> usize;
+pub type JitHook = fn(&Program, bool) -> Option<JitFn>;
 
 static JIT_HOOK: AtomicUsize = AtomicUsize::new(0);
 
@@ -39,13 +39,13 @@ pub fn set_jit_hook(f: JitHook) {
     JIT_HOOK.store(f as usize, Ordering::Release);
 }
 
-pub(crate) fn jit_compile(p: &Program) -> Option<JitFn> {
+pub(crate) fn jit_compile(p: &Program, wide: bool) -> Option<JitFn> {
     let h = JIT_HOOK.load(Ordering::Acquire);
     if h == 0 || !overture_base::options().regex_jit {
         return None;
     }
     let f: JitHook = unsafe { std::mem::transmute::<usize, JitHook>(h) };
-    f(p)
+    f(p, wide)
 }
 
 pub fn pristine_protos() -> bool {

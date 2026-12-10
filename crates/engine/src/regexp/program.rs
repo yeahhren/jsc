@@ -101,8 +101,10 @@ pub struct Program {
     pub info: Info,
     pub prefix_finder: Option<memchr::memmem::Finder<'static>>,
     pub required_finder: Option<memchr::memmem::Finder<'static>>,
-    pub jit: std::cell::Cell<Option<super::JitFn>>,
-    pub jit_hits: std::cell::Cell<u32>,
+    pub prefix_finder8: Option<memchr::memmem::Finder<'static>>,
+    pub required_finder8: Option<memchr::memmem::Finder<'static>>,
+    pub jit: [std::cell::Cell<Option<super::JitFn>>; 2],
+    pub jit_hits: [std::cell::Cell<u32>; 2],
 }
 
 fn jit_hot() -> u32 {
@@ -111,21 +113,22 @@ fn jit_hot() -> u32 {
 }
 
 impl Program {
-    pub fn jit_fn(&self) -> Option<super::JitFn> {
-        if let Some(f) = self.jit.get() {
+    pub fn jit_fn(&self, wide: bool) -> Option<super::JitFn> {
+        let k = wide as usize;
+        if let Some(f) = self.jit[k].get() {
             return Some(f);
         }
-        let n = self.jit_hits.get();
+        let n = self.jit_hits[k].get();
         if n == u32::MAX {
             return None;
         }
         if n < jit_hot() {
-            self.jit_hits.set(n + 1);
+            self.jit_hits[k].set(n + 1);
             return None;
         }
-        self.jit_hits.set(u32::MAX);
-        let f = super::jit_compile(self);
-        self.jit.set(f);
+        self.jit_hits[k].set(u32::MAX);
+        let f = super::jit_compile(self, wide);
+        self.jit[k].set(f);
         f
     }
 }

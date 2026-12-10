@@ -1,5 +1,6 @@
 use super::charset::{self, canonicalize, is_line_terminator};
 use super::program::{Inst, Program, UnitSet};
+use crate::string::{Repr, Unit};
 use std::cell::RefCell;
 
 pub const UNSET: usize = usize::MAX;
@@ -18,9 +19,9 @@ thread_local! {
     static SCRATCH: RefCell<Option<Scratch>> = const { RefCell::new(None) };
 }
 
-struct Matcher<'a> {
+struct Matcher<'a, T: Text> {
     prog: &'a Program,
-    input: &'a [u16],
+    input: &'a [T],
     caps: Vec<usize>,
     regs: Vec<usize>,
     stack: Vec<Bt>,
@@ -38,7 +39,7 @@ fn is_trail(u: u16) -> bool {
     (0xDC00..0xE000).contains(&u)
 }
 
-impl<'a> Matcher<'a> {
+impl<'a, T: Text> Matcher<'a, T> {
     #[inline(always)]
     fn read(&self, pos: usize, back: bool) -> Option<(u32, usize)> {
         let u = self.input;
@@ -46,9 +47,9 @@ impl<'a> Matcher<'a> {
             if pos == 0 {
                 return None;
             }
-            let c = u[pos - 1];
-            if self.prog.unicode && is_trail(c) && pos >= 2 && is_lead(u[pos - 2]) {
-                let hi = u[pos - 2] as u32;
+            let c = u[pos - 1].w();
+            if self.prog.unicode && is_trail(c) && pos >= 2 && is_lead(u[pos - 2].w()) {
+                let hi = u[pos - 2].w() as u32;
                 return Some((0x10000 + ((hi - 0xD800) << 10) + (c as u32 - 0xDC00), 2));
             }
             Some((c as u32, 1))
@@ -56,9 +57,9 @@ impl<'a> Matcher<'a> {
             if pos >= u.len() {
                 return None;
             }
-            let c = u[pos];
-            if self.prog.unicode && is_lead(c) && pos + 1 < u.len() && is_trail(u[pos + 1]) {
-                let lo = u[pos + 1] as u32;
+            let c = u[pos].w();
+            if self.prog.unicode && is_lead(c) && pos + 1 < u.len() && is_trail(u[pos + 1].w()) {
+                let lo = u[pos + 1].w() as u32;
                 return Some((0x10000 + ((c as u32 - 0xD800) << 10) + (lo - 0xDC00), 2));
             }
             Some((c as u32, 1))
@@ -77,7 +78,7 @@ impl<'a> Matcher<'a> {
             }
             pos
         };
-        let c = self.input[idx] as u32;
+        let c = self.input[idx].w() as u32;
         charset::word().contains(c) || (ic && matches!(c, 0x17F | 0x212A))
     }
 
@@ -100,9 +101,9 @@ impl<'a> Matcher<'a> {
                     let filter = (cont != NO_CONT).then(|| &self.prog.info.conts[cont as usize]);
                     let mut next = cur;
                     let found = loop {
-                        let paired = unicode && next >= floor + 2 && is_trail(input[next - 1]) && is_lead(input[next - 2]);
+                        let paired = unicode && next >= floor + 2 && is_trail(input[next - 1].w()) && is_lead(input[next - 2].w());
                         next -= if paired { 2 } else { 1 };
-                        if filter.is_none_or(|f| f.contains(input[next])) {
+                        if filter.is_none_or(|f| f.contains(input[next].w())) {
                             break true;
                         }
                         if next <= floor {
@@ -161,29 +162,29 @@ impl<'a> Matcher<'a> {
             let mut end = start;
             match atom {
                 Inst::Unit { u, .. } => {
-                    while end < limit && input[end] == *u {
+                    while end < limit && input[end].w() == *u {
                         end += 1;
                     }
                 }
                 Inst::Unit2 { a, b, .. } => {
-                    while end < limit && (input[end] == *a || input[end] == *b) {
+                    while end < limit && (input[end].w() == *a || input[end].w() == *b) {
                         end += 1;
                     }
                 }
                 Inst::Char { c, .. } => {
-                    while end < limit && input[end] as u32 == *c {
+                    while end < limit && input[end].w() as u32 == *c {
                         end += 1;
                     }
                 }
                 Inst::Any { dot_all: true, .. } => end = limit,
                 Inst::Any { dot_all: false, .. } => {
-                    while end < limit && !is_line_terminator(input[end] as u32) {
+                    while end < limit && !is_line_terminator(input[end].w() as u32) {
                         end += 1;
                     }
                 }
                 Inst::Class { id, negate, .. } => {
                     let t = &self.prog.sets[*id];
-                    while end < limit && t.contains(input[end] as u32) != *negate {
+                    while end < limit && t.contains(input[end].w() as u32) != *negate {
                         end += 1;
                     }
                 }
@@ -218,14 +219,14 @@ impl<'a> Matcher<'a> {
             let ok = match &prog.insts[pc] {
                 Inst::Unit { u, back } => {
                     if *back {
-                        if pos > 0 && input[pos - 1] == *u {
+                        if pos > 0 && input[pos - 1].w() == *u {
                             pos -= 1;
                             pc += 1;
                             true
                         } else {
                             false
                         }
-                    } else if pos < input.len() && input[pos] == *u {
+                    } else if pos < input.len() && input[pos].w() == *u {
                         pos += 1;
                         pc += 1;
                         true
@@ -236,7 +237,7 @@ impl<'a> Matcher<'a> {
                 Inst::Unit2 { a, b, back } => {
                     let at = if *back { pos.checked_sub(1) } else { (pos < input.len()).then_some(pos) };
                     match at {
-                        Some(i) if input[i] == *a || input[i] == *b => {
+                        Some(i) if input[i].w() == *a || input[i].w() == *b => {
                             pos = if *back { i } else { i + 1 };
                             pc += 1;
                             true
@@ -297,12 +298,12 @@ impl<'a> Matcher<'a> {
                     true
                 }
                 Inst::Bol { multiline } => {
-                    let ok = pos == 0 || (*multiline && is_line_terminator(input[pos - 1] as u32));
+                    let ok = pos == 0 || (*multiline && is_line_terminator(input[pos - 1].w() as u32));
                     pc += 1;
                     ok
                 }
                 Inst::Eol { multiline } => {
-                    let ok = pos == input.len() || (*multiline && is_line_terminator(input[pos] as u32));
+                    let ok = pos == input.len() || (*multiline && is_line_terminator(input[pos].w() as u32));
                     pc += 1;
                     ok
                 }
@@ -430,8 +431,8 @@ impl<'a> Matcher<'a> {
 
     fn same_text(&self, from: usize, at: usize, len: usize, ic: bool) -> bool {
         (0..len).all(|i| {
-            let a = self.input[from + i] as u32;
-            let b = self.input[at + i] as u32;
+            let a = self.input[from + i].w() as u32;
+            let b = self.input[at + i].w() as u32;
             a == b || (ic && canonicalize(a, self.prog.unicode) == canonicalize(b, self.prog.unicode))
         })
     }
@@ -442,7 +443,7 @@ impl<'a> Matcher<'a> {
                 self.caps.fill(UNSET);
                 let r = unsafe {
                     f(
-                        self.input.as_ptr(),
+                        self.input.as_ptr() as *const u8,
                         self.input.len(),
                         pos,
                         self.caps.as_mut_ptr(),
@@ -463,6 +464,13 @@ impl<'a> Matcher<'a> {
         self.stack.clear();
         self.run(0, pos, 0).is_some()
     }
+}
+
+pub trait Text: Unit {
+    fn find_prefix(p: &Program, input: &[Self], from: usize) -> Option<usize>;
+    fn find_required(p: &Program, input: &[Self], from: usize) -> Option<usize>;
+    fn find_set(set: &UnitSet, small: Option<&[u16]>, input: &[Self], from: usize) -> Option<usize>;
+    fn jit(p: &Program) -> Option<super::JitFn>;
 }
 
 fn bytes(input: &[u16]) -> &[u8] {
@@ -495,6 +503,89 @@ fn find_bytes(input: &[u16], from: usize, find: impl Fn(&[u8]) -> Option<usize>,
     None
 }
 
+impl Text for u16 {
+    fn find_prefix(p: &Program, input: &[u16], from: usize) -> Option<usize> {
+        find_lit(p.prefix_finder.as_ref()?, input, from)
+    }
+
+    fn find_required(p: &Program, input: &[u16], from: usize) -> Option<usize> {
+        match &p.required_finder {
+            Some(f) => find_lit(f, input, from),
+            None => {
+                let u = p.info.required[0];
+                input.get(from..)?.iter().position(|&x| x == u).map(|i| from + i)
+            }
+        }
+    }
+
+    fn find_set(set: &UnitSet, small: Option<&[u16]>, input: &[u16], from: usize) -> Option<usize> {
+        find_units(set, small, input, from)
+    }
+
+    fn jit(p: &Program) -> Option<super::JitFn> {
+        p.jit_fn(true)
+    }
+}
+
+impl Text for u8 {
+    fn find_prefix(p: &Program, input: &[u8], from: usize) -> Option<usize> {
+        let f = p.prefix_finder8.as_ref()?;
+        f.find(input.get(from..)?).map(|i| from + i)
+    }
+
+    fn find_required(p: &Program, input: &[u8], from: usize) -> Option<usize> {
+        let hay = input.get(from..)?;
+        match &p.required_finder8 {
+            Some(f) => f.find(hay).map(|i| from + i),
+            None => {
+                let req = &p.info.required;
+                if req.len() != 1 || req[0] >= 256 {
+                    return None;
+                }
+                memchr::memchr(req[0] as u8, hay).map(|i| from + i)
+            }
+        }
+    }
+
+    fn find_set(set: &UnitSet, small: Option<&[u16]>, input: &[u8], from: usize) -> Option<usize> {
+        if from >= input.len() {
+            return None;
+        }
+        let hay = &input[from..];
+        let mut few = [0u8; 3];
+        let mut n = 0usize;
+        let mut usable = small.is_some();
+        if let Some(sm) = small {
+            for &u in sm {
+                if u < 256 {
+                    if n == 3 {
+                        usable = false;
+                        break;
+                    }
+                    few[n] = u as u8;
+                    n += 1;
+                }
+            }
+        }
+        let hit = match (usable, n) {
+            (true, 0) => None,
+            (true, 1) => memchr::memchr(few[0], hay),
+            (true, 2) => memchr::memchr2(few[0], few[1], hay),
+            (true, 3) => memchr::memchr3(few[0], few[1], few[2], hay),
+            _ => hay.iter().position(|&u| set.contains(u as u16)),
+        };
+        hit.map(|i| from + i)
+    }
+
+    fn jit(p: &Program) -> Option<super::JitFn> {
+        p.jit_fn(false)
+    }
+}
+
+fn head_matches<T: Text>(input: &[T], head: &[u16]) -> bool {
+    input.len() >= head.len() && input.iter().zip(head).all(|(a, b)| a.w() == *b)
+}
+
 pub fn find_units(set: &UnitSet, small: Option<&[u16]>, input: &[u16], from: usize) -> Option<usize> {
     if from >= input.len() {
         return None;
@@ -516,37 +607,26 @@ pub fn find_units(set: &UnitSet, small: Option<&[u16]>, input: &[u16], from: usi
 }
 
 impl Program {
-    fn width_at(&self, input: &[u16], i: usize) -> usize {
-        if self.unicode && i + 1 < input.len() && is_lead(input[i]) && is_trail(input[i + 1]) {
+    fn width_at<T: Text>(&self, input: &[T], i: usize) -> usize {
+        if self.unicode && i + 1 < input.len() && is_lead(input[i].w()) && is_trail(input[i + 1].w()) {
             2
         } else {
             1
         }
     }
 
-    pub fn rejects(&self, input: &[u16]) -> bool {
+    pub fn rejects<T: Text>(&self, input: &[T]) -> bool {
         let info = &self.info;
         if info.anchored {
-            return !input.starts_with(&info.head);
+            return !head_matches(input, &info.head);
         }
-        !info.required.is_empty() && self.find_required(input, 0).is_none()
+        !info.required.is_empty() && T::find_required(self, input, 0).is_none()
     }
 
-    fn find_required(&self, input: &[u16], from: usize) -> Option<usize> {
-        let req = &self.info.required;
-        match &self.required_finder {
-            Some(f) => find_lit(f, input, from),
-            None => {
-                let u = req[0];
-                input.get(from..)?.iter().position(|&x| x == u).map(|i| from + i)
-            }
-        }
-    }
-
-    fn candidate(&self, input: &[u16], p: usize) -> Option<usize> {
+    fn candidate<T: Text>(&self, input: &[T], p: usize) -> Option<usize> {
         let info = &self.info;
-        if let Some(f) = &self.prefix_finder {
-            return find_lit(f, input, p);
+        if self.prefix_finder.is_some() {
+            return T::find_prefix(self, input, p);
         }
         match &info.first {
             None => Some(p),
@@ -554,18 +634,25 @@ impl Program {
                 if info.bol && p == 0 {
                     return Some(0);
                 }
-                Some(find_units(set, info.first_small.as_deref(), input, p).unwrap_or(input.len()))
+                Some(T::find_set(set, info.first_small.as_deref(), input, p).unwrap_or(input.len()))
             }
         }
     }
 
-    pub fn exec(&self, input: &[u16], from: usize, sticky: bool, caps: &mut Vec<usize>) -> bool {
+    pub fn exec_repr(&self, input: Repr<'_>, from: usize, sticky: bool, caps: &mut Vec<usize>) -> bool {
+        match input {
+            Repr::L(s) => self.exec(s, from, sticky, caps),
+            Repr::W(s) => self.exec(s, from, sticky, caps),
+        }
+    }
+
+    pub fn exec<T: Text>(&self, input: &[T], from: usize, sticky: bool, caps: &mut Vec<usize>) -> bool {
         let len = input.len();
         if from > len {
             return false;
         }
         let info = &self.info;
-        if info.anchored && (from != 0 || !input.starts_with(&info.head)) {
+        if info.anchored && (from != 0 || !head_matches(input, &info.head)) {
             return false;
         }
         caps.clear();
@@ -573,11 +660,11 @@ impl Program {
         if info.pure {
             let pat = &info.prefix;
             let at = if sticky {
-                input[from..].starts_with(pat).then_some(from)
-            } else if let Some(f) = &self.prefix_finder {
-                find_lit(f, input, from)
+                (len - from >= pat.len() && input[from..from + pat.len()].iter().zip(pat).all(|(a, b)| a.w() == *b)).then_some(from)
+            } else if self.prefix_finder.is_some() {
+                T::find_prefix(self, input, from)
             } else {
-                input[from..].iter().position(|&u| u == pat[0]).map(|i| from + i)
+                input[from..].iter().position(|&u| u.w() == pat[0]).map(|i| from + i)
             };
             return match at {
                 Some(p) => {
@@ -589,7 +676,7 @@ impl Program {
             };
         }
         let (stack, regs, jstack) = SCRATCH.with(|s| s.borrow_mut().take()).unwrap_or_default();
-        let jit = self.jit_fn();
+        let jit = T::jit(self);
         let mut m = Matcher { prog: self, input, caps: std::mem::take(caps), regs, stack, jstack, jit };
         if m.regs.len() < self.registers.max(1) {
             m.regs.resize(self.registers.max(1), 0);
@@ -610,14 +697,14 @@ impl Program {
         found
     }
 
-    fn search_loop(&self, m: &mut Matcher<'_>, from: usize) -> bool {
+    fn search_loop<T: Text>(&self, m: &mut Matcher<'_, T>, from: usize) -> bool {
         let input = m.input;
         let len = input.len();
         let info = &self.info;
         let need = !info.required.is_empty();
         let mut req_at = 0usize;
         if need {
-            match self.find_required(input, from) {
+            match T::find_required(self, input, from) {
                 Some(r) => req_at = r,
                 None => return false,
             }
@@ -629,12 +716,12 @@ impl Program {
             if q > len {
                 return false;
             }
-            if self.unicode && q > p && q < len && is_trail(input[q]) && is_lead(input[q - 1]) {
+            if self.unicode && q > p && q < len && is_trail(input[q].w()) && is_lead(input[q - 1].w()) {
                 p = q + 1;
                 continue;
             }
             if need && q > req_at {
-                match self.find_required(input, q) {
+                match T::find_required(self, input, q) {
                     Some(r) => req_at = r,
                     None => return false,
                 }
@@ -644,7 +731,7 @@ impl Program {
             }
             tries += 1;
             if tries & 255 == 0 && m.jit.is_none() {
-                m.jit = self.jit_fn();
+                m.jit = T::jit(self);
                 if m.jit.is_some() && m.jstack.len() < 768 {
                     m.jstack.resize(768, 0);
                 }
