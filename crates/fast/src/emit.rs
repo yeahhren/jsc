@@ -11,6 +11,7 @@ use std::collections::HashMap;
 
 mod alloc;
 pub(crate) mod heap;
+mod calls;
 mod ic;
 mod int;
 
@@ -719,16 +720,42 @@ impl<'a, 'b> Emitter<'a, 'b> {
         }
         let (ok, cache) = self.guard_call_ok(tidx, argc, tgt);
         let pass = self.blk();
-        self.b.ins().brif(ok, pass, &[], stub, &[]);
+        let linked = self.inline_codes.is_some() && self.can_link();
+        if linked {
+            let other = self.blk();
+            self.b.ins().brif(ok, pass, &[], other, &[]);
+            self.b.switch_to_block(other);
+            let base = self.stack.len() - (argc as usize + 2);
+            let a = self.operand_addr(base);
+            let want = self.inline_codes.as_ref().unwrap()[tidx as usize];
+            let lp = self.guard_call_link(a, want, stub);
+            let vh = self.blk();
+            self.b.append_block_param(vh, types::I64);
+            self.b.append_block_param(vh, types::I64);
+            self.b.ins().jump(vh, &[lp.0.into(), lp.1.into()]);
+            self.b.switch_to_block(pass);
+            let ep = self.b.ins().load(types::I64, TRUSTED, cache, overture_engine::fast::CC_ENV);
+            let callee = self.b.ins().load(types::I64, TRUSTED, cache, overture_engine::fast::CC_OBJ);
+            self.b.ins().jump(vh, &[ep.into(), callee.into()]);
+            self.b.switch_to_block(vh);
+            let (ep, callee) = (self.b.block_params(vh)[0], self.b.block_params(vh)[1]);
+            self.guard_call_env_at(tidx, ep, callee);
+        } else {
+            self.b.ins().brif(ok, pass, &[], stub, &[]);
+        }
         if let Some(slow) = fill {
+            let cur = self.b.current_block().unwrap();
             self.b.switch_to_block(stub);
             for i in 0..self.stack.len() {
                 self.spill_operand(i);
             }
             self.b.ins().jump(slow, &[]);
+            self.b.switch_to_block(cur);
         }
-        self.b.switch_to_block(pass);
-        self.guard_call_env(tidx, cache);
+        if !linked {
+            self.b.switch_to_block(pass);
+            self.guard_call_env(tidx, cache);
+        }
         if let Some(mv) = memo {
             let one = self.b.ins().iconst(types::I8, 1);
             self.b.def_var(mv, one);
@@ -741,12 +768,16 @@ impl<'a, 'b> Emitter<'a, 'b> {
         if self.inline_codes.is_some() {
             let ep = self.b.ins().load(types::I64, TRUSTED, cache, overture_engine::fast::CC_ENV);
             let callee = self.b.ins().load(types::I64, TRUSTED, cache, overture_engine::fast::CC_OBJ);
-            let hold = self.hold_slot(tidx);
-            let ha = self.b.ins().stack_addr(types::I64, hold, 0);
-            self.b.ins().store(TRUSTED, callee, ha, 0);
-            let v = self.ovr_var(tidx);
-            self.b.def_var(v, ep);
+            self.guard_call_env_at(tidx, ep, callee);
         }
+    }
+
+    fn guard_call_env_at(&mut self, tidx: u32, ep: Value, callee: Value) {
+        let hold = self.hold_slot(tidx);
+        let ha = self.b.ins().stack_addr(types::I64, hold, 0);
+        self.b.ins().store(TRUSTED, callee, ha, 0);
+        let v = self.ovr_var(tidx);
+        self.b.def_var(v, ep);
     }
 
     fn emit_guard_call(&mut self, pc: usize, tidx: u32, argc: u32, tgt: u32) {
@@ -4712,16 +4743,49 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let realm = self.b.ins().load(types::I32, TRUSTED, vm, overture_engine::fast::VM_REALM);
         let crealm = self.b.ins().load(types::I32, TRUSTED, cache, overture_engine::fast::CC_REALM);
         let sr = self.b.ins().icmp(IntCC::Equal, realm, crealm);
-        let depth = self.b.ins().load(types::I64, TRUSTED, vm, overture_engine::fast::VM_DEPTH);
-        let max = self.b.ins().load(types::I64, TRUSTED, vm, overture_engine::fast::VM_MAX_DEPTH);
-        let room = self.b.ins().icmp(IntCC::UnsignedLessThan, depth, max);
         let c1 = self.b.ins().band(isobj, same);
-        let c2 = self.b.ins().band(sr, room);
-        let hit = self.b.ins().band(c1, c2);
+        let hit = self.b.ins().band(c1, sr);
         let fast = self.blk();
         let slow = self.blk();
         let join = self.blk();
-        self.b.ins().brif(hit, fast, &[], slow, &[]);
+        let with_nf = nums.is_some();
+        let go = self.target_block(with_nf);
+        let mono = self.blk();
+        let link = self.can_link();
+        let alt = if link { self.blk() } else { slow };
+        self.b.ins().brif(hit, mono, &[], alt, &[]);
+        self.b.switch_to_block(mono);
+        let mt = calls::Target {
+            code: self.b.ins().load(types::I64, TRUSTED, cache, overture_engine::fast::CC_CODE),
+            env: self.b.ins().load(types::I64, TRUSTED, cache, overture_engine::fast::CC_ENV),
+            ff: self.b.ins().load(types::I64, TRUSTED, cache, overture_engine::fast::CC_FF),
+            nf: if with_nf {
+                Some((
+                    self.b.ins().load(types::I64, TRUSTED, cache, overture_engine::fast::CC_NF),
+                    self.b.ins().load(types::I32, TRUSTED, cache, overture_engine::fast::CC_NARITY),
+                ))
+            } else {
+                None
+            },
+        };
+        self.jump_target(go, mt);
+        if link {
+            self.b.switch_to_block(alt);
+            let c = self.blk();
+            let cobj = self.b.ins().load(types::I64, TRUSTED, cache, overture_engine::fast::CC_OBJ);
+            let filled = self.b.ins().icmp_imm(IntCC::NotEqual, cobj, 0);
+            let ok = self.b.ins().band(isobj, filled);
+            self.br(ok, c, slow);
+            self.b.switch_to_block(c);
+            let lt = self.closure_target(payload, slow, with_nf);
+            self.jump_target(go, lt);
+        }
+        self.b.switch_to_block(go);
+        let tg = self.target_params(go);
+        let depth = self.b.ins().load(types::I64, TRUSTED, vm, overture_engine::fast::VM_DEPTH);
+        let max = self.b.ins().load(types::I64, TRUSTED, vm, overture_engine::fast::VM_MAX_DEPTH);
+        let room = self.b.ins().icmp(IntCC::UnsignedLessThan, depth, max);
+        self.b.ins().brif(room, fast, &[], slow, &[]);
 
         self.b.switch_to_block(fast);
         let d1 = self.b.ins().iadd_imm_s(depth, 1);
@@ -4729,8 +4793,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let hold = self.b.ins().stack_addr(types::I64, self.ctx_ss, 0);
         self.b.ins().store(TRUSTED, payload, hold, 40);
         if let Some(nv) = nums {
-            let nf = self.b.ins().load(types::I64, TRUSTED, cache, overture_engine::fast::CC_NF);
-            let nar = self.b.ins().load(types::I32, TRUSTED, cache, overture_engine::fast::CC_NARITY);
+            let (nf, nar) = tg.nf.unwrap();
             let has = self.b.ins().icmp_imm(IntCC::NotEqual, nf, 0);
             let same_arity = self.b.ins().icmp_imm(IntCC::Equal, nar, argc as i64);
             let usable = self.b.ins().band(has, same_arity);
@@ -4739,9 +4802,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.b.ins().brif(usable, numb, &[], regb, &[]);
             self.b.switch_to_block(numb);
             self.store_tag(a, 0);
-            let ncode = self.b.ins().load(types::I64, TRUSTED, cache, overture_engine::fast::CC_CODE);
-            let nenv = self.b.ins().load(types::I64, TRUSTED, cache, overture_engine::fast::CC_ENV);
-            let mut cargs = vec![vm, ncode, nenv, payload];
+            let mut cargs = vec![vm, tg.code, tg.env, payload];
             cargs.extend(nv.iter().copied());
             self.pre_call();
             let nsig = self.b.import_signature(num_sig(self.cc, argc as usize));
@@ -4777,12 +4838,10 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.b.ins().jump(join, &[]);
             self.b.switch_to_block(regb);
         }
-        let ff = self.b.ins().load(types::I64, TRUSTED, cache, overture_engine::fast::CC_FF);
+        let ff = tg.ff;
         let cx = self.b.ins().stack_addr(types::I64, self.ctx_ss, 0);
-        let code = self.b.ins().load(types::I64, TRUSTED, cache, overture_engine::fast::CC_CODE);
-        self.b.ins().store(TRUSTED, code, cx, 0);
-        let env = self.b.ins().load(types::I64, TRUSTED, cache, overture_engine::fast::CC_ENV);
-        self.b.ins().store(TRUSTED, env, cx, 8);
+        self.b.ins().store(TRUSTED, tg.code, cx, 0);
+        self.b.ins().store(TRUSTED, tg.env, cx, 8);
         let this = self.b.ins().iadd_imm_s(a, VSZ as i64);
         self.b.ins().store(TRUSTED, this, cx, 16);
         let keep = self.b.ins().iadd_imm_s(cx, 40);

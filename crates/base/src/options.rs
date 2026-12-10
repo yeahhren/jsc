@@ -162,6 +162,7 @@ define_options! {
     opt_lto: Option<String> = None, "opt.lto", "Whole-program mode override (off, thin, aggressive)";
     opt_typed_elems: bool = true, "opt.typed-elems", "Inline typed-array element reads and writes";
     opt_predict: bool = true, "opt.predict", "Use the ahead-of-time type and shape predictor";
+    opt_call_link: bool = true, "opt.call-link", "Call any closure of a compiled function directly from call sites";
     opt_fast: bool = true, "opt.fast", "Use the native code tier";
     opt_fast_max: usize = usize::MAX, "opt.fast-max", "Compile at most this many functions natively";
     opt_fast_skip: Vec<String> = Vec::new(), "opt.fast-skip", "Functions to leave out of the native tier (names separated by +)";

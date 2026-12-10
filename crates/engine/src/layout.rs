@@ -40,6 +40,10 @@ pub struct Layout {
     pub obj_inline: u32,
     pub vm_object_proto: u32,
     pub vm_array_proto: u32,
+    pub fn_cls: u32,
+    pub fn_tag: u32,
+    pub fn_box: u32,
+    pub rc_val: u32,
 }
 
 pub const SIZE: usize = std::mem::size_of::<Layout>();
@@ -128,6 +132,64 @@ fn measure_ta(hdr_of: impl Fn(&crate::object::ObjData, usize) -> usize) -> Optio
     ])
 }
 
+fn measure_fn(hdr: usize) -> [u32; 4] {
+    use crate::object::{FuncKind, NativeFunc};
+    let rc = std::rc::Rc::new(0u64);
+    let rc_val = std::rc::Rc::as_ptr(&rc) as usize - unsafe { *(&rc as *const std::rc::Rc<u64> as *const usize) };
+    let native = || FuncKind::Native(NativeFunc {
+        call: std::rc::Rc::new(|_: &mut crate::vm::Vm, _: &Value, _: &[Value], _: Option<&Obj>| Ok(Value::Undefined)),
+        constructor: false,
+        realm: 0,
+        html_dda: false,
+        intr: std::cell::Cell::new(0),
+        fast: std::cell::Cell::new(0),
+        roots: None,
+    });
+    let kind = Box::new(native());
+    let kp = &*kind as *const FuncKind as usize;
+    if unsafe { *(kp as *const u8) } != 1 || rc_val > 64 {
+        return [0; 4];
+    }
+    let f = Obj::new(None, Class::Function(kind));
+    let d = f.borrow();
+    let base = &*d as *const _ as usize;
+    let cls = &d.class as *const Class as usize;
+    if std::mem::size_of::<Class>() > 24 {
+        return [0; 4];
+    }
+    let tag = unsafe { *(cls as *const u8) };
+    let mut slot = None;
+    for w in 0..std::mem::size_of::<Class>() / 8 {
+        if unsafe { *((cls + w * 8) as *const usize) } == kp {
+            slot = Some(w * 8);
+        }
+    }
+    let Some(slot) = slot else { return [0; 4] };
+    if slot == 0 {
+        return [0; 4];
+    }
+    let other = |c: Class| -> u8 {
+        let o = Obj::new(None, c);
+        let od = o.borrow();
+        unsafe { *(&od.class as *const Class as *const u8) }
+    };
+    let others = [
+        other(Class::Ordinary),
+        other(Class::Array),
+        other(Class::Arguments),
+        other(Class::Error(None)),
+        other(Class::Boolean(true)),
+        other(Class::Number(1.0)),
+        other(Class::Date(0.0)),
+        other(Class::Proxy(Box::new(crate::object::ProxyData { target: None, handler: None }))),
+    ];
+    if others.contains(&tag) {
+        return [0; 4];
+    }
+    let class_off = hdr + (cls - base);
+    [class_off as u32, tag as u32, (class_off + slot) as u32, rc_val as u32]
+}
+
 pub fn measure() -> Option<Layout> {
     let o = Obj::new(None, Class::Ordinary);
     {
@@ -168,6 +230,7 @@ pub fn measure() -> Option<Layout> {
     let base = (hdr + props_off) as u32;
     let rel = |x: usize| (hdr + props_off + x) as u32;
     let ta = measure_ta(|_, _| hdr).unwrap_or([0; 8]);
+    let fnl = measure_fn(hdr);
     let l = Layout {
         shape: base + shape_off as u32,
         vals_ptr: rel(vals_off) + vp,
@@ -204,6 +267,10 @@ pub fn measure() -> Option<Layout> {
         obj_inline: (crate::objref::OBJ_INLINE - crate::objref::HEADER) as u32,
         vm_object_proto: (std::mem::offset_of!(crate::vm::Vm, intr) + std::mem::offset_of!(crate::vm::Intrinsics, object_proto)) as u32,
         vm_array_proto: (std::mem::offset_of!(crate::vm::Vm, intr) + std::mem::offset_of!(crate::vm::Intrinsics, array_proto)) as u32,
+        fn_cls: fnl[0],
+        fn_tag: fnl[1],
+        fn_box: fnl[2],
+        rc_val: fnl[3],
     };
     if l.rc_hdr != 16 {
         return None;

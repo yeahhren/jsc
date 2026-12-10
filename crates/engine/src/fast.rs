@@ -354,6 +354,14 @@ pub const FI_SHAPE: i32 = std::mem::offset_of!(crate::objops::ForInState, shape)
 pub const FI_OBJ: i32 = std::mem::offset_of!(crate::objops::ForInState, obj) as i32;
 pub const FI_HSHAPE: i32 = std::mem::offset_of!(crate::objops::ForInState, hshape) as i32;
 pub const VM_GLOBAL: i32 = std::mem::offset_of!(Vm, global) as i32;
+pub const FK_CLOSURE: i64 = 0;
+pub const FK_CODE: i32 = (std::mem::align_of::<crate::object::Closure>() + std::mem::offset_of!(crate::object::Closure, code)) as i32;
+pub const FK_ENV: i32 = (std::mem::align_of::<crate::object::Closure>() + std::mem::offset_of!(crate::object::Closure, env)) as i32;
+pub const FK_REALM: i32 = (std::mem::align_of::<crate::object::Closure>() + std::mem::offset_of!(crate::object::Closure, realm)) as i32;
+pub const FC_FAST: i32 = std::mem::offset_of!(FuncCode, fast) as i32;
+pub const FC_NUM: i32 = std::mem::offset_of!(FuncCode, num) as i32;
+pub const FC_PARAMS: i32 = std::mem::offset_of!(FuncCode, param_count) as i32;
+pub const FC_CTOR: i32 = std::mem::offset_of!(FuncCode, is_class_constructor) as i32;
 
 
 static mut ROOTED_CACHES: Option<std::collections::HashSet<usize>> = None;

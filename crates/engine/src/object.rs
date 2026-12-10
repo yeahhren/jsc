@@ -65,6 +65,7 @@ pub struct ClassField {
     pub kind: FieldKind,
 }
 
+#[repr(u8)]
 pub enum FuncKind {
     Closure(Closure),
     Native(NativeFunc),
