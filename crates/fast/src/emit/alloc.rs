@@ -181,14 +181,13 @@ impl<'a, 'b> Emitter<'a, 'b> {
         if props.is_empty() || props.len() > overture_engine::objref::MAX_INLINE {
             return false;
         }
-        let mut seen: Vec<&[u16]> = Vec::with_capacity(props.len());
+        let mut seen: Vec<&overture_engine::string::JsStr> = Vec::with_capacity(props.len());
         for (_, i) in props {
             let Some(s) = self.code.strs.get(*i as usize) else { return false };
-            let u = s.units();
-            if s.array_index().is_some() || seen.contains(&u) {
+            if s.array_index().is_some() || seen.iter().any(|x| *x == s) {
                 return false;
             }
-            seen.push(u);
+            seen.push(s);
         }
         true
     }
@@ -261,7 +260,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let p = self.stack.len();
         self.stack.push(Opd::Mem);
         let dst = self.pos(p);
-        let hash = ia::lit_hash(props.iter().map(|(_, k)| self.code.strs[*k as usize].units()));
+        let keys: Vec<_> = props.iter().map(|(_, k)| self.code.strs[*k as usize].units()).collect();
+        let hash = ia::lit_hash(keys.iter().map(|u| &**u));
         let kind = self.b.ins().load(types::I32, TRUSTED, cache, overture_engine::fast_ic::PC_KIND);
         let k_ok = self.b.ins().icmp_imm(IntCC::Equal, kind, overture_engine::fast_ic::KIND_LIT as i64);
         let hv = self.b.ins().load(types::I64, TRUSTED, cache, overture_engine::fast_ic::PC_HOLDER);

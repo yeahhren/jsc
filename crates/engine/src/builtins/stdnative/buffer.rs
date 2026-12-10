@@ -362,13 +362,13 @@ fn uint8_arg<'a>(vm: &mut Vm, v: &Value, name: &str) -> JsResult<&'a mut [u8]> {
 pub fn parse_enc(vm: &mut Vm, v: &Value) -> JsResult<Enc> {
     match v.view() {
         View::Undefined | View::Null | View::Empty => Ok(Enc::Utf8),
-        View::Str(s) => match codec::enc_from_units(s.units()) {
+        View::Str(s) => match codec::enc_from_units(&s.units()) {
             Some(e) => Ok(e),
             None => unknown_encoding(vm, &s.to_rust()),
         },
         _ => {
             let s = vm.to_string(v)?;
-            match codec::enc_from_units(s.units()) {
+            match codec::enc_from_units(&s.units()) {
                 Some(e) => Ok(e),
                 None => unknown_encoding(vm, &s.to_rust()),
             }
@@ -499,13 +499,13 @@ fn copy_bytes(vm: &mut Vm, vw: &ViewData) -> JsResult<Value> {
 
 fn from_string(vm: &mut Vm, s: &JsStr, enc: &Value) -> JsResult<Value> {
     let e = match enc.as_str() {
-        Some(e) if !e.is_empty() => match codec::enc_from_units(e.units()) {
+        Some(e) if !e.is_empty() => match codec::enc_from_units(&e.units()) {
             Some(x) => x,
             None => return unknown_encoding(vm, &e.to_rust()),
         },
         _ => Enc::Utf8,
     };
-    let u = s.units();
+    let u = &*s.units();
     let thr = pool_threshold(vm);
     if u.len() >= thr {
         return own_buffer(vm, codec::byte_length(u, e), |d| codec::write_into(u, e, d));
@@ -626,17 +626,17 @@ fn is_buffer(vm: &mut Vm, _: &Value, args: &[Value], _: Option<&Obj>) -> JsResul
 }
 
 fn is_encoding(_: &mut Vm, _: &Value, args: &[Value], _: Option<&Obj>) -> JsResult<Value> {
-    Ok(Value::Bool(arg(args, 0).as_str().is_some_and(|s| codec::enc_from_units(s.units()).is_some())))
+    Ok(Value::Bool(arg(args, 0).as_str().is_some_and(|s| codec::enc_from_units(&s.units()).is_some())))
 }
 
 fn byte_length(vm: &mut Vm, _: &Value, args: &[Value], _: Option<&Obj>) -> JsResult<Value> {
     let v = arg(args, 0);
     if let Some(s) = v.as_str() {
         let enc = match arg(args, 1).as_str() {
-            Some(e) => codec::enc_from_units(e.units()).unwrap_or(Enc::Utf8),
+            Some(e) => codec::enc_from_units(&e.units()).unwrap_or(Enc::Utf8),
             None => Enc::Utf8,
         };
-        return Ok(Value::Num(codec::byte_length(s.units(), enc) as f64));
+        return Ok(Value::Num(codec::byte_length(&s.units(), enc) as f64));
     }
     if let Some(o) = v.as_object() {
         if let Some(b) = bytes_of(&v) {
@@ -805,7 +805,7 @@ fn to_string(vm: &mut Vm, this: &Value, args: &[Value], _: Option<&Obj>) -> JsRe
             Some(n) => n.clone(),
             None => vm.to_string(&ev)?,
         };
-        match codec::enc_from_units(name.units()) {
+        match codec::enc_from_units(&name.units()) {
             Some(e) => e,
             None => return unknown_encoding(vm, &name.to_rust()),
         }
@@ -928,7 +928,7 @@ fn fill_impl(vm: &mut Vm, buf: &mut [u8], value: &Value, offset: &Value, end: &V
         }
         str_enc = match enc.view() {
             View::Undefined | View::Null => Enc::Utf8,
-            View::Str(s) => match codec::enc_from_units(s.units()) {
+            View::Str(s) => match codec::enc_from_units(&s.units()) {
                 Some(e) => e,
                 None => return unknown_encoding(vm, &s.to_rust()),
             },
@@ -961,7 +961,7 @@ fn fill_impl(vm: &mut Vm, buf: &mut [u8], value: &Value, offset: &Value, end: &V
                 dst.fill(s.units()[0] as u8);
                 return Ok(());
             }
-            let pat = codec::encode(s.units(), e);
+            let pat = codec::encode(&s.units(), e);
             if pat.is_empty() {
                 let d = crate::builtins::inspect(vm, value);
                 return throw_code(vm, ErrorKind::Type, "ERR_INVALID_ARG_VALUE", &format!("The argument 'value' is invalid. Received {d}"));
@@ -1066,7 +1066,7 @@ fn index_impl(vm: &mut Vm, this: &Value, args: &[Value], forward: bool) -> JsRes
     }
     if let Some(s) = val.as_str() {
         let e = parse_enc(vm, &enc)?;
-        let u = s.units();
+        let u = &*s.units();
         if codec::max_bytes(u.len(), e) <= 256 {
             let mut tmp = [0u8; 256];
             let n = codec::write_into(u, e, &mut tmp);
@@ -1108,7 +1108,7 @@ fn write_core(vm: &mut Vm, buf: &mut [u8], s: &JsStr, offset: &Value, length: &V
         l.min(remaining)
     };
     let dst = &mut buf[off..off + max];
-    Ok(Value::Num(codec::write_into(s.units(), enc, dst) as f64))
+    Ok(Value::Num(codec::write_into(&s.units(), enc, dst) as f64))
 }
 
 fn write_str(vm: &mut Vm, v: &Value) -> JsResult<JsStr> {
@@ -1195,7 +1195,7 @@ fn transcode(vm: &mut Vm, _: &Value, args: &[Value], _: Option<&Obj>) -> JsResul
     let from_e = parse_enc(vm, &arg(args, 1))?;
     let to_e = parse_enc(vm, &arg(args, 2))?;
     let s = codec::decode(src, from_e);
-    Ok(new_buffer(vm, codec::encode(s.units(), to_e)))
+    Ok(new_buffer(vm, codec::encode(&s.units(), to_e)))
 }
 
 fn offset_error<T>(vm: &mut Vm, off: &Value, n: f64, len: usize, size: usize) -> JsResult<T> {

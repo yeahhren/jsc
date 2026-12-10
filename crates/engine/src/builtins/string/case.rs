@@ -31,12 +31,12 @@ fn map_runs(units: &[u16], f: impl Fn(&str) -> String) -> JsStr {
 
 fn upper(vm: &mut Vm, this: &Value) -> JsResult<Value> {
     let s = this_str(vm, this)?;
-    Ok(Value::Str(map_runs(s.units(), |t| t.to_uppercase())))
+    Ok(Value::Str(map_runs(&s.units(), |t| t.to_uppercase())))
 }
 
 fn lower(vm: &mut Vm, this: &Value) -> JsResult<Value> {
     let s = this_str(vm, this)?;
-    Ok(Value::Str(map_runs(s.units(), |t| t.to_lowercase())))
+    Ok(Value::Str(map_runs(&s.units(), |t| t.to_lowercase())))
 }
 
 fn normalize(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
@@ -52,7 +52,7 @@ fn normalize(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
         "NFKD" => |t| t.nfkd().collect(),
         _ => return vm.range_error("The normalization form should be one of NFC, NFD, NFKC, NFKD."),
     };
-    Ok(Value::Str(map_runs(s.units(), apply)))
+    Ok(Value::Str(map_runs(&s.units(), apply)))
 }
 
 fn locale_compare(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {

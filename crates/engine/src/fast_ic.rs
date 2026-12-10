@@ -838,7 +838,7 @@ pub unsafe extern "C" fn ov_f_getelem_ic(vm: *mut Vm, base: *mut Value, exc: *mu
     if let (View::Str(s), View::Num(n)) = ((&*base).view(), (&*base.add(1)).view()) {
         let i = n as usize;
         if i as f64 == n && i < s.len() {
-            let r = Value::Str(crate::string::JsStr::single(s.units()[i]));
+            let r = Value::Str(crate::string::JsStr::single(s.at(i)));
             std::ptr::drop_in_place(base);
             std::ptr::write(base, r);
             return 0;
@@ -1136,7 +1136,7 @@ pub unsafe extern "C" fn ov_f_vecloop(_vm: *mut Vm, ctx: *const FastCtx, k: u32,
     let idx = (k >> 16) as usize;
     let code = &*(*ctx).code;
     let vals = std::slice::from_raw_parts_mut(base, m);
-    let done = code.strs.get(idx).and_then(|s| crate::vecloop::decode(s.units())).and_then(|kern| crate::vecloop::run(&kern, vals));
+    let done = code.strs.get(idx).and_then(|s| crate::vecloop::decode(&s.units())).and_then(|kern| crate::vecloop::run(&kern, vals));
     let keep = match done {
         Some(n) if n == r => r,
         _ => 0,

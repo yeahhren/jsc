@@ -409,7 +409,7 @@ fn revive_property(vm: &mut Vm, o: &Obj, key: PropKey, reviver: &Value, rec: &Re
 }
 
 fn parse_with(vm: &mut Vm, text: &JsStr, record: bool) -> JsResult<(Value, Rec)> {
-    let mut p = Parser { src: text.units(), pos: 0, record, fields: Vec::new() };
+    let mut p = Parser { src: &text.units(), pos: 0, record, fields: Vec::new() };
     let result = p.value(vm).and_then(|v| {
         p.skip_ws();
         if p.pos < p.src.len() {

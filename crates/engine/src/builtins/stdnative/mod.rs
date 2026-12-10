@@ -205,7 +205,7 @@ pub fn num_arg(vm: &mut Vm, v: &Value, name: &str) -> JsResult<f64> {
     }
 }
 
-pub fn str_units(v: &Value) -> Option<&[u16]> {
+pub fn str_units(v: &Value) -> Option<std::borrow::Cow<'_, [u16]>> {
     v.as_str().map(|s| s.units())
 }
 

@@ -197,7 +197,7 @@ impl Vm {
             }
             Some(Binding::Object(o)) => self.get_object_binding(&o, name, strict),
             None => {
-                let special = name.units().first() == Some(&(b'%' as u16));
+                let special = name.repr().get(0) == Some(b'%' as u16);
                 if special {
                     return Ok(if name.to_rust() == "%this" { Value::Obj(self.global.clone()) } else { Value::Undefined });
                 }

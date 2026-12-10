@@ -70,7 +70,8 @@ pub fn trim_units(units: &[u16], start: bool, end: bool) -> &[u16] {
 }
 
 pub fn string_to_number(s: &JsStr) -> f64 {
-    let t = trim_units(s.units(), true, true);
+    let u = s.units();
+    let t = trim_units(&u, true, true);
     if t.is_empty() {
         return 0.0;
     }
@@ -379,7 +380,7 @@ impl Vm {
                 Ok(crate::bigint::compare_f64(x, n) == Some(std::cmp::Ordering::Equal))
             }
             (View::BigInt(x), View::Str(s)) | (View::Str(s), View::BigInt(x)) => {
-                Ok(crate::bigint::string_to_bigint(s.units()).is_some_and(|y| *x == y))
+                Ok(crate::bigint::string_to_bigint(&s.units()).is_some_and(|y| *x == y))
             }
             (View::Bool(x), _) => self.loose_equals(&Value::Num(*x as u8 as f64), b),
             (_, View::Bool(y)) => self.loose_equals(a, &Value::Num(*y as u8 as f64)),

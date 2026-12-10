@@ -66,7 +66,7 @@ pub fn compile_cached(source: &JsStr, flags: &Flags) -> Result<Rc<Program>, Stri
     if let Some(p) = CACHE.with(|c| c.borrow().get(&key).cloned()) {
         return Ok(p);
     }
-    let text = String::from_utf16_lossy(source.units());
+    let text = String::from_utf16_lossy(&source.units());
     let program = Rc::new(compile(&text, flags)?);
     CACHE.with(|c| {
         let mut c = c.borrow_mut();

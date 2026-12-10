@@ -34,7 +34,7 @@ fn map_runs(units: &[u16], f: impl Fn(&str) -> String) -> JsStr {
 pub fn to_locale_case(vm: &mut Vm, s: &JsStr, locales: &Value, upper: bool) -> JsResult<JsStr> {
     let id = language_for(vm, locales)?;
     let mapper = CaseMapper::new();
-    Ok(map_runs(s.units(), |t| {
+    Ok(map_runs(&s.units(), |t| {
         if upper {
             mapper.uppercase_to_string(t, &id).into_owned()
         } else {

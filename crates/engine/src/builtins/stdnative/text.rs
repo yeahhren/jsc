@@ -190,7 +190,7 @@ fn encode(vm: &mut Vm, _: &Value, args: &[Value], _: Option<&Obj>) -> JsResult<V
         View::Undefined => JsStr::empty(),
         _ => vm.to_string(&v)?,
     };
-    let u = s.units();
+    let u = &*s.units();
     let mut bytes = crate::builtins::arraybuffer::create_bytes(vm, codec::utf8_len(u))?;
     codec::utf8_write(u, &mut bytes);
     let proto = uint8_proto(vm);
@@ -212,7 +212,7 @@ fn encode_into(vm: &mut Vm, _: &Value, args: &[Value], _: Option<&Obj>) -> JsRes
         return invalid_arg_type(vm, "dest", "an instance of Uint8Array", &dest);
     }
     let dst = bytes_of(&dest).unwrap_or(&mut []);
-    let (read, written) = codec::utf8_write(s.units(), dst);
+    let (read, written) = codec::utf8_write(&s.units(), dst);
     let o = vm.new_object();
     RESULT_SHAPE.with(|sh| {
         o.borrow_mut().props.init_shaped(*sh, [Prop::data(Value::Num(read as f64), crate::property::ALL), Prop::data(Value::Num(written as f64), crate::property::ALL)])

@@ -144,7 +144,7 @@ fn posix_norm(p: &[u16]) -> Vec<u16> {
 
 fn posix_normalize(vm: &mut Vm, _: &Value, args: &[Value], _: Option<&Obj>) -> JsResult<Value> {
     let p = string_arg(vm, args, 0, "path")?;
-    Ok(s(posix_norm(p.units())))
+    Ok(s(posix_norm(&p.units())))
 }
 
 fn posix_join(vm: &mut Vm, _: &Value, args: &[Value], _: Option<&Obj>) -> JsResult<Value> {
@@ -157,7 +157,7 @@ fn posix_join(vm: &mut Vm, _: &Value, args: &[Value], _: Option<&Obj>) -> JsResu
             if any {
                 joined.push(SLASH);
             }
-            joined.extend_from_slice(u);
+            joined.extend_from_slice(&u);
             any = true;
         }
     }
@@ -205,7 +205,7 @@ fn posix_resolve_units(vm: &mut Vm, args: &[Value]) -> JsResult<Vec<u16>> {
             continue;
         }
         let mut next = Vec::with_capacity(u.len() + 1 + resolved.len());
-        next.extend_from_slice(u);
+        next.extend_from_slice(&u);
         next.push(SLASH);
         next.extend_from_slice(&resolved);
         resolved = next;
@@ -386,7 +386,7 @@ fn win_norm(path: &[u16]) -> Vec<u16> {
 
 fn win_normalize(vm: &mut Vm, _: &Value, args: &[Value], _: Option<&Obj>) -> JsResult<Value> {
     let p = string_arg(vm, args, 0, "path")?;
-    Ok(s(win_norm(p.units())))
+    Ok(s(win_norm(&p.units())))
 }
 
 fn win_join(vm: &mut Vm, _: &Value, args: &[Value], _: Option<&Obj>) -> JsResult<Value> {
@@ -400,7 +400,7 @@ fn win_join(vm: &mut Vm, _: &Value, args: &[Value], _: Option<&Obj>) -> JsResult
             } else {
                 first = Some(a.clone());
             }
-            joined.extend_from_slice(a.units());
+            joined.extend_from_slice(&a.units());
         }
     }
     let Some(first) = first else { return Ok(lit(".")) };

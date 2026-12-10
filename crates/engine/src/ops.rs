@@ -16,8 +16,7 @@ pub fn length_key() -> PropKey {
 }
 
 pub fn is_length_key(key: &PropKey) -> bool {
-    const LENGTH_UNITS: [u16; 6] = [108, 101, 110, 103, 116, 104];
-    matches!(key, PropKey::Str(s) if s.units() == LENGTH_UNITS.as_slice())
+    matches!(key, PropKey::Str(s) if s.eq_str("length"))
 }
 
 #[inline]

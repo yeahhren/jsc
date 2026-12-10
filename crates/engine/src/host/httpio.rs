@@ -189,10 +189,10 @@ fn push_hex(out: &mut Vec<u8>, n: usize) {
 impl Vm {
     fn http_str_into(&mut self, v: &Value, out: &mut Vec<u8>) -> JsResult<()> {
         match v.view() {
-            View::Str(s) => latin1_into(s.units(), out),
+            View::Str(s) => latin1_into(&s.units(), out),
             _ => {
                 let s = self.to_string(v)?;
-                latin1_into(s.units(), out);
+                latin1_into(&s.units(), out);
             }
         }
         Ok(())
@@ -202,7 +202,7 @@ impl Vm {
         match lines.view() {
             View::Undefined | View::Null => Ok(()),
             View::Str(s) => {
-                latin1_into(s.units(), out);
+                latin1_into(&s.units(), out);
                 Ok(())
             }
             _ => {
@@ -239,7 +239,7 @@ impl Vm {
         push_num(out, code as u64);
         out.push(b' ');
         match msg.view() {
-            View::Str(s) if !s.units().is_empty() => latin1_into(s.units(), out),
+            View::Str(s) if !s.units().is_empty() => latin1_into(&s.units(), out),
             View::Undefined | View::Null | View::Str(_) => out.extend_from_slice(super::http::status_text(code).unwrap_or("unknown").as_bytes()),
             _ => self.http_str_into(&msg, out)?,
         }
@@ -261,7 +261,7 @@ impl Vm {
         let body = a(4);
         match body.view() {
             View::Undefined | View::Null => {}
-            View::Str(s) => crate::builtins::stdnative::codec::utf8_encode_into(s.units(), enc),
+            View::Str(s) => crate::builtins::stdnative::codec::utf8_encode_into(&s.units(), enc),
             _ => {
                 if crate::builtins::stdnative::bytes_of(&body).is_none() {
                     return self.type_error("expected a string or Uint8Array body");

@@ -171,6 +171,39 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.switch_to_block(done);
     }
 
+    pub(crate) fn str_unit(&mut self, hp: Value, xi: Value, outside: ir::Block, fail: ir::Block) -> Value {
+        use overture_engine::string::{DATA_OFF, LEN_OFF, META_OFF, M_ROPE, M_WIDE};
+        let meta = self.b.ins().load(types::I32, TRUSTED, hp, META_OFF);
+        let rope = self.b.ins().band_imm(meta, M_ROPE as i64);
+        let flat = self.blk();
+        self.b.ins().brif(rope, fail, &[], flat, &[]);
+        self.b.switch_to_block(flat);
+        let len32 = self.b.ins().load(types::I32, TRUSTED, hp, LEN_OFF);
+        let len = self.b.ins().uextend(types::I64, len32);
+        let inside = self.b.ins().icmp(IntCC::UnsignedLessThan, xi, len);
+        let read = self.blk();
+        self.b.ins().brif(inside, read, &[], outside, &[]);
+        self.b.switch_to_block(read);
+        let data = self.b.ins().load(types::I64, TRUSTED, hp, DATA_OFF);
+        let wide = self.b.ins().band_imm(meta, M_WIDE as i64);
+        let w16 = self.blk();
+        let w8 = self.blk();
+        let done = self.blk();
+        self.b.append_block_param(done, types::I64);
+        self.b.ins().brif(wide, w16, &[], w8, &[]);
+        self.b.switch_to_block(w16);
+        let off = self.b.ins().ishl_imm(xi, 1);
+        let a16 = self.b.ins().iadd(data, off);
+        let u16v = self.b.ins().uload16(types::I64, TRUSTED, a16, 0);
+        self.b.ins().jump(done, &[u16v.into()]);
+        self.b.switch_to_block(w8);
+        let a8 = self.b.ins().iadd(data, xi);
+        let u8v = self.b.ins().uload8(types::I64, TRUSTED, a8, 0);
+        self.b.ins().jump(done, &[u8v.into()]);
+        self.b.switch_to_block(done);
+        self.b.block_params(done)[0]
+    }
+
     pub(crate) fn copy_or_clone(&mut self, dst: Value, src: Value) {
         let tag = self.load_tag(src);
         let heap = self.is_heap_tag(tag);

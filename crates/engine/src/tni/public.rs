@@ -209,17 +209,17 @@ unsafe fn sref(w: &u64) -> &JsStr {
 
 #[no_mangle]
 pub unsafe extern "C" fn ov_tni_parse_float(_: *mut Vm, s: u64) -> f64 {
-    crate::builtins::number::parse_float_units(sref(&s).units())
+    crate::builtins::number::parse_float_units(&sref(&s).units())
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn ov_tni_parse_int(_: *mut Vm, s: u64) -> f64 {
-    crate::builtins::number::parse_int_units(sref(&s).units(), 0)
+    crate::builtins::number::parse_int_units(&sref(&s).units(), 0)
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn ov_tni_parse_int_radix(_: *mut Vm, s: u64, r: f64) -> f64 {
-    crate::builtins::number::parse_int_units(sref(&s).units(), to_int32_f64(r))
+    crate::builtins::number::parse_int_units(&sref(&s).units(), to_int32_f64(r))
 }
 
 fn to_int(x: f64) -> f64 {
@@ -232,10 +232,10 @@ fn to_int(x: f64) -> f64 {
 
 #[no_mangle]
 pub unsafe extern "C" fn ov_tni_str_char_code_at(_: *mut Vm, s: u64, i: f64) -> f64 {
-    let u = sref(&s).units();
+    let s = sref(&s);
     let k = to_int(i);
-    if k >= 0.0 && k < u.len() as f64 {
-        u[k as usize] as f64
+    if k >= 0.0 && k < s.len() as f64 {
+        s.at(k as usize) as f64
     } else {
         f64::NAN
     }
@@ -243,10 +243,10 @@ pub unsafe extern "C" fn ov_tni_str_char_code_at(_: *mut Vm, s: u64, i: f64) -> 
 
 #[no_mangle]
 pub unsafe extern "C" fn ov_tni_str_char_at(_: *mut Vm, s: u64, i: f64) -> u64 {
-    let u = sref(&s).units();
+    let s = sref(&s);
     let k = to_int(i);
-    if k >= 0.0 && k < u.len() as f64 {
-        out(Value::Str(JsStr::single(u[k as usize])))
+    if k >= 0.0 && k < s.len() as f64 {
+        out(Value::Str(JsStr::single(s.at(k as usize))))
     } else {
         out(Value::Str(JsStr::empty()))
     }
@@ -254,10 +254,10 @@ pub unsafe extern "C" fn ov_tni_str_char_at(_: *mut Vm, s: u64, i: f64) -> u64 {
 
 #[no_mangle]
 pub unsafe extern "C" fn ov_tni_str_code_point_at(_: *mut Vm, s: u64, i: f64) -> u64 {
-    let u = sref(&s).units();
+    let s = sref(&s);
     let k = to_int(i);
-    if k >= 0.0 && k < u.len() as f64 {
-        out(super::number(crate::builtins::string::code_point_at(u, k as usize).0 as f64))
+    if k >= 0.0 && k < s.len() as f64 {
+        out(super::number(crate::builtins::string::code_point_at_repr(s.repr(), k as usize).0 as f64))
     } else {
         UNDEFINED_BITS
     }
@@ -265,12 +265,12 @@ pub unsafe extern "C" fn ov_tni_str_code_point_at(_: *mut Vm, s: u64, i: f64) ->
 
 #[no_mangle]
 pub unsafe extern "C" fn ov_tni_str_at(_: *mut Vm, s: u64, i: f64) -> u64 {
-    let u = sref(&s).units();
-    let len = u.len() as f64;
+    let s = sref(&s);
+    let len = s.len() as f64;
     let r = to_int(i);
     let k = if r < 0.0 { len + r } else { r };
     if k >= 0.0 && k < len {
-        out(Value::Str(JsStr::single(u[k as usize])))
+        out(Value::Str(JsStr::single(s.at(k as usize))))
     } else {
         UNDEFINED_BITS
     }
@@ -280,61 +280,54 @@ fn clamp_pos(x: f64, len: usize) -> usize {
     to_int(x).max(0.0).min(len as f64) as usize
 }
 
-fn find(h: &[u16], n: &[u16], from: usize) -> Option<usize> {
-    if n.is_empty() {
-        return Some(from);
-    }
-    if from + n.len() > h.len() {
-        return None;
-    }
-    if n.len() == 1 {
-        return h[from..].iter().position(|&c| c == n[0]).map(|i| i + from);
-    }
-    h[from..].windows(n.len()).position(|w| w == n).map(|i| i + from)
+unsafe fn find(s: u64, n: u64, p: Option<f64>) -> Option<usize> {
+    let (h, n) = (sref(&s), sref(&n));
+    let from = p.map_or(0, |p| clamp_pos(p, h.len()));
+    h.repr().find(n.repr(), from)
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn ov_tni_str_index_of(_: *mut Vm, s: u64, n: u64) -> f64 {
-    find(sref(&s).units(), sref(&n).units(), 0).map_or(-1.0, |i| i as f64)
+    find(s, n, None).map_or(-1.0, |i| i as f64)
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn ov_tni_str_index_of2(_: *mut Vm, s: u64, n: u64, p: f64) -> f64 {
-    let h = sref(&s).units();
-    find(h, sref(&n).units(), clamp_pos(p, h.len())).map_or(-1.0, |i| i as f64)
+    find(s, n, Some(p)).map_or(-1.0, |i| i as f64)
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn ov_tni_str_includes(_: *mut Vm, s: u64, n: u64) -> i32 {
-    find(sref(&s).units(), sref(&n).units(), 0).is_some() as i32
+    find(s, n, None).is_some() as i32
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn ov_tni_str_includes2(_: *mut Vm, s: u64, n: u64, p: f64) -> i32 {
-    let h = sref(&s).units();
-    find(h, sref(&n).units(), clamp_pos(p, h.len())).is_some() as i32
+    find(s, n, Some(p)).is_some() as i32
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn ov_tni_str_starts_with(_: *mut Vm, s: u64, n: u64) -> i32 {
-    sref(&s).units().starts_with(sref(&n).units()) as i32
+    sref(&s).repr().starts_with(sref(&n).repr(), 0) as i32
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn ov_tni_str_starts_with2(_: *mut Vm, s: u64, n: u64, p: f64) -> i32 {
-    let h = sref(&s).units();
-    h[clamp_pos(p, h.len())..].starts_with(sref(&n).units()) as i32
+    let h = sref(&s);
+    h.repr().starts_with(sref(&n).repr(), clamp_pos(p, h.len())) as i32
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn ov_tni_str_ends_with(_: *mut Vm, s: u64, n: u64) -> i32 {
-    sref(&s).units().ends_with(sref(&n).units()) as i32
+    let (h, n) = (sref(&s), sref(&n));
+    (n.len() <= h.len() && h.repr().starts_with(n.repr(), h.len() - n.len())) as i32
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn ov_tni_str_ends_with2(_: *mut Vm, s: u64, n: u64, p: f64) -> i32 {
-    let h = sref(&s).units();
-    h[..clamp_pos(p, h.len())].ends_with(sref(&n).units()) as i32
+    let (h, n) = (sref(&s), sref(&n));
+    let e = clamp_pos(p, h.len());
+    (n.len() <= e && h.repr().starts_with(n.repr(), e - n.len())) as i32
 }
 
 fn substr(s: &JsStr, from: usize, to: usize) -> u64 {

@@ -102,7 +102,7 @@ fn describe(vm: &mut Vm, o: &Obj) -> JsStr {
                         if let View::Str(s) = name.view() {
                             if !s.units().is_empty() {
                                 let mut u: Vec<u16> = "#<".encode_utf16().collect();
-                                u.extend_from_slice(s.units());
+                                u.extend_from_slice(&*s.units());
                                 u.push(b'>' as u16);
                                 return JsStr::new(u);
                             }
@@ -115,7 +115,7 @@ fn describe(vm: &mut Vm, o: &Obj) -> JsStr {
     let tag_key = PropKey::Sym(vm.sym.to_string_tag.clone());
     let mut u: Vec<u16> = "[object ".encode_utf16().collect();
     match data_prop(o, &tag_key).as_ref().map(|v| v.view()) {
-        Some(View::Str(s)) => u.extend_from_slice(s.units()),
+        Some(View::Str(s)) => u.extend_from_slice(&*s.units()),
         _ => u.extend(class_tag(o).encode_utf16()),
     }
     u.push(b']' as u16);

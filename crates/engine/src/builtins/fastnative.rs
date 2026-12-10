@@ -3,7 +3,7 @@ use super::array::dense;
 use crate::elems::Elems;
 use crate::object::{Class, FuncKind, Obj};
 use crate::property::{PropKey, Slot};
-use crate::string::JsStr;
+use crate::string::{JsStr, Repr};
 use crate::value::Value;
 use crate::vm::Vm;
 
@@ -32,7 +32,7 @@ unsafe fn put(out: *mut Value, v: Value) -> u32 {
 unsafe extern "C" fn char_code_at(_: *mut Vm, this: *const Value, args: *const Value, argc: u32, out: *mut Value) -> u32 {
     let View::Str(s) = (&*this).view() else { return DECLINE };
     let Some(i) = int_arg(args, argc, 0, 0.0) else { return DECLINE };
-    let v = if i >= 0.0 && i < s.len() as f64 { s.units()[i as usize] as f64 } else { f64::NAN };
+    let v = if i >= 0.0 && i < s.len() as f64 { s.at(i as usize) as f64 } else { f64::NAN };
     put(out, Value::Num(v))
 }
 
@@ -40,7 +40,7 @@ unsafe extern "C" fn code_point_at(_: *mut Vm, this: *const Value, args: *const 
     let View::Str(s) = (&*this).view() else { return DECLINE };
     let Some(i) = int_arg(args, argc, 0, 0.0) else { return DECLINE };
     if i >= 0.0 && i < s.len() as f64 {
-        put(out, Value::Num(super::string::code_point_at(s.units(), i as usize).0 as f64))
+        put(out, Value::Num(super::string::code_point_at_repr(s.repr(), i as usize).0 as f64))
     } else {
         put(out, Value::Undefined)
     }
@@ -49,7 +49,7 @@ unsafe extern "C" fn code_point_at(_: *mut Vm, this: *const Value, args: *const 
 unsafe extern "C" fn char_at(_: *mut Vm, this: *const Value, args: *const Value, argc: u32, out: *mut Value) -> u32 {
     let View::Str(s) = (&*this).view() else { return DECLINE };
     let Some(i) = int_arg(args, argc, 0, 0.0) else { return DECLINE };
-    let v = if i >= 0.0 && i < s.len() as f64 { JsStr::single(s.units()[i as usize]) } else { JsStr::empty() };
+    let v = if i >= 0.0 && i < s.len() as f64 { JsStr::single(s.at(i as usize)) } else { JsStr::empty() };
     put(out, Value::Str(v))
 }
 
@@ -94,17 +94,9 @@ unsafe extern "C" fn index_of(_: *mut Vm, this: *const Value, args: *const Value
     }
     let View::Str(needle) = (&*args).view() else { return DECLINE };
     let Some(pos) = int_arg(args, argc, 1, 0.0) else { return DECLINE };
-    let (h, n) = (s.units(), needle.units());
+    let h = s.repr();
     let from = pos.max(0.0).min(h.len() as f64) as usize;
-    let found = if n.is_empty() {
-        Some(from)
-    } else if n.len() == 1 {
-        h[from..].iter().position(|&c| c == n[0]).map(|i| i + from)
-    } else if from + n.len() > h.len() {
-        None
-    } else {
-        h[from..].windows(n.len()).position(|w| w == n).map(|i| i + from)
-    };
+    let found = h.find(needle.repr(), from);
     put(out, Value::Num(found.map_or(-1.0, |i| i as f64)))
 }
 
@@ -413,16 +405,16 @@ fn is_ws(c: u16) -> bool {
 
 unsafe fn trim_with(this: *const Value, out: *mut Value, front: bool, back: bool) -> u32 {
     let View::Str(s) = (&*this).view() else { return DECLINE };
-    let u = s.units();
+    let u = s.repr();
     let mut a = 0;
     let mut b = u.len();
     if front {
-        while a < b && is_ws(u[a]) {
+        while a < b && is_ws(u.at(a)) {
             a += 1;
         }
     }
     if back {
-        while b > a && is_ws(u[b - 1]) {
+        while b > a && is_ws(u.at(b - 1)) {
             b -= 1;
         }
     }
@@ -448,42 +440,34 @@ unsafe extern "C" fn str_trim_end(_: *mut Vm, this: *const Value, _: *const Valu
     trim_with(this, out, false, true)
 }
 
-unsafe fn needle_args<'a>(this: *const Value, args: *const Value, argc: u32) -> Option<(&'a [u16], &'a [u16])> {
+unsafe fn needle_args<'a>(this: *const Value, args: *const Value, argc: u32) -> Option<(Repr<'a>, Repr<'a>)> {
     let View::Str(s) = (&*this).view() else { return None };
     if argc == 0 {
         return None;
     }
     let View::Str(n) = (&*args).view() else { return None };
-    Some((s.units(), n.units()))
+    Some((s.repr(), n.repr()))
 }
 
 unsafe extern "C" fn str_starts_with(_: *mut Vm, this: *const Value, args: *const Value, argc: u32, out: *mut Value) -> u32 {
     let Some((h, n)) = needle_args(this, args, argc) else { return DECLINE };
     let Some(pos) = int_arg(args, argc, 1, 0.0) else { return DECLINE };
     let from = pos.max(0.0).min(h.len() as f64) as usize;
-    put(out, Value::Bool(h[from..].starts_with(n)))
+    put(out, Value::Bool(h.starts_with(n, from)))
 }
 
 unsafe extern "C" fn str_ends_with(_: *mut Vm, this: *const Value, args: *const Value, argc: u32, out: *mut Value) -> u32 {
     let Some((h, n)) = needle_args(this, args, argc) else { return DECLINE };
     let Some(end) = int_arg(args, argc, 1, h.len() as f64) else { return DECLINE };
     let to = end.max(0.0).min(h.len() as f64) as usize;
-    put(out, Value::Bool(h[..to].ends_with(n)))
+    put(out, Value::Bool(to >= n.len() && h.starts_with(n, to - n.len())))
 }
 
 unsafe extern "C" fn str_includes(_: *mut Vm, this: *const Value, args: *const Value, argc: u32, out: *mut Value) -> u32 {
     let Some((h, n)) = needle_args(this, args, argc) else { return DECLINE };
     let Some(pos) = int_arg(args, argc, 1, 0.0) else { return DECLINE };
     let from = pos.max(0.0).min(h.len() as f64) as usize;
-    let hay = &h[from..];
-    let hit = if n.is_empty() {
-        true
-    } else if n.len() == 1 {
-        hay.contains(&n[0])
-    } else {
-        hay.windows(n.len()).any(|w| w == n)
-    };
-    put(out, Value::Bool(hit))
+    put(out, Value::Bool(h.find(n, from).is_some()))
 }
 
 unsafe extern "C" fn str_last_index_of(_: *mut Vm, this: *const Value, args: *const Value, argc: u32, out: *mut Value) -> u32 {
@@ -491,13 +475,7 @@ unsafe extern "C" fn str_last_index_of(_: *mut Vm, this: *const Value, args: *co
         return DECLINE;
     }
     let Some((h, n)) = needle_args(this, args, argc) else { return DECLINE };
-    let r = if n.is_empty() {
-        Some(h.len())
-    } else if n.len() > h.len() {
-        None
-    } else {
-        h.windows(n.len()).rposition(|w| w == n)
-    };
+    let r = h.rfind(n, h.len());
     put(out, Value::Num(r.map_or(-1.0, |i| i as f64)))
 }
 
@@ -509,32 +487,15 @@ unsafe extern "C" fn str_at(_: *mut Vm, this: *const Value, args: *const Value, 
     if k < 0.0 || k >= len {
         return put(out, Value::Undefined);
     }
-    put(out, Value::Str(JsStr::single(s.units()[k as usize])))
+    put(out, Value::Str(JsStr::single(s.at(k as usize))))
 }
 
 unsafe fn case_map(this: *const Value, out: *mut Value, upper: bool) -> u32 {
     let View::Str(s) = (&*this).view() else { return DECLINE };
-    let u = s.units();
-    if u.iter().any(|&c| c >= 128) {
-        return DECLINE;
+    match crate::string::ascii_case(s, upper) {
+        Some(v) => put(out, Value::Str(v)),
+        None => DECLINE,
     }
-    let changed = if upper { u.iter().any(|&c| (b'a' as u16..=b'z' as u16).contains(&c)) } else { u.iter().any(|&c| (b'A' as u16..=b'Z' as u16).contains(&c)) };
-    if !changed {
-        return put(out, Value::Str(s.clone()));
-    }
-    let v: Vec<u16> = u
-        .iter()
-        .map(|&c| {
-            if upper && (b'a' as u16..=b'z' as u16).contains(&c) {
-                c - 32
-            } else if !upper && (b'A' as u16..=b'Z' as u16).contains(&c) {
-                c + 32
-            } else {
-                c
-            }
-        })
-        .collect();
-    put(out, Value::Str(JsStr::new(v)))
 }
 
 unsafe extern "C" fn str_to_lower(_: *mut Vm, this: *const Value, _: *const Value, _: u32, out: *mut Value) -> u32 {
@@ -551,15 +512,7 @@ unsafe extern "C" fn str_repeat(_: *mut Vm, this: *const Value, args: *const Val
     if n < 0.0 || n * s.len() as f64 > 268435456.0 {
         return DECLINE;
     }
-    let n = n as usize;
-    if n == 0 || s.is_empty() {
-        return put(out, Value::Str(JsStr::empty()));
-    }
-    let mut v: Vec<u16> = Vec::with_capacity(s.len() * n);
-    for _ in 0..n {
-        v.extend_from_slice(s.units());
-    }
-    put(out, Value::Str(JsStr::new(v)))
+    put(out, Value::Str(s.repeat(n as usize)))
 }
 
 unsafe extern "C" fn str_split(vm: *mut Vm, this: *const Value, args: *const Value, argc: u32, out: *mut Value) -> u32 {
@@ -568,26 +521,7 @@ unsafe extern "C" fn str_split(vm: *mut Vm, this: *const Value, args: *const Val
         return DECLINE;
     }
     let View::Str(sep) = (&*args).view() else { return DECLINE };
-    let (h, p) = (s.units(), sep.units());
-    let mut parts: Vec<Value> = Vec::new();
-    if p.is_empty() {
-        for &c in h {
-            parts.push(Value::Str(JsStr::single(c)));
-        }
-    } else {
-        let mut start = 0;
-        let mut i = 0;
-        while i + p.len() <= h.len() {
-            if h[i] == p[0] && &h[i..i + p.len()] == p {
-                parts.push(Value::Str(s.slice(start, i)));
-                i += p.len();
-                start = i;
-            } else {
-                i += 1;
-            }
-        }
-        parts.push(Value::Str(s.slice(start, h.len())));
-    }
+    let parts = crate::string::split_values(s, sep, u32::MAX);
     let arr = (*vm).new_array(parts);
     put(out, Value::Obj(arr))
 }

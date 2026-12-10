@@ -764,7 +764,7 @@ impl Vm {
                         View::Str(s) => {
                             let mut u = s.units().to_vec();
                             u.extend_from_slice(&sep);
-                            u.extend_from_slice(val.units());
+                            u.extend_from_slice(&val.units());
                             JsStr::new(u)
                         }
                         _ => val,

@@ -191,10 +191,10 @@ impl Vm {
         }
         match ((&px).view(), (&py).view()) {
             (View::BigInt(x), View::Str(s)) => {
-                return Ok(bigint::string_to_bigint(s.units()).map(|y| *x < y));
+                return Ok(bigint::string_to_bigint(&s.units()).map(|y| *x < y));
             }
             (View::Str(s), View::BigInt(y)) => {
-                return Ok(bigint::string_to_bigint(s.units()).map(|x| x < *y));
+                return Ok(bigint::string_to_bigint(&s.units()).map(|x| x < *y));
             }
             _ => {}
         }

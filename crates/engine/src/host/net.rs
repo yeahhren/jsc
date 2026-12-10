@@ -454,7 +454,7 @@ pub fn try_write_native(vm: &mut crate::vm::Vm, _: &crate::value::Value, args: &
         WSCRATCH.with(|w| {
             let mut w = w.borrow_mut();
             w.clear();
-            crate::builtins::stdnative::codec::utf8_encode_into(js.units(), &mut w);
+            crate::builtins::stdnative::codec::utf8_encode_into(&js.units(), &mut w);
             write_nb(&s, &w, true)
         })
     };

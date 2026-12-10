@@ -1,9 +1,9 @@
 use crate::value::View;
-use super::transform::{find, is_regexp};
+use super::transform::is_regexp;
 use crate::native::arg;
 use crate::object::Obj;
 use crate::property::PropKey;
-use crate::string::JsStr;
+use crate::string::{JsStr, StrBuf};
 use crate::value::{JsResult, Value};
 use crate::vm::Vm;
 
@@ -62,7 +62,7 @@ pub fn get_substitution(
                 };
                 if index >= 1 && index <= captures.len() {
                     if let View::Str(s) = (&captures[index - 1]).view() {
-                        out.extend_from_slice(s.units());
+                        out.extend_from_slice(&s.units());
                     }
                     i += consumed;
                 } else {
@@ -81,7 +81,7 @@ pub fn get_substitution(
                         let name = JsStr::new(replacement[i + 2..i + 2 + end].to_vec());
                         let v = vm.get(groups, &PropKey::from_jsstr(name))?;
                         if !v.is_undefined() {
-                            out.extend_from_slice(vm.to_string(&v)?.units());
+                            out.extend_from_slice(&vm.to_string(&v)?.units());
                         }
                         i += end + 3;
                     }
@@ -133,22 +133,7 @@ fn split(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
         let items = if r.is_empty() { Vec::new() } else { vec![Value::Str(s)] };
         return Ok(Value::Obj(vm.new_array(items)));
     }
-    let mut parts: Vec<Value> = Vec::new();
-    if r.is_empty() {
-        for i in 0..s.len().min(lim as usize) {
-            parts.push(Value::Str(s.slice(i, i + 1)));
-        }
-        return Ok(Value::Obj(vm.new_array(parts)));
-    }
-    let mut start = 0;
-    while let Some(at) = find(s.units(), r.units(), start) {
-        parts.push(Value::Str(s.slice(start, at)));
-        if parts.len() as u32 >= lim {
-            return Ok(Value::Obj(vm.new_array(parts)));
-        }
-        start = at + r.len();
-    }
-    parts.push(Value::Str(s.slice(start, s.len())));
+    let parts = crate::string::split_values(&s, &r, lim);
     Ok(Value::Obj(vm.new_array(parts)))
 }
 
@@ -180,7 +165,7 @@ fn replace_impl(vm: &mut Vm, this: &Value, args: &[Value], all: bool) -> JsResul
     let mut positions = Vec::new();
     let advance = needle.len().max(1);
     let mut from = 0;
-    while let Some(p) = find(s.units(), needle.units(), from) {
+    while let Some(p) = s.repr().find(needle.repr(), from) {
         positions.push(p);
         if !all {
             break;
@@ -190,28 +175,34 @@ fn replace_impl(vm: &mut Vm, this: &Value, args: &[Value], all: bool) -> JsResul
             break;
         }
     }
-    let mut out: Vec<u16> = Vec::new();
+    if positions.is_empty() {
+        return Ok(Value::Str(s));
+    }
+    let simple = !functional && !template.repr().iter().any(|u| u == b'$' as u16);
+    let mut out = StrBuf::new();
     let mut end_of_last = 0;
     for p in positions {
-        out.extend_from_slice(&s.units()[end_of_last..p]);
-        let replacement = if functional {
+        out.push_repr(s.repr().sub(end_of_last, p));
+        if functional {
             let r = vm.call(
                 &replace,
                 &Value::Undefined,
                 &[Value::Str(needle.clone()), Value::Num(p as f64), Value::Str(s.clone())],
             )?;
-            vm.to_string(&r)?.units().to_vec()
+            out.push_str(&vm.to_string(&r)?);
+        } else if simple {
+            out.push_str(&template);
         } else {
-            get_substitution(vm, needle.units(), s.units(), p, &[], &Value::Undefined, template.units())?
-        };
-        out.extend_from_slice(&replacement);
+            let r = get_substitution(vm, &needle.units(), &s.units(), p, &[], &Value::Undefined, &template.units())?;
+            out.push_units(&r);
+        }
         if out.len() > MAX_STRING_LENGTH {
             return vm.range_error("Invalid string length");
         }
         end_of_last = p + needle.len();
     }
-    out.extend_from_slice(&s.units()[end_of_last.min(s.len())..]);
-    Ok(Value::Str(JsStr::new(out)))
+    out.push_repr(s.repr().sub(end_of_last.min(s.len()), s.len()));
+    Ok(Value::Str(out.finish()))
 }
 
 fn regexp_create(vm: &mut Vm, pattern: &Value, flags: &str) -> JsResult<Value> {

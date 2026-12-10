@@ -1,10 +1,10 @@
 use crate::value::View;
-use super::{code_point_at, this_str};
-use crate::convert::trim_units;
+use super::this_str;
+use crate::convert::is_js_whitespace;
 use crate::native::arg;
 use crate::object::Obj;
 use crate::property::PropKey;
-use crate::string::JsStr;
+use crate::string::{JsStr, Repr, StrBuf};
 use crate::value::{JsResult, Value};
 use crate::vm::Vm;
 
@@ -20,21 +20,7 @@ pub fn is_regexp(vm: &mut Vm, v: &Value) -> JsResult<bool> {
 }
 
 pub fn find(hay: &[u16], needle: &[u16], from: usize) -> Option<usize> {
-    if needle.is_empty() {
-        return if from <= hay.len() { Some(from) } else { None };
-    }
-    if needle.len() > hay.len() || from > hay.len() - needle.len() {
-        return None;
-    }
-    crate::regexp::find_text(hay, needle, from)
-}
-
-fn rfind(hay: &[u16], needle: &[u16], from: usize) -> Option<usize> {
-    if needle.len() > hay.len() {
-        return None;
-    }
-    let start = from.min(hay.len() - needle.len());
-    (0..=start).rev().find(|&i| &hay[i..i + needle.len()] == needle)
+    Repr::W(hay).find(Repr::W(needle), from)
 }
 
 fn clamp_index(vm: &mut Vm, v: &Value, len: usize, default: usize) -> JsResult<usize> {
@@ -69,7 +55,7 @@ fn char_code_at(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
     if p < 0.0 || p >= s.len() as f64 {
         return Ok(Value::Num(f64::NAN));
     }
-    Ok(Value::Num(s.units()[p as usize] as f64))
+    Ok(Value::Num(s.at(p as usize) as f64))
 }
 
 fn code_point_at_method(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
@@ -78,7 +64,7 @@ fn code_point_at_method(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<V
     if p < 0.0 || p >= s.len() as f64 {
         return Ok(Value::Undefined);
     }
-    Ok(Value::Num(code_point_at(s.units(), p as usize).0 as f64))
+    Ok(Value::Num(super::code_point_at_repr(s.repr(), p as usize).0 as f64))
 }
 
 fn at(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
@@ -117,7 +103,20 @@ fn substr(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
 
 fn trim(vm: &mut Vm, this: &Value, start: bool, end: bool) -> JsResult<Value> {
     let s = this_str(vm, this)?;
-    Ok(Value::Str(JsStr::new(trim_units(s.units(), start, end).to_vec())))
+    let r = s.repr();
+    let mut a = 0;
+    let mut b = r.len();
+    if start {
+        while a < b && is_js_whitespace(r.at(a)) {
+            a += 1;
+        }
+    }
+    if end {
+        while b > a && is_js_whitespace(r.at(b - 1)) {
+            b -= 1;
+        }
+    }
+    Ok(Value::Str(if a == 0 && b == r.len() { s.clone() } else { s.slice(a, b) }))
 }
 
 fn pad(vm: &mut Vm, this: &Value, args: &[Value], at_start: bool) -> JsResult<Value> {
@@ -137,16 +136,21 @@ fn pad(vm: &mut Vm, this: &Value, args: &[Value], at_start: bool) -> JsResult<Va
         return vm.range_error("Invalid string length");
     }
     let fill_len = max as usize - s.len();
-    let fill: Vec<u16> = filler.units().iter().copied().cycle().take(fill_len).collect();
-    let mut out = Vec::with_capacity(max as usize);
-    if at_start {
-        out.extend_from_slice(&fill);
-        out.extend_from_slice(s.units());
-    } else {
-        out.extend_from_slice(s.units());
-        out.extend_from_slice(&fill);
+    let f = filler.repr();
+    let mut out = StrBuf::with_capacity(max as usize);
+    if !at_start {
+        out.push_repr(s.repr());
     }
-    Ok(Value::Str(JsStr::new(out)))
+    let mut left = fill_len;
+    while left > 0 {
+        let k = left.min(f.len());
+        out.push_repr(f.sub(0, k));
+        left -= k;
+    }
+    if at_start {
+        out.push_repr(s.repr());
+    }
+    Ok(Value::Str(out.finish()))
 }
 
 fn repeat(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
@@ -161,23 +165,23 @@ fn repeat(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
     if n * s.len() as f64 > 536870888.0 {
         return vm.range_error("Invalid string length");
     }
-    Ok(Value::Str(JsStr::new(s.units().repeat(n as usize))))
+    Ok(Value::Str(s.repeat(n as usize)))
 }
 
 fn concat(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
-    let s = this_str(vm, this)?;
-    let mut out = s.units().to_vec();
+    let mut s = this_str(vm, this)?;
     for a in args {
-        out.extend_from_slice(vm.to_string(a)?.units());
+        let t = vm.to_string(a)?;
+        s = s.concat(&t);
     }
-    Ok(Value::Str(JsStr::new(out)))
+    Ok(Value::Str(s))
 }
 
 fn index_of(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
     let s = this_str(vm, this)?;
     let needle = vm.to_string(&arg(args, 0))?;
     let from = clamp_index(vm, &arg(args, 1), s.len(), 0)?;
-    Ok(Value::Num(find(s.units(), needle.units(), from).map_or(-1.0, |i| i as f64)))
+    Ok(Value::Num(s.repr().find(needle.repr(), from).map_or(-1.0, |i| i as f64)))
 }
 
 fn last_index_of(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
@@ -185,7 +189,7 @@ fn last_index_of(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
     let needle = vm.to_string(&arg(args, 0))?;
     let n = vm.to_number(&arg(args, 1))?;
     let from = if n.is_nan() { s.len() } else { n.trunc().clamp(0.0, s.len() as f64) as usize };
-    Ok(Value::Num(rfind(s.units(), needle.units(), from).map_or(-1.0, |i| i as f64)))
+    Ok(Value::Num(s.repr().rfind(needle.repr(), from).map_or(-1.0, |i| i as f64)))
 }
 
 fn search_arg(vm: &mut Vm, args: &[Value], name: &str) -> JsResult<JsStr> {
@@ -200,21 +204,21 @@ fn includes(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
     let s = this_str(vm, this)?;
     let needle = search_arg(vm, args, "includes")?;
     let from = clamp_index(vm, &arg(args, 1), s.len(), 0)?;
-    Ok(Value::Bool(find(s.units(), needle.units(), from).is_some()))
+    Ok(Value::Bool(s.repr().find(needle.repr(), from).is_some()))
 }
 
 fn starts_with(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
     let s = this_str(vm, this)?;
     let needle = search_arg(vm, args, "startsWith")?;
     let from = clamp_index(vm, &arg(args, 1), s.len(), 0)?;
-    Ok(Value::Bool(s.units()[from..].starts_with(needle.units())))
+    Ok(Value::Bool(s.repr().starts_with(needle.repr(), from)))
 }
 
 fn ends_with(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
     let s = this_str(vm, this)?;
     let needle = search_arg(vm, args, "endsWith")?;
     let end = clamp_index(vm, &arg(args, 1), s.len(), s.len())?;
-    Ok(Value::Bool(s.units()[..end].ends_with(needle.units())))
+    Ok(Value::Bool(end >= needle.len() && s.repr().starts_with(needle.repr(), end - needle.len())))
 }
 
 fn html_method(vm: &mut Vm, this: &Value, args: &[Value], tag: &str, attr: Option<&str>) -> JsResult<Value> {

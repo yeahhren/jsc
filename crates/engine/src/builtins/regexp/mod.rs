@@ -46,7 +46,7 @@ pub fn initialize(vm: &mut Vm, o: &Obj, pattern: &Value, flags: &Value, legacy: 
     let program = match compile_cached(&p, &parsed) {
         Ok(prog) => prog,
         Err(msg) => {
-            let pattern_text = String::from_utf16_lossy(p.units());
+            let pattern_text = String::from_utf16_lossy(&p.units());
             return vm.syntax_error(&format!("Invalid regular expression: /{pattern_text}/{flag_text}: {msg}"));
         }
     };
@@ -235,9 +235,9 @@ fn exec_raw(vm: &mut Vm, o: &Obj, c: &Compiled, input: &JsStr, caps: &mut Vec<us
     }
     let mut start = index as usize;
     if use_last && c.flags.is_unicode() {
-        start = unicode_start(input.units(), start);
+        start = unicode_start(&input.units(), start);
     }
-    if !c.program.exec(input.units(), start, c.flags.sticky, caps) {
+    if !c.program.exec(&input.units(), start, c.flags.sticky, caps) {
         if use_last {
             set_last_index(vm, o, 0.0)?;
         }
@@ -432,11 +432,12 @@ fn fast_run(vm: &mut Vm, o: &Obj, input: &JsStr, caps: &mut Vec<usize>) -> Optio
             return Some(false);
         }
         start = n as usize;
-        if flags.is_unicode() {
-            start = unicode_start(input.units(), start);
-        }
     }
-    let hit = program.exec(input.units(), start, flags.sticky, caps);
+    let units = input.units();
+    if use_last && flags.is_unicode() {
+        start = unicode_start(&units, start);
+    }
+    let hit = program.exec(&units, start, flags.sticky, caps);
     if use_last {
         *d.props.val_at_mut(0)?.num_mut()? = if hit { caps[1] as f64 } else { 0.0 };
     }
@@ -559,7 +560,7 @@ pub fn expand_replacement(
         return Ok(vm.to_string(&r)?.units().to_vec());
     }
     let named = if named.is_undefined() { Value::Undefined } else { Value::Obj(vm.to_object(named)?) };
-    get_substitution(vm, matched.units(), input.units(), position, captures, &named, template.units())
+    get_substitution(vm, &matched.units(), &input.units(), position, captures, &named, &template.units())
 }
 
 pub fn init(vm: &mut Vm) {

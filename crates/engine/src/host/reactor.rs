@@ -354,7 +354,7 @@ impl Vm {
                 };
                 let w = &mut self.host.io.wbuf;
                 w.clear();
-                crate::builtins::stdnative::codec::utf8_encode_into(s.units(), w);
+                crate::builtins::stdnative::codec::utf8_encode_into(&s.units(), w);
                 (unsafe { std::slice::from_raw_parts(w.as_ptr(), w.len()) }, true)
             }
         };

@@ -178,7 +178,7 @@ fn escape(vm: &mut Vm, _: &Value, args: &[Value], _: Option<&Obj>) -> JsResult<V
         View::Str(s) => s.clone(),
         _ => vm.to_string(&v)?,
     };
-    match encode_str(s.units(), qs_keep) {
+    match encode_str(&s.units(), qs_keep) {
         Some(u) if u.len() == s.len() => Ok(Value::Str(s)),
         Some(u) => Ok(str_value(u)),
         None => throw_code(vm, ErrorKind::Uri, "ERR_INVALID_URI", "URI malformed"),
@@ -194,7 +194,7 @@ fn unescape(vm: &mut Vm, _: &Value, args: &[Value], _: Option<&Obj>) -> JsResult
     if !s.units().contains(&(b'%' as u16)) {
         return Ok(Value::Str(s));
     }
-    Ok(Value::Str(unescape_units(s.units(), arg(args, 1).to_boolean())))
+    Ok(Value::Str(unescape_units(&s.units(), arg(args, 1).to_boolean())))
 }
 
 fn decode_str(vm: &mut Vm, s: Vec<u16>, decode: &Value, fallback: &Value) -> JsResult<Value> {
@@ -385,7 +385,7 @@ fn encode_stringified(vm: &mut Vm, v: &Value, out: &mut Vec<u16>) -> JsResult<()
     match v.view() {
         View::Str(s) => {
             if !s.is_empty() {
-                match encode_str(s.units(), qs_keep) {
+                match encode_str(&s.units(), qs_keep) {
                     Some(u) => out.extend_from_slice(&u),
                     None => return throw_code(vm, ErrorKind::Uri, "ERR_INVALID_URI", "URI malformed"),
                 }
@@ -394,14 +394,14 @@ fn encode_stringified(vm: &mut Vm, v: &Value, out: &mut Vec<u16>) -> JsResult<()
         View::Num(n) if n.is_finite() => {
             let s = crate::convert::number_to_jsstr(n);
             if n.abs() < 1e21 {
-                out.extend_from_slice(s.units());
+                out.extend_from_slice(&s.units());
             } else {
-                out.extend_from_slice(&encode_str(s.units(), qs_keep).unwrap_or_default());
+                out.extend_from_slice(&encode_str(&s.units(), qs_keep).unwrap_or_default());
             }
         }
         View::BigInt(_) => {
             let s = vm.to_string(v)?;
-            out.extend_from_slice(s.units());
+            out.extend_from_slice(&s.units());
         }
         View::Bool(b) => out.extend(if *b { "true" } else { "false" }.encode_utf16()),
         _ => {}

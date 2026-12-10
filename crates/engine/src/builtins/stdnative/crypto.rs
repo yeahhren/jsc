@@ -36,7 +36,7 @@ fn feed(v: &Value, f: &mut dyn FnMut(&[u8])) {
                 let b: Vec<u8> = u.iter().map(|&c| c as u8).collect();
                 f(&b);
             } else {
-                f(&codec::utf8_encode(u));
+                f(&codec::utf8_encode(&u));
             }
         }
         View::Obj(o) => {
@@ -60,7 +60,7 @@ fn feed(v: &Value, f: &mut dyn FnMut(&[u8])) {
 
 fn output(vm: &mut Vm, out: Vec<u8>, enc: Option<&Value>) -> Value {
     if let Some(View::Str(e)) = enc.map(|v| v.view()) {
-        if let Some(enc) = codec::enc_from_units(e.units()) {
+        if let Some(enc) = codec::enc_from_units(&e.units()) {
             return Value::Str(codec::decode(&out, enc));
         }
     }

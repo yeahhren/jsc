@@ -5,10 +5,10 @@ use crate::native::arg;
 
 fn usv(vm: &mut Vm, v: &Value) -> JsResult<String> {
     match v.view() {
-        View::Str(s) => Ok(units_to_string(s.units())),
+        View::Str(s) => Ok(units_to_string(&*s.units())),
         _ => {
             let s = vm.to_string(v)?;
-            Ok(units_to_string(s.units()))
+            Ok(units_to_string(&*s.units()))
         }
     }
 }
@@ -87,7 +87,7 @@ fn update(vm: &mut Vm, _: &Value, args: &[Value], _: Option<&Obj>) -> JsResult<V
     let href = js_str(vm, &arg(args, 0))?;
     let kind = arg(args, 1).as_num().unwrap_or(-1.0) as i32;
     let value = js_str(vm, &arg(args, 2))?;
-    match W::update(&href_bytes(&href), kind, value.units()) {
+    match W::update(&href_bytes(&href), kind, &*value.units()) {
         Some(h) => Ok(Value::Str(JsStr::from_latin1(&h))),
         None => Ok(Value::Null),
     }
@@ -123,11 +123,11 @@ fn part(vm: &mut Vm, _: &Value, args: &[Value], _: Option<&Obj>) -> JsResult<Val
 }
 
 fn part_of(href: &JsStr, kind: i32) -> Value {
-    part_with(href, &W::scan(href.units()), kind)
+    part_with(href, &W::scan(&*href.units()), kind)
 }
 
 fn part_with(href: &JsStr, o: &W::Offs, kind: i32) -> Value {
-    let h = href.units();
+    let h = &*href.units();
     let sl = |a: usize, b: usize| -> Value { Value::Str(if a >= b { JsStr::empty() } else { href.slice(a, b) }) };
     match kind {
         1 => sl(0, o.scheme_end + 1),
@@ -166,7 +166,7 @@ pub struct UrlData {
 impl UrlData {
     fn offs(&mut self) -> &W::Offs {
         if self.o.is_none() {
-            self.o = Some(W::scan(self.href.units()));
+            self.o = Some(W::scan(&*self.href.units()));
         }
         self.o.as_ref().unwrap()
     }
@@ -237,7 +237,7 @@ fn invalid_url(vm: &mut Vm, input: &JsStr, base: Option<&JsStr>) -> Value {
 }
 
 fn parse_str(input: &JsStr, base: Option<&JsStr>) -> Option<JsStr> {
-    let u = input.units();
+    let u = &*input.units();
     if W::canonical(u) {
         return Some(input.clone());
     }
@@ -247,12 +247,12 @@ fn parse_str(input: &JsStr, base: Option<&JsStr>) -> Option<JsStr> {
             None => W::parse(u, None, &mut out),
             Some(b) => BASE.with(|c| {
                 let mut c = c.borrow_mut();
-                if c.key.as_slice() != b.units() {
+                if c.key.as_slice() != &*b.units() {
                     c.key.clear();
-                    c.key.extend_from_slice(b.units());
+                    c.key.extend_from_slice(&*b.units());
                     let mut bo = std::mem::take(&mut c.href);
                     bo.clear();
-                    c.ok = W::parse(b.units(), None, &mut bo);
+                    c.ok = W::parse(&*b.units(), None, &mut bo);
                     c.href = bo;
                     c.o = None;
                 }
@@ -272,7 +272,7 @@ fn parse_str(input: &JsStr, base: Option<&JsStr>) -> Option<JsStr> {
         if !ok {
             return None;
         }
-        Some(if same(input.units(), &out) { input.clone() } else { JsStr::from_latin1(&out) })
+        Some(if same(&*input.units(), &out) { input.clone() } else { JsStr::from_latin1(&out) })
     })
 }
 
@@ -402,7 +402,7 @@ fn url_set(vm: &mut Vm, _: &Value, args: &[Value], _: Option<&Obj>) -> JsResult<
                 None => Value::Null,
             };
         }
-        match W::update(&href_bytes(&d.href), kind, value.units()) {
+        match W::update(&href_bytes(&d.href), kind, &*value.units()) {
             Some(h) => {
                 let old = part_of(&d.href, 8);
                 let nh = JsStr::from_latin1(&h);
@@ -650,10 +650,10 @@ fn sp_serialize(vm: &mut Vm, _: &Value, args: &[Value], _: Option<&Obj>) -> JsRe
                 out.push(b'=' as u16);
             }
             match v.view() {
-                View::Str(s) => form_encode(s.units(), &mut out),
+                View::Str(s) => form_encode(&*s.units(), &mut out),
                 _ => {
                     let s = vm.to_string(v)?;
-                    form_encode(s.units(), &mut out)
+                    form_encode(&*s.units(), &mut out)
                 }
             }
         }
@@ -699,7 +699,7 @@ fn sp_record(vm: &mut Vm, _: &Value, args: &[Value], _: Option<&Obj>) -> JsResul
         };
         let v = vm.get(&o, &key)?;
         let v = well_formed(vm.to_string(&v)?);
-        match seen.get(k.units()) {
+        match seen.get(&*k.units()) {
             Some(&at) => items[at] = Value::Str(v),
             None => {
                 seen.insert(k.units().to_vec(), items.len() + 1);
@@ -746,7 +746,7 @@ fn file_path(vm: &mut Vm, _: &Value, args: &[Value], _: Option<&Obj>) -> JsResul
         return Ok(Value::Str(JsStr::new(decoded)));
     }
     if !hostname.is_empty() {
-        let host = to_unicode(&units_to_string(hostname.units()));
+        let host = to_unicode(&units_to_string(&*hostname.units()));
         let mut out: Vec<u16> = vec![BACKSLASH, BACKSLASH];
         out.extend(host.encode_utf16());
         out.extend_from_slice(&decoded);

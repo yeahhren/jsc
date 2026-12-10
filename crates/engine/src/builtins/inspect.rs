@@ -745,7 +745,7 @@ fn has_builtin_to_string(vm: &mut Vm, o: &Obj) -> crate::value::JsResult<bool> {
     let Some(cf) = c.as_object().filter(|_| c.is_callable()).copied() else { return Ok(false) };
     let name = vm.get_str(&cf, "name")?;
     Ok(name.as_str().is_some_and(|n| {
-        let u = n.units();
+        let u = &*n.units();
         BUILTIN_CTORS.iter().any(|b| b.len() == u.len() && b.bytes().zip(u).all(|(x, &y)| x as u16 == y))
     }))
 }
@@ -771,7 +771,7 @@ fn push_prim(out: &mut Vec<u16>, v: &Value) {
         View::Bool(b) => push_ascii(out, if *b { "true" } else { "false" }),
         View::Num(n) => push_num(out, n),
         View::BigInt(b) => push_bigint(out, b),
-        View::Str(s) => out.extend_from_slice(s.units()),
+        View::Str(s) => out.extend_from_slice(&s.units()),
         View::Sym(s) => push_ascii(out, &symbol_text(s)),
         View::Obj(_) => {}
     }
@@ -798,12 +798,12 @@ fn format_spec(vm: &mut Vm, out: &mut Vec<u16>, spec: u16, arg: &Value) -> crate
                     push_ascii(out, &t);
                 } else {
                     let s = vm.to_string(arg)?;
-                    out.extend_from_slice(s.units());
+                    out.extend_from_slice(&s.units());
                 }
             }
             View::Obj(_) => {
                 let s = vm.to_string(arg)?;
-                out.extend_from_slice(s.units());
+                out.extend_from_slice(&s.units());
             }
             _ => push_prim(out, arg),
         },
@@ -822,7 +822,7 @@ fn format_spec(vm: &mut Vm, out: &mut Vec<u16>, spec: u16, arg: &Value) -> crate
             View::Num(n) if n.is_finite() && n.abs() < 1e21 && (n.abs() >= 1e-6 || n == 0.0) => push_num(out, if n == 0.0 { 0.0 } else { n.trunc() }),
             _ => {
                 let s = vm.to_string(arg)?;
-                push_num(out, super::number::parse_int_units(s.units(), 0));
+                push_num(out, super::number::parse_int_units(&s.units(), 0));
             }
         },
         0x66 => match arg.view() {
@@ -830,12 +830,12 @@ fn format_spec(vm: &mut Vm, out: &mut Vec<u16>, spec: u16, arg: &Value) -> crate
             View::Num(n) => push_num(out, n),
             _ => {
                 let s = vm.to_string(arg)?;
-                push_num(out, super::number::parse_float_units(s.units()));
+                push_num(out, super::number::parse_float_units(&s.units()));
             }
         },
         0x6A => match super::json::stringify::stringify(vm, &[arg.clone()]) {
             Ok(v) => match v.as_str() {
-                Some(t) => out.extend_from_slice(t.units()),
+                Some(t) => out.extend_from_slice(&t.units()),
                 None => push_ascii(out, "undefined"),
             },
             Err(e) => {
@@ -861,7 +861,7 @@ pub fn format_into(vm: &mut Vm, args: &[Value], out: &mut Vec<u16>) -> crate::va
     let mut join = false;
     if args.len() == 1 {
         if let Some(s) = args[0].as_str() {
-            out.extend_from_slice(s.units());
+            out.extend_from_slice(&s.units());
             return Ok(());
         }
     }
@@ -910,7 +910,7 @@ pub fn format_into(vm: &mut Vm, args: &[Value], out: &mut Vec<u16>) -> crate::va
         }
         let v = &args[a];
         match v.view() {
-            View::Str(s) => out.extend_from_slice(s.units()),
+            View::Str(s) => out.extend_from_slice(&s.units()),
             _ => push_inspect(vm, out, v),
         }
         join = true;
@@ -943,7 +943,7 @@ pub fn util_inspect_prim(vm: &mut Vm, _: &Value, args: &[Value], _: Option<&Obj>
     let v = args.first().cloned().unwrap_or(Value::Undefined);
     match v.view() {
         View::Str(s) => {
-            let u = s.units();
+            let u = &*s.units();
             if u.len() < 5000 && !u.iter().any(|&c| c < 0x20 || c == b'\'' as u16 || c == b'\\' as u16 || (0x7F..=0x9F).contains(&c) || (0xD800..0xE000).contains(&c)) {
                 let n = u.len() + 2;
                 return Ok(Value::Str(crate::string::JsStr::build(n, |d| {

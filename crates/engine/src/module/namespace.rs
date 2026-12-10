@@ -24,7 +24,7 @@ fn export_targets(m: &Rc<Module>) -> Vec<(JsStr, Target)> {
             names.push((n, t));
         }
     }
-    names.sort_by(|a, b| a.0.units().cmp(b.0.units()));
+    names.sort_by(|a, b| a.0.cmp(&b.0));
     names
 }
 

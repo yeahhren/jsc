@@ -82,11 +82,11 @@ fn join(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
     let mut out: Vec<u16> = Vec::new();
     for k in 0..len {
         if k > 0 {
-            out.extend_from_slice(sep.units());
+            out.extend_from_slice(&sep.units());
         }
         let e = get_element(&v, k as f64);
         if !e.is_undefined() {
-            out.extend_from_slice(vm.to_string(&e)?.units());
+            out.extend_from_slice(&vm.to_string(&e)?.units());
         }
     }
     Ok(Value::Str(JsStr::new(out)))
@@ -104,7 +104,7 @@ fn to_locale_string(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value
             let f = vm.get_v(&e, &PropKey::name("toLocaleString"))?;
             let locale_args = [arg(args, 0), arg(args, 1)];
             let r = vm.call(&f, &e, &locale_args)?;
-            out.extend_from_slice(vm.to_string(&r)?.units());
+            out.extend_from_slice(&vm.to_string(&r)?.units());
         }
     }
     Ok(Value::Str(JsStr::new(out)))

@@ -32,7 +32,7 @@ fn from_hex(s: &[u16], max: usize) -> Decoded {
 
 fn from_hex_static(vm: &mut Vm, args: &[Value]) -> JsResult<Value> {
     let s = input_string(vm, &arg(args, 0))?;
-    let r = from_hex(s.units(), usize::MAX);
+    let r = from_hex(&s.units(), usize::MAX);
     if r.error {
         return vm.syntax_error("Invalid hex string");
     }
@@ -44,7 +44,7 @@ fn set_from_hex(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
     super::check_mutable(vm, &v)?;
     let s = input_string(vm, &arg(args, 0))?;
     let len = super::validate_view(vm, &v)?;
-    let r = from_hex(s.units(), len);
+    let r = from_hex(&s.units(), len);
     write_bytes(&v.buffer, v.offset, &r.bytes);
     if r.error {
         return vm.syntax_error("Invalid hex string");

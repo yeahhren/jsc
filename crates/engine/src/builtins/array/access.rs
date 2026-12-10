@@ -311,11 +311,11 @@ fn join_elements(vm: &mut Vm, o: &Obj, len: f64, sep: &JsStr) -> JsResult<JsStr>
     let mut k = 0.0;
     while k < len {
         if k > 0.0 {
-            units.extend_from_slice(sep.units());
+            units.extend_from_slice(&sep.units());
         }
         let v = get_index(vm, o, k)?;
         if !v.is_nullish() {
-            units.extend_from_slice(vm.to_string(&v)?.units());
+            units.extend_from_slice(&vm.to_string(&v)?.units());
         }
         k += 1.0;
     }
@@ -346,7 +346,7 @@ fn locale_elements(vm: &mut Vm, o: &Obj, len: f64, args: &[Value]) -> JsResult<J
         if !v.is_nullish() {
             let f = vm.get_v(&v, &PropKey::name("toLocaleString"))?;
             let r = vm.call(&f, &v, &locale_args)?;
-            units.extend_from_slice(vm.to_string(&r)?.units());
+            units.extend_from_slice(&vm.to_string(&r)?.units());
         }
         k += 1.0;
     }

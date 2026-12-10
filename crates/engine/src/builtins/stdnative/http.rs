@@ -209,17 +209,17 @@ fn units_of(vm: &mut Vm, v: &Value) -> JsResult<JsStr> {
 
 fn bad_name(vm: &mut Vm, _: &Value, args: &[Value], _: Option<&Obj>) -> JsResult<Value> {
     let s = units_of(vm, &arg(args, 0))?;
-    Ok(Value::Bool(!token_ok(s.units())))
+    Ok(Value::Bool(!token_ok(&s.units())))
 }
 
 fn bad_value(vm: &mut Vm, _: &Value, args: &[Value], _: Option<&Obj>) -> JsResult<Value> {
     let s = units_of(vm, &arg(args, 0))?;
-    Ok(Value::Bool(!value_ok(s.units())))
+    Ok(Value::Bool(!value_ok(&s.units())))
 }
 
 fn utf8_len(vm: &mut Vm, _: &Value, args: &[Value], _: Option<&Obj>) -> JsResult<Value> {
     let s = units_of(vm, &arg(args, 0))?;
-    Ok(Value::Num(codec::utf8_len(s.units()) as f64))
+    Ok(Value::Num(codec::utf8_len(&s.units()) as f64))
 }
 
 fn eq_ascii(u: &[u16], s: &str) -> bool {
@@ -273,7 +273,7 @@ fn snap_headers(vm: &mut Vm, _: &Value, args: &[Value], _: Option<&Obj>) -> JsRe
     let mut seen: Vec<Vec<u16>> = Vec::with_capacity(entries.len());
     for (name, val) in entries {
         let nu = name.units();
-        if !token_ok(nu) {
+        if !token_ok(&nu) {
             return Ok(Value::Undefined);
         }
         let lo: Vec<u16> = nu.iter().map(|&c| if (b'A' as u16..=b'Z' as u16).contains(&c) { c + 32 } else { c }).collect();
@@ -282,14 +282,14 @@ fn snap_headers(vm: &mut Vm, _: &Value, args: &[Value], _: Option<&Obj>) -> JsRe
         }
         match val.view() {
             View::Str(s) => {
-                if !value_ok(s.units()) {
+                if !value_ok(&s.units()) {
                     return Ok(Value::Undefined);
                 }
-                push_line(&mut lines, nu, s.units());
+                push_line(&mut lines, &nu, &s.units());
             }
             View::Num(_) => {
                 let s = vm.to_string(&val)?;
-                push_line(&mut lines, nu, s.units());
+                push_line(&mut lines, &nu, &s.units());
             }
             View::Obj(a) => {
                 let items: Vec<JsStr> = {
@@ -301,14 +301,14 @@ fn snap_headers(vm: &mut Vm, _: &Value, args: &[Value], _: Option<&Obj>) -> JsRe
                     let mut items = Vec::with_capacity(e.len());
                     for i in 0..e.len() {
                         match e.get(i).as_ref().map(|x| x.view()) {
-                            Some(View::Str(s)) if value_ok(s.units()) => items.push(s.clone()),
+                            Some(View::Str(s)) if value_ok(&s.units()) => items.push(s.clone()),
                             _ => return Ok(Value::Undefined),
                         }
                     }
                     items
                 };
                 for it in &items {
-                    push_line(&mut lines, nu, it.units());
+                    push_line(&mut lines, &nu, &it.units());
                 }
             }
             _ => return Ok(Value::Undefined),

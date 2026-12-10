@@ -201,7 +201,7 @@ fn str_unit(_: &mut Vm, a: &[Value]) -> JsResult<Value> {
     let s = arg(a, 0);
     let k = num_of(&arg(a, 1));
     let r = match s.as_str() {
-        Some(s) if k >= 0.0 && k < s.len() as f64 => s.units()[k as usize] as f64,
+        Some(s) if k >= 0.0 && k < s.len() as f64 => s.at(k as usize) as f64,
         _ => f64::NAN,
     };
     Ok(super::number(r))

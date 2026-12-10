@@ -15,7 +15,7 @@ pub fn to_bigint(vm: &mut Vm, v: &Value) -> JsResult<Rc<BigInt>> {
     match (&prim).view() {
         View::BigInt(b) => Ok(b.clone().into()),
         View::Bool(b) => Ok(Rc::new(BigInt::from(*b as u8))),
-        View::Str(s) => match bigint::string_to_bigint(s.units()) {
+        View::Str(s) => match bigint::string_to_bigint(&s.units()) {
             Some(b) => Ok(Rc::new(b)),
             None => vm.syntax_error(&format!("Cannot convert {} to a BigInt", s.to_rust())),
         },

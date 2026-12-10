@@ -117,7 +117,7 @@ fn sort_default(vm: &mut Vm, items: &mut Vec<Value>) -> JsResult<()> {
         return sort_default_objects(vm, items);
     }
     if items.iter().all(|v| v.is_str()) {
-        items.sort_by(|a, b| a.as_str().unwrap().units().cmp(b.as_str().unwrap().units()));
+        items.sort_by(|a, b| a.as_str().unwrap().cmp(b.as_str().unwrap()));
         return Ok(());
     }
     if items.iter().all(|v| small_int(v).is_some()) {

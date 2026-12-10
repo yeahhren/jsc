@@ -57,7 +57,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                     }
                     let name = code.strs.get(*s as usize)?.units().to_vec();
                     let ns_holder = match (q > 0 && !plan.leaders[q]).then(|| &code.ops[q - 1]) {
-                        Some(Op::GetGlobal(g)) => code.strs.get(*g as usize).and_then(|n| holder_of(n.units())),
+                        Some(Op::GetGlobal(g)) => code.strs.get(*g as usize).and_then(|n| holder_of(&n.units())),
                         _ => None,
                     };
                     let cands: Vec<u32> = tni::candidates(&name, argc)

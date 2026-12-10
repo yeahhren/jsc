@@ -21,7 +21,7 @@ fn bound_compare(vm: &mut Vm, data: &Rc<CollatorData>) -> Obj {
     let f = vm.native_fn("", 2, move |vm, _, args, _| {
         let x = vm.to_string(&arg(args, 0))?;
         let y = vm.to_string(&arg(args, 1))?;
-        Ok(Value::Num(match captured.collator.as_borrowed().compare_utf16(x.units(), y.units()) {
+        Ok(Value::Num(match captured.collator.as_borrowed().compare_utf16(&x.units(), &y.units()) {
             Ordering::Less => -1.0,
             Ordering::Equal => 0.0,
             Ordering::Greater => 1.0,

@@ -135,7 +135,7 @@ fn invalid(vm: &mut Vm, msg: &str) -> JsResult<Value> {
 pub fn init(vm: &mut Vm) {
     let btoa = vm.native_fn("btoa", 1, |vm, _, args, _| {
         let s = vm.to_string(&arg(args, 0))?;
-        match encode(s.units()) {
+        match encode(&s.units()) {
             Some(v) => Ok(Value::Str(JsStr::new(v))),
             None => invalid(vm, "Invalid character"),
         }
@@ -143,10 +143,10 @@ pub fn init(vm: &mut Vm) {
     install_global(vm, "btoa", Value::Obj(btoa));
     let atob = vm.native_fn("atob", 1, |vm, _, args, _| {
         let s = vm.to_string(&arg(args, 0))?;
-        if let Some(r) = decode_fast(s.units()) {
+        if let Some(r) = decode_fast(&s.units()) {
             return Ok(Value::Str(r));
         }
-        match decode(s.units()) {
+        match decode(&s.units()) {
             Ok(v) => Ok(Value::Str(JsStr::new(v))),
             Err(DecodeError::Char) => invalid(vm, "Invalid character"),
             Err(DecodeError::Length) => invalid(vm, "The string to be decoded is not correctly encoded."),

@@ -45,6 +45,13 @@ pub fn code_point_at(units: &[u16], i: usize) -> (u32, usize) {
     (c as u32, 1)
 }
 
+pub fn code_point_at_repr(r: crate::string::Repr<'_>, i: usize) -> (u32, usize) {
+    match r {
+        crate::string::Repr::L(b) => (b[i] as u32, 1),
+        crate::string::Repr::W(u) => code_point_at(u, i),
+    }
+}
+
 fn push_code_point(out: &mut Vec<u16>, cp: u32) {
     if cp >= 0x10000 {
         let c = cp - 0x10000;
@@ -88,7 +95,7 @@ pub fn step_fast(iter: &Value, next_fn: &Value) -> Option<JsResult<Option<Value>
         if st.pos >= st.s.len() {
             return None;
         }
-        let (_, n) = code_point_at(st.s.units(), st.pos);
+        let (_, n) = code_point_at_repr(st.s.repr(), st.pos);
         let piece = st.s.slice(st.pos, st.pos + n);
         st.pos += n;
         Some(Value::Str(piece))
@@ -101,7 +108,7 @@ fn string_iterator_next(vm: &mut Vm, this: &Value) -> JsResult<Value> {
         if st.pos >= st.s.len() {
             return None;
         }
-        let (_, n) = code_point_at(st.s.units(), st.pos);
+        let (_, n) = code_point_at(&st.s.units(), st.pos);
         let piece = st.s.slice(st.pos, st.pos + n);
         st.pos += n;
         Some(piece)
@@ -150,10 +157,10 @@ fn raw(vm: &mut Vm, args: &[Value]) -> JsResult<Value> {
     let mut out: Vec<u16> = Vec::new();
     for i in 0..len {
         let seg = vm.get(&raw_obj, &PropKey::Index(i as u32))?;
-        out.extend_from_slice(vm.to_string(&seg)?.units());
+        out.extend_from_slice(&vm.to_string(&seg)?.units());
         if i + 1 < len {
             if let Some(sub) = args.get(i + 1) {
-                out.extend_from_slice(vm.to_string(sub)?.units());
+                out.extend_from_slice(&vm.to_string(sub)?.units());
             }
         }
     }

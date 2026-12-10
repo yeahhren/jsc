@@ -132,7 +132,7 @@ fn serialize(vm: &mut Vm, st: &mut State, holder: &Value, key: &PropKey, mut val
     if super::raw::is_raw_json(&value) {
         if let View::Obj(o) = (&value).view() {
             if let View::Str(s) = vm.get_str(o, "rawJSON")?.view() {
-                st.out.extend_from_slice(s.units());
+                st.out.extend_from_slice(&s.units());
                 return Ok(true);
             }
         }
@@ -161,7 +161,7 @@ fn serialize(vm: &mut Vm, st: &mut State, holder: &Value, key: &PropKey, mut val
         View::Null => push_ascii(&mut st.out, b"null"),
         View::Bool(true) => push_ascii(&mut st.out, b"true"),
         View::Bool(false) => push_ascii(&mut st.out, b"false"),
-        View::Str(s) => quote_into(&mut st.out, s.units()),
+        View::Str(s) => quote_into(&mut st.out, &s.units()),
         View::BigInt(_) => return vm.type_error("Do not know how to serialize a BigInt"),
         View::Num(n) => push_number(&mut st.out, n),
         View::Obj(o) if !o.is_callable() => {
@@ -273,8 +273,8 @@ fn serialize_object(vm: &mut Vm, st: &mut State, o: &Obj) -> JsResult<()> {
         let mark = st.out.len();
         open_item(st, first);
         match &k {
-            PropKey::Str(s) => quote_into(&mut st.out, s.units()),
-            PropKey::Index(i) => quote_into(&mut st.out, JsStr::from(i.to_string()).units()),
+            PropKey::Str(s) => quote_into(&mut st.out, &s.units()),
+            PropKey::Index(i) => quote_into(&mut st.out, &JsStr::from(i.to_string()).units()),
             PropKey::Sym(_) => quote_into(&mut st.out, &[]),
         }
         st.out.push(0x3A);

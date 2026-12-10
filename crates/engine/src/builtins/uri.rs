@@ -160,7 +160,7 @@ pub fn init(vm: &mut Vm) {
     for (name, f) in defs {
         let func = vm.native_fn(name, 1, move |vm, _, args, _| {
             let s = vm.to_string(&arg(args, 0))?;
-            f(vm, s.units())
+            f(vm, &s.units())
         });
         install_global(vm, name, Value::Obj(func));
     }

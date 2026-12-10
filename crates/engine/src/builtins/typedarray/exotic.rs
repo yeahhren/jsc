@@ -18,7 +18,7 @@ pub fn canonical_numeric(s: &JsStr) -> Option<f64> {
     if !plausible {
         return None;
     }
-    if s.units() == [b'-' as u16, b'0' as u16] {
+    if s.eq_str("-0") {
         return Some(-0.0);
     }
     let n = string_to_number(s);

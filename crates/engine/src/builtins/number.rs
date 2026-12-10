@@ -403,12 +403,12 @@ fn init_statics(vm: &mut Vm, ctor: &Obj) {
 fn init_globals(vm: &mut Vm, ctor: &Obj) {
     let parse_float = vm.native_fn("parseFloat", 1, |vm, _, args, _| {
         let s = vm.to_string(&arg(args, 0))?;
-        Ok(Value::Num(parse_float_units(s.units())))
+        Ok(Value::Num(parse_float_units(&s.units())))
     });
     let parse_int = vm.native_fn("parseInt", 2, |vm, _, args, _| {
         let s = vm.to_string(&arg(args, 0))?;
         let radix = vm.to_int32(&arg(args, 1))?;
-        Ok(Value::Num(parse_int_units(s.units(), radix)))
+        Ok(Value::Num(parse_int_units(&s.units(), radix)))
     });
     ctor.set_raw("parseFloat", Value::Obj(parse_float.clone()), crate::property::HIDDEN);
     ctor.set_raw("parseInt", Value::Obj(parse_int.clone()), crate::property::HIDDEN);

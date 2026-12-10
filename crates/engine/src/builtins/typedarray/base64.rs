@@ -237,7 +237,7 @@ fn from_base64_static(vm: &mut Vm, args: &[Value]) -> JsResult<Value> {
     let opts = options_object(vm, &arg(args, 1))?;
     let url = alphabet_option(vm, &opts)?;
     let last = last_chunk_option(vm, &opts)?;
-    let r = from_base64(s.units(), url, last, usize::MAX);
+    let r = from_base64(&s.units(), url, last, usize::MAX);
     if r.error {
         return vm.syntax_error("Invalid base64 string");
     }
@@ -252,7 +252,7 @@ fn set_from_base64(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value>
     let url = alphabet_option(vm, &opts)?;
     let last = last_chunk_option(vm, &opts)?;
     let len = super::validate_view(vm, &v)?;
-    let r = from_base64(s.units(), url, last, len);
+    let r = from_base64(&s.units(), url, last, len);
     write_bytes(&v.buffer, v.offset, &r.bytes);
     if r.error {
         return vm.syntax_error("Invalid base64 string");

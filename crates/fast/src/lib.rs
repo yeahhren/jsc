@@ -519,12 +519,12 @@ pub const GLOBAL_STRIDE: usize = std::mem::size_of::<overture_engine::fast::Glob
 pub const PROP_STRIDE: usize = overture_engine::fast_ic::PROP_CACHE_SIZE;
 
 pub fn write_globals(code: &FuncCode) -> Vec<usize> {
-    let read: std::collections::HashSet<&[u16]> = code.ops.iter().filter_map(|o| match o {
+    let read: std::collections::HashSet<std::borrow::Cow<[u16]>> = code.ops.iter().filter_map(|o| match o {
         Op::GetGlobal(i) => code.strs.get(*i as usize).map(|s| s.units()),
         _ => None,
     }).collect();
     code.ops.iter().enumerate().filter_map(|(pc, o)| match o {
-        Op::SetGlobal(i) if code.strs.get(*i as usize).is_some_and(|s| !read.contains(s.units())) => Some(pc),
+        Op::SetGlobal(i) if code.strs.get(*i as usize).is_some_and(|s| !read.contains(&s.units())) => Some(pc),
         _ => None,
     }).collect()
 }

@@ -46,7 +46,7 @@ fn collator_for(vm: &mut Vm, args: &[Value]) -> JsResult<Rc<collator::CollatorDa
 
 pub fn locale_compare(vm: &mut Vm, a: &JsStr, b: &JsStr, args: &[Value]) -> JsResult<f64> {
     let data = collator_for(vm, args)?;
-    Ok(match data.collator.as_borrowed().compare_utf16(a.units(), b.units()) {
+    Ok(match data.collator.as_borrowed().compare_utf16(&a.units(), &b.units()) {
         std::cmp::Ordering::Less => -1.0,
         std::cmp::Ordering::Equal => 0.0,
         std::cmp::Ordering::Greater => 1.0,

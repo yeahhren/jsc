@@ -350,7 +350,7 @@ fn after(vm: &mut Vm, this: &Value, result: Value, args: &[Value]) -> JsResult<(
 fn emit(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
     let ty = arg(args, 0);
     if let View::Str(s) = ty.view() {
-        if s.units() == ERROR {
+        if s.repr().eq_units(&ERROR) {
             return slow(vm, "events.emit", this, args);
         }
     }

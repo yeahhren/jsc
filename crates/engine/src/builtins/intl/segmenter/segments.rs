@@ -24,7 +24,7 @@ struct IteratorState {
 }
 
 pub fn create_segments(vm: &mut Vm, granularity: &str, string: JsStr) -> Obj {
-    let breaks = compute(granularity, string.units());
+    let breaks = compute(granularity, &string.units());
     let proto = vm.intr.protos.get(SEGMENTS).cloned().unwrap_or_else(|| vm.intr.object_proto.clone());
     new_instance(proto, SegmentsData { string, word: granularity == "word", breaks })
 }

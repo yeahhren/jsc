@@ -110,7 +110,7 @@ pub fn init(vm: &mut Vm, ctor: &Obj, proto: &Obj) {
             return vm.type_error("RegExp.prototype.source getter called on non-object");
         };
         match regexp_parts(o) {
-            Some(c) => Ok(Value::str(&escape_source(&String::from_utf16_lossy(c.source.units())))),
+            Some(c) => Ok(Value::str(&escape_source(&String::from_utf16_lossy(&c.source.units())))),
             None if vm.intr.protos.get("RegExp.prototype").is_some_and(|p| p.ptr_eq(o)) => Ok(Value::str("(?:)")),
             None => vm.type_error("RegExp.prototype.source getter called on incompatible receiver"),
         }
