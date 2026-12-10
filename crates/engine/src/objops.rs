@@ -36,6 +36,36 @@ impl ForInState {
     }
 }
 
+fn adopt_plain(target: &Obj, src: &Obj) -> bool {
+    if target.ptr_eq(src) {
+        return false;
+    }
+    let (shape, vals) = {
+        let d = src.borrow();
+        if !matches!(d.class, Class::Ordinary) || !d.props.no_indexed() {
+            return false;
+        }
+        let Some(shape) = d.props.shaped() else { return false };
+        let mut vals = Vec::with_capacity(shape.len());
+        for (k, i) in shape.keys().iter().zip(0..) {
+            let Some(p) = d.props.val_at(i) else { return false };
+            if !matches!(k, PropKey::Str(_)) || !p.enumerable() {
+                return false;
+            }
+            match p.val() {
+                Some(v) => vals.push(v.clone()),
+                None => return false,
+            }
+        }
+        (shape, vals)
+    };
+    let mut t = target.borrow_mut();
+    if !matches!(t.class, Class::Ordinary) || !t.props.extensible {
+        return false;
+    }
+    t.props.adopt_shape(shape, vals.into_iter().map(|v| Prop::data(v, ALL)))
+}
+
 pub fn forin_hint(vm: &Vm, o: &Obj, k: &JsStr) -> Option<Value> {
     let ForInHint { shape: sh, key: kw, slot } = vm.forin_hint;
     if sh == 0 || kw != k.word() {
@@ -111,6 +141,13 @@ impl Vm {
         if src.is_nullish() {
             return Ok(());
         }
+        if excluded.is_empty() {
+            if let View::Obj(so) = src.view() {
+                if adopt_plain(target, so) {
+                    return Ok(());
+                }
+            }
+        }
         let from = self.to_object(src)?;
         for key in self.own_keys(&from)? {
             if excluded.contains(&key) {
@@ -169,7 +206,7 @@ impl Vm {
                     d.proto.is_none()
                         && matches!(d.class, Class::Ordinary)
                         && d.props.no_indexed()
-                        && (0..d.props.named_count()).all(|i| d.props.get_index(i).map_or(true, |(k, p)| k.is_symbol() || !p.enumerable()))
+                        && d.props.named_iter().all(|(k, p)| k.is_symbol() || !p.enumerable())
                 };
                 if barren {
                     break;
