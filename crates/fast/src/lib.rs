@@ -3,6 +3,7 @@ pub mod pcmap;
 pub mod tier;
 pub mod plan;
 pub mod predict;
+pub mod regex;
 
 use anyhow::{anyhow, Result};
 

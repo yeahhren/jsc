@@ -767,6 +767,7 @@ fn start(root: &Rc<FuncCode>, site_table: *const usize, targets: &[u8]) {
 
 #[no_mangle]
 pub extern "C" fn ov_feature_jit() {
+    crate::regex::install();
     overture_engine::features::register_tier("jit", start);
 }
 
