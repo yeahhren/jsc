@@ -741,6 +741,15 @@ pub unsafe extern "C" fn ov_f_forof_next(vm: *mut Vm, base: *mut Value, exc: *mu
     let vm = &mut *vm;
     let stepped = match crate::generator::step_fast(vm, &*base, &*base.add(1)).or_else(|| crate::builtins::array::step_fast(vm, &*base, &*base.add(1))) {
         Some(r) => r,
+        None if matches!((&*base.add(1)).view(), View::Obj(f) if crate::builtins::collections::is_collection_next(vm, f)) => {
+            match crate::builtins::collections::iter_step(vm, &*base) {
+                Some(r) => Ok(r),
+                None => {
+                    let rec = crate::iter::IterRecord { iter: (*base).clone(), next: (*base.add(1)).clone() };
+                    vm.iterator_step(&rec)
+                }
+            }
+        }
         None => {
             let rec = crate::iter::IterRecord { iter: (*base).clone(), next: (*base.add(1)).clone() };
             vm.iterator_step(&rec)

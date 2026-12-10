@@ -1,5 +1,5 @@
 use crate::value::View;
-use super::{create_iterator, this_collection, with_table, IterKind, SetData};
+use super::{create_iterator, pin_table, this_collection, with_table, with_table_ref, IterKind, SetData};
 use crate::builtins::link_constructor;
 use crate::native::arg;
 use crate::object::{Class, Obj};
@@ -45,9 +45,10 @@ fn for_each(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
         return vm.type_error("callback is not a function");
     }
     let this_arg = arg(args, 1);
+    let _pin = pin_table(&s, false);
     let mut pos = 0;
     loop {
-        match with_table(&s, false, |t| t.entry_at(pos)).flatten() {
+        match with_table_ref(&s, false, |t| t.entry_at(pos)).flatten() {
             None => return Ok(Value::Undefined),
             Some(None) => {}
             Some(Some((k, _))) => {
@@ -127,8 +128,9 @@ fn each_other_key(vm: &mut Vm, rec: &SetRecord, f: impl FnMut(&mut Vm, Value) ->
 
 fn snapshot(s: &Obj) -> Vec<Value> {
     let mut out = Vec::new();
+    let _pin = pin_table(&s, false);
     let mut pos = 0;
-    while let Some(entry) = with_table(s, false, |t| t.entry_at(pos)).flatten() {
+    while let Some(entry) = with_table_ref(s, false, |t| t.entry_at(pos)).flatten() {
         if let Some((k, _)) = entry {
             out.push(k);
         }
@@ -138,7 +140,7 @@ fn snapshot(s: &Obj) -> Vec<Value> {
 }
 
 fn this_has(s: &Obj, v: &Value) -> bool {
-    with_table(s, false, |t| t.has(v)).unwrap_or(false)
+    with_table_ref(s, false, |t| t.has(v)).unwrap_or(false)
 }
 
 fn add_to(s: &Obj, v: Value) {
@@ -154,7 +156,7 @@ fn copy_of(vm: &mut Vm, s: &Obj) -> Obj {
 }
 
 fn size_of(s: &Obj) -> f64 {
-    with_table(s, false, |t| t.len()).unwrap_or(0) as f64
+    with_table_ref(s, false, |t| t.len()).unwrap_or(0) as f64
 }
 
 fn call_has(vm: &mut Vm, rec: &SetRecord, v: &Value) -> JsResult<bool> {
@@ -178,8 +180,9 @@ fn intersection(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
     let rec = set_record(vm, &arg(args, 0))?;
     let result = new_set(vm, None);
     if size_of(&s) <= rec.size {
+        let _pin = pin_table(&s, false);
         let mut pos = 0;
-        while let Some(entry) = with_table(&s, false, |t| t.entry_at(pos)).flatten() {
+        while let Some(entry) = with_table_ref(&s, false, |t| t.entry_at(pos)).flatten() {
             if let Some((k, _)) = entry {
                 if call_has(vm, &rec, &k)? {
                     add_to(&result, k);
@@ -203,8 +206,9 @@ fn difference(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
     let rec = set_record(vm, &arg(args, 0))?;
     let result = copy_of(vm, &s);
     if size_of(&s) <= rec.size {
+        let _pin = pin_table(&s, false);
         let mut pos = 0;
-        while let Some(entry) = with_table(&s, false, |t| t.entry_at(pos)).flatten() {
+        while let Some(entry) = with_table_ref(&s, false, |t| t.entry_at(pos)).flatten() {
             if let Some((k, _)) = entry {
                 if call_has(vm, &rec, &k)? {
                     with_table(&result, false, |t| t.delete(&k));
@@ -243,8 +247,9 @@ fn is_subset_of(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
     if size_of(&s) > rec.size {
         return Ok(Value::Bool(false));
     }
+    let _pin = pin_table(&s, false);
     let mut pos = 0;
-    while let Some(entry) = with_table(&s, false, |t| t.entry_at(pos)).flatten() {
+    while let Some(entry) = with_table_ref(&s, false, |t| t.entry_at(pos)).flatten() {
         if let Some((k, _)) = entry {
             if !call_has(vm, &rec, &k)? {
                 return Ok(Value::Bool(false));
@@ -273,8 +278,9 @@ fn is_disjoint_from(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value
     let s = this_collection(vm, this, false, "isDisjointFrom")?;
     let rec = set_record(vm, &arg(args, 0))?;
     if size_of(&s) <= rec.size {
+        let _pin = pin_table(&s, false);
         let mut pos = 0;
-        while let Some(entry) = with_table(&s, false, |t| t.entry_at(pos)).flatten() {
+        while let Some(entry) = with_table_ref(&s, false, |t| t.entry_at(pos)).flatten() {
             if let Some((k, _)) = entry {
                 if call_has(vm, &rec, &k)? {
                     return Ok(Value::Bool(false));

@@ -38,6 +38,9 @@ impl Trace for Intrinsics {
         if let Some(o) = &self.regexp_exec {
             o.trace(t);
         }
+        for o in &self.collection_next {
+            o.trace(t);
+        }
     }
 }
 

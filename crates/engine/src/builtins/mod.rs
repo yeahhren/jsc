@@ -6,7 +6,7 @@ pub(crate) mod async_from_sync;
 mod async_generator;
 pub(crate) mod bigint;
 mod boolean;
-mod collections;
+pub(crate) mod collections;
 mod console;
 mod dataview;
 mod date;

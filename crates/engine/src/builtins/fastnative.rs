@@ -796,6 +796,11 @@ pub fn install(vm: &mut Vm) {
             mark(&p, name, f);
         }
     }
+    for (proto, name, f) in super::collections::fast::entries() {
+        if let Some(p) = vm.intr.protos.get(proto).cloned() {
+            mark(&p, name, f);
+        }
+    }
 }
 
 fn inline_id(obj: &Obj, name: &str, id: u8) {

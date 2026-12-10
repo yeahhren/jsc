@@ -35,6 +35,7 @@ pub struct Intrinsics {
     pub legacy_regexp: crate::builtins::LegacyRegExp,
     pub regexp_proto: Option<Obj>,
     pub regexp_exec: Option<Obj>,
+    pub collection_next: Vec<Obj>,
 }
 
 pub struct WellKnown {
@@ -168,6 +169,7 @@ pub fn blank_realm() -> RealmState {
         legacy_regexp: Default::default(),
         regexp_proto: None,
         regexp_exec: None,
+        collection_next: Vec::new(),
         object_proto: object_proto.clone(),
         function_proto,
     };

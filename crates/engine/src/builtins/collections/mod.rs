@@ -1,10 +1,11 @@
+pub mod fast;
 mod map;
 mod set;
 mod table;
 mod weak;
 pub use weak::host_weak_kind;
 
-pub use table::Table;
+pub use table::{Pin, Table};
 
 use crate::value::View;
 use crate::builtins::iterator::{define_iterator_proto, host_state};
@@ -29,6 +30,7 @@ struct CollectionIter {
     kind: IterKind,
     is_map: bool,
     done: bool,
+    pin: Option<Pin>,
 }
 
 pub fn with_table<R>(o: &Obj, is_map: bool, f: impl FnOnce(&mut Table) -> R) -> Option<R> {
@@ -38,6 +40,19 @@ pub fn with_table<R>(o: &Obj, is_map: bool, f: impl FnOnce(&mut Table) -> R) -> 
         Class::Host(h) => h.downcast_mut::<SetData>().map(|s| f(&mut s.0)),
         _ => None,
     }
+}
+
+pub fn with_table_ref<R>(o: &Obj, is_map: bool, f: impl FnOnce(&Table) -> R) -> Option<R> {
+    let d = o.borrow();
+    match &d.class {
+        Class::Host(h) if is_map => h.downcast_ref::<MapData>().map(|m| f(&m.0)),
+        Class::Host(h) => h.downcast_ref::<SetData>().map(|s| f(&s.0)),
+        _ => None,
+    }
+}
+
+pub fn pin_table(o: &Obj, is_map: bool) -> Option<Pin> {
+    with_table_ref(o, is_map, |t| t.pin())
 }
 
 pub fn snapshot_entries(o: &Obj) -> Option<(bool, Vec<(Value, Value)>)> {
@@ -60,7 +75,7 @@ pub fn snapshot_entries(o: &Obj) -> Option<(bool, Vec<(Value, Value)>)> {
 
 pub fn this_collection(vm: &mut Vm, this: &Value, is_map: bool, method: &str) -> JsResult<Obj> {
     if let View::Obj(o) = this.view() {
-        if with_table(o, is_map, |_| ()).is_some() {
+        if with_table_ref(o, is_map, |_| ()).is_some() {
             return Ok(o.clone());
         }
     }
@@ -71,45 +86,60 @@ pub fn this_collection(vm: &mut Vm, this: &Value, is_map: bool, method: &str) ->
 pub fn create_iterator(vm: &mut Vm, target: Obj, kind: IterKind, is_map: bool) -> Value {
     let key = if is_map { "MapIterator.prototype" } else { "SetIterator.prototype" };
     let proto = vm.intr.protos.get(key).cloned().unwrap_or_else(|| vm.intr.object_proto.clone());
-    let state = CollectionIter { target, pos: 0, kind, is_map, done: false };
+    let pin = pin_table(&target, is_map);
+    let state = CollectionIter { target, pos: 0, kind, is_map, done: false, pin };
     Value::Obj(Obj::new(Some(proto), Class::Host(Box::new(state))))
 }
 
-fn iterator_next(vm: &mut Vm, this: &Value) -> JsResult<Value> {
-    let Some((target, mut pos, kind, is_map, done)) =
-        host_state::<CollectionIter, _>(this, |s| (s.target.clone(), s.pos, s.kind, s.is_map, s.done))
-    else {
-        return vm.type_error("next method called on incompatible receiver");
-    };
-    if done {
-        return Ok(vm.create_iter_result(Value::Undefined, true));
-    }
-    loop {
-        let entry = with_table(&target, is_map, |t| t.entry_at(pos)).flatten();
-        match entry {
+pub fn iter_step(vm: &mut Vm, this: &Value) -> Option<Option<Value>> {
+    let r = host_state::<CollectionIter, _>(this, |s| {
+        if s.done {
+            return None;
+        }
+        let hit = with_table_ref(&s.target, s.is_map, |t| t.next_live(s.pos).map(|(i, e)| (i, e.key.clone(), e.val.clone()))).flatten();
+        match hit {
             None => {
-                host_state::<CollectionIter, _>(this, |s| s.done = true);
-                return Ok(vm.create_iter_result(Value::Undefined, true));
+                s.done = true;
+                s.pin = None;
+                None
             }
-            Some(None) => pos += 1,
-            Some(Some((k, v))) => {
-                host_state::<CollectionIter, _>(this, |s| s.pos = pos + 1);
-                let item = match (kind, is_map) {
-                    (IterKind::Keys, _) => k,
-                    (IterKind::Values, true) => v,
-                    (IterKind::Values, false) => k,
-                    (IterKind::Entries, true) => Value::Obj(vm.new_array(vec![k, v])),
-                    (IterKind::Entries, false) => Value::Obj(vm.new_array(vec![k.clone(), k])),
-                };
-                return Ok(vm.create_iter_result(item, false));
+            Some((i, k, v)) => {
+                s.pos = i + 1;
+                Some((k, v, s.kind, s.is_map))
             }
         }
+    })?;
+    let Some((k, v, kind, is_map)) = r else { return Some(None) };
+    Some(Some(match (kind, is_map) {
+        (IterKind::Keys, _) => k,
+        (IterKind::Values, true) => v,
+        (IterKind::Values, false) => k,
+        (IterKind::Entries, true) => Value::Obj(vm.new_array(vec![k, v])),
+        (IterKind::Entries, false) => Value::Obj(vm.new_array(vec![k.clone(), k])),
+    }))
+}
+
+fn iterator_next(vm: &mut Vm, this: &Value) -> JsResult<Value> {
+    match iter_step(vm, this) {
+        None => vm.type_error("next method called on incompatible receiver"),
+        Some(None) => Ok(vm.create_iter_result(Value::Undefined, true)),
+        Some(Some(item)) => Ok(vm.create_iter_result(item, false)),
     }
 }
 
+pub fn is_collection_next(vm: &Vm, f: &Obj) -> bool {
+    vm.intr.collection_next.iter().any(|n| n.ptr_eq(f))
+}
+
 pub fn init(vm: &mut Vm) {
-    define_iterator_proto(vm, "MapIterator.prototype", "Map Iterator", iterator_next);
-    define_iterator_proto(vm, "SetIterator.prototype", "Set Iterator", iterator_next);
+    for (key, tag) in [("MapIterator.prototype", "Map Iterator"), ("SetIterator.prototype", "Set Iterator")] {
+        let ip = define_iterator_proto(vm, key, tag, iterator_next);
+        if let Some(crate::property::Slot::Data(v)) = ip.get_own(&crate::property::PropKey::name("next")).map(|p| p.into_slot()) {
+            if let Some(f) = v.as_object() {
+                vm.intr.collection_next.push(*f);
+            }
+        }
+    }
     map::init(vm);
     set::init(vm);
     weak::init(vm);

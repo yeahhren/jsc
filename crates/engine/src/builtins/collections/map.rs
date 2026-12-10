@@ -1,4 +1,4 @@
-use super::{create_iterator, this_collection, with_table, IterKind, MapData};
+use super::{create_iterator, pin_table, this_collection, with_table, with_table_ref, IterKind, MapData};
 use crate::builtins::link_constructor;
 use crate::native::arg;
 use crate::object::{Class, Obj};
@@ -47,9 +47,10 @@ fn for_each(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
         return vm.type_error("callback is not a function");
     }
     let this_arg = arg(args, 1);
+    let _pin = pin_table(&m, true);
     let mut pos = 0;
     loop {
-        match with_table(&m, true, |t| t.entry_at(pos)).flatten() {
+        match with_table_ref(&m, true, |t| t.entry_at(pos)).flatten() {
             None => return Ok(Value::Undefined),
             Some(None) => {}
             Some(Some((k, v))) => {
@@ -105,7 +106,7 @@ pub fn init(vm: &mut Vm) {
 
     vm.def_fn(&proto, "get", 1, |vm, this, args, _| {
         let m = this_collection(vm, this, true, "get")?;
-        Ok(with_table(&m, true, |t| t.get(&arg(args, 0)).cloned()).flatten().unwrap_or(Value::Undefined))
+        Ok(with_table_ref(&m, true, |t| t.get(&arg(args, 0)).cloned()).flatten().unwrap_or(Value::Undefined))
     });
     vm.def_fn(&proto, "set", 2, |vm, this, args, _| {
         let m = this_collection(vm, this, true, "set")?;
@@ -137,7 +138,7 @@ pub fn init(vm: &mut Vm) {
     });
     vm.def_fn(&proto, "has", 1, |vm, this, args, _| {
         let m = this_collection(vm, this, true, "has")?;
-        Ok(Value::Bool(with_table(&m, true, |t| t.has(&arg(args, 0))).unwrap_or(false)))
+        Ok(Value::Bool(with_table_ref(&m, true, |t| t.has(&arg(args, 0))).unwrap_or(false)))
     });
     vm.def_fn(&proto, "delete", 1, |vm, this, args, _| {
         let m = this_collection(vm, this, true, "delete")?;
@@ -150,7 +151,7 @@ pub fn init(vm: &mut Vm) {
     });
     let size = vm.native_fn("get size", 0, |vm, this, _, _| {
         let m = this_collection(vm, this, true, "size")?;
-        Ok(Value::Num(with_table(&m, true, |t| t.len()).unwrap_or(0) as f64))
+        Ok(Value::Num(with_table_ref(&m, true, |t| t.len()).unwrap_or(0) as f64))
     });
     proto.borrow_mut().props.insert(PropKey::name("size"), Prop::accessor(Some(size), None, CONFIGURABLE));
     vm.def_fn(&proto, "forEach", 1, |vm, this, args, _| for_each(vm, this, args));
