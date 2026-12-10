@@ -135,6 +135,7 @@ define_options! {
     ssa_off: Vec<String> = Vec::new(), "ssa.off", "SSA passes to skip (separated by +)";
     ssa_only: Vec<String> = Vec::new(), "ssa.only", "Compile only these functions with the SSA tier (names separated by +)";
     ssa_licm: bool = true, "ssa.licm", "Hoist loop-invariant checks and loads in the ssa tier";
+    ssa_osr: bool = true, "ssa.osr", "Enter the ssa tier at hot loop headers";
     ssa_spec: bool = true, "ssa.spec", "Let the ssa tier speculate on profile hints";
     ssa_landing_test: bool = false, "ssa.landing-test", "Run hot functions through the generic landing entry instead of quick code (testing)";
 

@@ -84,6 +84,8 @@ pub struct Lower<'a, 'b> {
     exc: StackSlot,
     tmp: StackSlot,
     frame: StackSlot,
+    osr_frame: Option<Value>,
+    osr_xfer: Option<Value>,
     xfer: StackSlot,
     undef_ss: StackSlot,
     gen: Option<StackSlot>,
@@ -127,6 +129,9 @@ impl<'a, 'b> Lower<'a, 'b> {
                 has_gen = true;
                 win_n = win_n.max(pops as usize + 1).max(pushes as usize + 1);
             }
+            if let Kind::VecLoop(k) = n.kind {
+                win_n = win_n.max((k & 0xff) as usize + 1);
+            }
         }
         let win = slot(&mut b, win_n);
         let exc = slot(&mut b, 1);
@@ -166,6 +171,8 @@ impl<'a, 'b> Lower<'a, 'b> {
             exc,
             tmp,
             frame,
+            osr_frame: None,
+            osr_xfer: None,
             xfer,
             undef_ss,
             gen,
@@ -240,6 +247,14 @@ impl<'a, 'b> Lower<'a, 'b> {
 
     fn is_num(&mut self, v: Value) -> Value {
         self.b.ins().icmp_imm(IntCC::UnsignedLessThan, v, NUM_LIMIT as i64)
+    }
+
+    fn not_num(&mut self, v: Value) -> Value {
+        self.b.ins().icmp_imm(IntCC::UnsignedGreaterThanOrEqual, v, NUM_LIMIT as i64)
+    }
+
+    fn box_f64(&mut self, x: Value) -> Value {
+        self.b.ins().bitcast(types::I64, MemFlagsData::new(), x)
     }
 
     fn f(&mut self, v: Value) -> Value {
@@ -615,12 +630,162 @@ impl<'a, 'b> Lower<'a, 'b> {
         (o, ii, ep, kind)
     }
 
-    fn inline_getelem(&mut self, n: NodeId, a: Value, k: Value) -> Value {
+    fn push_num(&mut self, n: NodeId, e: Edge, xe: Edge) -> Value {
         let l = self.layout.unwrap();
+        let a = self.val(e);
+        let xw = self.val(xe);
+        let x = self.f(xw);
+        let checked = matches!(self.g.kind(e.node()), Kind::CheckShape { .. }) && self.optr.contains_key(&e.node());
+        let o = if checked {
+            self.optr(e)
+        } else {
+            let t = self.b.ins().ushr_imm(a, TAG_SHIFT as i64);
+            let nobj = self.b.ins().icmp_imm(IntCC::NotEqual, t, T_OBJ as i64);
+            self.exit_if(nobj, n);
+            self.obj_ptr(a)
+        };
+        let m = self.meta;
+        let arr = self.b.ins().load(types::I8, m, o, l.array as i32);
+        let noarr = self.b.ins().icmp_imm(IntCC::Equal, arr, 0);
+        self.exit_if(noarr, n);
+        let ext = self.b.ins().load(types::I8, m, o, l.extensible as i32);
+        let noext = self.b.ins().icmp_imm(IntCC::Equal, ext, 0);
+        self.exit_if(noext, n);
+        let dict = self.b.ins().load(types::I64, m, o, l.dict as i32);
+        let isd = self.b.ins().icmp_imm(IntCC::NotEqual, dict, 0);
+        self.exit_if(isd, n);
+        let vp = self.b.ins().load(types::I64, m, o, l.vals_ptr as i32);
+        let lenw = self.b.ins().load(types::I64, self.heap, vp, 0);
+        let bad = self.not_num(lenw);
+        self.exit_if(bad, n);
+        let fl = self.b.ins().load(types::I8, self.heap, vp, l.prop_flags as i32);
+        let wr = self.b.ins().band_imm(fl, WRITABLE as i64);
+        let ro = self.b.ins().icmp_imm(IntCC::Equal, wr, 0);
+        self.exit_if(ro, n);
+        let elen = self.b.ins().load(types::I64, m, o, l.elems_len as i32);
+        let lenf = self.b.ins().fcvt_from_sint(types::F64, elen);
+        let lf = self.f(lenw);
+        let same = self.b.ins().fcmp(FloatCC::Equal, lenf, lf);
+        let differ = self.b.ins().icmp_imm(IntCC::Equal, same, 0);
+        self.exit_if(differ, n);
+        let ek = self.b.ins().load(types::I8, m, o, l.elems_kind as i32);
+        let k2 = self.b.ins().icmp_imm(IntCC::Equal, ek, 2);
+        self.exit_if(k2, n);
+        let join = self.b.create_block();
+        self.b.append_block_param(join, types::I64);
+        let fast = self.b.create_block();
+        let grow = self.b.create_block();
+        self.b.set_cold_block(grow);
+        let ecap = self.b.ins().load(types::I64, m, o, l.elems_cap as i32);
+        let room = self.b.ins().icmp(IntCC::UnsignedLessThan, elen, ecap);
+        self.b.ins().brif(room, fast, &[], grow, &[]);
+        self.b.switch_to_block(fast);
+        let ep = self.b.ins().load(types::I64, m, o, l.elems_ptr as i32);
+        let kd = self.b.create_block();
+        let kn = self.b.create_block();
+        let ki = self.b.create_block();
+        let kiok = self.b.create_block();
+        let kv = self.b.create_block();
+        let cont = self.b.create_block();
+        let isdbl = self.b.ins().icmp_imm(IntCC::Equal, ek, 1);
+        self.b.ins().brif(isdbl, kd, &[], kn, &[]);
+        self.b.switch_to_block(kd);
+        let off = self.b.ins().ishl_imm(elen, 3);
+        let slot = self.b.ins().iadd(ep, off);
+        self.b.ins().store(self.heap, xw, slot, 0);
+        self.b.ins().jump(cont, &[]);
+        self.b.switch_to_block(kn);
+        let isint = self.b.ins().icmp_imm(IntCC::Equal, ek, 3);
+        self.b.ins().brif(isint, ki, &[], kv, &[]);
+        self.b.switch_to_block(ki);
+        let xi = self.b.ins().fcvt_to_sint_sat(types::I32, x);
+        let back = self.b.ins().fcvt_from_sint(types::F64, xi);
+        let bb = self.box_f64(back);
+        let exact = self.b.ins().icmp(IntCC::Equal, bb, xw);
+        let nm = self.b.ins().icmp_imm(IntCC::NotEqual, xi, i32::MIN as i64);
+        let iok = self.b.ins().band(exact, nm);
+        self.b.ins().brif(iok, kiok, &[], grow, &[]);
+        self.b.switch_to_block(kiok);
+        let off = self.b.ins().ishl_imm(elen, 2);
+        let slot = self.b.ins().iadd(ep, off);
+        self.b.ins().store(self.heap, xi, slot, 0);
+        self.b.ins().jump(cont, &[]);
+        self.b.switch_to_block(kv);
+        let off = self.b.ins().ishl_imm(elen, 3);
+        let slot = self.b.ins().iadd(ep, off);
+        self.b.ins().store(self.heap, xw, slot, 0);
+        self.b.ins().jump(cont, &[]);
+        self.b.switch_to_block(cont);
+        let nl = self.b.ins().iadd_imm(elen, 1);
+        self.b.ins().store(m, nl, o, l.elems_len as i32);
+        let n1 = self.b.ins().fcvt_from_sint(types::F64, nl);
+        self.b.ins().store(self.heap, n1, vp, 0);
+        let n1w = self.box_f64(n1);
+        self.b.ins().jump(join, &[n1w.into()]);
+        self.b.switch_to_block(grow);
+        let (d0, d1) = (self.w(0), self.w(1));
+        self.st(a, d0, 0);
+        self.st(xw, d1, 0);
+        let vm = self.vm;
+        self.call("ov_f_arraypush", &[vm, d0]);
+        let o2 = self.obj_ptr(a);
+        let vp2 = self.b.ins().load(types::I64, m, o2, l.vals_ptr as i32);
+        let n2 = self.b.ins().load(types::I64, self.heap, vp2, 0);
+        self.b.ins().jump(join, &[n2.into()]);
+        self.b.switch_to_block(join);
+        self.b.block_params(join)[0]
+    }
+
+    fn hof_elem(&mut self, a: Value, k: Value) -> (Value, Value) {
+        let fin = self.b.create_block();
+        self.b.append_block_param(fin, types::I8);
+        self.b.append_block_param(fin, types::I64);
+        let fj = self.b.create_block();
+        self.b.append_block_param(fj, types::I64);
+        let slow = self.b.create_block();
+        self.b.set_cold_block(slow);
+        self.elem_fast(a, k, slow, fj);
+        self.b.switch_to_block(slow);
+        let (d0, d1) = (self.w(0), self.w(1));
+        self.st(a, d0, 0);
+        self.st(k, d1, 0);
+        let vm = self.vm;
+        let st = self.call("ov_f_hofelem", &[vm, d0]).unwrap();
+        let ok = self.b.ins().icmp_imm(IntCC::Equal, st, 0);
+        let r = self.ld(d0, 0);
+        self.b.ins().jump(fin, &[ok.into(), r.into()]);
+        self.b.switch_to_block(fj);
+        let w = self.b.block_params(fj)[0];
+        let one = self.b.ins().iconst(types::I8, 1);
+        self.b.ins().jump(fin, &[one.into(), w.into()]);
+        self.b.switch_to_block(fin);
+        let p = self.b.block_params(fin);
+        (p[0], p[1])
+    }
+
+    fn inline_getelem(&mut self, n: NodeId, a: Value, k: Value) -> Value {
         let join = self.b.create_block();
         self.b.append_block_param(join, types::I64);
         let slow = self.b.create_block();
         self.b.set_cold_block(slow);
+        self.elem_fast(a, k, slow, join);
+        self.b.switch_to_block(slow);
+        let (d0, d1) = (self.w(0), self.w(1));
+        self.st(a, d0, 0);
+        self.st(k, d1, 0);
+        let e = self.exc_addr();
+        let vm = self.vm;
+        let st = self.call("ov_f_getelem_ic", &[vm, d0, e]).unwrap();
+        self.check(st, n, Some((0, 2)));
+        let d = self.w(0);
+        let r = self.ld(d, 0);
+        self.b.ins().jump(join, &[r.into()]);
+        self.b.switch_to_block(join);
+        self.b.block_params(join)[0]
+    }
+
+    fn elem_fast(&mut self, a: Value, k: Value, slow: ir::Block, join: ir::Block) {
+        let l = self.layout.unwrap();
         let (_, ii, ep, kind) = self.elem_head(&l, a, k, slow);
         let valb = self.b.create_block();
         let notval = self.b.create_block();
@@ -665,19 +830,6 @@ impl<'a, 'b> Lower<'a, 'b> {
         let xf = self.b.ins().fcvt_from_sint(types::F64, xi);
         let xw = self.i(xf);
         self.b.ins().jump(join, &[xw.into()]);
-        self.b.switch_to_block(slow);
-        let (d0, d1) = (self.w(0), self.w(1));
-        self.st(a, d0, 0);
-        self.st(k, d1, 0);
-        let e = self.exc_addr();
-        let vm = self.vm;
-        let st = self.call("ov_f_getelem_ic", &[vm, d0, e]).unwrap();
-        self.check(st, n, Some((0, 2)));
-        let d = self.w(0);
-        let r = self.ld(d, 0);
-        self.b.ins().jump(join, &[r.into()]);
-        self.b.switch_to_block(join);
-        self.b.block_params(join)[0]
     }
 
     fn inline_setelem(&mut self, n: NodeId, a: Value, k: Value, v: Value, vty: SpecType) -> Value {
@@ -1138,7 +1290,7 @@ impl<'a, 'b> Lower<'a, 'b> {
         };
         let w = self.b.ins().load(types::I64, self.heap, vp, (idx * l.prop_size) as i32);
         if num {
-            let big = self.b.ins().icmp_imm(IntCC::UnsignedGreaterThanOrEqual, w, NUM_LIMIT as i64);
+            let big = self.not_num(w);
             self.exit_if(big, n);
             self.numeric.insert(n);
             return w;
@@ -1174,7 +1326,7 @@ impl<'a, 'b> Lower<'a, 'b> {
         let sp = self.b.ins().band_imm(a, PTR_MASK as i64);
         let len = self.b.ins().load(types::I32, T, sp, 8);
         let lf = self.b.ins().fcvt_from_uint(types::F64, len);
-        let lw = self.b.ins().bitcast(types::I64, MemFlagsData::new(), lf);
+        let lw = self.box_f64(lf);
         self.b.ins().jump(join, &[lw.into()]);
         self.b.switch_to_block(objb);
         let o = self.obj_ptr(a);
@@ -1251,7 +1403,7 @@ impl<'a, 'b> Lower<'a, 'b> {
         let hole = self.b.ins().icmp_imm(IntCC::Equal, xi, HOLE_INT as i64);
         self.exit_if(hole, n);
         let xf = self.b.ins().fcvt_from_sint(types::F64, xi);
-        let xw = self.b.ins().bitcast(types::I64, MemFlagsData::new(), xf);
+        let xw = self.box_f64(xf);
         self.b.ins().jump(join, &[xw.into()]);
         self.b.switch_to_block(join);
         self.b.block_params(join)[0]
@@ -1417,6 +1569,24 @@ impl<'a, 'b> Lower<'a, 'b> {
                 let u = self.addr(us, 0);
                 let a = self.b.ins().select(inr, p, u);
                 Some(self.ld(a, 0))
+            }
+            Kind::OsrLoad(k) => {
+                let k = *k as usize;
+                let nl = self.lay.mem_of.len();
+                let (fr, xf) = (self.osr_frame.unwrap(), self.osr_xfer.unwrap());
+                if k < nl {
+                    if let Some(m) = self.lay.mem_of[k] {
+                        Some(self.b.ins().load(types::I64, T, fr, (m * 8) as i32))
+                    } else if let Some(x) = self.lay.xfer_of[k] {
+                        let f = self.b.ins().load(types::F64, T, xf, (x * 8) as i32);
+                        let w = self.box_f64(f);
+                        Some(self.canon(w))
+                    } else {
+                        Some(self.i64c(UNDEFINED_BITS as i64))
+                    }
+                } else {
+                    Some(self.b.ins().load(types::I64, T, fr, ((self.lay.nmem + k - nl) * 8) as i32))
+                }
             }
             Kind::Param | Kind::ExcValue => None,
             Kind::Special(k) => {
@@ -1730,9 +1900,63 @@ impl<'a, 'b> Lower<'a, 'b> {
                 }
             }
             Kind::Proj(_) => self.vals[n.idx()],
+            Kind::PushNum => {
+                let r = self.push_num(n, node.kids[0], node.kids[1]);
+                self.optr.clear();
+                Some(r)
+            }
+            Kind::HofGuard(id) => {
+                let v = self.val(node.kids[0]);
+                let d = self.w(0);
+                self.st(v, d, 0);
+                let kc = self.i32c(*id as i64);
+                let ok = self.call("ov_f_hofguard", &[vm, d, kc]).unwrap();
+                Some(self.b.ins().icmp_imm(IntCC::NotEqual, ok, 0))
+            }
+            Kind::HofElem => {
+                let a = self.val(node.kids[0]);
+                let k = self.val(node.kids[1]);
+                let (ok, v) = self.hof_elem(a, k);
+                let projs: Vec<NodeId> = self
+                    .g
+                    .block(node.block)
+                    .insts
+                    .iter()
+                    .copied()
+                    .filter(|&m| matches!(self.g.kind(m), Kind::Proj(_)) && self.g.node(m).kids[0].node() == n)
+                    .collect();
+                for m in projs {
+                    self.vals[m.idx()] = Some(v);
+                }
+                Some(ok)
+            }
+            Kind::VecLoop(k) => {
+                self.put(&node.kids, 0);
+                let base = self.w(0);
+                let kv = self.i32c(*k as i64);
+                let e = self.exc_addr();
+                let ctx = self.ctx;
+                let st = self.call("ov_f_vecloop", &[vm, ctx, kv, base, e]).unwrap();
+                let projs: Vec<(NodeId, usize)> = self
+                    .g
+                    .block(node.block)
+                    .insts
+                    .iter()
+                    .filter_map(|&m| match self.g.kind(m) {
+                        Kind::Proj(i) if self.g.node(m).kids[0].node() == n => Some((m, *i as usize)),
+                        _ => None,
+                    })
+                    .collect();
+                for (m, i) in projs {
+                    let a = self.w(i);
+                    let v = self.ld(a, 0);
+                    self.vals[m.idx()] = Some(v);
+                }
+                Some(self.b.ins().icmp_imm(IntCC::Equal, st, 0))
+            }
             Kind::CheckNum => {
                 let a = self.val(node.kids[0]);
-                let bad = self.b.ins().icmp_imm(IntCC::UnsignedGreaterThanOrEqual, a, NUM_LIMIT as i64);
+                let bad = self.not_num(a);
                 self.exit_if(bad, n);
                 self.numeric.insert(node.kids[0].node());
                 Some(a)
@@ -1780,7 +2004,7 @@ impl<'a, 'b> Lower<'a, 'b> {
                     None => None,
                 };
                 let r = self.intr_calc(*id as i64, x, y);
-                let rb = self.b.ins().bitcast(types::I64, MemFlagsData::new(), r);
+                let rb = self.box_f64(r);
                 let rb = self.canon(rb);
                 Some(rb)
             }
@@ -1905,6 +2129,10 @@ impl<'a, 'b> Lower<'a, 'b> {
         self.args = p[2];
         self.argc = p[3];
         self.out = p[4];
+        if p.len() >= 7 {
+            self.osr_frame = Some(p[5]);
+            self.osr_xfer = Some(p[6]);
+        }
         if let Some(cp) = self.ctx_code {
             let rs = self.b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 40, 3));
             let nc = self.b.ins().stack_addr(types::I64, rs, 0);

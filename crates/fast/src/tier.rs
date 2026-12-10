@@ -236,7 +236,7 @@ impl Worker {
         let r = overture_base::crash::guarded(AssertUnwindSafe(|| {
             if !is_osr && crate::ssa::wanted(fc) {
                 let mut j = crate::ssa::Jit { module: &mut self.module, ctx: &mut self.ctx, fbc: &mut self.fbc, helpers: &self.helpers, cc: self.cc, frontend: self.frontend, counter: &mut self.counter };
-                match crate::ssa::compile_jit(&mut j, fc, &a.sites, owner, a.outer.as_deref()) {
+                match crate::ssa::compile_jit(&mut j, fc, &a.sites, owner, a.outer.as_deref(), None) {
                     Ok(f) => return Ok(f),
                     Err(e) => {
                         if verbose() {
@@ -257,7 +257,41 @@ impl Worker {
         }
     }
 
+    fn ssa_osr(&mut self, a: &Attempt, owner: usize) -> Option<usize> {
+        let Some((pc, None)) = a.osr.as_ref() else { return None };
+        let fc = unsafe { &*(a.fc as *const FuncCode) };
+        if !crate::ssa::wanted(fc) || !overture_base::options().ssa_osr {
+            return None;
+        }
+        let pc = *pc;
+        let r = overture_base::crash::guarded(AssertUnwindSafe(|| {
+            let mut j = crate::ssa::Jit { module: &mut self.module, ctx: &mut self.ctx, fbc: &mut self.fbc, helpers: &self.helpers, cc: self.cc, frontend: self.frontend, counter: &mut self.counter };
+            crate::ssa::compile_jit(&mut j, fc, &a.sites, owner, a.outer.as_deref(), Some(pc))
+        }));
+        match r {
+            Ok(Ok(f)) => Some(f),
+            Ok(Err(e)) => {
+                if verbose() {
+                    overture_base::log::debug("tier", format_args!("ssa: osr of {} stays on quick code: {e}", fc.name.to_string()));
+                }
+                None
+            }
+            Err(_) => {
+                self.ctx = self.module.make_context();
+                self.fbc = FunctionBuilderContext::new();
+                None
+            }
+        }
+    }
+
     fn run(&mut self, attempts: Vec<Attempt>, owner: usize, cancel: &AtomicBool) -> (std::result::Result<Output, String>, Option<Arc<Feedback>>) {
+        if attempts.iter().any(|a| a.osr.is_some()) {
+            for a in attempts.iter() {
+                if let Some(f) = self.ssa_osr(a, owner) {
+                    return (Ok(Output::Quick(f)), Some(a.sites.fb.clone()));
+                }
+            }
+        }
         let mut last = String::from("no attempt");
         for a in attempts {
             if cancel.load(Ordering::Acquire) {

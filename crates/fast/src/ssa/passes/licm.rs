@@ -76,16 +76,13 @@ pub fn run(g: &mut Graph) {
                 }
             }
         }
-        if !ok {
-            continue;
-        }
         let mut fs: Option<FsId> = None;
         let blocks: Vec<BlockId> = order.iter().copied().filter(|b| body.contains(b) && latches.iter().all(|l| dominates(&idom, *b, *l))).collect();
         for b in blocks {
             let insts = g.blocks[b.idx()].insts.clone();
             for n in insts {
                 let node = &g.nodes[n.idx()];
-                if node.dead || !hoistable(&node.kind, &written) {
+                if node.dead || !hoistable(&node.kind, &written) || (!ok && node.kind != Kind::CheckNum) {
                     continue;
                 }
                 if node.kids.iter().any(|e| body.contains(&g.nodes[e.node().idx()].block)) {

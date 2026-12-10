@@ -77,7 +77,7 @@ pub fn literal_width(code: &FuncCode, plan: &Plan, pc: usize) -> usize {
     n.min(64)
 }
 
-pub fn build(code: &FuncCode, plan: &Plan, sites: &SiteAddrs) -> R<Graph> {
+pub fn build(code: &FuncCode, plan: &Plan, sites: &SiteAddrs, osr: Option<usize>) -> R<Graph> {
     if plan.env_mode {
         return unsupported("env mode");
     }
@@ -99,6 +99,7 @@ pub fn build(code: &FuncCode, plan: &Plan, sites: &SiteAddrs) -> R<Graph> {
         }
     }
     let mut g = Graph::new();
+    g.osr = osr.map(|p| p as u32);
     g.length_idx =
         code.strs.iter().position(|s| s.units().iter().copied().eq("length".encode_utf16())).map(|i| i as u32);
     let entry = g.entry;
@@ -257,6 +258,31 @@ impl<'a> Builder<'a> {
         let undef = Edge::of(self.g.undef);
         self.locals = vec![undef; self.nl];
         self.stack.clear();
+        if let Some(opc) = self.g.osr {
+            let opc = opc as usize;
+            if opc >= n || !plan.leaders[opc] || plan.depth[opc] < 0 || plan.try_at.get(opc).copied().flatten().is_some() {
+                return unsupported("osr pc");
+            }
+            for l in 0..self.nl {
+                let v = self.emit(opc, Kind::OsrLoad(l as u32), vec![]);
+                self.locals[l] = Edge::of(v);
+            }
+            for s in 0..plan.depth[opc] as usize {
+                let v = self.emit(opc, Kind::OsrLoad((self.nl + s) as u32), vec![]);
+                self.push(v);
+            }
+            if let Some(da) = plan.entry_da.get(&opc).cloned() {
+                for l in 0..self.nl {
+                    if self.spec_local(l) && da.get(l / 64).is_some_and(|w| w >> (l % 64) & 1 == 1) {
+                        let v = self.locals[l];
+                        self.check_num(opc, v);
+                    }
+                }
+            }
+            let t = self.target(opc)?;
+            self.finish(Term::Jump(t));
+            return self.drain();
+        }
         for l in 0..self.nl {
             if plan.locals[l].sid == FN_SID && plan.locals[l].tdz {
                 self.locals[l] = self.konst(EMPTY_BITS);
@@ -278,6 +304,12 @@ impl<'a> Builder<'a> {
         }
         let t = self.target(0)?;
         self.finish(Term::Jump(t));
+        self.drain()
+    }
+
+    fn drain(&mut self) -> R<()> {
+        let plan = self.plan;
+        let n = self.code.ops.len();
         let mut done = std::collections::HashSet::new();
         while let Some(s) = self.pending.pop() {
             if !done.insert(s) {
@@ -455,6 +487,10 @@ impl<'a> Builder<'a> {
         self.stack.pop();
         self.stack.push(v);
         true
+    }
+
+    fn spec_local(&self, l: usize) -> bool {
+        self.plan.spec && overture_base::options().ssa_spec && self.plan.spec_class.get(l).copied().unwrap_or(false)
     }
 
     fn obj_root(&self, mut n: NodeId) -> NodeId {
@@ -639,6 +675,11 @@ impl<'a> Builder<'a> {
                     if plan.locals[l].tdz && self.check_empty(pc, v) {
                         return Ok(true);
                     }
+                    if self.spec_local(l) {
+                        let v = self.locals[l];
+                        self.check_num(pc, v);
+                    }
+                    let v = self.locals[l];
                     self.stack.push(v);
                 }
                 None => {
@@ -659,6 +700,10 @@ impl<'a> Builder<'a> {
                             if self.check_empty(pc, old) {
                                 return Ok(true);
                             }
+                        }
+                        if self.spec_local(l) {
+                            let v = self.peek(0);
+                            self.check_num(pc, v);
                         }
                         let v = self.pop()?;
                         self.locals[l] = v;
@@ -787,7 +832,8 @@ impl<'a> Builder<'a> {
                 let c = Self::binop_code(op).unwrap();
                 let (a, b) = (self.peek(1), self.peek(0));
                 let both = self.known_number(a) && self.known_number(b);
-                let arith = overture_base::options().ssa_spec && (1..=3).contains(&c);
+                let one = self.known_number(a) || self.known_number(b);
+                let arith = overture_base::options().ssa_spec && ((1..=3).contains(&c) || (c == 0 && one));
                 if c <= 3 && (both || arith || self.hint_num(pc)) {
                     self.check_num(pc, a);
                     self.check_num(pc, b);
@@ -874,6 +920,21 @@ impl<'a> Builder<'a> {
             }
             Op::Call(argc) => {
                 let site = self.site(&self.sites.calls, self.rank[pc].0, "call")?;
+                if self.inline_props && *argc == 1 {
+                    let id = unsafe { std::ptr::read_volatile((site as usize + overture_engine::fast::CC_INTR as usize) as *const u32) };
+                    let nobj = unsafe { std::ptr::read_volatile((site as usize + overture_engine::fast::CC_NOBJ as usize) as *const u64) };
+                    let x = self.peek(0);
+                    if site != 0 && id == 32 && nobj != 0 && self.known_number(x) {
+                        let f = self.peek(2);
+                        self.emit(pc, Kind::CheckCallee(nobj), vec![f]);
+                        let this = self.peek(1);
+                        let x = self.peek(0);
+                        let r = self.emit(pc, Kind::PushNum, vec![this, x]);
+                        self.popn(3)?;
+                        self.push(r);
+                        return Ok(false);
+                    }
+                }
                 if self.inline_props {
                     if let Some(id) = crate::ssa::lower::intr_known(*argc, site) {
                         let nobj = unsafe { std::ptr::read_volatile((site as usize + overture_engine::fast::CC_NOBJ as usize) as *const u64) };
@@ -931,6 +992,41 @@ impl<'a> Builder<'a> {
                 self.pop()?;
                 let st = self.target(*slow as usize)?;
                 return self.fall(pc, cond, st);
+            }
+            Op::HofGuard(id, t) => {
+                let v = self.peek(0);
+                let c = self.emit(pc, Kind::HofGuard(*id), vec![v]);
+                let ft = self.target(*t as usize)?;
+                let tt = self.target(pc + 1)?;
+                self.finish(Term::Branch { cond: Edge::of(c), t: tt, f: ft });
+                return Ok(true);
+            }
+            Op::HofElem(t) => {
+                let kids = self.popn(2)?;
+                let st = self.emit(pc, Kind::HofElem, kids);
+                let p = self.g.add_node(self.cur, Kind::Proj(0), vec![Edge::of(st)], pc as u32);
+                let ft = self.target(*t as usize)?;
+                self.push(p);
+                let tt = self.target(pc + 1)?;
+                self.finish(Term::Branch { cond: Edge::of(st), t: tt, f: ft });
+                return Ok(true);
+            }
+            Op::VecLoop(k, t) => {
+                let m = (*k & 0xff) as usize;
+                let r = ((*k >> 8) & 0xff) as usize;
+                let kids = self.popn(m)?;
+                let st = self.emit(pc, Kind::VecLoop(*k), kids);
+                let mut outs = Vec::new();
+                for i in 0..r {
+                    outs.push(self.g.add_node(self.cur, Kind::Proj(i as u8), vec![Edge::of(st)], pc as u32));
+                }
+                let ft = self.target(*t as usize)?;
+                for o in outs {
+                    self.push(o);
+                }
+                let tt = self.target(pc + 1)?;
+                self.finish(Term::Branch { cond: Edge::of(st), t: tt, f: ft });
+                return Ok(true);
             }
             _ => match crate::plan::generic_effect(op) {
                 Some((pops, pushes)) => {

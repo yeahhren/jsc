@@ -101,6 +101,7 @@ pub struct Graph {
     pub undef: NodeId,
     pub exc: NodeId,
     pub length_idx: Option<u32>,
+    pub osr: Option<u32>,
     pub entry_states: std::collections::HashMap<BlockId, FsId>,
 }
 
@@ -113,7 +114,7 @@ impl Graph {
             entry: BlockId(0),
             undef: NodeId(0),
             exc: NodeId(0),
-            length_idx: None, entry_states: std::collections::HashMap::new(),
+            length_idx: None, osr: None, entry_states: std::collections::HashMap::new(),
         };
         let e = g.add_block(None);
         g.entry = e;

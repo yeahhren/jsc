@@ -99,6 +99,7 @@ pub enum Kind {
     Const(u64),
     Param,
     Arg(u32),
+    OsrLoad(u32),
     Special(u8),
     LoadThis,
     Str(u32),
@@ -130,6 +131,10 @@ pub enum Kind {
     SetOuter(u32, u32),
     Generic { pc: u32, pops: u8, pushes: u8 },
     Proj(u8),
+    VecLoop(u32),
+    HofGuard(u32),
+    HofElem,
+    PushNum,
     CheckNum,
     CheckShape { shape: u64, named: bool },
     GetByOffset { idx: u32, holder: u64, hshape: u64, num: bool },
@@ -157,7 +162,7 @@ pub enum Own {
 impl Kind {
     pub fn repr(&self) -> Repr {
         match self {
-            Kind::Truthy | Kind::IsNullish | Kind::IsUndef | Kind::GuardCode(_) | Kind::GuardProp(_) => Repr::Bool,
+            Kind::Truthy | Kind::IsNullish | Kind::IsUndef | Kind::GuardCode(_) | Kind::GuardProp(_) | Kind::VecLoop(_) | Kind::HofGuard(_) | Kind::HofElem => Repr::Bool,
             Kind::SetGlobal(_)
             | Kind::InitProp { .. }
             | Kind::ArrayPush
@@ -210,12 +215,13 @@ impl Kind {
                 | Kind::LoadElem
                 | Kind::LoadGlobal { .. }
                 | Kind::CheckCallee(_)
+                | Kind::PushNum
         )
     }
 
     pub fn writes_heap(&self) -> bool {
         self.may_throw() && !matches!(self, Kind::Binop(_) | Kind::Cmp(_) | Kind::Unop(_))
-            || matches!(self, Kind::ArrayPush | Kind::NewObject(_) | Kind::NewArray | Kind::Closure(_))
+            || matches!(self, Kind::ArrayPush | Kind::NewObject(_) | Kind::NewArray | Kind::Closure(_) | Kind::VecLoop(_) | Kind::HofElem | Kind::PushNum)
     }
 
     pub fn pure(&self) -> bool {
@@ -241,8 +247,9 @@ impl Kind {
             | Kind::GetProp { .. }
             | Kind::SetProp { .. }
             | Kind::GetElem
+            | Kind::HofElem
             | Kind::SetElem => Own::Consume,
-            Kind::Call { .. } | Kind::New(_) | Kind::SetOuter(..) | Kind::Generic { .. } => Own::Consume,
+            Kind::Call { .. } | Kind::New(_) | Kind::SetOuter(..) | Kind::Generic { .. } | Kind::VecLoop(_) => Own::Consume,
             Kind::InitProp { .. } | Kind::ArrayPush | Kind::PutByOffset { .. } => {
                 if i == 0 {
                     Own::Borrow
@@ -264,7 +271,7 @@ impl Kind {
         match self {
             Kind::Const(b) => SpecType::of_bits(*b),
             Kind::NumBinop(_) | Kind::CheckNum | Kind::GetLength | Kind::Intrinsic(_) => SpecType::NUMBER,
-            Kind::GetByOffset { num: true, .. } => SpecType::NUMBER,
+            Kind::GetByOffset { num: true, .. } | Kind::PushNum => SpecType::NUMBER,
             Kind::NumCmp(_) | Kind::Cmp(_) | Kind::Not => SpecType::BOOL,
             Kind::NewObject(_) => SpecType::OBJ_ORDINARY,
             Kind::NewArray => SpecType::ARRAY,

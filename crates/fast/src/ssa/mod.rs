@@ -60,10 +60,10 @@ fn state_pcs(g: &ir::Graph) -> Vec<usize> {
     pcs
 }
 
-pub fn build_graph(fc: &FuncCode, plan: &crate::plan::Plan, sites: &SiteAddrs) -> Result<ir::Graph> {
+pub fn build_graph(fc: &FuncCode, plan: &crate::plan::Plan, sites: &SiteAddrs, osr: Option<usize>) -> Result<ir::Graph> {
     let name = fc.name.to_string();
     let verify = overture_base::options().ssa_verify;
-    let mut g = build::build(fc, plan, sites).map_err(|e| anyhow!(e))?;
+    let mut g = build::build(fc, plan, sites, osr).map_err(|e| anyhow!(e))?;
     if dump_on("build", &name) {
         eprintln!("{}", ir::print::print(&g, &format!("{name} after build")));
     }
@@ -105,12 +105,13 @@ fn define_ssa(
     ctx_code: Option<usize>,
 ) -> Result<FuncId> {
     *j.counter += 1;
-    let id = j.module.declare_function(&format!("ov_ssa_{}", j.counter), Linkage::Local, &emit::fast_sig(j.cc))?;
+    let sig = if g.osr.is_some() { emit::osr_sig(j.cc) } else { emit::fast_sig(j.cc) };
+    let id = j.module.declare_function(&format!("ov_ssa_{}", j.counter), Linkage::Local, &sig)?;
     j.ctx.clear();
     if crate::pcmap::enabled() {
         crate::pcmap::start(j.ctx);
     }
-    j.ctx.func.signature = emit::fast_sig(j.cc);
+    j.ctx.func.signature = sig;
     let frontend = j.frontend;
     let lay = lower::Layout::new(plan);
     {
@@ -237,6 +238,7 @@ pub fn compile_jit(
     sites: &SiteAddrs,
     owner: usize,
     outer: Option<&[u32]>,
+    osr: Option<usize>,
 ) -> Result<usize> {
     let o = overture_base::options();
     if o.ssa_landing_test && !o.ssa_enabled {
@@ -249,7 +251,10 @@ pub fn compile_jit(
         return Ok(register(j, tr, owner, false, outer));
     }
     let plan = crate::plan::build_with(fc, &sites.hints).ok_or_else(|| anyhow!("no plan"))?;
-    let g = build_graph(fc, &plan, sites)?;
+    if osr.is_some() && crate::plan::build(fc).is_none_or(|p| p.num_class != plan.num_class) {
+        return Err(anyhow!("osr layout mismatch"));
+    }
+    let g = build_graph(fc, &plan, sites, osr)?;
     let pcs = state_pcs(&g);
     let land = define_landing(j, fc, sites, pcs.clone())?;
     let id = define_ssa(j, &g, &plan, land, sites.code_ptr)?;
@@ -268,7 +273,7 @@ pub fn compile_jit(
     }
     j.module.finalize_definitions()?;
     let la = register(j, land, owner, true, outer);
-    let sa = register(j, id, owner, false, outer);
+    let sa = register(j, id, owner, osr.is_some(), outer);
     if overture_base::log::enabled(overture_base::log::Level::Debug, "ssa") {
         overture_base::log::debug("ssa", format_args!("placed {} ssa={sa:#x} landing={la:#x}", fc.name.to_string()));
     }
