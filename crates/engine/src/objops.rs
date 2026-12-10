@@ -6,21 +6,64 @@ use crate::value::{JsResult, Value};
 use crate::gc::trace::{Trace, Tracer};
 use crate::vm::Vm;
 
+#[repr(C)]
 pub struct ForInState {
-    pub obj: Obj,
-    pub keys: Vec<JsStr>,
     pub index: usize,
-    pub cached: Option<std::rc::Rc<[JsStr]>>,
+    pub len: usize,
+    pub keys_ptr: *const JsStr,
     pub shape: usize,
+    pub obj: Obj,
+    pub hshape: usize,
+    pub keys: Vec<JsStr>,
+    pub cached: Option<std::rc::Rc<[JsStr]>>,
 }
 
-fn forin_cached(o: &Obj) -> Option<(std::rc::Rc<[JsStr]>, usize)> {
-    let (keys, shape, mut proto) = {
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct ForInHint {
+    pub shape: usize,
+    pub key: u64,
+    pub slot: u64,
+}
+
+impl ForInState {
+    fn new(obj: Obj, keys: Vec<JsStr>, cached: Option<(std::rc::Rc<[JsStr]>, usize, bool)>) -> ForInState {
+        match cached {
+            Some((c, shape, direct)) => ForInState { index: 0, len: c.len(), keys_ptr: c.as_ptr(), shape, obj, hshape: if direct { shape } else { 0 }, keys, cached: Some(c) },
+            None => ForInState { index: 0, len: 0, keys_ptr: std::ptr::null(), shape: 0, obj, hshape: 0, keys, cached: None },
+        }
+    }
+}
+
+pub fn forin_hint(vm: &Vm, o: &Obj, k: &JsStr) -> Option<Value> {
+    let ForInHint { shape: sh, key: kw, slot } = vm.forin_hint;
+    if sh == 0 || kw != k.word() {
+        return None;
+    }
+    let d = o.borrow();
+    if !matches!(d.class, Class::Ordinary) || d.props.has_dict() || d.props.shape_word() != sh || !d.props.str_key_at(slot as usize, k) {
+        return None;
+    }
+    d.props.val_at(slot as usize)?.val().cloned()
+}
+
+pub fn forin_state(it: &Value) -> *mut ForInState {
+    let View::Obj(o) = it.view() else { return std::ptr::null_mut() };
+    let mut d = o.borrow_mut();
+    let Class::Host(h) = &mut d.class else { return std::ptr::null_mut() };
+    match h.downcast_mut::<ForInState>() {
+        Some(st) if st.cached.is_some() => st as *mut ForInState,
+        _ => std::ptr::null_mut(),
+    }
+}
+
+fn forin_cached(o: &Obj) -> Option<(std::rc::Rc<[JsStr]>, usize, bool)> {
+    let (keys, shape, direct, mut proto) = {
         let d = o.borrow();
         if !matches!(d.class, Class::Ordinary) {
             return None;
         }
-        (d.props.enum_string_keys(false)?, d.props.shape_word(), d.proto)
+        (d.props.enum_string_keys(false)?, d.props.shape_word(), d.props.shape_linear(), d.proto)
     };
     while let Some(p) = proto {
         let d = p.borrow();
@@ -29,7 +72,7 @@ fn forin_cached(o: &Obj) -> Option<(std::rc::Rc<[JsStr]>, usize)> {
         }
         proto = d.proto;
     }
-    Some((keys, shape))
+    Some((keys, shape, direct))
 }
 
 impl Vm {
@@ -109,8 +152,8 @@ impl Vm {
 
     pub fn for_in_start(&mut self, v: &Value) -> JsResult<Value> {
         if let View::Obj(o) = v.view() {
-            if let Some((cached, shape)) = forin_cached(o) {
-                let state = ForInState { obj: *o, keys: Vec::new(), index: 0, cached: Some(cached), shape };
+            if let Some(c) = forin_cached(o) {
+                let state = ForInState::new(*o, Vec::new(), Some(c));
                 return Ok(Value::Obj(Obj::new(None, Class::Host(Box::new(state)))));
             }
         }
@@ -145,7 +188,7 @@ impl Vm {
                 cur = self.get_prototype_of(&o)?;
             }
         }
-        let state = ForInState { obj, keys, index: 0, cached: None, shape: 0 };
+        let state = ForInState::new(obj, keys, None);
         Ok(Value::Obj(Obj::new(None, Class::Host(Box::new(state)))))
     }
 
@@ -173,6 +216,7 @@ impl Vm {
                         !od.props.has_dict() && od.props.shape_word() == st.shape
                     };
                     if same {
+                        self.forin_hint = ForInHint { shape: st.hshape, key: k.word(), slot: (st.index - 1) as u64 };
                         return Ok(Some(Value::Str(k)));
                     }
                     Some((st.obj.clone(), k))

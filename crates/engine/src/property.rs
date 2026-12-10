@@ -658,6 +658,14 @@ impl PropMap {
         keys.iter().zip(self.vals.iter()).filter(|(k, _)| matches!(k, PropKey::Str(_))).map(|(_, p)| p)
     }
 
+    pub fn shape_linear(&self) -> bool {
+        self.shape.as_ref().is_some_and(|s| s.cacheable() && s.keys().iter().all(|k| matches!(k, PropKey::Str(_))))
+    }
+
+    pub fn str_key_at(&self, i: usize, k: &JsStr) -> bool {
+        self.shape.as_ref().is_some_and(|s| matches!(s.keys().get(i), Some(PropKey::Str(x)) if x.ptr_eq(k)))
+    }
+
     pub fn has_dict(&self) -> bool {
         self.dict.is_some()
     }

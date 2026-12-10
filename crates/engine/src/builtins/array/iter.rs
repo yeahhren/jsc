@@ -61,10 +61,13 @@ fn next(vm: &mut Vm, this: &Value) -> JsResult<Value> {
     Ok(vm.create_iter_result(result, false))
 }
 
-pub fn step_fast(vm: &mut Vm, iter: &Value, next_fn: &Value) -> Option<JsResult<Option<Value>>> {
+thread_local! {
+    static ARRAY_NEXT: std::cell::Cell<Option<Obj>> = const { std::cell::Cell::new(None) };
+}
+
+pub fn step_fast(_vm: &mut Vm, iter: &Value, next_fn: &Value) -> Option<JsResult<Option<Value>>> {
     let View::Obj(nf) = next_fn.view() else { return None };
-    let known = vm.intr.protos.get("ArrayIterator.next")?;
-    if !known.ptr_eq(nf) {
+    if !ARRAY_NEXT.with(|c| c.get()).is_some_and(|g| g.ptr_eq(nf)) {
         return None;
     }
     host_state::<ArrayIter, _>(iter, |s| {
@@ -104,6 +107,7 @@ pub fn init(vm: &mut Vm, proto: &Obj) {
         if let crate::property::Slot::Data(v) = p.into_slot() {
             if let View::Obj(f) = v.view() {
                 vm.intr.protos.insert("ArrayIterator.next", f.clone());
+                ARRAY_NEXT.with(|c| c.set(Some(*f)));
             }
         }
     }

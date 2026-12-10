@@ -154,3 +154,39 @@ for (let r = 0; r < 20000; r++) {
   ks += Object.keys(o).length + Object.values(o)[0] + Object.entries(o).length;
 }
 console.log(ks);
+
+function hinted() {
+  const out = [];
+  const a = { x: 1, y: 2, z: 3 };
+  const b = { x: 10, y: 20, z: 30 };
+  const c = { y: 100, x: 200, z: 300 };
+  for (const k in a) out.push(a[k], b[k], c[k]);
+  for (const k in a) {
+    a[k] = a[k] * 2;
+    out.push(a[k]);
+  }
+  for (const k in a) {
+    if (k === "x") delete a.y;
+    out.push(k, a[k]);
+  }
+  const d = { p: 1, q: 2 };
+  for (const k in d) {
+    if (k === "p") Object.defineProperty(d, "q", { get() { return 42; }, enumerable: true });
+    out.push(d[k]);
+  }
+  const e = { m: 1, n: 2 };
+  for (const k in e) {
+    const s = k + "";
+    out.push(e[s], e[k.slice(0)]);
+    e.m = "w";
+  }
+  const proto = { t: 5 };
+  const f = Object.create(proto);
+  f.u = 6;
+  for (const k in f) out.push(k, f[k]);
+  let last;
+  for (const k in { g: 1 }) last = k;
+  out.push({ g: 7 }[last], { h: 8, g: 9 }[last]);
+  return out.join();
+}
+for (let i = 0; i < 4; i++) console.log(hinted());

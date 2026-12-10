@@ -608,6 +608,14 @@ pub unsafe extern "C" fn ov_f_getelem_ic(vm: *mut Vm, base: *mut Value, exc: *mu
             return 0;
         }
     }
+    if let (View::Obj(o), View::Str(k)) = ((&*base).view(), (&*base.add(1)).view()) {
+        if let Some(v) = crate::objops::forin_hint(&*vm, o, k) {
+            drop(take(base.add(1)));
+            std::ptr::drop_in_place(base);
+            std::ptr::write(base, v);
+            return 0;
+        }
+    }
     if let (View::Obj(_), View::Str(k)) = ((&*base).view(), (&*base.add(1)).view()) {
         let key = PropKey::from_jsstr(k.clone());
         if let Some(r) = crate::poly_ic::get_key(vm, &*base, &key) {

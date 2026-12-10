@@ -1394,6 +1394,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.b.append_block_param(join, types::F64);
         }
         let o = if borrowed.is_some() { self.guard_plain_memo(&l, ab, slow) } else { self.guard_plain(&l, ab, slow) };
+        if !self.forin_vars.is_empty() && matches!(self.stack[n - 1], Opd::Mem) {
+            self.forin_get(&l, o, n, a, slow, join, wn);
+        }
         let key = self.num_key(n - 1, slow);
         let (ii, ep) = self.elem_idx(&l, o, key, slow);
         let kind = self.b.ins().load(types::I8, TRUSTED, o, l.elems_kind as i32);
@@ -1437,6 +1440,50 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.typed_read(ii, ep, kind, a, slow, join, false);
 
         self.emit_getelem_slow(n, a, ab, borrowed, slow, join, false);
+    }
+
+    fn forin_get(&mut self, l: &Layout, o: Value, n: usize, a: Value, slow: ir::Block, join: ir::Block, wn: bool) {
+        use overture_engine::fast::VM_FORIN_HINT;
+        let vm = self.vm;
+        let k = self.pos(n - 1);
+        let hb = self.blk();
+        let nb = self.blk();
+        let c1 = self.blk();
+        let c2 = self.blk();
+        let rd = self.blk();
+        let isstr = self.tag_eq(k, 5);
+        self.br(isstr, hb, nb);
+        self.b.switch_to_block(hb);
+        let kw = self.load_word(k);
+        let hk = self.b.ins().load(types::I64, TRUSTED, vm, VM_FORIN_HINT + 8);
+        let keq = self.b.ins().icmp(IntCC::Equal, kw, hk);
+        self.br(keq, c1, slow);
+        self.b.switch_to_block(c1);
+        let hs = self.b.ins().load(types::I64, TRUSTED, vm, VM_FORIN_HINT);
+        let sh = self.load_shape(o, l);
+        let seq = self.b.ins().icmp(IntCC::Equal, sh, hs);
+        self.br(seq, c2, slow);
+        self.b.switch_to_block(c2);
+        let ix = self.b.ins().load(types::I64, TRUSTED, vm, VM_FORIN_HINT + 16);
+        let vp = self.b.ins().load(types::I64, TRUSTED, o, l.vals_ptr as i32);
+        let off = self.b.ins().imul_imm(ix, l.prop_size as i64);
+        let slot = self.b.ins().iadd(vp, off);
+        let vt = self.load_tag(slot);
+        let ok = self.value_ok(vt, slot);
+        self.br(ok, rd, slow);
+        self.b.switch_to_block(rd);
+        if wn {
+            let x = self.load_num_checked(slot, slow);
+            self.drop_at(k);
+            self.b.ins().jump(join, &[x.into()]);
+        } else {
+            let w0 = self.b.ins().load(types::I64, TRUSTED, slot, 0);
+            self.inc_if_heap(vt, w0);
+            self.drop_at(k);
+            self.b.ins().store(TRUSTED, w0, a, 0);
+            self.b.ins().jump(join, &[]);
+        }
+        self.b.switch_to_block(nb);
     }
 
     fn hof_slow(&mut self, n: usize, a: Value) {

@@ -344,6 +344,13 @@ pub const VM_AP_WORD: i32 = std::mem::offset_of!(Vm, ap_word) as i32;
 pub const VM_OP_WORD: i32 = std::mem::offset_of!(Vm, op_word) as i32;
 pub const VM_REALM: i32 = std::mem::offset_of!(Vm, realm) as i32;
 pub const VM_EPOCH: i32 = std::mem::offset_of!(Vm, lex_epoch) as i32;
+pub const VM_FORIN_HINT: i32 = std::mem::offset_of!(Vm, forin_hint) as i32;
+pub const FI_INDEX: i32 = std::mem::offset_of!(crate::objops::ForInState, index) as i32;
+pub const FI_LEN: i32 = std::mem::offset_of!(crate::objops::ForInState, len) as i32;
+pub const FI_KEYS: i32 = std::mem::offset_of!(crate::objops::ForInState, keys_ptr) as i32;
+pub const FI_SHAPE: i32 = std::mem::offset_of!(crate::objops::ForInState, shape) as i32;
+pub const FI_OBJ: i32 = std::mem::offset_of!(crate::objops::ForInState, obj) as i32;
+pub const FI_HSHAPE: i32 = std::mem::offset_of!(crate::objops::ForInState, hshape) as i32;
 pub const VM_GLOBAL: i32 = std::mem::offset_of!(Vm, global) as i32;
 
 
@@ -877,6 +884,11 @@ pub unsafe extern "C" fn ov_f_forin_start(vm: *mut Vm, a: *mut Value, exc: *mut 
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn ov_f_forin_state(it: *const Value) -> *mut crate::objops::ForInState {
+    crate::objops::forin_state(&*it)
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn ov_f_forin_next(vm: *mut Vm, it: *mut Value, dst: *mut Value, exc: *mut Value) -> u32 {
     match (*vm).for_in_next(&*it) {
         Ok(Some(k)) => {
@@ -1022,6 +1034,7 @@ fn symbols_core() -> Vec<(&'static str, usize)> {
         ("ov_f_unwind", ov_f_unwind as usize),
         ("ov_f_forin_start", ov_f_forin_start as usize),
         ("ov_f_forin_next", ov_f_forin_next as usize),
+        ("ov_f_forin_state", ov_f_forin_state as usize),
     ]
 }
 
