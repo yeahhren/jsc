@@ -4398,7 +4398,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.norm_for(op);
         }
         match op {
-            Op::Nop | Op::CopyScope => {}
+            Op::Nop => {}
+            Op::CopyScope if !self.env_mode => {}
             Op::GetGlobal(_) if self.pure_self.is_some() => {
                 let i = self.stack.len();
                 self.stack.push(Opd::Mem);
