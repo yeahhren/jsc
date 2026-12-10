@@ -25,7 +25,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let c1 = self.blk();
         self.br(isfn, c1, miss);
         self.b.switch_to_block(c1);
-        let k = self.b.ins().load(types::I64, TRUSTED, o, l.fn_box as i32);
+        let kt = self.b.ins().load(types::I64, TRUSTED, o, l.fn_box as i32);
+        let k = self.b.ins().band_imm(kt, -2);
         let d = self.b.ins().load(types::I8, TRUSTED, k, 0);
         let isc = self.b.ins().icmp_imm(IntCC::Equal, d, FK_CLOSURE);
         let c2 = self.blk();

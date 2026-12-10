@@ -22,7 +22,7 @@ impl Vm {
             vm.native_depth -= 1;
             r
         }), constructor, realm: self.realm, html_dda: false, intr: Default::default(), fast: Default::default(), roots: None });
-        let o = Obj::new(Some(self.intr.function_proto.clone()), Class::Function(Box::new(kind)));
+        let o = Obj::new_function(Some(self.intr.function_proto.clone()), kind);
         o.set_raw("length", Value::Num(length as f64), CONFIGURABLE);
         o.set_raw("name", Value::str(name), CONFIGURABLE);
         o
@@ -38,7 +38,7 @@ impl Vm {
             vm.native_depth -= 1;
             r
         }), constructor: false, realm: self.realm, html_dda: true, intr: Default::default(), fast: Default::default(), roots: None });
-        Obj::new(Some(self.intr.function_proto.clone()), Class::Function(Box::new(kind)))
+        Obj::new_function(Some(self.intr.function_proto.clone()), kind)
     }
 
     pub fn native_fn(

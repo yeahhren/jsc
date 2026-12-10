@@ -137,13 +137,15 @@ fn measure_fn(hdr: usize) -> [u32; 4] {
         fast: std::cell::Cell::new(0),
         roots: None,
     });
-    let kind = Box::new(native());
-    let kp = &*kind as *const FuncKind as usize;
-    if unsafe { *(kp as *const u8) } != 1 || rc_val > 64 {
+    let f = Obj::new_function(None, native());
+    let d = f.borrow();
+    let kp = match &d.class {
+        Class::Function(k) => &**k as *const FuncKind as usize,
+        _ => return [0; 4],
+    };
+    if unsafe { *(kp as *const u8) } != 1 || rc_val > 64 || kp & 1 != 0 {
         return [0; 4];
     }
-    let f = Obj::new(None, Class::Function(kind));
-    let d = f.borrow();
     let base = &*d as *const _ as usize;
     let cls = &d.class as *const Class as usize;
     if std::mem::size_of::<Class>() > 24 {
@@ -152,7 +154,7 @@ fn measure_fn(hdr: usize) -> [u32; 4] {
     let tag = unsafe { *(cls as *const u8) };
     let mut slot = None;
     for w in 0..std::mem::size_of::<Class>() / 8 {
-        if unsafe { *((cls + w * 8) as *const usize) } == kp {
+        if unsafe { *((cls + w * 8) as *const usize) } & !1 == kp {
             slot = Some(w * 8);
         }
     }

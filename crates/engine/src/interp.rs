@@ -227,7 +227,7 @@ impl Vm {
         let name = code.name.clone();
         let length = code.param_count;
         let closure = Closure { code, env, home: None, kind, fields: Vec::new(), realm: self.realm };
-        let f = Obj::new(Some(proto), Class::Function(Box::new(FuncKind::Closure(closure))));
+        let f = Obj::new_function(Some(proto), FuncKind::Closure(closure));
         let len = Prop::data(Value::Num(length as f64), CONFIGURABLE);
         let nm = Prop::data(Value::Str(name), CONFIGURABLE);
         match kind {

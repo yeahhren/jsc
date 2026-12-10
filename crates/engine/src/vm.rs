@@ -145,9 +145,9 @@ pub fn pure_stack_limit() -> usize {
 
 pub fn blank_realm() -> RealmState {
     let object_proto = Obj::new(None, Class::Ordinary);
-    let function_proto = Obj::new(
+    let function_proto = Obj::new_function(
         Some(object_proto.clone()),
-        Class::Function(Box::new(FuncKind::Native(NativeFunc {
+        FuncKind::Native(NativeFunc {
             call: Rc::new(|_, _, _, _| Ok(Value::Undefined)),
             constructor: false,
             realm: 0,
@@ -155,7 +155,7 @@ pub fn blank_realm() -> RealmState {
             intr: Default::default(),
             fast: Default::default(),
             roots: None,
-        }))),
+        }),
     );
     let make = |class: Class| Obj::new(Some(object_proto.clone()), class);
     let intr = Intrinsics {

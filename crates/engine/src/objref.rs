@@ -55,6 +55,25 @@ impl ObjRef {
     }
 
     #[inline(always)]
+    pub fn with_inline_extra(cell: ObjCell, n: usize, extra: usize) -> (ObjRef, *mut u8) {
+        let n = n.min(MAX_INLINE);
+        unsafe {
+            let prop = std::mem::size_of::<crate::property::Prop>();
+            let base = (std::mem::size_of::<ObjBox>() + n * prop + 7) & !7;
+            let payload = alloc_cell(K_OBJ, base + extra);
+            let p = payload.sub(HEADER) as *mut ObjBox;
+            std::ptr::addr_of_mut!((*p).cell).write(cell);
+            let buf = std::ptr::addr_of_mut!((*p).inline) as *mut crate::property::Prop;
+            if n > 0 {
+                std::ptr::write_bytes(buf as *mut u8, 0, n * prop);
+                let d = (*p).cell.data.as_ptr();
+                (*d).props.attach_inline(buf, n);
+            }
+            (ObjRef::from_addr(payload as usize), (p as *mut u8).add(base))
+        }
+    }
+
+    #[inline(always)]
     pub fn from_addr(p: usize) -> ObjRef {
         ObjRef(unsafe { NonZeroU64::new_unchecked(handle::word_of(T_OBJ, p)) })
     }

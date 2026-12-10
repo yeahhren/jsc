@@ -698,7 +698,7 @@ impl Vm {
             fast: Default::default(),
             roots: Some(st),
         });
-        let f = Obj::new(Some(self.intr.function_proto), Class::Function(Box::new(kind)));
+        let f = Obj::new_function(Some(self.intr.function_proto), kind);
         RESOLVER_SHAPE.with(|sh| {
             f.borrow_mut().props.init_shaped(*sh, [
                 crate::property::Prop::data(Value::Num(1.0), crate::property::CONFIGURABLE),

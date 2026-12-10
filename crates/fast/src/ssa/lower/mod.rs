@@ -2274,7 +2274,8 @@ impl<'a, 'b> Lower<'a, 'b> {
                     let l = self.layout.unwrap();
                     let c = self.val(node.kids[0]);
                     let o = self.obj_ptr(c);
-                    let k = self.b.ins().load(types::I64, self.meta, o, l.fn_box as i32);
+                    let kt = self.b.ins().load(types::I64, self.meta, o, l.fn_box as i32);
+                    let k = self.b.ins().band_imm(kt, -2);
                     Some(self.b.ins().iadd_imm(k, overture_engine::fast::FK_ENV as i64))
                 }
             }

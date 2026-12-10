@@ -72,6 +72,57 @@ pub enum FuncKind {
     Bound(BoundFunc),
 }
 
+pub struct FuncBox(std::ptr::NonNull<FuncKind>);
+
+impl FuncBox {
+    pub fn new(k: FuncKind) -> FuncBox {
+        FuncBox(std::ptr::NonNull::from(Box::leak(Box::new(k))))
+    }
+
+    unsafe fn at(p: *mut FuncKind, k: FuncKind) -> FuncBox {
+        p.write(k);
+        FuncBox(std::ptr::NonNull::new_unchecked((p as usize | 1) as *mut FuncKind))
+    }
+
+    #[inline(always)]
+    fn ptr(&self) -> *mut FuncKind {
+        (self.0.as_ptr() as usize & !1) as *mut FuncKind
+    }
+
+    #[inline(always)]
+    pub fn is_inline(&self) -> bool {
+        self.0.as_ptr() as usize & 1 != 0
+    }
+}
+
+impl std::ops::Deref for FuncBox {
+    type Target = FuncKind;
+
+    #[inline(always)]
+    fn deref(&self) -> &FuncKind {
+        unsafe { &*self.ptr() }
+    }
+}
+
+impl std::ops::DerefMut for FuncBox {
+    #[inline(always)]
+    fn deref_mut(&mut self) -> &mut FuncKind {
+        unsafe { &mut *self.ptr() }
+    }
+}
+
+impl Drop for FuncBox {
+    fn drop(&mut self) {
+        unsafe {
+            if self.is_inline() {
+                std::ptr::drop_in_place(self.ptr());
+            } else {
+                drop(Box::from_raw(self.ptr()));
+            }
+        }
+    }
+}
+
 pub struct MappedArgs {
     pub env: crate::env::Env,
     pub slots: Vec<Option<u32>>,
@@ -94,7 +145,7 @@ pub enum Class {
     Date(f64),
     Arguments,
     MappedArguments(Box<MappedArgs>),
-    Function(Box<FuncKind>),
+    Function(FuncBox),
     Proxy(Box<ProxyData>),
     RegExp(Box<crate::regexp::RegExpData>),
     Namespace(Box<crate::module::namespace::NamespaceData>),
@@ -165,6 +216,24 @@ impl Obj {
         props.named = named_class(&class);
         props.array = matches!(class, Class::Array);
         let cell = crate::objref::ObjRef::with_inline(ObjCell { data: RefCell::new(ObjData { proto, props, class }) }, n);
+        Obj(cell)
+    }
+
+    #[inline]
+    pub fn new_function(proto: Option<Obj>, kind: FuncKind) -> Obj {
+        let mut props = PropMap::default();
+        props.extensible = true;
+        props.plain = true;
+        props.named = true;
+        let (cell, extra) = crate::objref::ObjRef::with_inline_extra(
+            ObjCell { data: RefCell::new(ObjData { proto, props, class: Class::Ordinary }) },
+            3,
+            std::mem::size_of::<FuncKind>(),
+        );
+        unsafe {
+            let d = &mut *cell.data.as_ptr();
+            std::ptr::write(&mut d.class, Class::Function(FuncBox::at(extra as *mut FuncKind, kind)));
+        }
         Obj(cell)
     }
 

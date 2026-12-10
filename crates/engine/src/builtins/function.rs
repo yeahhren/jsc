@@ -37,7 +37,7 @@ fn bind(vm: &mut Vm, this: &Value, args: &[Value]) -> crate::value::JsResult<Val
     };
     let proto = vm.get_prototype_of(&target)?;
     let kind = FuncKind::Bound(BoundFunc { target, this: bound_this, args: bound_args });
-    let f = Obj::new(proto, Class::Function(Box::new(kind)));
+    let f = Obj::new_function(proto, kind);
     f.set_raw("length", Value::Num(length), CONFIGURABLE);
     f.set_raw("name", Value::str(&format!("bound {name}")), CONFIGURABLE);
     Ok(Value::Obj(f))
