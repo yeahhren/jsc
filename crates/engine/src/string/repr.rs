@@ -246,7 +246,20 @@ impl<'a> Repr<'a> {
                 if n == 0 {
                     return Some(start);
                 }
-                memchr::memmem::rfind(&a[..start + n], b)
+                if n == 1 {
+                    return memchr::memrchr(b[0], &a[..start + 1]);
+                }
+                if start + n > 4096 {
+                    return memchr::memmem::rfind(&a[..start + n], b);
+                }
+                let mut end = start + 1;
+                while let Some(i) = memchr::memrchr(b[0], &a[..end]) {
+                    if &a[i..i + n] == b {
+                        return Some(i);
+                    }
+                    end = i;
+                }
+                None
             }
             _ => (0..=start).rev().find(|&i| self.sub(i, i + n).eq(needle)),
         }

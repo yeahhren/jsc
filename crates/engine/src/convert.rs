@@ -168,7 +168,40 @@ pub fn string_to_number(s: &JsStr) -> f64 {
 }
 
 pub fn number_to_jsstr(n: f64) -> JsStr {
+    if n.fract() == 0.0 && n.abs() < 1e15 {
+        return int_to_jsstr(n as i64);
+    }
     JsStr::from(overture_rt::js_num_to_string(n))
+}
+
+thread_local! {
+    static SMALL_INTS: Vec<JsStr> = (0..1024).map(fmt_int).collect();
+}
+
+pub fn int_to_jsstr(v: i64) -> JsStr {
+    if (0..1024).contains(&v) {
+        return SMALL_INTS.with(|t| t[v as usize].clone());
+    }
+    fmt_int(v)
+}
+
+fn fmt_int(v: i64) -> JsStr {
+    if (0..10).contains(&v) {
+        return JsStr::single(b'0' as u16 + v as u16);
+    }
+    let mut buf = [0u8; 20];
+    let mut i = buf.len();
+    let mut m = v.unsigned_abs();
+    while m > 0 {
+        i -= 1;
+        buf[i] = b'0' + (m % 10) as u8;
+        m /= 10;
+    }
+    if v < 0 {
+        i -= 1;
+        buf[i] = b'-';
+    }
+    JsStr::from_latin1(&buf[i..])
 }
 
 pub fn to_int32_f64(n: f64) -> i32 {

@@ -43,7 +43,7 @@ struct Handle {
 pub const LEN_OFF: i32 = 8;
 pub const META_OFF: i32 = 12;
 pub const DATA_OFF: i32 = 16;
-const M_ATOM: u32 = 1;
+pub const M_ATOM: u32 = 1;
 const M_HASHED: u32 = 2;
 pub const M_WIDE: u32 = 4;
 pub const M_ROPE: u32 = 8;
@@ -70,6 +70,7 @@ fn hash_repr(r: Repr<'_>) -> u32 {
 }
 
 thread_local! {
+    static WIDE_SINGLES: std::cell::RefCell<Vec<Option<JsStr>>> = std::cell::RefCell::new((0..256).map(|_| None).collect());
     static SINGLES: Vec<JsStr> = (0..256u16).map(JsStr::fresh_single).collect();
     static EMPTY: JsStr = JsStr::fresh(0, 0, false).0;
 }
@@ -331,7 +332,18 @@ impl JsStr {
         if unit < 256 {
             SINGLES.with(|t| t[unit as usize].clone())
         } else {
-            Self::fresh_single(unit)
+            WIDE_SINGLES.with(|t| {
+                let mut t = t.borrow_mut();
+                let slot = &mut t[unit as usize & 255];
+                match slot {
+                    Some(s) if s.at(0) == unit => s.clone(),
+                    _ => {
+                        let s = Self::fresh_single(unit);
+                        *slot = Some(s.clone());
+                        s
+                    }
+                }
+            })
         }
     }
 
