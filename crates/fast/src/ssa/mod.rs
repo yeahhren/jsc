@@ -106,6 +106,7 @@ fn define_ssa(
     ctx_code: Option<usize>,
     owner: usize,
     nops: usize,
+    fb: std::sync::Arc<crate::Feedback>,
 ) -> Result<FuncId> {
     *j.counter += 1;
     let sig = if g.osr.is_some() { emit::osr_sig(j.cc) } else { emit::fast_sig(j.cc) };
@@ -124,7 +125,7 @@ fn define_ssa(
             hrefs.insert(*name, j.module.declare_func_in_func(*fid, b.func));
         }
         let lref = j.module.declare_func_in_func(land, b.func);
-        let mut lw = lower::Lower::new(b, g, &lay, hrefs, lref, ctx_code);
+        let mut lw = lower::Lower::new(b, g, &lay, hrefs, lref, ctx_code, fb);
         if owner != 0 && overture_base::options().ssa_exit_limit > 0 {
             let counts: &'static mut [u32] = Box::leak(vec![0u32; nops.max(1)].into_boxed_slice());
             lw.counts = Some((owner, counts.as_mut_ptr() as usize));
@@ -267,7 +268,7 @@ pub fn compile_jit(
     let g = build_graph(fc, &plan, sites, osr, deny::denied(owner))?;
     let pcs = state_pcs(&g);
     let land = define_landing(j, fc, sites, pcs.clone())?;
-    let id = define_ssa(j, &g, &plan, land, sites.code_ptr, owner, fc.ops.len())?;
+    let id = define_ssa(j, &g, &plan, land, sites.code_ptr, owner, fc.ops.len(), sites.fb.clone())?;
     if overture_base::log::enabled(overture_base::log::Level::Debug, "ssa") {
         let live = g.nodes.iter().filter(|n| !n.dead).count();
         overture_base::log::debug(

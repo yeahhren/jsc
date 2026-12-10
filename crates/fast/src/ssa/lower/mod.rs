@@ -1,4 +1,4 @@
-mod heap;
+use crate::emit::heap;
 
 use crate::plan::Plan;
 use crate::ssa::ir::*;
@@ -21,11 +21,11 @@ use std::collections::HashMap;
 
 const T: MemFlagsData = MemFlagsData::trusted();
 
-pub fn intr_known(argc: u32, site: u64) -> Option<i64> {
+pub fn intr_known(fb: &crate::Feedback, argc: u32, site: u64) -> Option<i64> {
     if site == 0 || !(argc == 1 || argc == 2) {
         return None;
     }
-    let id = unsafe { *((site as usize + overture_engine::fast::CC_INTR as usize) as *const u32) } as i64;
+    let id = fb.call(site as usize).intr as i64;
     let ok1 = [1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 16, 17, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55];
     let ok2 = [6, 7, 13, 14, 15, 60];
     if (argc == 1 && ok1.contains(&id)) || (argc == 2 && ok2.contains(&id)) {
@@ -93,6 +93,7 @@ pub struct Lower<'a, 'b> {
     undef_ss: StackSlot,
     gen: Option<StackSlot>,
     cx: Option<StackSlot>,
+    fb: std::sync::Arc<crate::Feedback>,
     vals: Vec<Option<Value>>,
     bools: HashMap<NodeId, Value>,
     blocks: Vec<Option<ir::Block>>,
@@ -121,6 +122,7 @@ impl<'a, 'b> Lower<'a, 'b> {
         hrefs: HashMap<&'static str, FuncRef>,
         landing: FuncRef,
         ctx_code: Option<usize>,
+        fb: std::sync::Arc<crate::Feedback>,
     ) -> Self {
         let mut win_n = 4;
         let mut has_gen = false;
@@ -182,6 +184,7 @@ impl<'a, 'b> Lower<'a, 'b> {
             undef_ss,
             gen,
             cx: None,
+            fb,
             vals: vec![None; g.nodes.len()],
             bools: HashMap::new(),
             blocks: vec![None; g.blocks.len()],
@@ -330,6 +333,12 @@ impl<'a, 'b> Lower<'a, 'b> {
         self.b.ins().icmp_imm(IntCC::Equal, t, tag as i64)
     }
 
+    fn sym_or_acc(&mut self, v: Value) -> Value {
+        let t = self.b.ins().ushr_imm(v, TAG_SHIFT as i64);
+        let t = self.b.ins().bor_imm(t, (T_SYM ^ T_ACC) as i64);
+        self.b.ins().icmp_imm(IntCC::Equal, t, T_ACC as i64)
+    }
+
     fn brto(&mut self, c: Value, no: ir::Block) {
         let yes = self.b.create_block();
         self.b.ins().brif(c, yes, &[], no, &[]);
@@ -360,36 +369,11 @@ impl<'a, 'b> Lower<'a, 'b> {
         self.b.ins().iadd(vp, off)
     }
 
-    fn snap(site: u64) -> Option<PropCache> {
+    fn snap(&self, site: u64) -> Option<crate::IcSnap> {
         if site == 0 {
             return None;
         }
-        let p = site as *const PropCache;
-        let rd = || unsafe {
-            (
-                std::ptr::read_volatile(std::ptr::addr_of!((*p).shape)),
-                std::ptr::read_volatile(std::ptr::addr_of!((*p).kind)),
-                std::ptr::read_volatile(std::ptr::addr_of!((*p).idx)),
-                std::ptr::read_volatile(std::ptr::addr_of!((*p).holder)),
-                std::ptr::read_volatile(std::ptr::addr_of!((*p).hshape)),
-            )
-        };
-        let a = rd();
-        let b = rd();
-        if a != b || a.0 == 0 {
-            return None;
-        }
-        Some(PropCache {
-            shape: a.0,
-            to: 0,
-            holder: a.3,
-            hshape: a.4,
-            h2shape: 0,
-            idx: a.2,
-            kind: a.1,
-            h2: 0,
-            chain: 0,
-        })
+        Some(self.fb.prop(site as usize)).filter(|c| c.shape != 0)
     }
 
     fn inline_getglobal(&mut self, n: NodeId, idx: u32, site: u64) -> Value {
@@ -420,7 +404,7 @@ impl<'a, 'b> Lower<'a, 'b> {
         let ok = self.b.ins().band(a2, nz);
         self.brto(ok, slow);
         let w = self.b.ins().load(types::I64, self.heap, slot, 0);
-        let issym = self.tag_is(w, T_SYM);
+        let issym = self.sym_or_acc(w);
         let isempty = self.b.ins().icmp_imm(IntCC::Equal, w, EMPTY_BITS as i64);
         let bad = self.b.ins().bor(issym, isempty);
         let rd = self.b.create_block();
@@ -501,7 +485,7 @@ impl<'a, 'b> Lower<'a, 'b> {
         if self.g.length_idx == Some(idx) {
             return self.inline_length(n, idx, site, a);
         }
-        if let Some(c) = Self::snap(site).filter(|c| c.kind == KIND_OWN_READ || c.kind == KIND_PROTO_READ) {
+        if let Some(c) = self.snap(site).filter(|c| c.kind == KIND_OWN_READ || c.kind == KIND_PROTO_READ) {
             let join = self.b.create_block();
             self.b.append_block_param(join, types::I64);
             let slow = self.b.create_block();
@@ -524,7 +508,7 @@ impl<'a, 'b> Lower<'a, 'b> {
             let other = self.b.create_block();
             self.b.ins().brif(isn, join, &[w.into()], other, &[]);
             self.b.switch_to_block(other);
-            let issym = self.tag_is(w, T_SYM);
+            let issym = self.sym_or_acc(w);
             let isempty = self.b.ins().icmp_imm(IntCC::Equal, w, EMPTY_BITS as i64);
             let bad = self.b.ins().bor(issym, isempty);
             let rd = self.b.create_block();
@@ -580,7 +564,7 @@ impl<'a, 'b> Lower<'a, 'b> {
         self.b.switch_to_block(hit);
         let slot = self.b.block_params(hit)[0];
         let w = self.b.ins().load(types::I64, self.heap, slot, 0);
-        let issym = self.tag_is(w, T_SYM);
+        let issym = self.sym_or_acc(w);
         let isempty = self.b.ins().icmp_imm(IntCC::Equal, w, EMPTY_BITS as i64);
         let bad = self.b.ins().bor(issym, isempty);
         let rd = self.b.create_block();
@@ -793,7 +777,7 @@ impl<'a, 'b> Lower<'a, 'b> {
         let chk = self.b.create_block();
         self.b.ins().brif(isobj, join, &[w.into()], chk, &[]);
         self.b.switch_to_block(chk);
-        let issym = self.tag_is(w, T_SYM);
+        let issym = self.sym_or_acc(w);
         let isempty = self.b.ins().icmp_imm(IntCC::Equal, w, EMPTY_BITS as i64);
         let bad = self.b.ins().bor(issym, isempty);
         self.b.ins().brif(bad, slow, &[], rd, &[]);
@@ -895,8 +879,8 @@ impl<'a, 'b> Lower<'a, 'b> {
         self.b.block_params(join)[0]
     }
 
-    fn intr_known(argc: u32, site: u64) -> Option<i64> {
-        intr_known(argc, site)
+    fn intr_known(&self, argc: u32, site: u64) -> Option<i64> {
+        intr_known(&self.fb, argc, site)
     }
 
     fn load_global(&mut self, n: NodeId, site: u64) -> Value {
@@ -924,7 +908,7 @@ impl<'a, 'b> Lower<'a, 'b> {
         let bad = self.b.ins().icmp_imm(IntCC::Equal, ok, 0);
         self.exit_if(bad, n);
         let w = self.b.ins().load(types::I64, self.heap, slot, 0);
-        let issym = self.tag_is(w, T_SYM);
+        let issym = self.sym_or_acc(w);
         let isempty = self.b.ins().icmp_imm(IntCC::Equal, w, EMPTY_BITS as i64);
         let bad = self.b.ins().bor(issym, isempty);
         self.exit_if(bad, n);
@@ -1110,7 +1094,7 @@ impl<'a, 'b> Lower<'a, 'b> {
         let slow = self.b.create_block();
         self.b.set_cold_block(slow);
         let cache = self.i64c(site as i64);
-        let (o, slot) = match Self::snap(site).filter(|c| c.kind == KIND_OWN_WRITE) {
+        let (o, slot) = match self.snap(site).filter(|c| c.kind == KIND_OWN_WRITE) {
             Some(c) => {
                 let o = self.snap_guard(&l, a, c.shape, slow, false);
                 (o, self.snap_slot(&l, o, c.idx))
@@ -1414,7 +1398,7 @@ impl<'a, 'b> Lower<'a, 'b> {
         let isn = self.is_num(w);
         self.b.ins().brif(isn, join, &[], other, &[]);
         self.b.switch_to_block(other);
-        let issym = self.tag_is(w, T_SYM);
+        let issym = self.sym_or_acc(w);
         let isempty = self.b.ins().icmp_imm(IntCC::Equal, w, EMPTY_BITS as i64);
         let bad = self.b.ins().bor(issym, isempty);
         self.exit_if(bad, n);
@@ -1501,7 +1485,7 @@ impl<'a, 'b> Lower<'a, 'b> {
         let chk = self.b.create_block();
         self.b.ins().brif(isn, join, &[w.into()], chk, &[]);
         self.b.switch_to_block(chk);
-        let issym = self.tag_is(w, T_SYM);
+        let issym = self.sym_or_acc(w);
         let isempty = self.b.ins().icmp_imm(IntCC::Equal, w, EMPTY_BITS as i64);
         let bad = self.b.ins().bor(issym, isempty);
         self.exit_if(bad, n);
@@ -2077,8 +2061,8 @@ impl<'a, 'b> Lower<'a, 'b> {
                 self.call("ov_f_arraypush", &[vm, d]);
                 None
             }
-            Kind::Call { argc, site } if Self::intr_known(*argc, *site).is_some() => {
-                let id = Self::intr_known(*argc, *site).unwrap();
+            Kind::Call { argc, site } if self.intr_known(*argc, *site).is_some() => {
+                let id = self.intr_known(*argc, *site).unwrap();
                 Some(self.intr_call(n, &node.kids, *argc, *site, id))
             }
             Kind::Call { argc, site } => {

@@ -38,27 +38,15 @@ pub struct Snap {
     pub hshape: u64,
 }
 
-pub fn snap(site: u64) -> Option<Snap> {
-    use overture_engine::fast_ic::PropCache;
+pub fn snap(fb: &crate::Feedback, site: u64) -> Option<Snap> {
     if site == 0 {
         return None;
     }
-    let p = site as *const PropCache;
-    let rd = || unsafe {
-        (
-            std::ptr::read_volatile(std::ptr::addr_of!((*p).shape)),
-            std::ptr::read_volatile(std::ptr::addr_of!((*p).kind)),
-            std::ptr::read_volatile(std::ptr::addr_of!((*p).idx)),
-            std::ptr::read_volatile(std::ptr::addr_of!((*p).holder)),
-            std::ptr::read_volatile(std::ptr::addr_of!((*p).hshape)),
-        )
-    };
-    let a = rd();
-    let b = rd();
-    if a != b || a.0 == 0 {
+    let a = fb.prop(site as usize);
+    if a.shape == 0 {
         return None;
     }
-    Some(Snap { shape: a.0 as u64, kind: a.1, idx: a.2, holder: a.3 as u64, hshape: a.4 as u64 })
+    Some(Snap { shape: a.shape as u64, kind: a.kind, idx: a.idx, holder: a.holder as u64, hshape: a.hshape as u64 })
 }
 
 type R<T> = Result<T, String>;
@@ -446,16 +434,15 @@ impl<'a> Builder<'a> {
             return true;
         }
         if overture_base::options().ssa_dump.iter().any(|d| d == "snap") {
-            let p = site as *const overture_engine::fast_ic::PropCache;
             if site != 0 {
-                let c = unsafe { &*p };
+                let c = self.sites.fb.prop(site as usize);
                 eprintln!(
                     "snap pc={pc} site={site:#x} shape={:#x} kind={} idx={} inline={}",
                     c.shape, c.kind, c.idx, self.inline_props
                 );
             }
         }
-        let Some(s) = snap(site) else { return false };
+        let Some(s) = snap(&self.sites.fb, site) else { return false };
         if s.kind != overture_engine::fast_ic::KIND_OWN_READ && s.kind != overture_engine::fast_ic::KIND_PROTO_READ {
             return false;
         }
@@ -483,7 +470,7 @@ impl<'a> Builder<'a> {
         if !self.inline_props || self.g.length_idx == Some(idx) {
             return false;
         }
-        let Some(s) = snap(site) else { return false };
+        let Some(s) = snap(&self.sites.fb, site) else { return false };
         if s.kind != overture_engine::fast_ic::KIND_OWN_WRITE {
             return false;
         }
@@ -513,9 +500,8 @@ impl<'a> Builder<'a> {
         if self.g.osr.is_none() || !o.ssa_unreached || o.ssa_exit_limit == 0 || site == 0 || self.deny.contains(&(pc as u32 | REACHED)) {
             return false;
         }
-        let c = unsafe { &*(site as *const overture_engine::fast::CallCache) };
-        let (obj, nobj, pad) = unsafe { (std::ptr::read_volatile(&c.obj), std::ptr::read_volatile(&c.nobj), std::ptr::read_volatile(&c.pad)) };
-        obj == 0 && nobj == 0 && pad == 0
+        let c = self.sites.fb.call(site as usize);
+        c.obj == 0 && c.nobj == 0 && c.ff == 0
     }
 
     fn spec_local(&self, l: usize) -> bool {
@@ -959,8 +945,8 @@ impl<'a> Builder<'a> {
                     return Ok(true);
                 }
                 if self.inline_props && *argc == 1 {
-                    let id = unsafe { std::ptr::read_volatile((site as usize + overture_engine::fast::CC_INTR as usize) as *const u32) };
-                    let nobj = unsafe { std::ptr::read_volatile((site as usize + overture_engine::fast::CC_NOBJ as usize) as *const u64) };
+                    let cs = self.sites.fb.call(site as usize);
+                    let (id, nobj) = (cs.intr, cs.nobj as u64);
                     let x = self.peek(0);
                     if site != 0 && (id == 30 || id == 31) && nobj != 0 {
                         self.check_num(pc, x);
@@ -989,8 +975,8 @@ impl<'a> Builder<'a> {
                     }
                 }
                 if self.inline_props {
-                    if let Some(id) = crate::ssa::lower::intr_known(*argc, site) {
-                        let nobj = unsafe { std::ptr::read_volatile((site as usize + overture_engine::fast::CC_NOBJ as usize) as *const u64) };
+                    if let Some(id) = crate::ssa::lower::intr_known(&self.sites.fb, *argc, site) {
+                        let nobj = self.sites.fb.call(site as usize).nobj as u64;
                         if nobj != 0 {
                             let f = self.peek(*argc as usize + 1);
                             self.emit(pc, Kind::CheckCallee(nobj), vec![f]);
