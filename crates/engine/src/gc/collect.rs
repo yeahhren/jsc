@@ -145,9 +145,18 @@ pub fn pending_dead(idx: u32) -> bool {
         if c.phase != P_SWEEP {
             return false;
         }
-        let h = header(idx);
-        (*h).has(F_OLD) && !(*h).has(F_MARK)
+        unswept_dead(header(idx))
     }
+}
+
+#[inline]
+unsafe fn unswept_dead(h: *const Header) -> bool {
+    if (*h).has(F_MARK) || !(*h).has(F_OLD) {
+        return false;
+    }
+    let sp = &*SPACE.get();
+    let ri = region_index(h as usize);
+    ri < sp.regions.len() && sp.regions[ri].flags & RF_UNSWEPT != 0
 }
 
 pub fn shade_value(v: &Value) {
@@ -722,6 +731,7 @@ unsafe fn finish_marking(vm: &mut Vm) {
     c.sweep.clear();
     for i in 0..sp.regions.len().min(sp.committed_regions + 1) {
         if sp.regions[i].kind == R_OLD {
+            sp.regions[i].flags |= RF_UNSWEPT;
             c.sweep.push(i as u32);
         }
     }
@@ -750,6 +760,7 @@ unsafe fn sweep_step(budget_us: u64) -> bool {
         });
         let sp = &mut *SPACE.get();
         sp.regions[ri as usize].live = live;
+        sp.regions[ri as usize].flags &= !RF_UNSWEPT;
         c.old_live += live as usize;
         if live == 0 {
             release_region(ri);
@@ -957,6 +968,7 @@ impl Tracer for Verify {
 }
 
 pub unsafe fn verify_heap(label: &'static str) {
+    let c = coll();
     let sp = &*SPACE.get();
     let mut v = Verify { holder: 0, old: false, remembered: false, errors: 0, label };
     let n = sp.regions.len().min(sp.committed_regions + 1);
@@ -973,6 +985,9 @@ pub unsafe fn verify_heap(label: &'static str) {
             let idx = h.idx();
             if !is_live_index(idx) || payload(idx) as usize != _p as usize {
                 stale += 1;
+                return;
+            }
+            if c.phase == P_SWEEP && unswept_dead(h) {
                 return;
             }
             v.holder = idx;

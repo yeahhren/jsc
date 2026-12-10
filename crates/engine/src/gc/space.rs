@@ -12,6 +12,7 @@ pub const R_OLD: u8 = 2;
 
 pub const RF_PINNED: u8 = 1;
 pub const RF_EVAC: u8 = 2;
+pub const RF_UNSWEPT: u8 = 4;
 
 #[derive(Clone, Copy)]
 pub struct Region {
