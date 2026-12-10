@@ -163,7 +163,7 @@ fn func_in(w: WireFunc, source: &Rc<str>, origin: &Rc<str>) -> Rc<FuncCode> {
     Rc::new(FuncCode {
         name: JsStr::new(w.name),
         ops: w.ops,
-        strs: w.strs.into_iter().map(JsStr::new).collect(),
+        strs: w.strs.into_iter().map(|u| JsStr::new(u).atomize()).collect(),
         funcs: w.funcs.into_iter().map(|f| func_in(f, source, origin)).collect(),
         layouts: w.layouts.into_iter().map(layout_in).collect(),
         templates: w

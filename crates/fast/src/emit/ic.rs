@@ -2339,6 +2339,17 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.copy_or_clone(a, ab);
         }
         let hof = self.hof_skip.is_some();
+        if !hof && !wn {
+            let kp = self.pos(n - 1);
+            let kn = self.tag_eq(kp, 3);
+            let tryb = self.blk();
+            let rest = self.blk();
+            self.br(kn, tryb, rest);
+            self.b.switch_to_block(tryb);
+            let x = self.unbox_num(kp);
+            self.str_char_at(a, x, a, join, rest);
+            self.b.switch_to_block(rest);
+        }
         if !hof {
             self.typed_get_try(n, a, wn, join);
         }

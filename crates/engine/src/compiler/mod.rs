@@ -235,7 +235,7 @@ impl<'s> Compiler<'s> {
             return i;
         }
         let i = f.strs.len() as u32;
-        f.strs.push(s.clone());
+        f.strs.push(s.clone().atomize());
         f.str_map.insert(s.clone(), i);
         i
     }

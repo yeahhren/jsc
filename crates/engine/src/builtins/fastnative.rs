@@ -649,6 +649,7 @@ pub fn install(vm: &mut Vm) {
     }
     register_hofs(vm);
     inline_id(&strings, "charCodeAt", 30);
+    inline_id(&strings, "charAt", 33);
     mark(&arrays, "push", push);
     inline_id(&arrays, "push", 32);
     mark(&arrays, "pop", pop);

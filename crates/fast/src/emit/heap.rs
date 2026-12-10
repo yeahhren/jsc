@@ -204,6 +204,75 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.block_params(done)[0]
     }
 
+    pub(crate) fn str_char_at(&mut self, s: Value, x: Value, dst: Value, done: ir::Block, fail: ir::Block) {
+        let is_str = self.tag_eq(s, 5);
+        let isnum = self.b.ins().fcmp(FloatCC::Equal, x, x);
+        let ok = self.b.ins().band(is_str, isnum);
+        let go = self.blk();
+        self.b.ins().brif(ok, go, &[], fail, &[]);
+        self.b.switch_to_block(go);
+        let xi = self.b.ins().fcvt_to_sint_sat(types::I64, x);
+        let back = self.b.ins().fcvt_from_sint(types::F64, xi);
+        let exact = self.b.ins().fcmp(FloatCC::Equal, back, x);
+        let rd = self.blk();
+        self.b.ins().brif(exact, rd, &[], fail, &[]);
+        self.b.switch_to_block(rd);
+        let hp = self.load_ptr(s);
+        let unit = self.str_unit(hp, xi, fail, fail);
+        let small = self.b.ins().icmp_imm(IntCC::UnsignedLessThan, unit, 256);
+        let hit = self.blk();
+        self.b.ins().brif(small, hit, &[], fail, &[]);
+        self.b.switch_to_block(hit);
+        let vm = self.vm;
+        let table = self.b.ins().load(types::I64, TRUSTED, vm, overture_engine::fast::VM_SINGLES);
+        let off = self.b.ins().ishl_imm(unit, 3);
+        let src = self.b.ins().iadd(table, off);
+        let w = self.b.ins().load(types::I64, TRUSTED, src, 0);
+        let sp = self.mask_ptr(w);
+        self.inc_rc(sp);
+        self.drop_at(s);
+        self.b.ins().store(TRUSTED, w, dst, 0);
+        self.b.ins().jump(done, &[]);
+    }
+
+    pub(crate) fn str_eq_fast(&mut self, a: Value, b: Value, eq: bool, join: ir::Block, slow: ir::Block) {
+        use overture_engine::string::{LEN_OFF, META_OFF, M_ATOM};
+        let ta = self.tag_eq(a, 5);
+        let tb = self.tag_eq(b, 5);
+        let both = self.b.ins().band(ta, tb);
+        let strs = self.blk();
+        self.b.ins().brif(both, strs, &[], slow, &[]);
+        self.b.switch_to_block(strs);
+        let wa = self.load_word(a);
+        let wb = self.load_word(b);
+        let decided = self.blk();
+        self.b.append_block_param(decided, types::I8);
+        let chk = self.blk();
+        let same = self.b.ins().icmp(IntCC::Equal, wa, wb);
+        let one = self.b.ins().iconst(types::I8, 1);
+        self.b.ins().brif(same, decided, &[one.into()], chk, &[]);
+        self.b.switch_to_block(chk);
+        let pa = self.mask_ptr(wa);
+        let pb = self.mask_ptr(wb);
+        let ma = self.b.ins().load(types::I32, TRUSTED, pa, META_OFF);
+        let mb = self.b.ins().load(types::I32, TRUSTED, pb, META_OFF);
+        let m = self.b.ins().band(ma, mb);
+        let atoms = self.b.ins().band_imm(m, M_ATOM as i64);
+        let la = self.b.ins().load(types::I32, TRUSTED, pa, LEN_OFF);
+        let lb = self.b.ins().load(types::I32, TRUSTED, pb, LEN_OFF);
+        let ldiff = self.b.ins().icmp(IntCC::NotEqual, la, lb);
+        let adiff = self.b.ins().icmp_imm(IntCC::NotEqual, atoms, 0);
+        let differ = self.b.ins().bor(ldiff, adiff);
+        let zero = self.b.ins().iconst(types::I8, 0);
+        self.b.ins().brif(differ, decided, &[zero.into()], slow, &[]);
+        self.b.switch_to_block(decided);
+        let v = self.b.block_params(decided)[0];
+        self.drop_at(a);
+        self.drop_at(b);
+        let r = if eq { v } else { self.b.ins().bxor_imm(v, 1) };
+        self.b.ins().jump(join, &[r.into()]);
+    }
+
     pub(crate) fn copy_or_clone(&mut self, dst: Value, src: Value) {
         let tag = self.load_tag(src);
         let heap = self.is_heap_tag(tag);

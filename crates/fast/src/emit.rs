@@ -2677,6 +2677,11 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.materialize(ib);
         let (a, bb) = (self.pos(ia), self.pos(ib));
         self.prof_slow(a, bb);
+        if is_cmp && (0..=3).contains(&helper_code) {
+            let call = self.blk();
+            self.str_eq_fast(a, bb, helper_code % 2 == 0, join, call);
+            self.b.switch_to_block(call);
+        }
         let (vm, exc) = (self.vm, self.exc());
         if is_cmp && (helper_code == 2 || helper_code == 3) {
             let callb = self.blk();
@@ -4125,7 +4130,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         } else {
             None
         };
-        let all: &[i64] = if argc == 1 { &[30, 31, 1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 16, 17, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55] } else { &[6, 7, 13, 14, 15, 60] };
+        let all: &[i64] = if argc == 1 { &[30, 31, 33, 1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 16, 17, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55] } else { &[6, 7, 13, 14, 15, 60] };
         let ids: Vec<i64> = all.iter().copied().filter(|i| known.is_none_or(|k| k == *i)).collect();
         for id in &ids {
             let is = self.b.ins().icmp_imm(IntCC::Equal, intr, *id);
@@ -4140,6 +4145,12 @@ impl<'a, 'b> Emitter<'a, 'b> {
             }
             if *id == 31 {
                 self.inline_from_char_code(a, x, payload, join, next);
+                self.b.switch_to_block(next);
+                continue;
+            }
+            if *id == 33 {
+                let this = self.b.ins().iadd_imm_s(a, VSZ as i64);
+                self.str_char_at(this, x, a, join, next);
                 self.b.switch_to_block(next);
                 continue;
             }
