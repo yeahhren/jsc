@@ -262,13 +262,20 @@ impl<'a> Builder<'a> {
             self.fields.clear();
         }
         let throws = kind.may_throw() && kind != Kind::Tick;
-        let exits = kind.exits();
+        let int_spec = self.spec
+            && overture_base::options().ssa_int
+            && matches!(kind, Kind::Binop(0..=2) | Kind::NumBinop(0..=2) | Kind::Unop(5) | Kind::Unop(6));
+        let exits = kind.exits() || int_spec;
+        let operands = if int_spec && !kind.exits() { kids.clone() } else { Vec::new() };
         let n = self.g.add_node(self.cur, kind, kids, pc as u32);
         if throws {
             self.g.nodes[n.idx()].cfs = self.catch_state(pc);
         }
         if exits {
+            let base = self.stack.len();
+            self.stack.extend(operands);
             let f = self.state(pc);
+            self.stack.truncate(base);
             self.g.nodes[n.idx()].fs = Some(f);
         }
         n

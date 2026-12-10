@@ -82,6 +82,7 @@ pub fn build_graph(fc: &FuncCode, plan: &crate::plan::Plan, sites: &SiteAddrs, o
         passes::licm::run(&mut g);
         passes::types::infer(&mut g);
     }
+    passes::types::strip_int_states(&mut g);
     if dump_on("types", &name) {
         eprintln!("{}", ir::print::print(&g, &format!("{name} after types")));
     }

@@ -278,7 +278,8 @@ impl Kind {
     pub fn result_type(&self) -> SpecType {
         match self {
             Kind::Const(b) => SpecType::of_bits(*b),
-            Kind::NumBinop(_) | Kind::CheckNum | Kind::GetLength | Kind::Intrinsic(_) => SpecType::NUMBER,
+            Kind::GetLength => SpecType::INTEGRAL,
+            Kind::NumBinop(_) | Kind::CheckNum | Kind::Intrinsic(_) => SpecType::NUMBER,
             Kind::GetByOffset { num: true, .. } | Kind::PushNum | Kind::CharCodeAt => SpecType::NUMBER,
             Kind::FromCharCode => SpecType::STRING,
             Kind::NumCmp(_) | Kind::Cmp(_) | Kind::Not => SpecType::BOOL,

@@ -106,6 +106,7 @@ pub struct Lower<'a, 'b> {
     optr: HashMap<NodeId, (Value, Option<Value>)>,
     exit_blocks: HashMap<NodeId, ir::Block>,
     casts: HashMap<Value, Value>,
+    ints: HashMap<NodeId, Value>,
     force: u64,
     srcloc: bool,
 }
@@ -197,6 +198,7 @@ impl<'a, 'b> Lower<'a, 'b> {
             optr: HashMap::new(),
             exit_blocks: HashMap::new(),
             casts: HashMap::new(),
+            ints: HashMap::new(),
             force: o.ssa_force_exit as u64,
             srcloc: crate::pcmap::enabled(),
         }
@@ -1451,11 +1453,17 @@ impl<'a, 'b> Lower<'a, 'b> {
         let fl = self.b.ins().load(types::I8, self.meta, o, l.plain as i32);
         let np = self.b.ins().icmp_imm(IntCC::Equal, fl, 0);
         self.exit_if(np, n);
-        let x = self.f(k);
-        let ii = self.b.ins().fcvt_to_sint_sat(types::I64, x);
-        let back = self.b.ins().fcvt_from_sint(types::F64, ii);
-        let inexact = self.b.ins().fcmp(FloatCC::NotEqual, back, x);
-        self.exit_if(inexact, n);
+        let ii = match self.int_of(ke) {
+            Some(ii) => ii,
+            None => {
+                let x = self.f(k);
+                let ii = self.b.ins().fcvt_to_sint_sat(types::I64, x);
+                let back = self.b.ins().fcvt_from_sint(types::F64, ii);
+                let inexact = self.b.ins().fcmp(FloatCC::NotEqual, back, x);
+                self.exit_if(inexact, n);
+                ii
+            }
+        };
         let len = self.b.ins().load(types::I64, self.meta, o, l.elems_len as i32);
         let oob = self.b.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, ii, len);
         self.exit_if(oob, n);
@@ -1811,6 +1819,11 @@ impl<'a, 'b> Lower<'a, 'b> {
                 self.call("ov_f_newarray", &[vm, d]);
                 Some(self.ld(d, 0))
             }
+            Kind::NumBinop(c)
+                if *c <= 2 && node.fs.is_some() && self.int_phi(n) =>
+            {
+                Some(self.int_arith(n, *c, node.kids[0], node.kids[1]))
+            }
             Kind::NumBinop(c) => {
                 let (a, b) = (self.val(node.kids[0]), self.val(node.kids[1]));
                 let (x, y) = (self.f(a), self.f(b));
@@ -1901,9 +1914,16 @@ impl<'a, 'b> Lower<'a, 'b> {
                 Some(self.b.block_params(join)[0])
             }
             Kind::NumCmp(c) => {
-                let (a, b) = (self.val(node.kids[0]), self.val(node.kids[1]));
-                let (x, y) = (self.f(a), self.f(b));
-                let t = self.b.ins().fcmp(Self::fcc(*c), x, y);
+                let ia = self.int_of(node.kids[0]);
+                let ib = self.int_of(node.kids[1]);
+                let t = match (ia, ib) {
+                    (Some(x), Some(y)) => self.b.ins().icmp(Self::icc(*c), x, y),
+                    _ => {
+                        let (a, b) = (self.val(node.kids[0]), self.val(node.kids[1]));
+                        let (x, y) = (self.f(a), self.f(b));
+                        self.b.ins().fcmp(Self::fcc(*c), x, y)
+                    }
+                };
                 self.bools.insert(n, t);
                 Some(self.box_bool(t))
             }
@@ -2221,7 +2241,13 @@ impl<'a, 'b> Lower<'a, 'b> {
                 self.put_by_offset(n, node.kids[0], v, *idx, *boxed, *old_num);
                 None
             }
-            Kind::GetLength => Some(self.get_length(n, node.kids[0])),
+            Kind::GetLength => {
+                let w = self.get_length(n, node.kids[0]);
+                let x = self.f(w);
+                let r = self.b.ins().fcvt_to_sint_sat(types::I64, x);
+                self.ints.insert(n, r);
+                Some(w)
+            }
             Kind::LoadGlobal { site, .. } => Some(self.load_global(n, *site)),
             Kind::CheckCallee(nobj) => {
                 let f = self.val(node.kids[0]);
@@ -2307,6 +2333,79 @@ impl<'a, 'b> Lower<'a, 'b> {
         }
     }
 
+    fn int_phi(&self, p: NodeId) -> bool {
+        let t = self.g.ty(p);
+        overture_base::options().ssa_int && !t.is_none() && t.within(SpecType::INTEGRAL)
+    }
+
+    fn int_of(&mut self, e: Edge) -> Option<Value> {
+        let n = e.node();
+        if let Some(&v) = self.ints.get(&n) {
+            return Some(v);
+        }
+        if let Some(b) = self.g.konst(n) {
+            let t = SpecType::of_bits(b);
+            if !t.is_none() && t.within(SpecType::INTEGRAL) {
+                return Some(self.i64c(f64::from_bits(b) as i64));
+            }
+        }
+        None
+    }
+
+    fn int_or_conv(&mut self, e: Edge) -> Value {
+        if let Some(v) = self.int_of(e) {
+            return v;
+        }
+        let v = self.val(e);
+        let x = self.f(v);
+        self.b.ins().fcvt_to_sint_sat(types::I64, x)
+    }
+
+    fn set_int(&mut self, n: NodeId, r: Value) -> Value {
+        let fx = self.b.ins().fcvt_from_sint(types::F64, r);
+        self.ints.insert(n, r);
+        self.i(fx)
+    }
+
+    fn int_arith(&mut self, n: NodeId, c: u8, ka: Edge, kb: Edge) -> Value {
+        let a = self.int_or_conv(ka);
+        let b = self.int_or_conv(kb);
+        let r = match c {
+            0 => self.b.ins().iadd(a, b),
+            1 => self.b.ins().isub(a, b),
+            _ => {
+                let fa = self.b.ins().fcvt_from_sint(types::F64, a);
+                let fb = self.b.ins().fcvt_from_sint(types::F64, b);
+                let p = self.b.ins().fmul(fa, fb);
+                let r = self.b.ins().fcvt_to_sint_sat(types::I64, p);
+                let back = self.b.ins().fcvt_from_sint(types::F64, r);
+                let inexact = self.b.ins().fcmp(FloatCC::NotEqual, back, p);
+                self.exit_if(inexact, n);
+                let z = self.b.ins().icmp_imm(IntCC::Equal, r, 0);
+                let neg = self.b.ins().bor(a, b);
+                let negs = self.b.ins().icmp_imm(IntCC::SignedLessThan, neg, 0);
+                let mz = self.b.ins().band(z, negs);
+                self.exit_if(mz, n);
+                r
+            }
+        };
+        let t = self.b.ins().iadd_imm(r, 1i64 << 53);
+        let out = self.b.ins().icmp_imm(IntCC::UnsignedGreaterThanOrEqual, t, 1i64 << 54);
+        self.exit_if(out, n);
+        self.set_int(n, r)
+    }
+
+    fn icc(c: u8) -> IntCC {
+        match c {
+            0 | 2 => IntCC::Equal,
+            1 | 3 => IntCC::NotEqual,
+            4 => IntCC::SignedLessThan,
+            5 => IntCC::SignedLessThanOrEqual,
+            6 => IntCC::SignedGreaterThan,
+            _ => IntCC::SignedGreaterThanOrEqual,
+        }
+    }
+
     fn num_phi(&self, p: NodeId) -> bool {
         let t = self.g.ty(p);
         !t.is_none() && t.within(SpecType::NUMBER)
@@ -2316,8 +2415,14 @@ impl<'a, 'b> Lower<'a, 'b> {
         let params = self.g.block(t.block).params.clone();
         let mut out = Vec::with_capacity(t.args.len());
         for (k, e) in t.args.iter().enumerate() {
-            let v = self.val(*e);
-            let v = if params.get(k).is_some_and(|p| self.num_phi(*p)) { self.f(v) } else { v };
+            let v = match params.get(k).copied() {
+                Some(p) if self.int_phi(p) => self.int_or_conv(*e),
+                Some(p) if self.num_phi(p) => {
+                    let v = self.val(*e);
+                    self.f(v)
+                }
+                _ => self.val(*e),
+            };
             out.push(v.into());
         }
         out
@@ -2422,7 +2527,11 @@ impl<'a, 'b> Lower<'a, 'b> {
                 self.b.switch_to_block(cb);
                 let params = self.g.block(bid).params.clone();
                 for p in params {
-                    if self.num_phi(p) {
+                    if self.int_phi(p) {
+                        let x = self.b.append_block_param(cb, types::I64);
+                        let v = self.set_int(p, x);
+                        self.vals[p.idx()] = Some(v);
+                    } else if self.num_phi(p) {
                         let x = self.b.append_block_param(cb, types::F64);
                         let v = self.i(x);
                         self.vals[p.idx()] = Some(v);

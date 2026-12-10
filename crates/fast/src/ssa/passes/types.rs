@@ -40,6 +40,16 @@ fn transfer(g: &Graph, n: NodeId) -> SpecType {
             }
         }
         Kind::NumBinop(c) if *c >= 6 => SpecType::INT32,
+        Kind::NumBinop(c) if *c <= 2 && node.fs.is_some() => {
+            let (a, b) = (k(0), k(1));
+            if a.is_none() || b.is_none() {
+                SpecType::NONE
+            } else if a.within(SpecType::INTEGRAL) && b.within(SpecType::INTEGRAL) {
+                SpecType::INTEGRAL
+            } else {
+                SpecType::NUMBER
+            }
+        }
         Kind::SetProp { .. } => k(1),
         Kind::SetElem => k(2),
         Kind::CheckNum => {
@@ -55,6 +65,20 @@ fn transfer(g: &Graph, n: NodeId) -> SpecType {
             }
         }
         kind => kind.result_type(),
+    }
+}
+
+pub fn strip_int_states(g: &mut Graph) {
+    for i in 0..g.nodes.len() {
+        let n = &g.nodes[i];
+        if n.dead || n.fs.is_none() {
+            continue;
+        }
+        let int_kind = matches!(n.kind, Kind::NumBinop(0..=2));
+        let leftover = matches!(n.kind, Kind::Binop(_) | Kind::Unop(_) | Kind::NumBinop(_));
+        if leftover && !(int_kind && !n.ty.is_none() && n.ty.within(SpecType::INTEGRAL)) {
+            g.nodes[i].fs = None;
+        }
     }
 }
 
@@ -159,10 +183,13 @@ pub fn specialize(g: &mut Graph) {
             };
             if let Some((k, kids)) = new {
                 let node = &mut g.nodes[n.idx()];
+                let keep = matches!(k, Kind::NumBinop(0..=2));
                 node.kind = k;
                 node.kids = kids;
                 node.cfs = None;
-                node.fs = None;
+                if !keep {
+                    node.fs = None;
+                }
             }
         }
     }
