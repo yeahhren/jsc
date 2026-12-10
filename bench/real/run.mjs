@@ -8,7 +8,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..", "..");
 const isWin = process.platform === "win32";
 
-const opts = { runs: 3, filter: "", runtimes: ["overture", "bun", "node"], overture: "", out: path.join(os.tmpdir(), "overture-real"), build: true, buildArgs: [] };
+const opts = { runs: 3, filter: "", runtimes: ["overture", "bun", "node"], overture: "", base: "", out: path.join(os.tmpdir(), "overture-real"), build: true, buildArgs: [] };
 for (let i = 2; i < process.argv.length; i++) {
   const a = process.argv[i];
   const next = () => process.argv[++i];
@@ -16,11 +16,12 @@ for (let i = 2; i < process.argv.length; i++) {
   else if (a === "--filter") opts.filter = next();
   else if (a === "--runtimes") opts.runtimes = next().split(",");
   else if (a === "--overture") opts.overture = path.resolve(next());
+  else if (a === "--base") opts.base = path.resolve(next());
   else if (a === "--out") opts.out = path.resolve(next());
   else if (a === "--no-build") opts.build = false;
   else if (a === "-O") opts.buildArgs.push("-O", next());
   else {
-    console.error("usage: node bench/real/run.mjs [--runs N] [--filter s] [--runtimes overture,bun,node] [--overture exe] [--out dir] [--no-build] [-O k=v]");
+    console.error("usage: node bench/real/run.mjs [--runs N] [--filter s] [--runtimes overture,bun,node] [--overture exe] [--base exe] [--out dir] [--no-build] [-O k=v]");
     process.exit(2);
   }
 }
@@ -49,7 +50,7 @@ function measure(cmd, args) {
 
 function command(rt, file) {
   const name = file.replace(/\.(js|ts)$/, "");
-  if (rt === "overture") return [path.join(opts.out, name + (isWin ? ".exe" : "")), []];
+  if (rt === "overture" || rt === "base") return [path.join(opts.out, name + (rt === "base" ? "_base" : "") + (isWin ? ".exe" : "")), []];
   if (rt === "bun") return [bun, [file]];
   return [node, file.endsWith(".ts") ? ["--experimental-transform-types", "--no-warnings", file] : [file]];
 }
@@ -63,22 +64,23 @@ const results = [];
 for (const file of files) {
   const name = file.replace(/\.(js|ts)$/, "");
   const row = { name, build: NaN, size: NaN, rt: {} };
-  if (opts.runtimes.includes("overture") && opts.build) {
-    const exe = command("overture", file)[0];
+  for (const rt of ["overture", "base"]) {
+    if (!opts.runtimes.includes(rt) || !opts.build) continue;
+    const exe = command(rt, file)[0];
     fs.rmSync(exe, { force: true });
     const t = Date.now();
-    const b = spawnSync(overture, ["build", file, "-o", exe, ...opts.buildArgs], { cwd: here, encoding: "utf8", timeout: 600000 });
-    row.build = Date.now() - t;
+    const b = spawnSync(rt === "base" ? opts.base : overture, ["build", file, "-o", exe, ...opts.buildArgs], { cwd: here, encoding: "utf8", timeout: 600000 });
+    if (rt === "overture") row.build = Date.now() - t;
     if (!fs.existsSync(exe)) {
-      console.error(`build failed: ${file}\n${(b.stdout || "") + (b.stderr || "")}`.slice(0, 4000));
-    } else row.size = fs.statSync(exe).size;
+      console.error(`build failed (${rt}): ${file}\n${(b.stdout || "") + (b.stderr || "")}`.slice(0, 4000));
+    } else if (rt === "overture") row.size = fs.statSync(exe).size;
   }
   const samples = {};
   for (const rt of opts.runtimes) samples[rt] = [];
   for (let r = 0; r < opts.runs; r++) {
     for (const rt of opts.runtimes) {
       const [cmd, args] = command(rt, file);
-      if (rt === "overture" && !fs.existsSync(cmd)) continue;
+      if ((rt === "overture" || rt === "base") && !fs.existsSync(cmd)) continue;
       samples[rt].push(measure(cmd, args));
     }
   }
