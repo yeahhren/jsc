@@ -1,3 +1,4 @@
+pub mod argelim;
 pub mod emit;
 pub mod pcmap;
 pub mod tier;
@@ -55,6 +56,8 @@ pub const HELPERS: &[(&str, &str, bool)] = &[
     ("ov_f_newlit", "pppppip", false),
     ("ov_f_restargs", "ppiip", false),
     ("ov_f_createargs", "pppip", false),
+    ("ov_f_call_frame", "ppppiiip", true),
+    ("ov_f_apply_frame", "ppppip", true),
     ("ov_f_derived_ret", "pppp", true),
     ("ov_f_derived_ret_env", "ppppp", true),
     ("ov_f_arraypush", "pp", false),

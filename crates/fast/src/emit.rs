@@ -11,6 +11,7 @@ use std::collections::HashMap;
 
 mod alloc;
 pub(crate) mod heap;
+mod args;
 mod calls;
 mod ic;
 mod poly;
@@ -220,6 +221,7 @@ pub struct Emitter<'a, 'b> {
     num_arity: Option<usize>,
     num_params: Vec<Value>,
     args_ss: Option<StackSlot>,
+    argelim: Option<crate::argelim::ArgElim>,
     pure_self: Option<FuncRef>,
     pure_target: Option<FuncRef>,
     pure_fail: bool,
@@ -432,6 +434,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             num_arity: None,
             num_params: Vec::new(),
             args_ss: None,
+            argelim: None,
             pure_self: None,
             pure_target: None,
             pure_fail: false,
@@ -1512,6 +1515,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.args = p[2];
             self.argc = p[3];
             self.out = p[4];
+            self.argelim = crate::argelim::analyze(self.code, self.plan);
             if self.osr_pc.is_some() || self.landing.is_some() {
                 self.osr_frame = p[5];
                 self.osr_xfer = p[6];
@@ -4890,6 +4894,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.unwind = self.catch_block(pc);
         if !matches!(op, Op::GuardCall(..) | Op::InitVar(..) | Op::PushScope(_) | Op::Pop | Op::Undefined | Op::Null | Op::Nop | Op::CopyScope) {
             self.undef_at = None;
+        }
+        if self.argelim.is_some() && synth.is_none() && self.argelim_op(pc) {
+            return;
         }
         if self.has_ints && self.spec {
             if self.int_op(pc) {

@@ -166,6 +166,13 @@ pub fn init(vm: &mut Vm) {
         vm.call_obj(&f, &arg(args, 0), &list)
     });
     vm.def_fn(&proto, "bind", 1, |vm, this, args, _| bind(vm, this, args));
+    if let Some(View::Obj(f)) = proto.get_own(&PropKey::name("apply")).and_then(|p| p.val().cloned()).as_ref().map(|v| v.view()) {
+        if let Class::Function(k) = &f.borrow().class {
+            if let FuncKind::Native(n) = &**k {
+                n.intr.set(crate::fwd::INTR_APPLY);
+            }
+        }
+    }
     vm.def_fn(&proto, "toString", 0, |vm, this, _, _| {
         let f = this_function(vm, this)?;
         Ok(Value::str(&describe_function(&f)))

@@ -1041,6 +1041,7 @@ pub fn symbols() -> Vec<(&'static str, usize)> {
     let mut v = symbols_core();
     v.extend(crate::fast_ic::symbols());
     v.extend(crate::inline_alloc::symbols());
+    v.extend(crate::fwd::symbols());
     v
 }
 

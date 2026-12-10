@@ -171,6 +171,7 @@ pub fn init(vm: &mut Vm, proto: &Obj) {
     let values = vm.native_fn("values", 0, |vm, this, _, _| create(vm, this, Kind::Values));
     ARRAY_VALUES.with(|c| c.set(Some(values)));
     proto.set_raw("values", Value::Obj(values.clone()), HIDDEN);
+    vm.intr.protos.insert("Array.prototype.values", values.clone());
     let key = PropKey::Sym(vm.sym.iterator.clone());
     proto.borrow_mut().props.insert(key, Prop::data(Value::Obj(values), HIDDEN));
 }

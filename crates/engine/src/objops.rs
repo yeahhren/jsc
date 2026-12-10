@@ -328,7 +328,9 @@ impl Vm {
         }
         o.set_raw("length", Value::Num(args.len() as f64), HIDDEN);
         let iter_key = PropKey::Sym(self.sym.iterator.clone());
-        if let Some(p) = self.intr.array_proto.get_own(&PropKey::name("values")) {
+        if let Some(f) = self.intr.protos.get("Array.prototype.values").cloned() {
+            o.borrow_mut().props.insert(iter_key, Prop::data(Value::Obj(f), HIDDEN));
+        } else if let Some(p) = self.intr.array_proto.get_own(&PropKey::name("values")) {
             o.borrow_mut().props.insert(iter_key, p);
         }
         match (strict, callee) {

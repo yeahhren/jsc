@@ -3,6 +3,8 @@ use crate::object::{Class, FuncKind, NativeFn, Obj};
 use crate::value::{JsResult, Value};
 use crate::vm::Vm;
 
+const BOUND_INLINE: usize = 8;
+
 enum Plan {
     Native(NativeFn, u32),
     Bound(Obj, Value, Vec<Value>),
@@ -58,6 +60,19 @@ impl Vm {
                         let v = unsafe { out.assume_init() };
                         return if st == 0 { Ok(v) } else { Err(v) };
                     }
+                }
+                FuncKind::Bound(b) if b.args.len() + args.len() <= BOUND_INLINE => {
+                    let target = b.target.clone();
+                    let bthis = b.this.clone();
+                    let k = b.args.len();
+                    let mut buf: [Value; BOUND_INLINE] = std::array::from_fn(|_| Value::Undefined);
+                    for (d, s) in buf.iter_mut().zip(b.args.iter().chain(args.iter())) {
+                        *d = s.clone();
+                    }
+                    self.depth += 1;
+                    let r = self.call_obj(&target, &bthis, &buf[..k + args.len()]);
+                    self.depth -= 1;
+                    return r;
                 }
                 _ => {}
             }
