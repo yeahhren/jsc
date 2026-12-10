@@ -272,7 +272,11 @@ impl Vm {
         match apply_desc(current.as_ref(), desc, extensible) {
             Some(p) => {
                 if !virtual_prop {
-                    o.borrow_mut().props.insert(key.clone(), p);
+                    let mut d = o.borrow_mut();
+                    if !matches!(key, PropKey::Index(_)) && current.as_ref().is_some_and(|c| c.is_accessor() != p.is_accessor()) {
+                        d.props.force_dict();
+                    }
+                    d.props.insert(key.clone(), p);
                 }
                 true
             }
