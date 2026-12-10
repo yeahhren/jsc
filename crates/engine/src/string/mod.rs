@@ -623,6 +623,23 @@ impl JsStr {
 
 const M_SHIFT_MASK: u32 = (1 << M_SHIFT) - 1;
 
+pub fn measure_header() -> Option<[u32; 8]> {
+    let s = JsStr::from_latin1(b"layout-probe-key").atomize();
+    let p = s.addr();
+    let h = s.hash32();
+    let (len, meta, data) = unsafe {
+        (
+            *((p + LEN_OFF as usize) as *const u32),
+            *((p + META_OFF as usize) as *const u32),
+            *((p + DATA_OFF as usize) as *const usize),
+        )
+    };
+    if len != 16 || meta & M_ATOM == 0 || meta & M_HASHED == 0 || meta & (M_WIDE | M_ROPE) != 0 || meta >> M_SHIFT != h || data != s.h().data.get() as usize {
+        return None;
+    }
+    Some([LEN_OFF as u32, META_OFF as u32, DATA_OFF as u32, M_ATOM, M_HASHED, M_WIDE, M_ROPE, M_SHIFT])
+}
+
 struct Interned {
     key: Box<str>,
     val: JsStr,

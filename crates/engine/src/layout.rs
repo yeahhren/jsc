@@ -65,6 +65,9 @@ pub struct Layout {
     pub str_atom: u32,
     pub str_hashed: u32,
     pub str_shift: u32,
+    pub str_data: u32,
+    pub str_wide: u32,
+    pub str_rope: u32,
 }
 
 pub const SIZE: usize = std::mem::size_of::<Layout>();
@@ -364,6 +367,7 @@ pub fn measure() -> Option<Layout> {
     let cl = measure_cls(hdr).unwrap_or([0, u32::MAX, u32::MAX]);
     let hl = measure_host(hdr);
     let sl = crate::string::JsStr::probe_layout();
+    let st = crate::string::measure_header()?;
     let l = Layout {
         shape: base + shape_off as u32,
         vals_ptr: rel(vals_off) + vp,
@@ -425,6 +429,9 @@ pub fn measure() -> Option<Layout> {
         str_atom: sl[2],
         str_hashed: sl[3],
         str_shift: sl[4],
+        str_data: st[2],
+        str_wide: st[5],
+        str_rope: st[6],
     };
     if l.rc_hdr != 0 {
         return None;
