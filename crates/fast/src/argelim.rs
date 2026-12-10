@@ -61,6 +61,9 @@ pub fn analyze(code: &FuncCode, plan: &Plan) -> Option<ArgElim> {
         }
     }
     let (l, from, rest, inits) = cand?;
+    if plan.snap.get(l).copied().unwrap_or(false) {
+        return None;
+    }
     let mut at: HashMap<usize, Use> = HashMap::new();
     at.insert(inits[0], Use::Init);
     if rest {
