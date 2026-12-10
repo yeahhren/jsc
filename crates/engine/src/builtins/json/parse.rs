@@ -1,26 +1,90 @@
 use crate::value::View;
 use crate::native::arg;
 use crate::object::Obj;
-use crate::property::PropKey;
+use crate::property::{Prop, PropKey, ALL};
+use crate::shape::Shape;
 use crate::string::JsStr;
+use std::cell::RefCell;
+use std::rc::Rc;
 use crate::value::{JsResult, Value};
 use crate::vm::Vm;
 
-pub struct Rec {
+pub struct RecData {
     value: Value,
     source: Option<JsStr>,
     elements: Vec<Rec>,
     entries: Vec<(PropKey, Rec)>,
 }
 
+pub struct Rec(Option<Box<RecData>>);
+
 impl Rec {
     fn leaf(value: Value, source: JsStr) -> Rec {
-        Rec { value, source: Some(source), elements: Vec::new(), entries: Vec::new() }
+        Rec(Some(Box::new(RecData { value, source: Some(source), elements: Vec::new(), entries: Vec::new() })))
+    }
+
+    fn node(value: Value, elements: Vec<Rec>, entries: Vec<(PropKey, Rec)>) -> Rec {
+        Rec(Some(Box::new(RecData { value, source: None, elements, entries })))
     }
 
     fn none() -> Rec {
-        Rec { value: Value::Empty, source: None, elements: Vec::new(), entries: Vec::new() }
+        Rec(None)
     }
+}
+
+struct ShapeCache {
+    shapes: Vec<Rc<Shape>>,
+    next: usize,
+}
+
+thread_local! {
+    static KEY_CACHE: RefCell<Vec<Option<(Box<[u16]>, PropKey)>>> = RefCell::new((0..128).map(|_| None).collect());
+    static SHAPE_CACHE: RefCell<ShapeCache> = const { RefCell::new(ShapeCache { shapes: Vec::new(), next: 0 }) };
+}
+
+fn cached_key(units: &[u16]) -> PropKey {
+    let n = units.len();
+    if n == 0 || n > 32 {
+        return PropKey::from_units(units);
+    }
+    let h = (n * 7 + units[0] as usize * 31 + units[n - 1] as usize * 131 + units[n / 2] as usize) & 127;
+    KEY_CACHE.with(|c| {
+        let mut c = c.borrow_mut();
+        if let Some((s, k)) = &c[h] {
+            if **s == *units {
+                return k.clone();
+            }
+        }
+        let k = PropKey::from_units(units);
+        c[h] = Some((units.into(), k.clone()));
+        k
+    })
+}
+
+fn shape_for(fields: &[(PropKey, Value)]) -> Option<Rc<Shape>> {
+    SHAPE_CACHE.with(|c| {
+        let mut c = c.borrow_mut();
+        for sh in &c.shapes {
+            if sh.len() == fields.len() && sh.keys().iter().zip(fields).all(|(a, (b, _))| a == b) {
+                return Some(sh.clone());
+            }
+        }
+        let mut sh = Shape::root();
+        for (k, _) in fields {
+            if !matches!(k, PropKey::Str(_)) || sh.find(k).is_some() {
+                return None;
+            }
+            sh = sh.add(k);
+        }
+        if c.shapes.len() < 16 {
+            c.shapes.push(sh.clone());
+        } else {
+            let i = c.next;
+            c.shapes[i] = sh.clone();
+            c.next = (i + 1) % 16;
+        }
+        Some(sh)
+    })
 }
 
 struct Parser<'a> {
@@ -172,7 +236,7 @@ impl<'a> Parser<'a> {
     fn key(&mut self) -> PResult<PropKey> {
         self.expect(b'"')?;
         if let Some(end) = self.plain_end() {
-            let k = PropKey::from_units(&self.src[self.pos..end]);
+            let k = cached_key(&self.src[self.pos..end]);
             self.pos = end + 1;
             return Ok(k);
         }
@@ -255,7 +319,7 @@ impl<'a> Parser<'a> {
 
     fn finish_array(&self, vm: &mut Vm, items: Vec<Value>, elements: Vec<Rec>) -> (Value, Rec) {
         let v = Value::Obj(vm.new_array(items));
-        let rec = if self.record { Rec { value: v.clone(), source: None, elements, entries: Vec::new() } } else { Rec::none() };
+        let rec = if self.record { Rec::node(v.clone(), elements, Vec::new()) } else { Rec::none() };
         (v, rec)
     }
 
@@ -302,14 +366,20 @@ impl<'a> Parser<'a> {
     fn finish_object(&mut self, vm: &mut Vm, base: usize, entries: Vec<(PropKey, Rec)>) -> (Value, Rec) {
         let n = self.fields.len() - base;
         let o = Obj::with_inline(Some(vm.intr.object_proto.clone()), crate::object::Class::Ordinary, n.max(2));
+        let shape = if n > 0 && n <= 32 { shape_for(&self.fields[base..]) } else { None };
         {
             let mut d = o.borrow_mut();
-            for (k, v) in self.fields.drain(base..) {
-                d.props.insert(k, crate::property::Prop::data(v, crate::property::ALL));
+            match shape {
+                Some(sh) => d.props.init_shaped(&sh, self.fields.drain(base..).map(|(_, v)| Prop::data(v, ALL))),
+                None => {
+                    for (k, v) in self.fields.drain(base..) {
+                        d.props.insert(k, Prop::data(v, ALL));
+                    }
+                }
             }
         }
         let v = Value::Obj(o);
-        let rec = if self.record { Rec { value: v.clone(), source: None, elements: Vec::new(), entries } } else { Rec::none() };
+        let rec = if self.record { Rec::node(v.clone(), Vec::new(), entries) } else { Rec::none() };
         (v, rec)
     }
 }
@@ -317,10 +387,11 @@ impl<'a> Parser<'a> {
 fn internalize(vm: &mut Vm, holder: &Obj, key: PropKey, reviver: &Value, rec: &Rec) -> JsResult<Value> {
     let val = vm.get(holder, &key)?;
     let context = vm.new_object();
-    let matches = rec.source.is_some() || !matches!(rec.value.view(), View::Empty);
-    let live = matches && crate::convert::same_value(&rec.value, &val);
+    let data = rec.0.as_deref().filter(|d| d.source.is_some() || !matches!(d.value.view(), View::Empty));
+    let data = data.filter(|d| crate::convert::same_value(&d.value, &val));
+    let live = data.is_some();
     if live && !val.is_object() {
-        if let Some(src) = &rec.source {
+        if let Some(src) = data.and_then(|d| d.source.as_ref()) {
             context.set_raw("source", Value::Str(src.clone()), crate::property::ALL);
         }
     }
@@ -329,7 +400,7 @@ fn internalize(vm: &mut Vm, holder: &Obj, key: PropKey, reviver: &Value, rec: &R
             let len_v = vm.get_str(o, "length")?;
             let len = vm.to_length(&len_v)? as u32;
             for i in 0..len {
-                let child = if live { rec.elements.get(i as usize) } else { None };
+                let child = data.and_then(|d| d.elements.get(i as usize));
                 revive_property(vm, o, PropKey::Index(i), reviver, child.unwrap_or(&Rec::none()))?;
             }
         } else {
@@ -340,7 +411,7 @@ fn internalize(vm: &mut Vm, holder: &Obj, key: PropKey, reviver: &Value, rec: &R
                 }
             }
             for k in keys {
-                let child = if live { rec.entries.iter().rev().find(|(ek, _)| *ek == k).map(|(_, r)| r) } else { None };
+                let child = data.and_then(|d| d.entries.iter().rev().find(|(ek, _)| *ek == k).map(|(_, r)| r));
                 revive_property(vm, o, k, reviver, child.unwrap_or(&Rec::none()))?;
             }
         }
