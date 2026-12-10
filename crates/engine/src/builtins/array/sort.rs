@@ -1,5 +1,6 @@
 use super::runsort::sort_by;
-use super::{array_with_length, define_index, delete_index, get_index, has_index, length_of, put_index, this_object};
+use super::{delete_index, get_index, has_index, length_of, put_index, this_object};
+use crate::elems::{HOLE_BITS, HOLE_INT};
 use crate::native::arg;
 use crate::object::Obj;
 use crate::string::JsStr;
@@ -125,7 +126,54 @@ fn sort_items(vm: &mut Vm, cmp: &Value, items: &mut Vec<Value>) -> JsResult<()> 
     }
 }
 
+fn dense_collect(vm: &Vm, o: &Obj, len: f64, skip_holes: bool) -> Option<(Vec<Value>, usize)> {
+    if !super::dense_source(vm, o) {
+        return None;
+    }
+    let d = o.borrow();
+    if d.props.array_len()? as f64 != len {
+        return None;
+    }
+    let e = d.props.elems();
+    let n = e.len().min(len as usize);
+    let mut items = Vec::with_capacity(n);
+    let mut holes = 0usize;
+    let mut undef = 0usize;
+    if let Some(xs) = e.i32s() {
+        for &x in &xs[..n] {
+            if x == HOLE_INT {
+                holes += 1;
+            } else {
+                items.push(Value::Num(x as f64));
+            }
+        }
+    } else if let Some(xs) = e.f64s() {
+        for &x in &xs[..n] {
+            if x.to_bits() == HOLE_BITS {
+                holes += 1;
+            } else {
+                items.push(Value::Num(x));
+            }
+        }
+    } else {
+        for i in 0..n {
+            match e.get(i) {
+                Some(v) if v.is_undefined() => undef += 1,
+                Some(v) => items.push(v),
+                None => holes += 1,
+            }
+        }
+    }
+    if !skip_holes {
+        undef += holes + (len as usize - n);
+    }
+    Some((items, undef))
+}
+
 fn collect(vm: &mut Vm, o: &Obj, len: f64, skip_holes: bool) -> JsResult<(Vec<Value>, usize)> {
+    if let Some(r) = dense_collect(vm, o, len, skip_holes) {
+        return Ok(r);
+    }
     let mut items = Vec::new();
     let mut undef = 0usize;
     let mut k = 0.0;
@@ -141,6 +189,24 @@ fn collect(vm: &mut Vm, o: &Obj, len: f64, skip_holes: bool) -> JsResult<(Vec<Va
         k += 1.0;
     }
     Ok((items, undef))
+}
+
+fn dense_store(vm: &Vm, o: &Obj, len: f64, items: Vec<Value>, undef: usize) -> Result<(), Vec<Value>> {
+    if !super::dense_source(vm, o) {
+        return Err(items);
+    }
+    let mut d = o.borrow_mut();
+    let cur = d.props.elems().len();
+    if !d.props.extensible || d.props.array_len().map(|n| n as f64) != Some(len) || cur as f64 > len {
+        return Err(items);
+    }
+    let mut v = items;
+    v.extend(std::iter::repeat_n(Value::Undefined, undef));
+    if v.len() < cur {
+        v.resize(cur, Value::Empty);
+    }
+    d.props.elems_mut().install(v);
+    Ok(())
 }
 
 fn check_comparator(vm: &mut Vm, args: &[Value]) -> JsResult<Value> {
@@ -161,6 +227,10 @@ fn sort(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
     let (mut items, undef) = collect(vm, &o, len, true)?;
     sort_items(vm, &cmp, &mut items)?;
     let n = items.len();
+    let items = match dense_store(vm, &o, len, items, undef) {
+        Ok(()) => return Ok(Value::Obj(o)),
+        Err(items) => items,
+    };
     for (i, v) in items.into_iter().enumerate() {
         put_index(vm, &o, i as f64, v)?;
     }
@@ -181,14 +251,13 @@ fn to_sorted(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
     let cmp = check_comparator(vm, args)?;
     let o = this_object(vm, this)?;
     let len = length_of(vm, &o)?;
-    let a = array_with_length(vm, len)?;
+    if len > 4294967295.0 {
+        return vm.range_error("Invalid array length");
+    }
     let (mut items, undef) = collect(vm, &o, len, false)?;
     sort_items(vm, &cmp, &mut items)?;
     items.extend(std::iter::repeat_n(Value::Undefined, undef));
-    for (i, v) in items.into_iter().enumerate() {
-        define_index(vm, &a, i as f64, v)?;
-    }
-    Ok(Value::Obj(a))
+    Ok(Value::Obj(vm.new_array(items)))
 }
 
 pub fn init(vm: &mut Vm, proto: &Obj) {
