@@ -40,9 +40,36 @@ pub struct Ent {
     pub kind: u8,
     pub depth: u8,
     pub chain: [usize; MAXD],
+    pub p1: usize,
+    pub holder: usize,
+    pub set: usize,
 }
 
-const EMPTY_ENT: Ent = Ent { shape: 0, to: 0, idx: 0, kind: 0, depth: 0, chain: [0; MAXD] };
+const EMPTY_ENT: Ent = Ent { shape: 0, to: 0, idx: 0, kind: 0, depth: 0, chain: [0; MAXD], p1: 0, holder: 0, set: 0 };
+
+#[inline(always)]
+fn word_of(o: Option<&Obj>) -> usize {
+    o.map_or(0, |p| p.0.word() as usize)
+}
+
+unsafe fn arm(e: &mut Ent, key: &PropKey) {
+    e.set = 0;
+    if e.depth == 0 && !matches!(e.kind, G_ABSENT | H_FALSE | S_ADD) {
+        return;
+    }
+    let start = if e.p1 == 0 { None } else { Some(Obj(crate::objref::ObjRef::from_word(e.p1 as u64))) };
+    let Some(ch) = crate::watch::chain(start.as_ref(), key) else { return };
+    let ok = match &ch.found {
+        crate::watch::Lookup::Hit(h, i) | crate::watch::Lookup::Accessor(h, i) => word_of(Some(h)) == e.holder && *i == e.idx,
+        crate::watch::Lookup::Miss => e.holder == 0,
+    };
+    if !ok {
+        return;
+    }
+    if let Some(id) = crate::watch::install(ch.conds, crate::watch::Dep::Word(&mut e.set as *mut usize)) {
+        e.set = id;
+    }
+}
 
 pub const POLY_ENTS: usize = POLY;
 pub const SITE_ENTS: i32 = std::mem::offset_of!(Site, ents) as i32;
@@ -53,6 +80,9 @@ pub const ENT_IDX: i32 = std::mem::offset_of!(Ent, idx) as i32;
 pub const ENT_KIND: i32 = std::mem::offset_of!(Ent, kind) as i32;
 pub const ENT_DEPTH: i32 = std::mem::offset_of!(Ent, depth) as i32;
 pub const ENT_CHAIN: i32 = std::mem::offset_of!(Ent, chain) as i32;
+pub const ENT_P1: i32 = std::mem::offset_of!(Ent, p1) as i32;
+pub const ENT_HOLDER: i32 = std::mem::offset_of!(Ent, holder) as i32;
+pub const ENT_SET: i32 = std::mem::offset_of!(Ent, set) as i32;
 pub const PC_POLY: i32 = std::mem::offset_of!(PropCache, poly) as i32;
 pub const ACC_GET: i32 = std::mem::offset_of!(crate::property::Accessor, get) as i32;
 pub const ACC_SET: i32 = std::mem::offset_of!(crate::property::Accessor, set) as i32;
@@ -160,7 +190,32 @@ unsafe fn recv_shape(recv: &Value) -> usize {
     }
 }
 
+#[inline(always)]
 unsafe fn verify<'a>(vm: &'a Vm, recv: &'a Value, e: &Ent) -> Option<Option<&'a mut ObjData>> {
+    if e.set != 0 {
+        match recv.view() {
+            View::Obj(o) => {
+                let d = dat(o);
+                if d.props.shape_addr() != e.shape || !ok_class(&d.class) || word_of(d.proto.as_ref()) != e.p1 {
+                    return None;
+                }
+            }
+            View::Str(_) if e.shape == STR_RECV => {
+                if vm.intr.string_proto.0.word() as usize != e.p1 {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+        if e.holder == 0 {
+            return Some(None);
+        }
+        return Some(Some(dat(&Obj(crate::objref::ObjRef::from_word(e.holder as u64)))));
+    }
+    verify_walk(vm, recv, e)
+}
+
+unsafe fn verify_walk<'a>(vm: &'a Vm, recv: &'a Value, e: &Ent) -> Option<Option<&'a mut ObjData>> {
     let mut holder: Option<&'a mut ObjData>;
     let mut cur: Option<&'a Obj>;
     match recv.view() {
@@ -249,11 +304,13 @@ pub unsafe fn classify(vm: &Vm, recv: &Value, key: &PropKey, op: Op) -> Option<E
                 return Some(e);
             }
             cur = d.proto.as_ref();
+            e.p1 = word_of(cur);
         }
         View::Str(_) if op == Op::Get && !is_length(key) => {
             e.shape = STR_RECV;
             recv_cls = None;
             cur = Some(&vm.intr.string_proto);
+            e.p1 = word_of(cur);
         }
         _ => return None,
     }
@@ -261,6 +318,7 @@ pub unsafe fn classify(vm: &Vm, recv: &Value, key: &PropKey, op: Op) -> Option<E
         if level >= MAXD {
             return None;
         }
+        let p_obj = p;
         let d = dat(p);
         let sa = d.props.shape_addr();
         if sa == 0 || !ok_class(&d.class) {
@@ -272,6 +330,7 @@ pub unsafe fn classify(vm: &Vm, recv: &Value, key: &PropKey, op: Op) -> Option<E
             let p = d.props.val_at(i)?;
             e.idx = i as u32;
             e.depth = level as u8;
+            e.holder = word_of(Some(p_obj));
             e.kind = match op {
                 Op::Get => match p.val() {
                     Some(_) => G_DATA,
@@ -425,7 +484,9 @@ pub unsafe fn mega_put(op: Op, pk: usize, khash: u64, key: &PropKey, e: &Ent) {
         m.key = Some(key.clone());
     }
     m.kid = m.key.as_ref().map_or(0, key_id);
+    crate::watch::release(m.e.set);
     m.e = *e;
+    arm(&mut m.e, key);
 }
 
 unsafe fn site<'a>(c: &mut PropCache, key: &PropKey) -> &'a mut Site {
@@ -474,7 +535,7 @@ pub unsafe fn mono_view(c: &PropCache) -> PropCache {
 
 fn projectable(e: &Ent) -> bool {
     match e.kind {
-        G_DATA => e.depth <= 1,
+        G_DATA => true,
         G_ABSENT | S_DATA | S_ADD => e.shape != STR_RECV,
         _ => false,
     }
@@ -484,6 +545,7 @@ impl Site {
     fn add(&mut self, op: Op, e: &Ent, pk: usize) {
         if self.n < POLY {
             self.ents[self.n] = *e;
+            unsafe { arm(&mut self.ents[self.n], &self.key) };
             self.hits[self.n] = 0;
             self.n += 1;
         } else {
@@ -882,6 +944,86 @@ thread_local! {
     static KEYS: Cell<*const (PropKey, u64, PropKey, u64)> = const { Cell::new(std::ptr::null()) };
 }
 
+struct InstEnt {
+    t: usize,
+    tsh: usize,
+    p1: usize,
+    pidx: u32,
+    set: usize,
+}
+
+const INST_N: usize = 64;
+
+thread_local! {
+    static INST: Cell<*mut InstEnt> = const { Cell::new(std::ptr::null_mut()) };
+}
+
+fn inst_table() -> *mut InstEnt {
+    INST.with(|m| {
+        if m.get().is_null() {
+            let v: Vec<InstEnt> = (0..INST_N).map(|_| InstEnt { t: 0, tsh: 0, p1: 0, pidx: 0, set: 0 }).collect();
+            m.set(Box::into_raw(v.into_boxed_slice()) as *mut InstEnt);
+        }
+        m.get()
+    })
+}
+
+#[inline(always)]
+fn inst_slot(t: usize) -> usize {
+    (t >> 4).wrapping_mul(0x9E37_79B9) >> 7 & (INST_N - 1)
+}
+
+unsafe fn proto_walk(o: &Obj, want: usize) -> Option<bool> {
+    let mut cur = dat(o);
+    if matches!(cur.class, Class::Proxy(_)) {
+        return None;
+    }
+    let mut n = 0;
+    while let Some(p) = cur.proto.as_ref() {
+        if crate::fast_ic::obj_raw(p) == want {
+            return Some(true);
+        }
+        cur = dat(p);
+        if matches!(cur.class, Class::Proxy(_)) {
+            return None;
+        }
+        n += 1;
+        if n > 10000 {
+            return None;
+        }
+    }
+    Some(false)
+}
+
+unsafe fn inst_fill(t: &Obj, hi: &PropKey, pk: &PropKey, orig: usize) {
+    let d = dat(t);
+    let tsh = d.props.shape_addr();
+    if tsh <= 1 || d.props.get(hi).is_some() {
+        return;
+    }
+    let Some(pidx) = d.props.find_named(pk) else { return };
+    if d.props.val_at(pidx).and_then(|p| p.val()).is_none() {
+        return;
+    }
+    let Some(ch) = crate::watch::chain(d.proto.as_ref(), hi) else { return };
+    let crate::watch::Lookup::Hit(h, i) = ch.found else { return };
+    match dat(&h).props.val_at(i as usize).and_then(|p| p.val()).map(|v| v.view()) {
+        Some(View::Obj(f)) if crate::fast_ic::obj_raw(f) == orig => {}
+        _ => return,
+    }
+    let tw = t.0.word() as usize;
+    let ent = &mut *inst_table().add(inst_slot(tw));
+    crate::watch::release(ent.set);
+    ent.set = 0;
+    ent.t = tw;
+    ent.tsh = tsh;
+    ent.p1 = word_of(d.proto.as_ref());
+    ent.pidx = pidx as u32;
+    if let Some(id) = crate::watch::install(ch.conds, crate::watch::Dep::Word(&mut ent.set as *mut usize)) {
+        ent.set = id;
+    }
+}
+
 pub unsafe fn instance_of(vm: *mut Vm, v: &Value, target: &Value) -> Option<bool> {
     let View::Obj(t) = target.view() else { return None };
     {
@@ -889,6 +1031,13 @@ pub unsafe fn instance_of(vm: *mut Vm, v: &Value, target: &Value) -> Option<bool
         match &td.class {
             Class::Function(f) if !matches!(&**f, FuncKind::Bound(_)) => {}
             _ => return None,
+        }
+        let tw = t.0.word() as usize;
+        let ent = &*inst_table().add(inst_slot(tw));
+        if ent.set != 0 && ent.t == tw && td.props.shape_addr() == ent.tsh && word_of(td.proto.as_ref()) == ent.p1 {
+            let View::Obj(o) = v.view() else { return Some(false) };
+            let View::Obj(proto) = td.props.val_at(ent.pidx as usize)?.val()?.view() else { return None };
+            return proto_walk(o, crate::fast_ic::obj_raw(proto));
         }
     }
     let keys = KEYS.with(|k| {
@@ -959,23 +1108,7 @@ pub unsafe fn instance_of(vm: *mut Vm, v: &Value, target: &Value) -> Option<bool
     };
     let View::Obj(proto) = proto.view() else { return None };
     let want = crate::fast_ic::obj_raw(proto);
-    let mut cur = dat(o);
-    if matches!(cur.class, Class::Proxy(_)) {
-        return None;
-    }
-    let mut n = 0;
-    while let Some(p) = cur.proto.as_ref() {
-        if crate::fast_ic::obj_raw(p) == want {
-            return Some(true);
-        }
-        cur = dat(p);
-        if matches!(cur.class, Class::Proxy(_)) {
-            return None;
-        }
-        n += 1;
-        if n > 10000 {
-            return None;
-        }
-    }
-    Some(false)
+    let r = proto_walk(o, want);
+    inst_fill(t, hi, pk, orig);
+    r
 }

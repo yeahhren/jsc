@@ -18,6 +18,8 @@ const KIND_OWN_WRITE: i64 = 3;
 const KIND_ADD_PLAIN: i64 = 6;
 const KIND_ADD_CHECKED: i64 = 4;
 const KIND_STR_PROTO: i64 = 7;
+const KIND_ABSENT: i64 = 9;
+const KIND_PROTO_DEEP: i64 = overture_engine::fast_ic::KIND_PROTO_DEEP as i64;
 
 impl<'a, 'b> Emitter<'a, 'b> {
     pub(super) fn blk(&mut self) -> ir::Block {
@@ -311,6 +313,19 @@ impl<'a, 'b> Emitter<'a, 'b> {
         (o, sh)
     }
 
+    fn proto_guard(&mut self, l: &Layout, o: Value, cache: Value, slow: ir::Block) -> ir::Block {
+        let dict = self.b.ins().load(types::I64, TRUSTED, o, l.dict as i32);
+        let g1 = self.blk();
+        self.b.ins().brif(dict, slow, &[], g1, &[]);
+        self.b.switch_to_block(g1);
+        let pr = self.b.ins().load(types::I64, TRUSTED, o, l.proto as i32);
+        let want = self.b.ins().load(types::I64, TRUSTED, cache, PC_H2);
+        let same = self.b.ins().icmp(IntCC::Equal, pr, want);
+        let g2 = self.blk();
+        self.br(same, g2, slow);
+        g2
+    }
+
     pub(super) fn emit_getprop(&mut self, idx: u32, i: usize, borrowed: Option<Value>, want_num: bool) {
         if self.try_getprop_t2(idx, i, borrowed, want_num) {
             return;
@@ -494,25 +509,38 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.ins().jump(hit, &[oslot.into()]);
         self.b.switch_to_block(notown);
         let isproto = self.b.ins().icmp_imm(IntCC::Equal, kind, KIND_PROTO_READ);
+        let isdeep = self.b.ins().icmp_imm(IntCC::Equal, kind, KIND_PROTO_DEEP);
+        let anyp = self.b.ins().bor(isproto, isdeep);
         let p1 = self.blk();
-        self.br(isproto, p1, slow);
+        let notp = self.blk();
+        self.br(anyp, p1, notp);
+        self.b.switch_to_block(notp);
+        let absb = self.blk();
+        if want_num {
+            self.b.ins().jump(slow, &[]);
+        } else {
+            let isabs = self.b.ins().icmp_imm(IntCC::Equal, kind, KIND_ABSENT);
+            self.br(isabs, absb, slow);
+        }
         self.b.switch_to_block(p1);
-        let pr = self.b.ins().load(types::I64, TRUSTED, o, l.proto as i32);
-        let prw = pr;
-        let pr = self.obj_ptr(pr);
-        let ch = self.b.ins().load(types::I64, TRUSTED, cache, PC_HOLDER);
-        let same = self.b.ins().icmp(IntCC::Equal, prw, ch);
-        let p2 = self.blk();
-        self.br(same, p2, slow);
+        let p2 = self.proto_guard(&l, o, cache, slow);
         self.b.switch_to_block(p2);
-        let hs = self.b.ins().load(types::I64, TRUSTED, pr, l.shape as i32);
-        let chs = self.b.ins().load(types::I64, TRUSTED, cache, PC_HSHAPE);
-        let seq = self.b.ins().icmp(IntCC::Equal, hs, chs);
-        let p3 = self.blk();
-        self.br(seq, p3, slow);
-        self.b.switch_to_block(p3);
-        let pslot = self.slot_addr(&l, pr, cache);
+        let hw = self.b.ins().load(types::I64, TRUSTED, cache, PC_HOLDER);
+        let hp = self.obj_ptr(hw);
+        let pslot = self.slot_addr(&l, hp, cache);
         self.b.ins().jump(hit, &[pslot.into()]);
+        self.b.switch_to_block(absb);
+        if !want_num {
+            let a2 = self.proto_guard(&l, o, cache, slow);
+            self.b.switch_to_block(a2);
+            if borrowed.is_none() {
+                self.drop_obj_in(a, o);
+            }
+            self.store_tag(dst, 0);
+            self.b.ins().jump(join, &[]);
+        } else {
+            self.b.ins().jump(slow, &[]);
+        }
 
         self.b.switch_to_block(hit);
         let slot = self.b.block_params(hit)[0];
@@ -555,12 +583,6 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.switch_to_block(s1);
         let prw = self.b.ins().load(types::I64, TRUSTED, cache, PC_HOLDER);
         let pr = self.obj_ptr(prw);
-        let hs = self.b.ins().load(types::I64, TRUSTED, pr, l.shape as i32);
-        let chs = self.b.ins().load(types::I64, TRUSTED, cache, PC_HSHAPE);
-        let eq = self.b.ins().icmp(IntCC::Equal, hs, chs);
-        let s2 = self.blk();
-        self.br(eq, s2, slow);
-        self.b.switch_to_block(s2);
         let slot = self.slot_addr(l, pr, cache);
         let vt = self.load_tag(slot);
         let ok = self.value_ok(vt, slot);

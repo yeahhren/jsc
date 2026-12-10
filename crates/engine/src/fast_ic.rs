@@ -16,6 +16,7 @@ pub const KIND_ABSENT: u32 = 9;
 pub const KIND_ADD_CHAIN: u32 = 10;
 pub const KIND_LIT: u32 = 11;
 pub const KIND_ARR_LEN: u32 = 12;
+pub const KIND_PROTO_DEEP: u32 = 13;
 
 #[derive(Clone, Copy)]
 #[repr(C)]
@@ -175,24 +176,15 @@ unsafe fn chain_valid(d: &crate::object::ObjData, ch: &Chain) -> bool {
     cur.is_none()
 }
 
-unsafe fn fill_read(o: &Obj, key: &PropKey, c: &mut PropCache) {
-    if !numeric_key(key) {
-        let d = &*o.0.data.as_ptr();
-        let addr = d.props.shape_addr();
-        if addr > 1 && matches!(d.class, Class::Ordinary) && d.props.find_named(key).is_none() && d.props.no_indexed() {
-            let mut tmp = Chain { n: 0, v: [(0, 0); 8] };
-            if absent_chain(d, key, &mut tmp) {
-                *chain_slot(c) = tmp;
-                c.kind = KIND_ABSENT;
-                c.shape = addr;
-                return;
-            }
-        }
+unsafe fn retire(c: &mut PropCache) {
+    if c.wset != 0 {
+        crate::watch::release(c.wset);
+        crate::poly_ic::forget_saved(c, c.wset);
+        c.wset = 0;
     }
-    fill_read_present(o, key, c)
 }
 
-unsafe fn fill_read_present(o: &Obj, key: &PropKey, c: &mut PropCache) {
+unsafe fn fill_read(o: &Obj, key: &PropKey, c: &mut PropCache) {
     if numeric_key(key) {
         return;
     }
@@ -203,27 +195,49 @@ unsafe fn fill_read_present(o: &Obj, key: &PropKey, c: &mut PropCache) {
     }
     if let Some(i) = d.props.find_named(key) {
         if data_at(d, i).is_some() {
+            retire(c);
             c.kind = KIND_OWN_READ;
             c.shape = addr;
             c.idx = i as u32;
         }
         return;
     }
-    if let Some(p) = &d.proto {
-        let h = &*p.0.data.as_ptr();
-        let ha = h.props.shape_addr();
-        if ha != 0 && named_ok(&h.class) {
-            if let Some(i) = h.props.find_named(key) {
-                if data_at(h, i).is_some() {
-                    c.kind = KIND_PROTO_READ;
-                    c.shape = addr;
-                    c.holder = obj_raw(p);
-                    c.hshape = ha;
-                    c.idx = i as u32;
-                }
-            }
+    if d.props.get(key).is_some() || (matches!(d.class, Class::TypedArray(_)) && key == &PropKey::name("length")) {
+        return;
+    }
+    fill_proto(d.proto.as_ref(), key, addr, c, false);
+}
+
+unsafe fn fill_proto(start: Option<&Obj>, key: &PropKey, addr: usize, c: &mut PropCache, str_recv: bool) -> bool {
+    use crate::watch::Lookup;
+    let Some(ch) = crate::watch::chain(start, key) else { return false };
+    let (kind, holder, idx) = match ch.found {
+        Lookup::Hit(h, i) => (if ch.conds.len() == 1 { KIND_PROTO_READ } else { KIND_PROTO_DEEP }, Some(h), i),
+        Lookup::Miss => (KIND_ABSENT, None, 0),
+        Lookup::Accessor(..) => return false,
+    };
+    if str_recv && kind == KIND_ABSENT {
+        return false;
+    }
+    let kind = if str_recv { KIND_STR_PROTO } else { kind };
+    let Some(id) = crate::watch::install(ch.conds, crate::watch::Dep::Cache(c as *mut PropCache)) else { return false };
+    retire(c);
+    c.shape = addr;
+    c.h2 = ch.first as usize;
+    c.idx = idx;
+    match holder {
+        Some(h) => {
+            c.holder = obj_raw(&h);
+            c.hshape = if kind == KIND_PROTO_READ { (&*h.0.data.as_ptr()).props.shape_addr() } else { 0 };
+        }
+        None => {
+            c.holder = 0;
+            c.hshape = 0;
         }
     }
+    c.kind = kind;
+    c.wset = id;
+    true
 }
 
 struct Chain {
@@ -264,35 +278,21 @@ unsafe fn fill_ta_len(o: &Obj, c: &mut PropCache) {
 
 pub(crate) unsafe fn inline_get(vm: *mut Vm, c: &PropCache, v: &Value) -> Option<Value> {
     if let View::Obj(o) = v.view() {
-        if c.kind == KIND_OWN_READ || c.kind == KIND_PROTO_READ {
+        if c.kind == KIND_OWN_READ || c.kind == KIND_PROTO_READ || c.kind == KIND_PROTO_DEEP || c.kind == KIND_ABSENT {
             let d = &*o.0.data.as_ptr();
             if d.props.shape_addr() == c.shape && named_ok(&d.class) {
-                let hit = if c.kind == KIND_OWN_READ {
-                    data_at(d, c.idx as usize).cloned()
-                } else {
-                    match &d.proto {
-                        Some(p) if obj_raw(p) == c.holder => {
-                            let h = &*p.0.data.as_ptr();
-                            if h.props.shape_addr() == c.hshape {
-                                data_at(h, c.idx as usize).cloned()
-                            } else {
-                                None
-                            }
-                        }
-                        _ => None,
+                if c.kind == KIND_OWN_READ {
+                    if let Some(v) = data_at(d, c.idx as usize) {
+                        return Some(v.clone());
                     }
-                };
-                if hit.is_some() {
-                    return hit;
+                } else if d.proto.as_ref().map_or(0, obj_raw) == c.h2 {
+                    if c.kind == KIND_ABSENT {
+                        return Some(Value::Undefined);
+                    }
+                    if let Some(v) = holder_slot(c) {
+                        return Some(v);
+                    }
                 }
-            }
-        }
-    }
-    if c.kind == KIND_ABSENT {
-        if let View::Obj(o) = v.view() {
-            let d = &*o.0.data.as_ptr();
-            if d.props.shape_addr() == c.shape && matches!(d.class, Class::Ordinary) && d.props.no_indexed() && chain_valid(d, &*(c.chain as *const Chain)) {
-                return Some(Value::Undefined);
             }
         }
     }
@@ -323,15 +323,20 @@ pub(crate) unsafe fn inline_get(vm: *mut Vm, c: &PropCache, v: &Value) -> Option
     }
     if let View::Str(_) = v.view() {
         if c.kind == KIND_STR_PROTO {
-            let h = &*(&(*vm).intr.string_proto.0).data.as_ptr();
-            if h.props.shape_addr() == c.hshape {
-                if let Some(v) = data_at(h, c.idx as usize) {
-                    return Some(v.clone());
-                }
-            }
+            let _ = vm;
+            return holder_slot(c);
         }
     }
     None
+}
+
+#[inline(always)]
+unsafe fn holder_slot(c: &PropCache) -> Option<Value> {
+    if c.holder == 0 {
+        return None;
+    }
+    let h = Obj(crate::objref::ObjRef::from_word(c.holder as u64));
+    data_at(&*h.0.data.as_ptr(), c.idx as usize).cloned()
 }
 
 #[no_mangle]
@@ -363,19 +368,9 @@ pub unsafe extern "C" fn ov_f_getprop_ic(vm: *mut Vm, ctx: *const FastCtx, idx: 
             fill_ta_len(ob, c);
         }
     } else if let View::Str(_) = (&o).view() {
-        if !matches!(key, PropKey::Index(_)) && key != PropKey::name("length") {
-            let h = &*(&(*vm).intr.string_proto.0).data.as_ptr();
-            let ha = h.props.shape_addr();
-            if ha > 1 {
-                if let Some(i) = h.props.find_named(&key) {
-                    if data_at(h, i).is_some() {
-                        c.kind = KIND_STR_PROTO;
-                        c.holder = obj_raw(&(*vm).intr.string_proto);
-                        c.hshape = ha;
-                        c.idx = i as u32;
-                    }
-                }
-            }
+        if !numeric_key(&key) && key != PropKey::name("length") {
+            let sp = (*vm).intr.string_proto;
+            fill_proto(Some(&sp), &key, 0, c, true);
         }
     }
     if c.kind == 0 && c.poly == 0 {
