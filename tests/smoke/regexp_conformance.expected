@@ -1,0 +1,255 @@
+1 lit: ["abc"]@2
+2 lit miss: null
+3 lit empty: [""]@0
+4 lit at end: ["c"]@2
+5 lit long: ["needle"]@3000
+6 dot: ["abc"]@4
+7 dot s: ["a\nc"]@0
+8 dot u astral: ["😀"]@0
+9 dot no u astral: null
+10 class: ["bca"]@2
+11 neg class: ["xyz"]@3
+12 class digits: ["12345"]@4
+13 class word: ["hello_world9"]@2
+14 class space: [" \t\n ﻿"]@1
+15 class W: ["!@#"]@2
+16 class D: ["ab"]@2
+17 class S: ["ab"]@2
+18 class esc: ["-1x2-"]@2
+19 class bs: ["\b"]@1
+20 alt: ["bird"]@2
+21 alt order: ["a"]@0
+22 alt order2: ["ab"]@0
+23 alt empty: [""]@0
+24 greedy: ["aXbYb"]@0
+25 lazy: ["aXb"]@0
+26 lazy plus: ["ab"]@0
+27 q exact: ["aaa"]@0
+28 q range: ["aaa"]@0
+29 q range lazy: ["aa"]@0
+30 q open: ["aaaaa"]@0
+31 q opt: ["color"]@0
+32 q opt lazy: ["a"]@0
+33 q group: ["ababab","ab"]@0
+34 q group last cap: ["abab","b"]@0
+35 q group reset: ["ab",u]@0
+36 q group reset2: ["zaacbbbcac","z","ac","a",u,"c"]@0
+37 q empty loop: ["",u]@0
+38 q empty loop2: ["",""]@0
+39 q empty check: ["ab"]@0
+40 q nested: ["abaabc","aab","aa"]@6
+41 backtrack class: ["thinking"]@0
+42 backtrack digits: ["12345"]@0
+43 caps: ["2024-01-15","2024","01","15"]@6
+44 caps unmatched: ["b",u,"b"]@0
+45 caps nested: ["abc","abc","a","bc","c"]@0
+46 noncap: ["ab","b"]@0
+47 named: ["2023-07","2023","07"]@3 g={"year":"2023","month":"07"}
+48 named unmatched: ["y",u,"y"]@0 g={"a":"u","b":"y"}
+49 named dup: ["b",u,"b"]@0 g={"v":"b"}
+50 named backref: ["\"hi\"","\""]@4 g={"q":"\""}
+51 backref: ["cc","c"]@2
+52 backref fwd: ["a","a"]@0
+53 backref unset: ["b",u]@0
+54 backref i: ["aA","a"]@0
+55 backref multi: ["hello hello","hello"]@0
+56 lookahead: ["there"]@3
+57 neg lookahead: ["1"]@0
+58 lookahead caps: ["a","abc"]@0
+59 neg lookahead caps: ["b",u]@1
+60 lookbehind: ["42"]@7
+61 neg lookbehind: ["17"]@4
+62 lookbehind caps: ["","1","053"]@4
+63 lookbehind backref: ["b","a"]@2
+64 lookbehind alt: ["c"]@2
+65 bol: null
+66 bol m: ["b"]@2
+67 eol m: ["a"]@0
+68 eol: null
+69 bol m crlf: ["a"]@0 li=1 | ["b"]@3 li=4 | ["c"]@5 li=6 | ["d"]@7 li=8 | end li=0
+70 wb: ["foo"]@5
+71 nwb: ["foo"]@5
+72 wb i u: [""]@0
+73 i ascii: ["HeLLo"]@4
+74 i class: ["ABCdef"]@2
+75 i neg class: ["xyz"]@3
+76 i kelvin no u: null
+77 i kelvin u: ["K"]@0
+78 i long s u: ["ſ"]@0
+79 i long s no u: null
+80 i sigma: ["Σ"]@0
+81 i sigma u: ["Σ"]@0 li=1 | ["ς"]@1 li=2 | ["σ"]@2 li=3 | end li=0
+82 i w u: ["ſ"]@0
+83 i W u: null
+84 i dotless: null
+85 i greek u: ["ΐ"]@0
+86 i class range u: ["ÀÉ"]@0
+87 i german: null
+88 i german u: ["ẞ"]@0
+89 u escape: ["😀"]@1
+90 u class astral: ["😀😁"]@3
+91 u lone surrogate: ["\ud83d"]@3
+92 no u lone surrogate: ["\ud83d"]@0
+93 u neg class astral: ["😀"]@0
+94 no u neg class astral: null
+95 u prop: ["été"]@4
+96 u prop script: ["αβγ"]@4
+97 u neg prop: [" 123 "]@3
+98 u prop emoji: ["😀"]@2
+99 v class set: ["DEFé"]@3
+100 v intersection: ["abc"]@1
+101 v string: ["abcdabc"]@2
+102 g all: ["o"]@1 li=2 | ["o"]@2 li=3 | ["o"]@5 li=6 | ["o"]@6 li=7 | end li=0
+103 g caps: ["a1","a","1"]@0 li=2 | ["b2","b","2"]@3 li=5 | ["c3","c","3"]@6 li=8 | end li=0
+104 g empty: [""]@0 li=0 | ["aaa"]@1 li=4 | [""]@4 li=4 | [""]@5 li=5 | end li=0
+105 g empty u: [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | [""]@0 li=0 | end li=0
+106 g empty nou: [""]@0 li=0 | [""]@1 li=1 | [""]@2 li=2 | [""]@3 li=3 | end li=0
+107 y sticky: ["foo"]@0 li=3 | ["foo"]@3 li=6 | end li=0
+108 y sticky miss: null
+109 y sticky lastIndex: ["b"]@1 li=2
+110 y anchored: null li=0
+111 y m anchored: ["b"]@2 li=3
+112 gy: ["1"]@0 li=1 | ["2"]@1 li=2 | end li=0
+113 lastIndex beyond: null li=0
+114 lastIndex nonglobal ignored: ["a"]@0 li=2
+115 lastIndex coerced: ["a"]@1 li=2
+116 lastIndex negative: ["a"]@0 li=1
+117 lastIndex fraction: ["a"]@1 li=2
+118 lastIndex mid surrogate u: ["😀"]@0 li=2
+119 lastIndex test g: true:1,true:2,false:0,true:1
+120 lastIndex test y: true:1,true:2,false:0,true:1
+121 lastIndex test plain: true:7
+122 d indices: ["abc","a","b","c"]@2 g={"n":"b"} d=[[2,5],[2,3],[3,4],[4,5]] dg={"n":[3,4]}
+123 d indices unmatched: ["b",u,"b"]@0 d=[[0,1],"u",[0,1]]
+124 d indices g: ["1a","a"]@0 d=[[0,2],[1,2]] li=2 | ["2b","b"]@3 d=[[3,5],[4,5]] li=5 | end li=0
+125 test: [true,false,true,false]
+126 search: [4,-1,1,0]
+127 search keeps lastIndex: 1:3
+128 match: ["1"]
+129 match g: ["1","2","3"]
+130 match g none: null
+131 match g empty: ["","","",""]
+132 match str: ["a"]
+133 matchAll: ["[\"1\",\"1\"]@1","[\"22\",\"2\"]@3","[\"333\",\"3\"]@6"]
+134 matchAll empty: ["[\"\"]@0","[\"\"]@1","[\"\"]@2"]
+135 matchAll named: ["k1->v1","k2->v2"]
+136 matchAll nonglobal throws: TypeError
+137 replace: baa
+138 replace g: bbb
+139 replace caps: Smith, John
+140 replace dollar forms: a[b|a|c|$|$0|$1|$<x>]c
+141 replace named: 12/2020
+142 replace two digit: k-j-a-ab
+143 replace two digit fallback: a3|b0|$3
+144 replace fn: a<114>b<234>
+145 replace fn caps: 1x0,2y4
+146 replace fn named: {"k":"x","v":"1"}
+147 replace fn unmatched: undefined
+148 replace empty g: -a-b-c-
+149 replace empty g u: 6
+150 replace star: XX XbXbXbX
+151 replace str: a-b.c
+152 replace str fn: a1a.b.cb.c
+153 replace str dollar: abbac$c
+154 replaceAll str: a-b-c
+155 replaceAll str empty: -a-b-c-
+156 replaceAll regex: a..b..c
+157 replaceAll nonglobal throws: TypeError
+158 replace lastIndex g: bbb:0
+159 replace lastIndex y: aba:2
+160 replace lastIndex y miss: aba:0
+161 replace lastIndex plain: baa:2
+162 replace gy: xxba
+163 replace i: xbxb
+164 split: ["a","b","c","d"]
+165 split ws: ["","hello","world","foo",""]
+166 split caps: ["a","1","b","2","c"]
+167 split caps unmatched: ["a","1",null,"b"]
+168 split limit: ["a","b"]
+169 split limit caps: ["a","1"]
+170 split empty re: ["a","b","c"]
+171 split empty re u: 2
+172 split empty str: [""]
+173 split empty str match: []
+174 split no match: ["abc"]
+175 split at ends: ["","a",""]
+176 split lookahead: ["camel","Case","String"]
+177 split star: ["a","c"]
+178 split y: ["a","b","c"]
+179 split str: ["a","b","c"]
+180 split str limit: ["a","b"]
+181 split str empty: ["a","b","c"]
+182 split lastIndex untouched: 1
+183 source: ["a\\/b","a\\/b","(?:)","\\n","\\n"]
+184 flags: ["dgimsuy","v"]
+185 toString: /a+b/gi
+186 ctor from regexp: ab/i
+187 ctor same: true
+188 syntax error: SyntaxError
+189 bad flags: SyntaxError
+190 legacy statics: ["1","2","12","x","y","x12y"]
+191 legacy statics after test: ["b","a"]
+192 legacy statics after replace: ["7","7"]
+193 legacy statics after split: ["9"]
+194 custom exec: [true,"xy","a",3]
+195 custom exec null: ["aaa",false,null]
+196 proto exec patched: [true,"bb",["a","b"],7]
+197 flags getter patched: bbb
+198 global getter patched: baa:1
+199 lastIndex nonwritable: TypeError
+200 lastIndex nonwritable miss: TypeError
+201 lastIndex valueOf: 1:1:2
+202 species split: ["a","b"]
+203 subclass exec: a[B]c
+204 symbol replace direct: axcx
+205 symbol split direct: ["a","c",""]
+206 tokenizer: ["id:let","id:x","punc:=","num:42","punc:+","id:foo","punc:(","num:3.5","punc:,","str:'str'","punc:)","punc:;"]
+207 route: ["42",null,null,null]
+208 email: ["john.doe@example.com","jane@test.org"]
+209 url: ["https://example.com/a?b=c","http://x.y/z"]
+210 prefix literal mid: ["foo22bar"]@8
+211 prefix literal i: ["needle"]@4
+212 first char set: ["y1"]@4
+213 anchored fail: null
+214 anchored m: ["abc"]@2
+215 pure literal g: ["ab"]@0 li=2 | ["ab"]@3 li=5 | ["ab"]@5 li=7 | end li=0
+216 pure literal y: ["ab"]@0 li=2 | ["ab"]@2 li=4 | end li=0
+217 required text with alternation: ["barbaz"]@7
+218 optional required: ["bc"]@1
+219 literal surrogate: ["😀"]@1
+220 literal surrogate u mid: ["\ude00"]@2 li=3 | end li=0
+221 class surrogate pair no u: ["\ude00"]@0
+222 big string: 0:false:100000
+223 catastrophic guarded: true
+224 loop min max: ["ababab"]@0
+225 loop min max lazy: ["abab"]@0
+226 loop caps reset: ["ab",u,"b"]@0
+227 counted class: ["DEADbeef-0123"]@0
+228 possessive candidate: ["12345x"]@0
+229 possessive candidate2: ["12345"]@0
+230 possessive candidate3: ["bbba"]@0
+231 possessive candidate4: ["xx   y"]@0
+232 possessive candidate5: ["abc@"]@0
+233 possessive candidate6: ["abc\""]@0
+234 possessive candidate7: ["   "]@3
+235 possessive alt: ["ababc"]@0
+236 possessive group: ["12.345","12","345"]@1
+237 possessive lazy: ["12"]@0
+238 trim like: abc
+239 escape html: &lt;a href=&quot;x&quot;&gt;&amp;&lt;/a&gt;
+240 camel: fooBarBaz
+241 non-string input: [true,true,true,"5"]
+242 exec array props: [1,"abc",null,true,"0,index,input,groups"]
+243 match g lastIndex: 0
+244 test sticky lastIndex reset: false:0
+245 replace callback mutates lastIndex: bbbb:0
+246 replace callback reenters: <a>-<b>
+247 split many: 51
+248 split csv: ["a","\"b,c\"","d"]
+249 i u class neg: null
+250 u case fold class: ["k"]@0
+251 m dollar crlf: [""]@1 li=1 | [""]@2 li=2 | [""]@4 li=4 | end li=0
+252 dotall m combo: ["a\nb"]@2
+253 unicode sets nested: ["xyz"]@3
+254 modifiers: ["Ab"]@0
+255 done: 254

@@ -29,6 +29,10 @@ impl Shape {
         self.keys.len()
     }
 
+    pub fn unique(&self) -> Rc<Shape> {
+        Rc::new(Shape { cacheable: true, keys: self.keys.clone(), table: OnceCell::new(), next: RefCell::new(FxHashMap::default()) })
+    }
+
     pub fn cacheable(&self) -> bool {
         self.cacheable
     }

@@ -33,6 +33,8 @@ pub struct Intrinsics {
     pub abuf_proto: Option<Obj>,
     pub ctors: FxHashMap<&'static str, Obj>,
     pub legacy_regexp: crate::builtins::LegacyRegExp,
+    pub regexp_proto: Option<Obj>,
+    pub regexp_exec: Option<Obj>,
 }
 
 pub struct WellKnown {
@@ -156,6 +158,8 @@ pub fn blank_realm() -> RealmState {
         protos: FxHashMap::default(),
         ctors: FxHashMap::default(),
         legacy_regexp: Default::default(),
+        regexp_proto: None,
+        regexp_exec: None,
         object_proto: object_proto.clone(),
         function_proto,
     };

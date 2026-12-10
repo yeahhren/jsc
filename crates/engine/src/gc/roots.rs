@@ -32,6 +32,12 @@ impl Trace for Intrinsics {
         if let Some(o) = &self.abuf_proto {
             o.trace(t);
         }
+        if let Some(o) = &self.regexp_proto {
+            o.trace(t);
+        }
+        if let Some(o) = &self.regexp_exec {
+            o.trace(t);
+        }
     }
 }
 

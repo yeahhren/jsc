@@ -356,6 +356,7 @@ pub struct PropMap {
     pub plain: bool,
     pub named: bool,
     pub array: bool,
+    pub watch: bool,
     gen: u32,
 }
 
@@ -379,12 +380,25 @@ pub fn shape_raw(s: &Rc<Shape>) -> usize {
 
 thread_local! {
     static ARRAY_SHAPE: Rc<Shape> = Shape::root().add(&PropKey::name("length"));
+    static MATCH_SHAPE: Rc<Shape> = ARRAY_SHAPE.with(|s| s.clone())
+        .add(&PropKey::name("index"))
+        .add(&PropKey::name("input"))
+        .add(&PropKey::name("groups"));
 }
 
 impl PropMap {
     pub fn init_array(&mut self, elems: Vec<Value>, len: f64) {
         self.shape = Some(ARRAY_SHAPE.with(|s| s.clone()));
         self.vals.push(Prop::data(Value::Num(len), WRITABLE));
+        self.elems = Elems::from_values(elems);
+    }
+
+    pub fn init_match(&mut self, elems: Vec<Value>, index: Value, input: Value, groups: Value) {
+        self.shape = Some(MATCH_SHAPE.with(|s| s.clone()));
+        self.vals.push(Prop::data(Value::Num(elems.len() as f64), WRITABLE));
+        self.vals.push(Prop::data(index, ALL));
+        self.vals.push(Prop::data(input, ALL));
+        self.vals.push(Prop::data(groups, ALL));
         self.elems = Elems::from_values(elems);
     }
 
@@ -625,6 +639,9 @@ impl PropMap {
     }
 
     pub fn val_at_mut(&mut self, i: usize) -> Option<&mut Prop> {
+        if self.watch {
+            crate::regexp::touch();
+        }
         self.vals.get_mut(i)
     }
 
@@ -636,6 +653,9 @@ impl PropMap {
     }
 
     pub unsafe fn push_with_shape(&mut self, to: usize, prop: Prop) {
+        if self.watch {
+            crate::regexp::touch();
+        }
         let p = (to + RC_HDR) as *const Shape;
         Rc::increment_strong_count(p);
         self.shape = Some(Rc::from_raw(p));
@@ -706,6 +726,9 @@ impl PropMap {
     }
 
     pub fn get_mut(&mut self, key: &PropKey) -> Option<&mut Prop> {
+        if self.watch {
+            crate::regexp::touch();
+        }
         if matches!(key, PropKey::Index(_)) {
             self.spill();
         }
@@ -779,6 +802,9 @@ impl PropMap {
     }
 
     fn insert_stored(&mut self, key: PropKey, prop: Prop) -> Option<Prop> {
+        if self.watch {
+            crate::regexp::touch();
+        }
         if prop.flags & WRITABLE == 0 {
             self.has_ro = true;
         }
@@ -813,6 +839,9 @@ impl PropMap {
     }
 
     pub fn shift_remove(&mut self, key: &PropKey) -> Option<Prop> {
+        if self.watch {
+            crate::regexp::touch();
+        }
         if let PropKey::Index(i) = key {
             if !self.sparse {
                 let i = *i as usize;
@@ -834,6 +863,14 @@ impl PropMap {
         }
         self.gen = next_gen();
         self.dict.as_mut()?.shift_remove(key)
+    }
+
+    pub fn watch_unique(&mut self) {
+        if let Some(s) = self.shape.take() {
+            self.shape = Some(s.unique());
+            std::mem::forget(s);
+        }
+        self.watch = true;
     }
 
     pub fn force_dict(&mut self) {
@@ -876,6 +913,9 @@ impl PropMap {
     }
 
     pub fn values_mut(&mut self) -> Box<dyn Iterator<Item = &mut Prop> + '_> {
+        if self.watch {
+            crate::regexp::touch();
+        }
         self.spill();
         self.has_ro = true;
         match &mut self.dict {

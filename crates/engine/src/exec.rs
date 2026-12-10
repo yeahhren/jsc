@@ -760,9 +760,7 @@ pub fn step_slow(vm: &mut Vm, f: &mut Frame, code: &crate::bytecode::FuncCode) -
         Op::Throw => return Err(f.pop()),
         Op::ThrowSuperReference => return vm.reference_error("Unsupported reference to 'super'"),
         Op::RegExp(p, fl) => {
-            let ctor = vm.intr_ctor("RegExp");
-            let args = [Value::Str(name_of(f, *p)), Value::Str(name_of(f, *fl))];
-            let r = vm.construct(&ctor, &args, None)?;
+            let r = crate::builtins::regexp_literal(vm, name_of(f, *p), name_of(f, *fl))?;
             f.push(r);
         }
         Op::NewObject => {

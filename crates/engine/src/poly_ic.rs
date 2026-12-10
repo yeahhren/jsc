@@ -76,7 +76,7 @@ fn ok_class(c: &Class) -> bool {
 
 #[inline(always)]
 fn write_ok(c: &Class) -> bool {
-    matches!(c, Class::Ordinary | Class::Array | Class::Function(_))
+    matches!(c, Class::Ordinary | Class::Array | Class::Function(_) | Class::RegExp(_))
 }
 
 pub fn numeric_key(key: &PropKey) -> bool {

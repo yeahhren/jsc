@@ -52,6 +52,7 @@ pub use arraybuffer::detach as detach_array_buffer;
 pub use inspect::{inspect, inspect_with};
 pub use inspect::format_args as format_log;
 pub use regexp::legacy::LegacyRegExp;
+pub use regexp::literal as regexp_literal;
 
 pub type NativeCall = dyn Fn(&mut Vm, &Value, &[Value], Option<&Obj>) -> JsResult<Value>;
 
@@ -148,6 +149,7 @@ pub fn init(vm: &mut Vm) {
     console::init(vm);
     prelude::init(vm);
     fastnative::install(vm);
+    regexp::protect(vm);
 }
 
 #[cfg(feature = "intl")]

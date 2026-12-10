@@ -16,11 +16,21 @@ pub enum LegacyRegExp {
 
 pub fn record(vm: &mut Vm, o: &Obj, input: &JsStr, caps: &[usize]) {
     let enabled = matches!(&o.borrow().class, Class::RegExp(d) if d.legacy && d.realm == vm.realm);
-    vm.intr.legacy_regexp = if enabled {
-        LegacyRegExp::Matched { input: input.clone(), caps: caps.to_vec() }
+    if enabled {
+        record_enabled(vm, input, caps);
     } else {
-        LegacyRegExp::Invalid
-    };
+        vm.intr.legacy_regexp = LegacyRegExp::Invalid;
+    }
+}
+
+pub fn record_enabled(vm: &mut Vm, input: &JsStr, caps: &[usize]) {
+    if let LegacyRegExp::Matched { input: i, caps: c } = &mut vm.intr.legacy_regexp {
+        *i = input.clone();
+        c.clear();
+        c.extend_from_slice(caps);
+        return;
+    }
+    vm.intr.legacy_regexp = LegacyRegExp::Matched { input: input.clone(), caps: caps.to_vec() };
 }
 
 #[derive(Clone, Copy)]
