@@ -315,10 +315,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let dst = self.b.ins().iadd_imm_s(q, l.obj_inline as i64 + slot as i64 * PROP as i64);
         match self.stack[n - 1] {
             Opd::Num(x) => self.box_num(dst, x),
-            Opd::Int(x) => {
-                let f = self.int_to_f64(x);
-                self.box_num(dst, f);
-            }
+            Opd::Int(x) => self.box_int(dst, x),
             Opd::Bool(x) => self.store_bool(dst, x),
             Opd::Mem => {
                 if !self.fresh_since(mark) {
