@@ -13,6 +13,12 @@ pub const CONFIGURABLE: u8 = 4;
 pub const ALL: u8 = WRITABLE | ENUMERABLE | CONFIGURABLE;
 pub const HIDDEN: u8 = WRITABLE | CONFIGURABLE;
 
+const MEMO: usize = 128;
+
+thread_local! {
+    static ATOM_MEMO: std::mem::ManuallyDrop<std::cell::UnsafeCell<Vec<Option<(JsStr, JsStr)>>>> = std::mem::ManuallyDrop::new(std::cell::UnsafeCell::new(vec![None; MEMO]));
+}
+
 #[derive(Clone)]
 pub enum PropKey {
     Index(u32),
@@ -60,9 +66,19 @@ impl PropKey {
         if s.is_atom() {
             return PropKey::Str(s);
         }
+        let slot = (s.word() >> 4) as usize & (MEMO - 1);
+        if let Some(a) = ATOM_MEMO.with(|m| unsafe { (&*m.get())[slot].as_ref().filter(|(k, _)| k.same(&s)).map(|(_, a)| a.clone()) }) {
+            return PropKey::Str(a);
+        }
         match s.array_index() {
             Some(i) => PropKey::Index(i),
-            None => PropKey::Str(s.atomize()),
+            None => {
+                let a = s.clone().atomize();
+                if !a.same(&s) {
+                    ATOM_MEMO.with(|m| unsafe { (&mut *m.get())[slot] = Some((s, a.clone())) });
+                }
+                PropKey::Str(a)
+            }
         }
     }
 
@@ -626,6 +642,35 @@ impl PropMap {
             self.gen = next_gen();
         }
         self.gen
+    }
+
+    #[inline]
+    pub fn dict_get_data(&self, key: &PropKey) -> Option<Option<&Value>> {
+        let d = self.dict.as_ref()?;
+        Some(d.get(key).and_then(|p| p.val()))
+    }
+
+    pub fn dict_set_data(&mut self, key: &PropKey, v: Value) -> Result<bool, Value> {
+        if self.watch != 0 {
+            return Err(v);
+        }
+        let Some(d) = self.dict.as_mut() else { return Err(v) };
+        match d.get_mut(key) {
+            Some(p) if p.flags & WRITABLE != 0 && p.val().is_some() => {
+                *p.val_mut().unwrap() = v;
+                Ok(true)
+            }
+            Some(_) => Err(v),
+            None if self.extensible => Ok(false),
+            None => Err(v),
+        }
+    }
+
+    pub fn dict_add(&mut self, key: PropKey, v: Value) {
+        if let Some(d) = self.dict.as_mut() {
+            self.gen = next_gen();
+            d.insert(key, Prop::data(v, ALL));
+        }
     }
 
     pub fn dict_value_ptr(&self, key: &PropKey) -> Option<usize> {

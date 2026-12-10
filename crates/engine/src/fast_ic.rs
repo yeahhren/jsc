@@ -1,7 +1,7 @@
 use crate::value::View;
 use crate::fast::FastCtx;
 use crate::object::{Class, Obj};
-use crate::property::{Prop, PropKey, Slot, ALL, WRITABLE};
+use crate::property::{Prop, PropKey, ALL, WRITABLE};
 use crate::value::{JsResult, Value};
 use crate::vm::Vm;
 
@@ -80,6 +80,49 @@ pub(crate) fn numeric_key(key: &PropKey) -> bool {
         PropKey::Index(_) => true,
         PropKey::Str(s) => crate::builtins::typedarray::exotic::canonical_numeric(s).is_some(),
         PropKey::Sym(_) => false,
+    }
+}
+
+#[inline]
+unsafe fn dict_own(o: &Obj, key: &PropKey) -> Option<Value> {
+    let d = &*o.0.data.as_ptr();
+    if !d.props.has_dict() || !matches!(d.class, Class::Ordinary) {
+        return None;
+    }
+    d.props.dict_get_data(key)?.cloned()
+}
+
+unsafe fn chain_clear(mut p: Option<&Obj>, key: &PropKey) -> bool {
+    let mut n = 0;
+    while let Some(o) = p {
+        let d = &*o.0.data.as_ptr();
+        n += 1;
+        if n > 8 || !matches!(d.class, Class::Ordinary | Class::Function(_)) || d.props.get(key).is_some() {
+            return false;
+        }
+        p = d.proto.as_ref();
+    }
+    true
+}
+
+unsafe fn dict_store(o: &Obj, key: &PropKey, v: *mut Value) -> bool {
+    let d = &mut *o.0.data.as_ptr();
+    if !d.props.has_dict() || !matches!(d.class, Class::Ordinary) || matches!(key, PropKey::Index(_)) {
+        return false;
+    }
+    o.0.barrier();
+    let val = (*v).clone();
+    match d.props.dict_set_data(key, val) {
+        Ok(true) => true,
+        Ok(false) => {
+            if !chain_clear(d.proto.as_ref(), key) {
+                return false;
+            }
+            let d = &mut *o.0.data.as_ptr();
+            d.props.dict_add(key.clone(), (*v).clone());
+            true
+        }
+        Err(_) => false,
     }
 }
 
@@ -637,8 +680,22 @@ pub unsafe extern "C" fn ov_f_getelem_ic(vm: *mut Vm, base: *mut Value, exc: *mu
         }
     }
     if let (View::Obj(_), View::Str(k)) = ((&*base).view(), (&*base.add(1)).view()) {
+        if let Some(r) = crate::poly_ic::get_word(vm, &*base, k) {
+            drop(take(base.add(1)));
+            std::ptr::drop_in_place(base);
+            std::ptr::write(base, Value::Undefined);
+            return done(r, base, exc);
+        }
+    }
+    if let (View::Obj(o), View::Str(k)) = ((&*base).view(), (&*base.add(1)).view()) {
         let key = PropKey::from_jsstr(k.clone());
-        if let Some(r) = crate::poly_ic::get_key(vm, &*base, &key) {
+        if let Some(v) = dict_own(o, &key) {
+            drop(take(base.add(1)));
+            std::ptr::drop_in_place(base);
+            std::ptr::write(base, v);
+            return 0;
+        }
+        if let Some(r) = crate::poly_ic::get_key(vm, &*base, &key, Some(k)) {
             drop(take(base.add(1)));
             std::ptr::drop_in_place(base);
             std::ptr::write(base, Value::Undefined);
@@ -698,8 +755,24 @@ pub unsafe extern "C" fn ov_f_setelem_ic(vm: *mut Vm, ctx: *const FastCtx, base:
         }
     }
     if let (View::Obj(_), View::Str(k)) = ((&*base).view(), (&*base.add(1)).view()) {
+        if let Some(r) = crate::poly_ic::set_word(vm, &*base, k, &*base.add(2)) {
+            let v = take(base.add(2));
+            drop(take(base.add(1)));
+            std::ptr::drop_in_place(base);
+            std::ptr::write(base, Value::Undefined);
+            return done(r.map(|_| v), base, exc);
+        }
+    }
+    if let (View::Obj(o), View::Str(k)) = ((&*base).view(), (&*base.add(1)).view()) {
         let key = PropKey::from_jsstr(k.clone());
-        if let Some(r) = crate::poly_ic::set_key(vm, &*base, &key, &*base.add(2), code(ctx).strict) {
+        if dict_store(o, &key, base.add(2)) {
+            let v = take(base.add(2));
+            drop(take(base.add(1)));
+            std::ptr::drop_in_place(base);
+            std::ptr::write(base, v);
+            return 0;
+        }
+        if let Some(r) = crate::poly_ic::set_key(vm, &*base, &key, Some(k), &*base.add(2), code(ctx).strict) {
             let v = take(base.add(2));
             drop(take(base.add(1)));
             std::ptr::drop_in_place(base);

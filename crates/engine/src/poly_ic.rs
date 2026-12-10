@@ -3,6 +3,7 @@ use crate::object::{Class, FuncKind, Obj, ObjData};
 use crate::property::{Prop, PropKey, ALL, WRITABLE};
 use crate::value::{JsResult, Value, View};
 use crate::vm::Vm;
+use crate::string::JsStr;
 use std::cell::Cell;
 use std::hash::Hasher;
 
@@ -120,13 +121,7 @@ fn is_length(key: &PropKey) -> bool {
 pub fn key_hash(key: &PropKey) -> u64 {
     let mut h = rustc_hash::FxHasher::default();
     match key {
-        PropKey::Str(s) => {
-            let u = s.units();
-            h.write_usize(u.len());
-            for x in u {
-                h.write_u16(*x);
-            }
-        }
+        PropKey::Str(s) => h.write_u32(s.hash32()),
         PropKey::Sym(s) => std::hash::Hash::hash(s, &mut h),
         PropKey::Index(i) => h.write_u32(*i),
     }
@@ -707,29 +702,38 @@ unsafe fn slow_set(vm: *mut Vm, t: &mut Site, recv: &Value, v: &Value, strict: b
     }
 }
 
-pub unsafe fn get_key(vm: *mut Vm, recv: &Value, key: &PropKey) -> Option<JsResult<Value>> {
+pub unsafe fn get_key(vm: *mut Vm, recv: &Value, key: &PropKey, word: Option<&JsStr>) -> Option<JsResult<Value>> {
     let sh = recv_shape(recv);
     if sh == 0 {
         return None;
     }
     let kh = key_hash(key);
     if let Some(e) = mega_get(Op::Get, sh, kh, key) {
+        if let Some(w) = word {
+            word_put(Op::Get, w, &e);
+        }
         if let Some(r) = exec_get(vm, recv, &e) {
             return Some(r);
         }
     }
     let e = classify(&*vm, recv, key, Op::Get)?;
     mega_put(Op::Get, kh, key, &e);
+    if let Some(w) = word {
+        word_put(Op::Get, w, &e);
+    }
     exec_get(vm, recv, &e)
 }
 
-pub unsafe fn set_key(vm: *mut Vm, recv: &Value, key: &PropKey, v: &Value, strict: bool) -> Option<JsResult<()>> {
+pub unsafe fn set_key(vm: *mut Vm, recv: &Value, key: &PropKey, word: Option<&JsStr>, v: &Value, strict: bool) -> Option<JsResult<()>> {
     let sh = recv_shape(recv);
     if sh == 0 {
         return None;
     }
     let kh = key_hash(key);
     if let Some(e) = mega_get(Op::Set, sh, kh, key) {
+        if let Some(w) = word {
+            word_put(Op::Set, w, &e);
+        }
         if let Some(r) = exec_set(vm, recv, v, &e) {
             return Some(r);
         }
@@ -746,11 +750,89 @@ pub unsafe fn set_key(vm: *mut Vm, recv: &Value, key: &PropKey, v: &Value, stric
             if after > 1 && after != before && !d.props.has_dict() && d.props.named_count() == n0 + 1 && d.props.find_named(key) == Some(n0) {
                 e.to = after;
                 mega_put(Op::Set, kh, key, &e);
+                if let Some(w) = word {
+                    word_put(Op::Set, w, &e);
+                }
             }
         }
         return Some(r);
     }
     mega_put(Op::Set, kh, key, &e);
+    if let Some(w) = word {
+        word_put(Op::Set, w, &e);
+    }
+    exec_set(vm, recv, v, &e)
+}
+
+struct WordEnt {
+    op: u8,
+    kw: u64,
+    key: Option<JsStr>,
+    e: Ent,
+}
+
+const WORD_BITS: u32 = 10;
+
+thread_local! {
+    static WORDS: Cell<*mut WordEnt> = const { Cell::new(std::ptr::null_mut()) };
+}
+
+fn word_table() -> *mut WordEnt {
+    WORDS.with(|m| {
+        let p = m.get();
+        if !p.is_null() {
+            return p;
+        }
+        let v: Vec<WordEnt> = (0..1usize << WORD_BITS).map(|_| WordEnt { op: 0, kw: 0, key: None, e: EMPTY_ENT }).collect();
+        let p = Box::into_raw(v.into_boxed_slice()) as *mut WordEnt;
+        m.set(p);
+        p
+    })
+}
+
+#[inline(always)]
+fn word_index(op: Op, shape: usize, kw: u64) -> usize {
+    let x = (shape as u64 >> 3) ^ (kw >> 3).rotate_left(23) ^ ((op as u64) << 9);
+    (x.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> (64 - WORD_BITS)) as usize
+}
+
+unsafe fn word_put(op: Op, k: &JsStr, e: &Ent) {
+    if e.shape <= STR_RECV || !matches!(e.kind, G_DATA | G_ABSENT | S_DATA | S_ADD) || (e.kind == S_ADD && e.to == 0) {
+        return;
+    }
+    let m = &mut *word_table().add(word_index(op, e.shape, k.word()));
+    m.op = op as u8 + 1;
+    m.kw = k.word();
+    if !m.key.as_ref().is_some_and(|x| x.same(k)) {
+        m.key = Some(k.clone());
+    }
+    m.e = *e;
+}
+
+#[inline]
+unsafe fn word_get(op: Op, sh: usize, k: &JsStr) -> Option<Ent> {
+    let m = &*word_table().add(word_index(op, sh, k.word()));
+    if m.op == op as u8 + 1 && m.e.shape == sh && m.kw == k.word() {
+        return Some(m.e);
+    }
+    None
+}
+
+pub unsafe fn get_word(vm: *mut Vm, recv: &Value, k: &JsStr) -> Option<JsResult<Value>> {
+    let sh = recv_shape(recv);
+    if sh <= STR_RECV {
+        return None;
+    }
+    let e = word_get(Op::Get, sh, k)?;
+    exec_get(vm, recv, &e)
+}
+
+pub unsafe fn set_word(vm: *mut Vm, recv: &Value, k: &JsStr, v: &Value) -> Option<JsResult<()>> {
+    let sh = recv_shape(recv);
+    if sh <= STR_RECV {
+        return None;
+    }
+    let e = word_get(Op::Set, sh, k)?;
     exec_set(vm, recv, v, &e)
 }
 
