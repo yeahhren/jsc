@@ -363,9 +363,11 @@ fn alloc(vm: &mut Vm, _: &Value, args: &[Value], _: Option<&Obj>) -> JsResult<Va
     let b = new_buffer(vm, bytes);
     let f = arg(args, 1);
     if size > 0 && !f.is_undefined() && f.as_num() != Some(0.0) {
+        let b = crate::gc::root::Rooted::new(b);
         if let Some(buf) = bytes_of(&b) {
             fill_impl(vm, buf, &f, &Value::Num(0.0), &Value::Num(size as f64), &arg(args, 2))?;
         }
+        return Ok(b.into_inner());
     }
     Ok(b)
 }
@@ -527,7 +529,9 @@ fn from(vm: &mut Vm, _: &Value, args: &[Value], _: Option<&Obj>) -> JsResult<Val
             if vo.is_callable() {
                 let prim = vm.call(&vo, &value, &[])?;
                 if !crate::convert::strict_equals(&prim, &value) && (prim.as_str().is_some() || prim.is_object()) {
-                    return from(vm, &Value::Undefined, &[prim, arg(args, 1), arg(args, 2)], None);
+                    let next = [prim, arg(args, 1), arg(args, 2)];
+                    let _root = crate::gc::root::ArgsRoot::args(&next);
+                    return from(vm, &Value::Undefined, &next, None);
                 }
             }
             let lv = vm.get_str(&o, "length")?;
@@ -539,10 +543,10 @@ fn from(vm: &mut Vm, _: &Value, args: &[Value], _: Option<&Obj>) -> JsResult<Val
             }
             let ty = vm.get_str(&o, "type")?;
             if ty.as_str().is_some_and(|s| s.to_rust() == "Buffer") {
-                let data = vm.get_str(&o, "data")?;
-                if let Some(d) = data.as_object() {
+                let data = crate::gc::root::Rooted::new(vm.get_str(&o, "data")?);
+                if let Some(d) = data.as_object().copied() {
                     if matches!(d.borrow().class, Class::Array) {
-                        return from_array_like(vm, d);
+                        return from_array_like(vm, &d);
                     }
                 }
             }
@@ -683,7 +687,7 @@ fn concat(vm: &mut Vm, _: &Value, args: &[Value], _: Option<&Obj>) -> JsResult<V
     }
     let len_arg = arg(args, 1);
     let given = if len_arg.is_undefined() { None } else { Some(validate_offset(vm, &len_arg, "length", 0.0, MAX_SAFE)? as usize) };
-    let mut vals: Vec<Value> = Vec::with_capacity(n);
+    let mut vals = crate::gc::root::Rooted::new(Vec::<Value>::with_capacity(n));
     let mut sum = 0usize;
     for i in 0..n {
         let it = vm.get(&lo, &PropKey::Index(i as u32))?;
@@ -695,7 +699,7 @@ fn concat(vm: &mut Vm, _: &Value, args: &[Value], _: Option<&Obj>) -> JsResult<V
     if plain {
         return alloc_with(vm, total, |out| {
             let mut pos = 0usize;
-            for v in &vals {
+            for v in vals.iter() {
                 let b = typed_view(v).and_then(view_bytes).unwrap_or(&mut []);
                 let k = b.len().min(total - pos);
                 if k > 0 {
@@ -707,13 +711,14 @@ fn concat(vm: &mut Vm, _: &Value, args: &[Value], _: Option<&Obj>) -> JsResult<V
             total
         });
     }
-    let out = alloc_with(vm, total, |_| total)?;
-    for (i, slot) in vals.iter_mut().enumerate() {
-        *slot = vm.get(&lo, &PropKey::Index(i as u32))?;
+    let out = crate::gc::root::Rooted::new(alloc_with(vm, total, |_| total)?);
+    for i in 0..vals.len() {
+        let v = vm.get(&lo, &PropKey::Index(i as u32))?;
+        vals[i] = v;
     }
     let dst = bytes_of(&out).unwrap_or(&mut []);
     let mut pos = 0usize;
-    for v in &vals {
+    for v in vals.iter() {
         let b = typed_view(v).and_then(view_bytes).unwrap_or(&mut []);
         let k = b.len().min(dst.len() - pos);
         if k > 0 {
@@ -722,7 +727,7 @@ fn concat(vm: &mut Vm, _: &Value, args: &[Value], _: Option<&Obj>) -> JsResult<V
         }
     }
     dst[pos..].fill(0);
-    Ok(out)
+    Ok(out.into_inner())
 }
 
 fn num_or(vm: &mut Vm, v: &Value, default: f64) -> JsResult<f64> {
