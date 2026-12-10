@@ -945,7 +945,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let join = self.blk();
         self.b.append_block_param(join, types::F64);
         let key = if self.spec && !self.env_mode && self.env_ovr.is_some() { self.evkey } else { None };
-        let cached = key.map(|k| self.evc_vars(k));
+        let cached = self.evc_vars(key);
         if let Some((_, vv, vk)) = cached {
             let ok = self.b.use_var(vk);
             let hitb = self.blk();
@@ -998,7 +998,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let join = self.blk();
         let key = if self.spec && !self.env_mode && self.env_ovr.is_some() { self.evkey } else { None };
         self.evc_kill(key);
-        let cached = key.map(|k| self.evc_vars(k));
+        let cached = self.evc_vars(key);
         if let Some((va, vv, vk)) = cached {
             let v = self.b.use_var(vk);
             let hitb = self.blk();

@@ -702,18 +702,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
         (self.b.ins().band(c1, c2), cache)
     }
 
-    fn cg_var(&mut self, l: usize, tidx: u32) -> Variable {
-        if let Some(v) = self.cgmemo.get(&(l, tidx)) {
-            return *v;
-        }
-        let v = self.b.declare_var(types::I8);
-        self.cgmemo.insert((l, tidx), v);
-        v
-    }
-
     fn guard_call_branch(&mut self, tidx: u32, argc: u32, tgt: u32, stub: ir::Block, fill: Option<ir::Block>) {
         let src = self.guard_call_prep(argc);
-        let memo = if self.spec { src.map(|l| self.cg_var(l, tidx)) } else { None };
+        let memo = if self.spec { src.and_then(|l| self.cgmemo.get(&(l, tidx)).copied()) } else { None };
         let cont = self.blk();
         if let Some(mv) = memo {
             let v = self.b.use_var(mv);
@@ -781,6 +772,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.ins().store(TRUSTED, callee, ha, 0);
         let v = self.ovr_var(tidx);
         self.b.def_var(v, ep);
+        self.evc_kill_target(tidx);
     }
 
     fn emit_guard_call(&mut self, pc: usize, tidx: u32, argc: u32, tgt: u32) {
@@ -982,13 +974,19 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.kill_memos();
     }
 
-    fn evc_vars(&mut self, k: (u32, u32, u32)) -> (Variable, Variable, Variable) {
-        if let Some(v) = self.evc.get(&k) {
-            return *v;
+    pub(super) fn evc_vars(&self, k: Option<(u32, u32, u32)>) -> Option<(Variable, Variable, Variable)> {
+        k.and_then(|k| self.evc.get(&k).copied())
+    }
+
+    fn evc_kill_target(&mut self, t: u32) {
+        let vs: Vec<Variable> = self.evc.iter().filter(|(k, _)| k.0 == t).map(|(_, v)| v.2).collect();
+        if vs.is_empty() {
+            return;
         }
-        let v = (self.b.declare_var(types::I64), self.b.declare_var(types::F64), self.b.declare_var(types::I8));
-        self.evc.insert(k, v);
-        v
+        let z = self.b.ins().iconst(types::I8, 0);
+        for v in vs {
+            self.b.def_var(v, z);
+        }
     }
 
     fn evc_kill(&mut self, except: Option<(u32, u32, u32)>) {
@@ -1201,6 +1199,55 @@ impl<'a, 'b> Emitter<'a, 'b> {
                     made += 1;
                 }
             }
+        }
+        self.declare_call_memos();
+    }
+
+    fn declare_call_memos(&mut self) {
+        let n = self.code.ops.len();
+        let z8 = self.b.ins().iconst(types::I8, 0);
+        let (zi, zf) = (self.b.ins().iconst(types::I64, 0), self.b.ins().f64const(0.0));
+        for pc in 0..n {
+            if let Op::GetVarEnv(t, h, sl) | Op::SetVarEnv(t, h, sl) = self.code.ops[pc] {
+                if self.plan.depth[pc] >= 0 && !self.evc.contains_key(&(t, h, sl)) {
+                    let v = (self.b.declare_var(types::I64), self.b.declare_var(types::F64), self.b.declare_var(types::I8));
+                    self.b.def_var(v.0, zi);
+                    self.b.def_var(v.1, zf);
+                    self.b.def_var(v.2, z8);
+                    self.evc.insert((t, h, sl), v);
+                }
+                continue;
+            }
+            let Op::GuardCall(t, argc, _) = self.code.ops[pc] else { continue };
+            if self.plan.depth[pc] < 0 || (self.plan.depth[pc] as usize) < argc as usize + 2 {
+                continue;
+            }
+            let base = self.plan.depth[pc] as usize - (argc as usize + 2);
+            let mut src = None;
+            let mut q = pc;
+            while q > 0 {
+                q -= 1;
+                if self.plan.depth[q] < 0 || self.plan.leaders[q + 1] {
+                    break;
+                }
+                let (d0, d1) = (self.plan.depth[q] as usize, self.plan.depth[q + 1].max(0) as usize);
+                if d0 < base {
+                    break;
+                }
+                if d0 == base && d1 > base {
+                    if let Op::GetVar(h, s) = &self.code.ops[q] {
+                        src = self.local_index(q, *h, *s).ok();
+                    }
+                    break;
+                }
+            }
+            let Some(l) = src else { continue };
+            if self.mem_of[l].is_none() || self.cgmemo.contains_key(&(l, t)) {
+                continue;
+            }
+            let v = self.b.declare_var(types::I8);
+            self.b.def_var(v, z8);
+            self.cgmemo.insert((l, t), v);
         }
     }
 
@@ -2710,6 +2757,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                     let ep = self.b.ins().load(types::I64, TRUSTED, cache, overture_engine::fast::CC_ENV);
                     let v = self.ovr_var(t);
                     self.b.def_var(v, ep);
+                    self.evc_kill_target(t);
                 }
             }
             let g = self.gblock(pc);
@@ -4556,12 +4604,38 @@ impl<'a, 'b> Emitter<'a, 'b> {
             let _ = self.prop_site();
             let fb = self.fb_own(1);
             self.cur_pc = saved;
-            if let Some((shape, _)) = fb {
+            if let Some((shape, ix)) = fb {
                 if !self.math_shapes.contains(&shape) {
                     self.math_shapes.push(shape);
                 }
+                self.declare_math_memo(pc, shape, ix);
             }
         }
+    }
+
+    fn declare_math_memo(&mut self, pc: usize, shape: u64, ix: u32) {
+        let d0 = self.plan.depth[pc];
+        let n = self.code.ops.len();
+        let mut q = pc + 4;
+        let (callpc, argc) = loop {
+            if q >= n || self.plan.leaders[q] {
+                return;
+            }
+            if let Op::Call(a) = self.code.ops[q] {
+                if self.plan.depth[q] == d0 + 2 + a as i32 {
+                    break (q, a);
+                }
+            }
+            q += 1;
+        };
+        let Some((_, nobj)) = self.fused_intr(callpc, argc) else { return };
+        if self.mathmemo.contains_key(&(shape, ix, nobj)) {
+            return;
+        }
+        let v = self.b.declare_var(types::I8);
+        let z8 = self.b.ins().iconst(types::I8, 0);
+        self.b.def_var(v, z8);
+        self.mathmemo.insert((shape, ix, nobj), v);
     }
 
     pub(super) fn kill_if_math_shape(&mut self, shape: u64) {
@@ -4603,7 +4677,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
             Some(v) => v,
             None => {
                 let v = self.b.declare_var(types::I8);
-                self.mathmemo.insert((shape, ix, nobj), v);
+                let z8 = self.b.ins().iconst(types::I8, 0);
+                self.b.def_var(v, z8);
                 v
             }
         };
