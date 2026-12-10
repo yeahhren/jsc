@@ -66,6 +66,9 @@ fn source_text(f: &Obj) -> Option<String> {
         return None;
     }
     let (start, end) = c.code.span;
+    if c.code.source.is_empty() {
+        return crate::image::image_text(c.code.span).filter(|t| !t.is_empty()).map(str::to_string);
+    }
     c.code.source.get(start as usize..end as usize).filter(|t| !t.is_empty()).map(str::to_string)
 }
 

@@ -4,9 +4,12 @@ use crate::string::JsStr;
 use serde::{Deserialize, Serialize};
 use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::OnceLock;
 
 const MAGIC: [u8; 4] = *b"OVTI";
 const VERSION: u32 = 3;
+
+static TEXT: OnceLock<&'static [u8]> = OnceLock::new();
 
 #[derive(Serialize, Deserialize)]
 struct WireLayout {
@@ -45,6 +48,7 @@ struct WireFunc {
     self_slot: Option<u32>,
     positions: Vec<(u32, u32, u32)>,
     selfhost: bool,
+    span: (u32, u32),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -67,12 +71,69 @@ fn layout_in(l: WireLayout) -> Rc<ScopeLayout> {
     Rc::new(ScopeLayout { konst: l.konst, names: l.names.into_iter().map(JsStr::new).collect(), tdz: l.tdz, var_scope: l.var_scope })
 }
 
-fn func_out(c: &FuncCode) -> WireFunc {
+struct Text<'a> {
+    source: &'a Rc<str>,
+    runs: Vec<(u32, u32, u32)>,
+}
+
+impl Text<'_> {
+    fn keeps(&self, c: &FuncCode) -> bool {
+        Rc::ptr_eq(&c.source, self.source) && !c.origin.starts_with("native:") && c.span.0 < c.span.1 && self.source.get(c.span.0 as usize..c.span.1 as usize).is_some()
+    }
+
+    fn collect(&self, c: &FuncCode, root: bool, out: &mut Vec<(u32, u32)>) {
+        if !root && self.keeps(c) {
+            out.push(c.span);
+        }
+        for f in &c.funcs {
+            self.collect(f, false, out);
+        }
+    }
+
+    fn map(&self, c: &FuncCode) -> (u32, u32) {
+        if !self.keeps(c) {
+            return (0, 0);
+        }
+        let (s, e) = c.span;
+        let i = self.runs.partition_point(|r| r.0 <= s);
+        match i.checked_sub(1).map(|i| self.runs[i]) {
+            Some((rs, re, base)) if e <= re => (base + (s - rs), base + (e - rs)),
+            _ => (0, 0),
+        }
+    }
+}
+
+fn text_of(root: &FuncCode) -> (Text<'_>, Vec<u8>) {
+    let mut t = Text { source: &root.source, runs: Vec::new() };
+    let mut spans = Vec::new();
+    t.collect(root, true, &mut spans);
+    spans.sort_unstable();
+    let mut merged: Vec<(u32, u32)> = Vec::new();
+    for (s, e) in spans {
+        match merged.last_mut() {
+            Some(last) if s <= last.1 => last.1 = last.1.max(e),
+            _ => merged.push((s, e)),
+        }
+    }
+    let mut bytes = Vec::new();
+    for (s, e) in merged {
+        t.runs.push((s, e, bytes.len() as u32));
+        bytes.extend_from_slice(&root.source.as_bytes()[s as usize..e as usize]);
+    }
+    (t, bytes)
+}
+
+pub fn image_text(span: (u32, u32)) -> Option<&'static str> {
+    let bytes = TEXT.get()?.get(span.0 as usize..span.1 as usize)?;
+    std::str::from_utf8(bytes).ok()
+}
+
+fn func_out(c: &FuncCode, t: &Text) -> WireFunc {
     WireFunc {
         name: units(&c.name),
         ops: c.ops.clone(),
         strs: c.strs.iter().map(units).collect(),
-        funcs: c.funcs.iter().map(|f| func_out(f)).collect(),
+        funcs: c.funcs.iter().map(|f| func_out(f, t)).collect(),
         layouts: c.layouts.iter().map(|l| layout_out(l)).collect(),
         templates: c
             .templates
@@ -94,6 +155,7 @@ fn func_out(c: &FuncCode) -> WireFunc {
         self_slot: c.self_slot,
         positions: c.positions.clone(),
         selfhost: c.selfhost,
+        span: t.map(c),
     }
 }
 
@@ -114,7 +176,7 @@ fn func_in(w: WireFunc, source: &Rc<str>, origin: &Rc<str>) -> Rc<FuncCode> {
         param_count: w.param_count,
         fn_layout: layout_in(w.fn_layout),
         source: source.clone(),
-        span: (0, 0),
+        span: w.span,
         is_class_constructor: matches!(w.kind, ClosureKind::ClassConstructor | ClosureKind::DerivedConstructor),
         has_fields: w.has_fields,
         this_slot: w.this_slot,
@@ -138,20 +200,24 @@ fn func_in(w: WireFunc, source: &Rc<str>, origin: &Rc<str>) -> Rc<FuncCode> {
 }
 
 pub fn encode(root: &Rc<FuncCode>) -> Result<Vec<u8>, String> {
+    let (t, text) = text_of(root);
     let image = WireImage {
         magic: MAGIC,
         version: VERSION,
         origin: root.origin.to_string(),
-        root: func_out(root),
+        root: func_out(root, &t),
     };
-    postcard::to_allocvec(&image).map_err(|e| format!("cannot encode bytecode image: {e}"))
+    let mut out = postcard::to_allocvec(&image).map_err(|e| format!("cannot encode bytecode image: {e}"))?;
+    out.extend_from_slice(&text);
+    Ok(out)
 }
 
-pub fn decode(bytes: &[u8]) -> Result<Rc<FuncCode>, String> {
-    let image: WireImage = postcard::from_bytes(bytes).map_err(|e| format!("cannot decode bytecode image: {e}"))?;
+pub fn decode(bytes: &'static [u8]) -> Result<Rc<FuncCode>, String> {
+    let (image, text): (WireImage, &'static [u8]) = postcard::take_from_bytes(bytes).map_err(|e| format!("cannot decode bytecode image: {e}"))?;
     if image.magic != MAGIC || image.version != VERSION {
         return Err("bytecode image has an unsupported version".into());
     }
+    let _ = TEXT.set(text);
     let source: Rc<str> = Rc::from("");
     let origin: Rc<str> = Rc::from(image.origin);
     Ok(func_in(image.root, &source, &origin))
