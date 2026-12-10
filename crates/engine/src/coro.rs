@@ -28,7 +28,7 @@ pub struct CoRec {
 }
 
 pub fn resumable(code: &FuncCode) -> bool {
-    matches!(code.kind, crate::object::ClosureKind::Generator)
+    matches!(code.kind, crate::object::ClosureKind::Generator | crate::object::ClosureKind::Async | crate::object::ClosureKind::AsyncArrow)
 }
 
 thread_local! {

@@ -7,6 +7,7 @@ use crate::promise::{Handler, NativeHandler};
 use crate::property::PropKey;
 use crate::value::{JsResult, Value};
 use crate::vm::Vm;
+use crate::coro::{CoRec, Step};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -28,8 +29,45 @@ pub fn await_value(vm: &mut Vm, v: Value, on_ok: NativeHandler, on_err: NativeHa
 
 struct AsyncCo {
     frame: RefCell<Option<Frame>>,
+    rec: RefCell<Option<Box<CoRec>>>,
     promise: Obj,
     me: std::rc::Weak<AsyncCo>,
+}
+
+impl AsyncCo {
+    fn rec_ptr(&self) -> Option<*mut CoRec> {
+        self.rec.borrow_mut().as_mut().map(|b| &mut **b as *mut CoRec)
+    }
+}
+
+fn step_native(vm: &mut Vm, co: &AsyncCo, p: *mut CoRec, mode: Option<Resume>, args: &[Value]) -> Option<Value> {
+    let r = unsafe {
+        match mode {
+            None => crate::coro::run(vm, p, args),
+            Some(m) => crate::coro::resume(vm, p, m),
+        }
+    };
+    match r {
+        Ok(Step::Suspend(v)) => return Some(v),
+        Ok(Step::Done(v)) => vm.resolve_promise(&co.promise, v),
+        Err(e) => vm.reject_promise(&co.promise, e),
+    }
+    *co.rec.borrow_mut() = None;
+    None
+}
+
+pub fn start_native(vm: &mut Vm, f: &Obj, code: Rc<crate::bytecode::FuncCode>, cenv: Option<crate::env::Env>, this: &Value, rf: crate::fast::FastFn, args: &[Value]) -> JsResult<Value> {
+    let promise = vm.new_promise();
+    let rec = CoRec::new(code, cenv, this.clone(), *f, rf);
+    let co = Rc::new_cyclic(|me| AsyncCo { frame: RefCell::new(None), rec: RefCell::new(Some(rec)), promise: promise.clone(), me: me.clone() });
+    vm.temp_roots.push(co.clone());
+    let p = co.rec_ptr().unwrap();
+    let pending = step_native(vm, &co, p, None, args);
+    vm.temp_roots.pop();
+    if let Some(v) = pending {
+        suspend(vm, co, v);
+    }
+    Ok(Value::Obj(promise))
 }
 
 impl HandlerFn for AsyncCo {
@@ -38,11 +76,17 @@ impl HandlerFn for AsyncCo {
     }
 
     fn resume(&self, vm: &mut Vm, v: Value, rejected: bool) -> JsResult<Value> {
-        let Some(frame) = self.frame.borrow_mut().take() else {
-            return Ok(Value::Undefined);
-        };
         let mode = if rejected { Resume::Throw(v) } else { Resume::Next(v) };
-        if let Some(v) = step(vm, self, frame, Some(mode)) {
+        let pending = match self.rec_ptr() {
+            Some(p) => step_native(vm, self, p, Some(mode), &[]),
+            None => {
+                let Some(frame) = self.frame.borrow_mut().take() else {
+                    return Ok(Value::Undefined);
+                };
+                step(vm, self, frame, Some(mode))
+            }
+        };
+        if let Some(v) = pending {
             if let Some(co) = self.me.upgrade() {
                 suspend(vm, co, v);
             }
@@ -52,6 +96,11 @@ impl HandlerFn for AsyncCo {
 
     fn trace(&self, t: &mut dyn Tracer) {
         self.frame.trace(t);
+        if let Ok(r) = self.rec.try_borrow() {
+            if let Some(c) = r.as_ref() {
+                c.trace(t);
+            }
+        }
         self.promise.trace(t);
     }
 }
@@ -113,7 +162,7 @@ fn suspend(vm: &mut Vm, co: Rc<AsyncCo>, v: Value) {
 
 pub fn start_async(vm: &mut Vm, frame: Frame) -> JsResult<Value> {
     let promise = vm.new_promise();
-    let co = Rc::new_cyclic(|me| AsyncCo { frame: RefCell::new(None), promise: promise.clone(), me: me.clone() });
+    let co = Rc::new_cyclic(|me| AsyncCo { frame: RefCell::new(None), rec: RefCell::new(None), promise: promise.clone(), me: me.clone() });
     vm.temp_roots.push(co.clone());
     let pending = step(vm, &co, frame, None);
     vm.temp_roots.pop();

@@ -186,4 +186,37 @@ async function part2() {
   o7.push("sync");
   await new Promise((r) => setTimeout(r, 1));
   console.log("o7", o7.join());
+  await part3();
+}
+
+async function part3() {
+  async function deep(n) { return n === 0 ? 0 : 1 + await deep(n - 1); }
+  console.log("deep", await deep(200));
+  async function argsAfter() { const a = arguments.length; await null; return a + arguments.length; }
+  console.log("argsAfter", await argsAfter(1, 2, 3));
+  async function closLoop() {
+    const fs = [];
+    for (let i = 0; i < 3; i++) { fs.push(() => i); await i; }
+    return fs.map((f) => f()).join("");
+  }
+  console.log("closLoop", await closLoop());
+  async function finAwait() {
+    const log = [];
+    try { await Promise.reject("boom"); } catch (e) { log.push("c" + e); await null; } finally { log.push("f"); await null; log.push("f2"); }
+    return log.join();
+  }
+  console.log("finAwait", await finAwait());
+  const order = [];
+  async function A() { order.push("A1"); await B(); order.push("A2"); }
+  async function B() { order.push("B1"); await null; order.push("B2"); }
+  A();
+  Promise.resolve().then(() => order.push("P1")).then(() => order.push("P2")).then(() => order.push("P3"));
+  await new Promise((r) => setTimeout(r, 1));
+  console.log("order", order.join());
+  const rejOrder = [];
+  async function R() { try { await Promise.reject(1); } catch { rejOrder.push("R"); } }
+  R();
+  Promise.resolve().then(() => rejOrder.push("Q1")).then(() => rejOrder.push("Q2"));
+  await new Promise((r) => setTimeout(r, 1));
+  console.log("rejOrder", rejOrder.join());
 }
