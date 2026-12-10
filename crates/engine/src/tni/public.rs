@@ -549,14 +549,18 @@ const SET_DELETE: usize = id_of("ov_tni_set_delete");
 
 #[inline(always)]
 unsafe fn with_table<R>(o: &u64, is_map: bool, f: impl FnOnce(&mut crate::builtins::collections::Table) -> R) -> Option<R> {
-    let ob = val(o).as_object()?;
-    crate::builtins::collections::with_table(ob, is_map, f)
+    use crate::builtins::collections::{fast, MapData, SetData};
+    let p = o as *const u64 as *const Value;
+    let t = if is_map { fast::table_mut::<MapData>(p, |m: &mut MapData| &mut m.0) } else { fast::table_mut::<SetData>(p, |s: &mut SetData| &mut s.0) }?;
+    Some(f(t))
 }
 
 #[inline(always)]
 unsafe fn read_table<R>(o: &u64, is_map: bool, f: impl FnOnce(&crate::builtins::collections::Table) -> R) -> Option<R> {
-    let ob = val(o).as_object()?;
-    crate::builtins::collections::with_table_ref(ob, is_map, f)
+    use crate::builtins::collections::{fast, MapData, SetData};
+    let p = o as *const u64 as *const Value;
+    let t = if is_map { fast::table_of::<MapData>(p, |m: &MapData| &m.0) } else { fast::table_of::<SetData>(p, |s: &SetData| &s.0) }?;
+    Some(f(t))
 }
 
 #[no_mangle]

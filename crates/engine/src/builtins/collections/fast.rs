@@ -9,7 +9,7 @@ const DECLINE: u32 = 2;
 pub type Fast = unsafe extern "C" fn(*mut Vm, *const Value, *const Value, u32, *mut Value) -> u32;
 
 #[inline(always)]
-unsafe fn table_of<'a, T: 'static>(this: *const Value, f: impl Fn(&T) -> &Table) -> Option<&'a Table> {
+pub(crate) unsafe fn table_of<'a, T: 'static>(this: *const Value, f: impl Fn(&T) -> &Table) -> Option<&'a Table> {
     let View::Obj(o) = (&*this).view() else { return None };
     let d = &*o.0.data.as_ptr();
     let Class::Host(h) = &d.class else { return None };
@@ -17,7 +17,7 @@ unsafe fn table_of<'a, T: 'static>(this: *const Value, f: impl Fn(&T) -> &Table)
 }
 
 #[inline(always)]
-unsafe fn table_mut<'a, T: 'static>(this: *const Value, f: impl Fn(&mut T) -> &mut Table) -> Option<&'a mut Table> {
+pub(crate) unsafe fn table_mut<'a, T: 'static>(this: *const Value, f: impl Fn(&mut T) -> &mut Table) -> Option<&'a mut Table> {
     let View::Obj(o) = (&*this).view() else { return None };
     o.0.barrier();
     let d = &mut *o.0.data.as_ptr();
