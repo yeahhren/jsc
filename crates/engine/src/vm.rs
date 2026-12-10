@@ -108,6 +108,7 @@ pub struct Vm {
     pub realms: Vec<Option<RealmState>>,
     pub symbol_registry: FxHashMap<JsStr, Symbol>,
     pub jobs: VecDeque<(Value, crate::promise::Micro)>,
+    pub jobs_old: std::cell::Cell<usize>,
     pub async_ctx: Value,
     pub template_cache: FxHashMap<(usize, u32), Obj>,
     pub cycle_guard: Vec<usize>,
@@ -196,6 +197,7 @@ impl Vm {
             global_lex,
             symbol_registry: FxHashMap::default(),
             jobs: VecDeque::new(),
+            jobs_old: std::cell::Cell::new(0),
             async_ctx: Value::Undefined,
             lex_epoch: 0,
             depth: 0,
@@ -302,6 +304,7 @@ impl Vm {
                 return;
             }
             while let Some((ctx, m)) = self.jobs.pop_front() {
+                self.jobs_old.set(self.jobs_old.get().saturating_sub(1));
                 let prev = std::mem::replace(&mut self.async_ctx, ctx);
                 let _ = self.run_micro(m);
                 self.async_ctx = prev;

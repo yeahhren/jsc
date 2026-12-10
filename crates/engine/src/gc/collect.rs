@@ -325,8 +325,8 @@ pub fn add_range(addr: usize, len: usize) {
     coll().ranges.push((addr, len));
 }
 
-unsafe fn trace_vm_roots(vm: &Vm, t: &mut dyn Tracer) {
-    super::roots::trace_vm(vm, t);
+unsafe fn trace_vm_roots(vm: &Vm, t: &mut dyn Tracer, minor: bool) {
+    super::roots::trace_vm(vm, t, minor);
     for f in vm.frames.iter() {
         (*f.0).trace(t);
     }
@@ -362,7 +362,7 @@ pub unsafe fn minor(vm: &mut Vm) {
     for i in stack_idx.iter() {
         m.visit(*i);
     }
-    trace_vm_roots(vm, &mut m);
+    trace_vm_roots(vm, &mut m, true);
     crate::coro::trace_dirty(&mut m);
     super::root::trace_minor(&mut m);
     let t_roots = t0.elapsed().as_micros() as u64;
@@ -453,7 +453,7 @@ pub unsafe fn start_major(vm: &mut Vm) {
     for i in stack_idx.iter() {
         m.visit(*i);
     }
-    trace_vm_roots(vm, &mut m);
+    trace_vm_roots(vm, &mut m, false);
     if c.trace {
         overture_base::log::trace("gc", format_args!("major start gray={}", c.gray.len()));
     }
@@ -534,7 +534,7 @@ unsafe fn finish_marking(vm: &mut Vm) {
     for i in stack_idx.iter() {
         m.visit(*i);
     }
-    trace_vm_roots(vm, &mut m);
+    trace_vm_roots(vm, &mut m, false);
     let rg = std::mem::take(&mut c.regray);
     for i in rg {
         c.gray.push(i);

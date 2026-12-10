@@ -145,7 +145,10 @@ impl ObjData {
     pub fn trace_minor(&self, t: &mut dyn Tracer) {
         self.proto.trace(t);
         self.props.for_each_obj_minor(&mut |o| t.obj(o));
-        self.class.trace(t);
+        match &self.class {
+            Class::Promise(p) => p.trace_minor(t),
+            c => c.trace(t),
+        }
     }
 }
 

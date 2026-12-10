@@ -55,7 +55,7 @@ impl Trace for RealmState {
     }
 }
 
-pub fn trace_vm(vm: &Vm, t: &mut dyn Tracer) {
+pub fn trace_vm(vm: &Vm, t: &mut dyn Tracer, minor: bool) {
     vm.nret.trace(t);
     vm.global.trace(t);
     vm.intr.trace(t);
@@ -65,9 +65,13 @@ pub fn trace_vm(vm: &Vm, t: &mut dyn Tracer) {
     for r in vm.realms.iter().flatten() {
         r.trace(t);
     }
-    for (c, j) in vm.jobs.iter() {
+    let skip = if minor { vm.jobs_old.get().min(vm.jobs.len()) } else { 0 };
+    for (c, j) in vm.jobs.iter().skip(skip) {
         c.trace(t);
         j.trace(t);
+    }
+    if minor {
+        vm.jobs_old.set(vm.jobs.len());
     }
     vm.async_ctx.trace(t);
     for o in vm.template_cache.values() {

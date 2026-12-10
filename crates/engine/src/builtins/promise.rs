@@ -100,7 +100,7 @@ pub enum Out {
 pub struct Combine {
     mode: Mode,
     out: Out,
-    values: RefCell<Vec<Value>>,
+    values: Obj,
     remaining: Cell<usize>,
     done: Cell<bool>,
     fns: RefCell<Option<(Value, Value)>>,
@@ -171,7 +171,7 @@ fn finish_one(vm: &mut Vm, c: &Combine) -> JsResult<()> {
     if n != 0 {
         return Ok(());
     }
-    let values = c.values.borrow().clone();
+    let values = c.values.borrow_mut().props.elems_mut().take_values();
     if c.mode == Mode::Any {
         let e = aggregate_error(vm, values);
         out_settle(vm, c, e, true)
@@ -186,9 +186,8 @@ fn step_inner(vm: &mut Vm, c: &Combine, i: u32, v: Value, rejected: bool) -> JsR
         (Mode::Race, _) | (Mode::All, true) | (Mode::Any, false) => out_settle(vm, c, v, rejected),
         (mode, _) => {
             let stored = if mode == Mode::AllSettled { settle_entry(vm, rejected, v) } else { v };
-            crate::gc::collect::shade_value(&stored);
-            if let Some(slot) = c.values.borrow_mut().get_mut(i as usize) {
-                *slot = stored;
+            if (i as usize) < c.values.borrow().props.elems().len() {
+                c.values.borrow_mut().props.elems_mut().set(i as usize, stored);
             }
             finish_one(vm, c)
         }
@@ -266,7 +265,7 @@ fn element_fns(vm: &mut Vm, c: &Rc<Combine>, index: u32) -> (Value, Value) {
 
 fn add_one(vm: &mut Vm, ctor: &Value, resolve: &Value, fast: bool, c: &Rc<Combine>, index: u32, item: Value) -> JsResult<()> {
     if c.mode != Mode::Race {
-        c.values.borrow_mut().push(Value::Undefined);
+        c.values.borrow_mut().props.elems_mut().push(Value::Undefined);
     }
     let next = if fast {
         match item.view() {
@@ -279,7 +278,19 @@ fn add_one(vm: &mut Vm, ctor: &Value, resolve: &Value, fast: bool, c: &Rc<Combin
                     vm.perform_raw(&o, Reaction::Combine(c.clone(), index));
                     return Ok(());
                 }
-                vm.promise_resolve(ctor, item)?
+                if !crate::promise::is_promise_obj(&o) {
+                    let then = vm.then_of(&o);
+                    if vm.promise_ok() {
+                        if c.mode != Mode::Race {
+                            c.remaining.set(c.remaining.get() + 1);
+                        }
+                        vm.react_then(then, item, crate::gc::root::Rooted::new(Reaction::Combine(c.clone(), index)));
+                        return Ok(());
+                    }
+                    Value::Obj(vm.promise_from_then(then, item))
+                } else {
+                    vm.promise_resolve(ctor, item)?
+                }
             }
             _ => {
                 if vm.promise_ok() {
@@ -352,7 +363,7 @@ fn combinator(vm: &mut Vm, this: &Value, args: &[Value], mode: Mode) -> JsResult
         let cap = vm.new_capability(this)?;
         (cap.promise.clone(), Out::Cap(cap))
     };
-    let c = Rc::new(Combine { mode, out, values: RefCell::new(Vec::new()), remaining: Cell::new(1), done: Cell::new(false), fns: RefCell::new(None) });
+    let c = Rc::new(Combine { mode, out, values: vm.new_array(Vec::new()), remaining: Cell::new(1), done: Cell::new(false), fns: RefCell::new(None) });
     crate::gc::root::share(Rc::downgrade(&c));
     vm.temp_roots.push(c.clone());
     let r = combine(vm, this, arg(args, 0), &c);
@@ -447,5 +458,7 @@ pub fn protect(vm: &mut Vm) {
     for o in pi.proto.iter().chain(pi.ctor.iter()) {
         o.borrow_mut().props.watch_unique(crate::property::WATCH_PROMISE);
     }
+    vm.intr.object_proto.borrow_mut().props.watch_unique(crate::property::WATCH_PROMISE);
+    vm.intr.array_proto.borrow_mut().props.watch_unique(crate::property::WATCH_PROMISE);
     crate::promise::touch();
 }

@@ -90,12 +90,13 @@ pub struct PromiseData {
     pub state: State,
     list: List,
     pub handled: bool,
+    lo: Cell<u32>,
 }
 
 impl PromiseData {
     #[inline]
     pub fn new() -> PromiseData {
-        PromiseData { state: State::Pending, list: List::Empty, handled: false }
+        PromiseData { state: State::Pending, list: List::Empty, handled: false, lo: Cell::new(0) }
     }
 }
 
@@ -114,9 +115,26 @@ pub struct PromiseIntr {
     pub species: Option<Obj>,
     checked: Cell<u32>,
     ok: Cell<bool>,
+    nothen: Cell<bool>,
 }
 
 static EPOCH: AtomicU32 = AtomicU32::new(1);
+
+thread_local! {
+    static RESOLVER_SHAPE: Rc<crate::shape::Shape> = crate::shape::Shape::root().add(&PropKey::name("length")).add(&PropKey::name("name"));
+    static THEN_KEY: PropKey = PropKey::name("then");
+    static CTOR_KEY: PropKey = PropKey::name("constructor");
+}
+
+#[inline]
+pub fn then_key() -> PropKey {
+    THEN_KEY.with(|k| k.clone())
+}
+
+#[inline]
+fn ctor_key() -> PropKey {
+    CTOR_KEY.with(|k| k.clone())
+}
 
 pub fn touch() {
     let n = EPOCH.load(Ordering::Relaxed).wrapping_add(1).max(1);
@@ -227,9 +245,44 @@ impl Vm {
     fn promise_recheck(&self, e: u32) -> bool {
         let pi = &self.intr.promise;
         let ok = pi.compute(self);
+        let key = then_key();
+        let op = &self.intr.object_proto;
+        let ap = &self.intr.array_proto;
+        let nothen = op.borrow().proto.is_none()
+            && op.borrow().props.get(&key).is_none()
+            && ap.borrow().props.get(&key).is_none()
+            && matches!(&ap.borrow().proto, Some(p) if p.ptr_eq(op));
         pi.checked.set(e);
         pi.ok.set(ok);
+        pi.nothen.set(nothen);
         ok
+    }
+
+    #[inline]
+    fn no_inherited_then(&self) -> bool {
+        let pi = &self.intr.promise;
+        if pi.checked.get() != EPOCH.load(Ordering::Relaxed) {
+            self.promise_recheck(EPOCH.load(Ordering::Relaxed));
+        }
+        pi.nothen.get()
+    }
+
+    #[inline]
+    pub fn then_of(&mut self, o: &Obj) -> JsResult<Value> {
+        if self.no_inherited_then() {
+            let b = o.borrow();
+            let shallow = match &b.proto {
+                Some(p) => p.ptr_eq(&self.intr.object_proto) || p.ptr_eq(&self.intr.array_proto),
+                None => true,
+            };
+            if shallow && matches!(b.class, Class::Ordinary | Class::Array) {
+                let absent = THEN_KEY.with(|k| b.props.get(k).is_none());
+                if absent {
+                    return Ok(Value::Undefined);
+                }
+            }
+        }
+        self.get(o, &then_key())
     }
 
     #[inline]
@@ -269,6 +322,7 @@ impl Vm {
                 return;
             }
             d.state = if rejected { State::Rejected(value.clone()) } else { State::Fulfilled(value.clone()) };
+            d.lo.set(0);
             (std::mem::take(&mut d.list), rejected && !d.handled)
         };
         match list {
@@ -399,7 +453,7 @@ impl Vm {
                 return;
             }
         }
-        match self.get_str(&r, "then") {
+        match self.then_of(&r) {
             Err(e) => self.settle(p, e, true),
             Ok(then) if then.is_callable() => {
                 let ctx = self.async_ctx.clone();
@@ -415,21 +469,43 @@ impl Vm {
 
     pub fn resolving_functions(&mut self, p: &Obj) -> (Obj, Obj) {
         let st = Rc::new(Resolving { p: *p, done: Cell::new(false) });
-        let s1 = st.clone();
-        let resolve = self.native_fn_rooted("", 1, st.clone(), move |vm, _, args, _| {
-            if !s1.done.replace(true) {
-                vm.resolve_promise(&s1.p, arg(args, 0));
-            }
-            Ok(Value::Undefined)
-        });
-        let s2 = st.clone();
-        let reject = self.native_fn_rooted("", 1, st, move |vm, _, args, _| {
-            if !s2.done.replace(true) {
-                vm.settle(&s2.p, arg(args, 0), true);
-            }
-            Ok(Value::Undefined)
-        });
+        let resolve = self.resolver_fn(st.clone(), false);
+        let reject = self.resolver_fn(st, true);
         (resolve, reject)
+    }
+
+    fn resolver_fn(&mut self, st: Rc<Resolving>, rejects: bool) -> Obj {
+        let s = st.clone();
+        let call: crate::object::NativeFn = Rc::new(move |vm: &mut Vm, _: &Value, args: &[Value], _: Option<&Obj>| {
+            if !s.done.replace(true) {
+                vm.native_depth += 1;
+                let p = s.p;
+                if rejects {
+                    vm.settle(&p, arg(args, 0), true);
+                } else {
+                    vm.resolve_promise(&p, arg(args, 0));
+                }
+                vm.native_depth -= 1;
+            }
+            Ok(Value::Undefined)
+        });
+        let kind = crate::object::FuncKind::Native(crate::object::NativeFunc {
+            call,
+            constructor: false,
+            realm: self.realm,
+            html_dda: false,
+            intr: Default::default(),
+            fast: Default::default(),
+            roots: Some(st),
+        });
+        let f = Obj::new(Some(self.intr.function_proto), Class::Function(Box::new(kind)));
+        RESOLVER_SHAPE.with(|sh| {
+            f.borrow_mut().props.init_shaped(sh, [
+                crate::property::Prop::data(Value::Num(1.0), crate::property::CONFIGURABLE),
+                crate::property::Prop::data(Value::Str(crate::string::JsStr::empty()), crate::property::CONFIGURABLE),
+            ])
+        });
+        f
     }
 
     pub fn perform_raw(&mut self, p: &Obj, r: Reaction) {
@@ -472,6 +548,10 @@ impl Vm {
             return self.perform_raw(&o, r);
         }
         let r = crate::gc::root::Rooted::new(r);
+        if !is_promise_obj(&o) && self.intr.promise.ctor.is_some() {
+            let then = self.then_of(&o);
+            return self.react_then(then, v, r);
+        }
         let ctor = match self.intrinsic_promise_ctor() {
             Some(c) => c,
             None => {
@@ -489,6 +569,32 @@ impl Vm {
             }
             Err(e) => self.react_now(r.into_inner(), e, true),
         }
+    }
+
+    pub fn react_then(&mut self, then: JsResult<Value>, v: Value, r: crate::gc::root::Rooted<Reaction>) {
+        match then {
+            Err(e) => self.react_now(r.into_inner(), e, true),
+            Ok(then) if then.is_callable() => {
+                let p = self.new_promise();
+                let ctx = self.async_ctx.clone();
+                self.jobs.push_back((ctx, Micro::Thenable(p, then, v)));
+                self.perform_raw(&p, r.into_inner());
+            }
+            Ok(_) => self.react_now(r.into_inner(), v, false),
+        }
+    }
+
+    pub fn promise_from_then(&mut self, then: JsResult<Value>, v: Value) -> Obj {
+        let p = self.new_promise();
+        match then {
+            Err(e) => self.settle(&p, e, true),
+            Ok(then) if then.is_callable() => {
+                let ctx = self.async_ctx.clone();
+                self.jobs.push_back((ctx, Micro::Thenable(p, then, v)));
+            }
+            Ok(_) => self.settle(&p, v, false),
+        }
+        p
     }
 
     pub fn new_target(&mut self, c: &Value) -> JsResult<(Value, Target)> {
@@ -535,7 +641,7 @@ impl Vm {
                 if self.plain_promise(&o) && self.is_promise_ctor(c) {
                     return Ok(x);
                 }
-                let ctor = self.get_str(&o, "constructor")?;
+                let ctor = self.get(&o, &ctor_key())?;
                 if strict_equals(&ctor, c) {
                     return Ok(x);
                 }
@@ -619,6 +725,26 @@ impl Trace for Entry {
     fn trace(&self, t: &mut dyn Tracer) {
         self.r.trace(t);
         self.ctx.trace(t);
+    }
+}
+
+impl PromiseData {
+    pub fn trace_minor(&self, t: &mut dyn Tracer) {
+        self.state.trace(t);
+        match &self.list {
+            List::Empty => {}
+            List::One(e) => {
+                if self.lo.get() == 0 {
+                    e.trace(t);
+                }
+                self.lo.set(1);
+            }
+            List::Many(v) => {
+                let from = (self.lo.get() as usize).min(v.len());
+                v[from..].iter().for_each(|e| e.trace(t));
+                self.lo.set(v.len() as u32);
+            }
+        }
     }
 }
 
