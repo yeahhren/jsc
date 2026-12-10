@@ -1,14 +1,29 @@
 use crate::plan::Plan;
 use crate::ssa::ir::*;
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
-use cranelift_codegen::ir::{self, types, FuncRef, InstBuilder, MemFlagsData, SourceLoc, StackSlot, StackSlotData, StackSlotKind, Value};
+use cranelift_codegen::ir::{
+    self, types, FuncRef, InstBuilder, MemFlagsData, SourceLoc, StackSlot, StackSlotData, StackSlotKind, Value,
+};
 use cranelift_frontend::{FunctionBuilder, Variable};
-use overture_engine::value::{EMPTY_BITS, NULL_BITS, NUM_LIMIT, TAG_SHIFT, T_BOOL, T_STR, UNDEFINED_BITS};
+use overture_engine::elems::{HOLE_BITS, HOLE_INT};
+use overture_engine::fast_ic::{
+    PropCache, KIND_OWN_READ, KIND_OWN_WRITE, KIND_PROTO_READ, PC_HOLDER, PC_HSHAPE, PC_IDX, PC_KIND, PC_SHAPE,
+};
+use overture_engine::gc::handle::{F_OLD, F_REMEMBERED};
+use overture_engine::layout::Layout as Layout2;
+use overture_engine::property::{T_ACC, WRITABLE};
+use overture_engine::value::{
+    EMPTY_BITS, NULL_BITS, NUM_LIMIT, PTR_MASK, TAG_SHIFT, T_BOOL, T_OBJ, T_STR, T_SYM, UNDEFINED_BITS,
+};
 use std::collections::HashMap;
 
 const T: MemFlagsData = MemFlagsData::trusted();
 
 pub static FORCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+extern "C" fn note_exit(pc: u32) {
+    eprintln!("ssa exit pc={pc}");
+}
 
 pub struct Layout {
     pub mem_of: Vec<Option<usize>>,
@@ -62,6 +77,14 @@ pub struct Lower<'a, 'b> {
     bools: HashMap<NodeId, Value>,
     blocks: Vec<Option<ir::Block>>,
     budget: Variable,
+    layout: Option<Layout2>,
+    trace_exits: bool,
+    meta: MemFlagsData,
+    heap: MemFlagsData,
+    numeric: std::collections::HashSet<NodeId>,
+    optr: HashMap<NodeId, (Value, Option<Value>)>,
+    exit_blocks: HashMap<NodeId, ir::Block>,
+    casts: HashMap<Value, Value>,
     force: u64,
     srcloc: bool,
 }
@@ -71,7 +94,14 @@ fn slot(b: &mut FunctionBuilder, words: usize) -> StackSlot {
 }
 
 impl<'a, 'b> Lower<'a, 'b> {
-    pub fn new(mut b: FunctionBuilder<'b>, g: &'a Graph, lay: &'a Layout, hrefs: HashMap<&'static str, FuncRef>, landing: FuncRef, ctx_code: Option<usize>) -> Self {
+    pub fn new(
+        mut b: FunctionBuilder<'b>,
+        g: &'a Graph,
+        lay: &'a Layout,
+        hrefs: HashMap<&'static str, FuncRef>,
+        landing: FuncRef,
+        ctx_code: Option<usize>,
+    ) -> Self {
         let mut win_n = 4;
         let mut has_gen = false;
         for n in &g.nodes {
@@ -90,10 +120,20 @@ impl<'a, 'b> Lower<'a, 'b> {
         let frame = slot(&mut b, lay.nmem + lay.max_depth + 1);
         let xfer = slot(&mut b, lay.nxfer);
         let undef_ss = slot(&mut b, 1);
-        let gen = if has_gen { Some(b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, overture_engine::fast::GEN_FRAME_SIZE as u32, 3))) } else { None };
+        let gen = if has_gen {
+            Some(b.create_sized_stack_slot(StackSlotData::new(
+                StackSlotKind::ExplicitSlot,
+                overture_engine::fast::GEN_FRAME_SIZE as u32,
+                3,
+            )))
+        } else {
+            None
+        };
         let budget = b.declare_var(types::I32);
         let dummy = Value::from_u32(0);
         let o = overture_base::options();
+        let mr = b.func.dfg.alias_regions.insert(ir::AliasRegionData { user_id: 1, description: "meta".into() });
+        let hr = b.func.dfg.alias_regions.insert(ir::AliasRegionData { user_id: 2, description: "heap".into() });
         Lower {
             b,
             g,
@@ -119,6 +159,14 @@ impl<'a, 'b> Lower<'a, 'b> {
             bools: HashMap::new(),
             blocks: vec![None; g.blocks.len()],
             budget,
+            layout: crate::layout(),
+            trace_exits: o.ssa_dump.iter().any(|d| d == "exits"),
+            meta: T.with_alias_region(Some(mr)),
+            heap: T.with_alias_region(Some(hr)),
+            numeric: std::collections::HashSet::new(),
+            optr: HashMap::new(),
+            exit_blocks: HashMap::new(),
+            casts: HashMap::new(),
             force: o.ssa_force_exit as u64,
             srcloc: crate::pcmap::enabled(),
         }
@@ -181,11 +229,20 @@ impl<'a, 'b> Lower<'a, 'b> {
     }
 
     fn f(&mut self, v: Value) -> Value {
+        if let Some(&x) = self.casts.get(&v) {
+            return x;
+        }
         self.b.ins().bitcast(types::F64, MemFlagsData::new(), v)
     }
 
     fn i(&mut self, v: Value) -> Value {
-        self.b.ins().bitcast(types::I64, MemFlagsData::new(), v)
+        if let Some(&x) = self.casts.get(&v) {
+            return x;
+        }
+        let x = self.b.ins().bitcast(types::I64, MemFlagsData::new(), v);
+        self.casts.insert(v, x);
+        self.casts.insert(x, v);
+        x
     }
 
     fn rc_test(&mut self, v: Value) -> Value {
@@ -201,11 +258,10 @@ impl<'a, 'b> Lower<'a, 'b> {
         self.b.set_cold_block(yes);
         self.b.ins().brif(c, yes, &[], cont, &[]);
         self.b.switch_to_block(yes);
-        let tmp = self.tmp;
-        let a0 = self.addr(tmp, 0);
-        let a1 = self.addr(tmp, 8);
-        self.st(v, a0, 0);
-        self.call("ov_f_clone", &[a1, a0]);
+        let p = self.b.ins().band_imm(v, PTR_MASK as i64);
+        let rc = self.b.ins().load(types::I64, self.heap, p, 0);
+        let n = self.b.ins().iadd_imm(rc, 1);
+        self.b.ins().store(self.heap, n, p, 0);
         self.b.ins().jump(cont, &[]);
         self.b.switch_to_block(cont);
     }
@@ -213,16 +269,634 @@ impl<'a, 'b> Lower<'a, 'b> {
     fn release(&mut self, v: Value) {
         let c = self.rc_test(v);
         let yes = self.b.create_block();
+        let last = self.b.create_block();
+        let dec = self.b.create_block();
         let cont = self.b.create_block();
         self.b.set_cold_block(yes);
+        self.b.set_cold_block(last);
         self.b.ins().brif(c, yes, &[], cont, &[]);
         self.b.switch_to_block(yes);
+        let p = self.b.ins().band_imm(v, PTR_MASK as i64);
+        let rc = self.b.ins().load(types::I64, self.heap, p, 0);
+        let one = self.b.ins().icmp_imm(IntCC::Equal, rc, 1);
+        self.b.ins().brif(one, last, &[], dec, &[]);
+        self.b.switch_to_block(dec);
+        let n = self.b.ins().iadd_imm(rc, -1);
+        self.b.ins().store(self.heap, n, p, 0);
+        self.b.ins().jump(cont, &[]);
+        self.b.switch_to_block(last);
         let tmp = self.tmp;
         let a0 = self.addr(tmp, 0);
         self.st(v, a0, 0);
         self.call("ov_f_drop", &[a0]);
         self.b.ins().jump(cont, &[]);
         self.b.switch_to_block(cont);
+    }
+
+    fn obj_ptr(&mut self, w: Value) -> Value {
+        let idx = self.b.ins().ireduce(types::I32, w);
+        let idx = self.b.ins().uextend(types::I64, idx);
+        let off = self.b.ins().ishl_imm(idx, 3);
+        let base = self.b.ins().load(types::I64, self.meta, self.vm, overture_engine::fast::VM_HANDLES);
+        let a = self.b.ins().iadd(base, off);
+        self.b.ins().load(types::I64, self.meta, a, 0)
+    }
+
+    fn tag_is(&mut self, v: Value, tag: u64) -> Value {
+        let t = self.b.ins().ushr_imm(v, TAG_SHIFT as i64);
+        self.b.ins().icmp_imm(IntCC::Equal, t, tag as i64)
+    }
+
+    fn brto(&mut self, c: Value, no: ir::Block) {
+        let yes = self.b.create_block();
+        self.b.ins().brif(c, yes, &[], no, &[]);
+        self.b.switch_to_block(yes);
+    }
+
+    fn guard_shape(&mut self, l: &Layout2, a: Value, cache: Value, slow: ir::Block, named: bool) -> Value {
+        let isobj = self.tag_is(a, T_OBJ);
+        self.brto(isobj, slow);
+        let o = self.obj_ptr(a);
+        let raw = self.b.ins().load(types::I64, self.meta, o, l.shape as i32);
+        let z = self.b.ins().icmp_imm(IntCC::Equal, raw, 0);
+        let one = self.i64c(1);
+        let sh = self.b.ins().select(z, one, raw);
+        let cs = self.b.ins().load(types::I64, self.meta, cache, PC_SHAPE);
+        let eq = self.b.ins().icmp(IntCC::Equal, sh, cs);
+        self.brto(eq, slow);
+        let fl = self.b.ins().load(types::I8, self.meta, o, if named { l.named } else { l.plain } as i32);
+        self.brto(fl, slow);
+        o
+    }
+
+    fn slot_addr(&mut self, l: &Layout2, holder: Value, cache: Value) -> Value {
+        let vp = self.b.ins().load(types::I64, self.meta, holder, l.vals_ptr as i32);
+        let ix = self.b.ins().load(types::I32, self.meta, cache, PC_IDX);
+        let ix = self.b.ins().uextend(types::I64, ix);
+        let off = self.b.ins().imul_imm(ix, l.prop_size as i64);
+        self.b.ins().iadd(vp, off)
+    }
+
+    fn snap(site: u64) -> Option<PropCache> {
+        if site == 0 {
+            return None;
+        }
+        let p = site as *const PropCache;
+        let rd = || unsafe {
+            (
+                std::ptr::read_volatile(std::ptr::addr_of!((*p).shape)),
+                std::ptr::read_volatile(std::ptr::addr_of!((*p).kind)),
+                std::ptr::read_volatile(std::ptr::addr_of!((*p).idx)),
+                std::ptr::read_volatile(std::ptr::addr_of!((*p).holder)),
+                std::ptr::read_volatile(std::ptr::addr_of!((*p).hshape)),
+            )
+        };
+        let a = rd();
+        let b = rd();
+        if a != b || a.0 == 0 {
+            return None;
+        }
+        Some(PropCache {
+            shape: a.0,
+            to: 0,
+            holder: a.3,
+            hshape: a.4,
+            h2shape: 0,
+            idx: a.2,
+            kind: a.1,
+            h2: 0,
+            chain: 0,
+        })
+    }
+
+    fn inline_getglobal(&mut self, n: NodeId, idx: u32, site: u64) -> Value {
+        use overture_engine::fast::{GC_EPOCH, GC_GEN, GC_REALM, GC_SLOT, VM_EPOCH, VM_GLOBAL, VM_REALM};
+        let l = self.layout.unwrap();
+        let join = self.b.create_block();
+        self.b.append_block_param(join, types::I64);
+        let slow = self.b.create_block();
+        self.b.set_cold_block(slow);
+        let cache = self.i64c(site as i64);
+        let m = self.meta;
+        let vm = self.vm;
+        let slot = self.b.ins().load(types::I64, m, cache, GC_SLOT);
+        let nz = self.b.ins().icmp_imm(IntCC::NotEqual, slot, 0);
+        let g = self.b.ins().load(types::I64, m, vm, VM_GLOBAL);
+        let g = self.obj_ptr(g);
+        let gg = self.b.ins().load(types::I32, m, g, l.gen as i32);
+        let cg = self.b.ins().load(types::I32, m, cache, GC_GEN);
+        let e1 = self.b.ins().icmp(IntCC::Equal, gg, cg);
+        let ep = self.b.ins().load(types::I32, m, vm, VM_EPOCH);
+        let cep = self.b.ins().load(types::I32, m, cache, GC_EPOCH);
+        let e2 = self.b.ins().icmp(IntCC::Equal, ep, cep);
+        let rl = self.b.ins().load(types::I32, m, vm, VM_REALM);
+        let crl = self.b.ins().load(types::I32, m, cache, GC_REALM);
+        let e3 = self.b.ins().icmp(IntCC::Equal, rl, crl);
+        let a1 = self.b.ins().band(e1, e2);
+        let a2 = self.b.ins().band(a1, e3);
+        let ok = self.b.ins().band(a2, nz);
+        self.brto(ok, slow);
+        let w = self.b.ins().load(types::I64, self.heap, slot, 0);
+        let issym = self.tag_is(w, T_SYM);
+        let isempty = self.b.ins().icmp_imm(IntCC::Equal, w, EMPTY_BITS as i64);
+        let bad = self.b.ins().bor(issym, isempty);
+        let rd = self.b.create_block();
+        self.b.ins().brif(bad, slow, &[], rd, &[]);
+        self.b.switch_to_block(rd);
+        self.retain(w);
+        self.b.ins().jump(join, &[w.into()]);
+        self.b.switch_to_block(slow);
+        let d = self.w(0);
+        let e = self.exc_addr();
+        let ic = self.i32c(idx as i64);
+        let ctx = self.ctx;
+        let st = self.call("ov_f_getglobal_cached", &[vm, ctx, ic, d, e, cache]).unwrap();
+        self.check(st, n, None);
+        let d = self.w(0);
+        let r = self.ld(d, 0);
+        self.b.ins().jump(join, &[r.into()]);
+        self.b.switch_to_block(join);
+        self.b.block_params(join)[0]
+    }
+
+    fn inline_length(&mut self, n: NodeId, idx: u32, site: u64, a: Value) -> Value {
+        let l = self.layout.unwrap();
+        let join = self.b.create_block();
+        self.b.append_block_param(join, types::I64);
+        let slow = self.b.create_block();
+        self.b.set_cold_block(slow);
+        let isobj = self.tag_is(a, T_OBJ);
+        self.brto(isobj, slow);
+        let o = self.obj_ptr(a);
+        let af = self.b.ins().load(types::I8, self.meta, o, l.array as i32);
+        self.brto(af, slow);
+        let ad = self.b.ins().load(types::I64, self.meta, o, l.dict as i32);
+        let nd = self.b.ins().icmp_imm(IntCC::Equal, ad, 0);
+        self.brto(nd, slow);
+        let vp = self.b.ins().load(types::I64, self.meta, o, l.vals_ptr as i32);
+        let len = self.b.ins().load(types::I64, self.heap, vp, 0);
+        self.b.ins().jump(join, &[len.into()]);
+        self.b.switch_to_block(slow);
+        let d = self.w(0);
+        self.st(a, d, 0);
+        let e = self.exc_addr();
+        let ic = self.i32c(idx as i64);
+        let (vm, ctx) = (self.vm, self.ctx);
+        let cache = self.i64c(site as i64);
+        let st = self.call("ov_f_getprop_ic", &[vm, ctx, ic, d, e, cache]).unwrap();
+        self.check(st, n, Some((0, 1)));
+        let d = self.w(0);
+        let r = self.ld(d, 0);
+        self.b.ins().jump(join, &[r.into()]);
+        self.b.switch_to_block(join);
+        self.b.block_params(join)[0]
+    }
+
+    fn snap_guard(&mut self, l: &Layout2, a: Value, shape: usize, slow: ir::Block, named: bool) -> Value {
+        let isobj = self.tag_is(a, T_OBJ);
+        self.brto(isobj, slow);
+        let o = self.obj_ptr(a);
+        let raw = self.b.ins().load(types::I64, self.meta, o, l.shape as i32);
+        let eq = if shape == 1 {
+            self.b.ins().icmp_imm(IntCC::UnsignedLessThanOrEqual, raw, 1)
+        } else {
+            self.b.ins().icmp_imm(IntCC::Equal, raw, shape as i64)
+        };
+        self.brto(eq, slow);
+        let fl = self.b.ins().load(types::I8, self.meta, o, if named { l.named } else { l.plain } as i32);
+        self.brto(fl, slow);
+        o
+    }
+
+    fn snap_slot(&mut self, l: &Layout2, holder: Value, idx: u32) -> Value {
+        let vp = self.b.ins().load(types::I64, self.meta, holder, l.vals_ptr as i32);
+        self.b.ins().iadd_imm(vp, idx as i64 * l.prop_size as i64)
+    }
+
+    fn inline_getprop(&mut self, n: NodeId, idx: u32, site: u64, a: Value) -> Value {
+        let l = self.layout.unwrap();
+        if self.g.length_idx == Some(idx) {
+            return self.inline_length(n, idx, site, a);
+        }
+        if let Some(c) = Self::snap(site).filter(|c| c.kind == KIND_OWN_READ || c.kind == KIND_PROTO_READ) {
+            let join = self.b.create_block();
+            self.b.append_block_param(join, types::I64);
+            let slow = self.b.create_block();
+            self.b.set_cold_block(slow);
+            let o = self.snap_guard(&l, a, c.shape, slow, true);
+            let slot = if c.kind == KIND_OWN_READ {
+                self.snap_slot(&l, o, c.idx)
+            } else {
+                let prw = self.b.ins().load(types::I64, self.meta, o, l.proto as i32);
+                let same = self.b.ins().icmp_imm(IntCC::Equal, prw, c.holder as i64);
+                self.brto(same, slow);
+                let pr = self.obj_ptr(prw);
+                let hs = self.b.ins().load(types::I64, self.meta, pr, l.shape as i32);
+                let seq = self.b.ins().icmp_imm(IntCC::Equal, hs, c.hshape as i64);
+                self.brto(seq, slow);
+                self.snap_slot(&l, pr, c.idx)
+            };
+            let w = self.b.ins().load(types::I64, self.heap, slot, 0);
+            let isn = self.is_num(w);
+            let other = self.b.create_block();
+            self.b.ins().brif(isn, join, &[w.into()], other, &[]);
+            self.b.switch_to_block(other);
+            let issym = self.tag_is(w, T_SYM);
+            let isempty = self.b.ins().icmp_imm(IntCC::Equal, w, EMPTY_BITS as i64);
+            let bad = self.b.ins().bor(issym, isempty);
+            let rd = self.b.create_block();
+            self.b.ins().brif(bad, slow, &[], rd, &[]);
+            self.b.switch_to_block(rd);
+            self.retain(w);
+            self.b.ins().jump(join, &[w.into()]);
+            self.b.switch_to_block(slow);
+            let d = self.w(0);
+            self.st(a, d, 0);
+            let e = self.exc_addr();
+            let ic = self.i32c(idx as i64);
+            let (vm, ctx) = (self.vm, self.ctx);
+            let cache = self.i64c(site as i64);
+            let st = self.call("ov_f_getprop_ic", &[vm, ctx, ic, d, e, cache]).unwrap();
+            self.check(st, n, Some((0, 1)));
+            let d = self.w(0);
+            let r = self.ld(d, 0);
+            self.b.ins().jump(join, &[r.into()]);
+            self.b.switch_to_block(join);
+            return self.b.block_params(join)[0];
+        }
+        let join = self.b.create_block();
+        self.b.append_block_param(join, types::I64);
+        let slow = self.b.create_block();
+        self.b.set_cold_block(slow);
+        let hit = self.b.create_block();
+        self.b.append_block_param(hit, types::I64);
+        let cache = self.i64c(site as i64);
+        let o = self.guard_shape(&l, a, cache, slow, true);
+        let kind = self.b.ins().load(types::I32, self.meta, cache, PC_KIND);
+        let own = self.b.ins().icmp_imm(IntCC::Equal, kind, KIND_OWN_READ as i64);
+        let ownb = self.b.create_block();
+        let notown = self.b.create_block();
+        self.b.ins().brif(own, ownb, &[], notown, &[]);
+        self.b.switch_to_block(ownb);
+        let slot = self.slot_addr(&l, o, cache);
+        self.b.ins().jump(hit, &[slot.into()]);
+        self.b.switch_to_block(notown);
+        let isp = self.b.ins().icmp_imm(IntCC::Equal, kind, KIND_PROTO_READ as i64);
+        self.brto(isp, slow);
+        let prw = self.b.ins().load(types::I64, self.meta, o, l.proto as i32);
+        let ch = self.b.ins().load(types::I64, self.meta, cache, PC_HOLDER);
+        let same = self.b.ins().icmp(IntCC::Equal, prw, ch);
+        self.brto(same, slow);
+        let pr = self.obj_ptr(prw);
+        let hs = self.b.ins().load(types::I64, self.meta, pr, l.shape as i32);
+        let chs = self.b.ins().load(types::I64, self.meta, cache, PC_HSHAPE);
+        let seq = self.b.ins().icmp(IntCC::Equal, hs, chs);
+        self.brto(seq, slow);
+        let ps = self.slot_addr(&l, pr, cache);
+        self.b.ins().jump(hit, &[ps.into()]);
+        self.b.switch_to_block(hit);
+        let slot = self.b.block_params(hit)[0];
+        let w = self.b.ins().load(types::I64, self.heap, slot, 0);
+        let issym = self.tag_is(w, T_SYM);
+        let isempty = self.b.ins().icmp_imm(IntCC::Equal, w, EMPTY_BITS as i64);
+        let bad = self.b.ins().bor(issym, isempty);
+        let rd = self.b.create_block();
+        self.b.ins().brif(bad, slow, &[], rd, &[]);
+        self.b.switch_to_block(rd);
+        self.retain(w);
+        self.b.ins().jump(join, &[w.into()]);
+        self.b.switch_to_block(slow);
+        let d = self.w(0);
+        self.st(a, d, 0);
+        let e = self.exc_addr();
+        let ic = self.i32c(idx as i64);
+        let (vm, ctx) = (self.vm, self.ctx);
+        let st = self.call("ov_f_getprop_ic", &[vm, ctx, ic, d, e, cache]).unwrap();
+        self.check(st, n, Some((0, 1)));
+        let d = self.w(0);
+        let r = self.ld(d, 0);
+        self.b.ins().jump(join, &[r.into()]);
+        self.b.switch_to_block(join);
+        self.b.block_params(join)[0]
+    }
+
+    fn elem_head(&mut self, l: &Layout2, a: Value, k: Value, slow: ir::Block) -> (Value, Value, Value, Value) {
+        let isobj = self.tag_is(a, T_OBJ);
+        self.brto(isobj, slow);
+        let o = self.obj_ptr(a);
+        let fl = self.b.ins().load(types::I8, self.meta, o, l.plain as i32);
+        self.brto(fl, slow);
+        let isn = self.is_num(k);
+        self.brto(isn, slow);
+        let x = self.f(k);
+        let ii = self.b.ins().fcvt_to_sint_sat(types::I64, x);
+        let back = self.b.ins().fcvt_from_sint(types::F64, ii);
+        let exact = self.b.ins().fcmp(FloatCC::Equal, back, x);
+        self.brto(exact, slow);
+        let len = self.b.ins().load(types::I64, self.meta, o, l.elems_len as i32);
+        let inr = self.b.ins().icmp(IntCC::UnsignedLessThan, ii, len);
+        self.brto(inr, slow);
+        let ep = self.b.ins().load(types::I64, self.meta, o, l.elems_ptr as i32);
+        let kind = self.b.ins().load(types::I8, self.meta, o, l.elems_kind as i32);
+        (o, ii, ep, kind)
+    }
+
+    fn inline_getelem(&mut self, n: NodeId, a: Value, k: Value) -> Value {
+        let l = self.layout.unwrap();
+        let join = self.b.create_block();
+        self.b.append_block_param(join, types::I64);
+        let slow = self.b.create_block();
+        self.b.set_cold_block(slow);
+        let (_, ii, ep, kind) = self.elem_head(&l, a, k, slow);
+        let valb = self.b.create_block();
+        let notval = self.b.create_block();
+        self.b.ins().brif(kind, notval, &[], valb, &[]);
+        self.b.switch_to_block(valb);
+        let off = self.b.ins().ishl_imm(ii, 3);
+        let el = self.b.ins().iadd(ep, off);
+        let w = self.b.ins().load(types::I64, self.heap, el, 0);
+        let isobj = self.tag_is(w, T_OBJ);
+        let rd = self.b.create_block();
+        let chk = self.b.create_block();
+        self.b.ins().brif(isobj, join, &[w.into()], chk, &[]);
+        self.b.switch_to_block(chk);
+        let issym = self.tag_is(w, T_SYM);
+        let isempty = self.b.ins().icmp_imm(IntCC::Equal, w, EMPTY_BITS as i64);
+        let bad = self.b.ins().bor(issym, isempty);
+        self.b.ins().brif(bad, slow, &[], rd, &[]);
+        self.b.switch_to_block(rd);
+        self.retain(w);
+        self.b.ins().jump(join, &[w.into()]);
+        self.b.switch_to_block(notval);
+        let isd = self.b.ins().icmp_imm(IntCC::Equal, kind, 1);
+        let kd = self.b.create_block();
+        let kn = self.b.create_block();
+        self.b.ins().brif(isd, kd, &[], kn, &[]);
+        self.b.switch_to_block(kd);
+        let off = self.b.ins().ishl_imm(ii, 3);
+        let el = self.b.ins().iadd(ep, off);
+        let w = self.b.ins().load(types::I64, self.heap, el, 0);
+        let hole = self.b.ins().icmp_imm(IntCC::Equal, w, HOLE_BITS as i64);
+        self.b.ins().brif(hole, slow, &[], join, &[w.into()]);
+        self.b.switch_to_block(kn);
+        let isi = self.b.ins().icmp_imm(IntCC::Equal, kind, 3);
+        self.brto(isi, slow);
+        let off = self.b.ins().ishl_imm(ii, 2);
+        let el = self.b.ins().iadd(ep, off);
+        let xi = self.b.ins().load(types::I32, self.heap, el, 0);
+        let hole = self.b.ins().icmp_imm(IntCC::Equal, xi, HOLE_INT as i64);
+        let rdi = self.b.create_block();
+        self.b.ins().brif(hole, slow, &[], rdi, &[]);
+        self.b.switch_to_block(rdi);
+        let xf = self.b.ins().fcvt_from_sint(types::F64, xi);
+        let xw = self.i(xf);
+        self.b.ins().jump(join, &[xw.into()]);
+        self.b.switch_to_block(slow);
+        let (d0, d1) = (self.w(0), self.w(1));
+        self.st(a, d0, 0);
+        self.st(k, d1, 0);
+        let e = self.exc_addr();
+        let vm = self.vm;
+        let st = self.call("ov_f_getelem_ic", &[vm, d0, e]).unwrap();
+        self.check(st, n, Some((0, 2)));
+        let d = self.w(0);
+        let r = self.ld(d, 0);
+        self.b.ins().jump(join, &[r.into()]);
+        self.b.switch_to_block(join);
+        self.b.block_params(join)[0]
+    }
+
+    fn inline_setelem(&mut self, n: NodeId, a: Value, k: Value, v: Value, vty: SpecType) -> Value {
+        let l = self.layout.unwrap();
+        let join = self.b.create_block();
+        self.b.append_block_param(join, types::I64);
+        let slow = self.b.create_block();
+        self.b.set_cold_block(slow);
+        let (o, ii, ep, kind) = self.elem_head(&l, a, k, slow);
+        let off = self.b.ins().ishl_imm(ii, 3);
+        let el = self.b.ins().iadd(ep, off);
+        let valb = self.b.create_block();
+        let notval = self.b.create_block();
+        self.b.ins().brif(kind, notval, &[], valb, &[]);
+        self.b.switch_to_block(valb);
+        let old = self.b.ins().load(types::I64, self.heap, el, 0);
+        let isempty = self.b.ins().icmp_imm(IntCC::Equal, old, EMPTY_BITS as i64);
+        let wr = self.b.create_block();
+        self.b.ins().brif(isempty, slow, &[], wr, &[]);
+        self.b.switch_to_block(wr);
+        self.release(old);
+        let plain = SpecType(SpecType::NUMBER.0 | SpecType::BOOL.0 | SpecType::OTHER.0);
+        if !(vty.within(plain) && !vty.is_none()) {
+            let f = self.b.ins().load(types::I8, self.meta, o, -12);
+            let t = self.b.ins().band_imm(f, (F_OLD | F_REMEMBERED) as i64);
+            let bar = self.b.create_block();
+            let done = self.b.create_block();
+            self.b.set_cold_block(bar);
+            self.b.ins().brif(t, bar, &[], done, &[]);
+            self.b.switch_to_block(bar);
+            self.call("ov_f_barrier", &[o]);
+            self.b.ins().jump(done, &[]);
+            self.b.switch_to_block(done);
+            let i32v = self.b.ins().ireduce(types::I32, ii);
+            let lo = self.b.ins().load(types::I32, self.meta, o, l.elems_lo as i32);
+            let m = self.b.ins().umin(lo, i32v);
+            self.b.ins().store(self.meta, m, o, l.elems_lo as i32);
+        }
+        self.b.ins().store(self.heap, v, el, 0);
+        self.retain(v);
+        self.b.ins().jump(join, &[v.into()]);
+        self.b.switch_to_block(notval);
+        let isd = self.b.ins().icmp_imm(IntCC::Equal, kind, 1);
+        self.brto(isd, slow);
+        let isn = self.is_num(v);
+        self.brto(isn, slow);
+        let old = self.b.ins().load(types::I64, self.heap, el, 0);
+        let hole = self.b.ins().icmp_imm(IntCC::Equal, old, HOLE_BITS as i64);
+        let wd = self.b.create_block();
+        self.b.ins().brif(hole, slow, &[], wd, &[]);
+        self.b.switch_to_block(wd);
+        let vh = self.b.ins().icmp_imm(IntCC::Equal, v, HOLE_BITS as i64);
+        self.brto_not(vh, slow);
+        self.b.ins().store(self.heap, v, el, 0);
+        self.b.ins().jump(join, &[v.into()]);
+        self.b.switch_to_block(slow);
+        let (d0, d1, d2) = (self.w(0), self.w(1), self.w(2));
+        self.st(a, d0, 0);
+        self.st(k, d1, 0);
+        self.st(v, d2, 0);
+        let e = self.exc_addr();
+        let (vm, ctx) = (self.vm, self.ctx);
+        let st = self.call("ov_f_setelem_ic", &[vm, ctx, d0, e]).unwrap();
+        self.check(st, n, Some((0, 3)));
+        let d = self.w(0);
+        let r = self.ld(d, 0);
+        self.b.ins().jump(join, &[r.into()]);
+        self.b.switch_to_block(join);
+        self.b.block_params(join)[0]
+    }
+
+    fn intr_known(argc: u32, site: u64) -> Option<i64> {
+        if site == 0 || !(argc == 1 || argc == 2) {
+            return None;
+        }
+        let id = unsafe { *((site as usize + overture_engine::fast::CC_INTR as usize) as *const u32) } as i64;
+        let ok1 =
+            [1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 16, 17, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55];
+        let ok2 = [6, 7, 13, 14, 15, 60];
+        if (argc == 1 && ok1.contains(&id)) || (argc == 2 && ok2.contains(&id)) {
+            Some(id)
+        } else {
+            None
+        }
+    }
+
+    fn intr_calc(&mut self, id: i64, x: Value, y: Option<Value>) -> Value {
+        match id {
+            1 => self.b.ins().sqrt(x),
+            2 => self.b.ins().floor(x),
+            3 => self.b.ins().ceil(x),
+            4 => self.b.ins().trunc(x),
+            5 => self.b.ins().fabs(x),
+            6 => self.b.ins().fmin(x, y.unwrap()),
+            7 => self.b.ins().fmax(x, y.unwrap()),
+            _ => {
+                let code = match id {
+                    8 => 20,
+                    9 => 21,
+                    10 => 22,
+                    11 => 23,
+                    12 => 24,
+                    13 => 25,
+                    14 => 26,
+                    15 => 27,
+                    16 => 28,
+                    17 => 29,
+                    other => other,
+                };
+                let op = self.i32c(code);
+                let yv = match y {
+                    Some(v) => v,
+                    None => self.b.ins().f64const(0.0),
+                };
+                self.call("ov_f_numop", &[op, x, yv]).unwrap()
+            }
+        }
+    }
+
+    fn intr_call(&mut self, n: NodeId, kids: &[Edge], argc: u32, site: u64, id: i64) -> Value {
+        let join = self.b.create_block();
+        self.b.append_block_param(join, types::I64);
+        let slow = self.b.create_block();
+        self.b.set_cold_block(slow);
+        let cache = self.i64c(site as i64);
+        let f = self.val(kids[0]);
+        let isobj = self.tag_is(f, T_OBJ);
+        self.brto(isobj, slow);
+        let nobj = self.b.ins().load(types::I64, T, cache, overture_engine::fast::CC_NOBJ);
+        let same = self.b.ins().icmp(IntCC::Equal, f, nobj);
+        self.brto(same, slow);
+        let intr = self.b.ins().load(types::I32, T, cache, overture_engine::fast::CC_INTR);
+        let is = self.b.ins().icmp_imm(IntCC::Equal, intr, id);
+        self.brto(is, slow);
+        let mut xs = Vec::new();
+        for k in 0..argc as usize {
+            let v = self.val(kids[2 + k]);
+            let isn = self.is_num(v);
+            self.brto(isn, slow);
+            xs.push(self.f(v));
+        }
+        let r = self.intr_calc(id, xs[0], xs.get(1).copied());
+        let rb = self.i(r);
+        let rb = self.canon(rb);
+        let this = self.val(kids[1]);
+        self.release(this);
+        self.b.ins().jump(join, &[rb.into()]);
+        self.b.switch_to_block(slow);
+        self.put(kids, 0);
+        let d = self.w(0);
+        let e = self.exc_addr();
+        let ac = self.i32c(argc as i64);
+        let vm = self.vm;
+        let st = self.call("ov_f_call_cached", &[vm, ac, d, e, cache]).unwrap();
+        self.check(st, n, Some((0, kids.len())));
+        let d = self.w(0);
+        let r = self.ld(d, 0);
+        self.b.ins().jump(join, &[r.into()]);
+        self.b.switch_to_block(join);
+        self.b.block_params(join)[0]
+    }
+
+    fn canon(&mut self, w: Value) -> Value {
+        let big = self.b.ins().icmp_imm(IntCC::UnsignedGreaterThanOrEqual, w, NUM_LIMIT as i64);
+        let c = self.i64c(overture_engine::value::CANON_NAN as i64);
+        self.b.ins().select(big, c, w)
+    }
+
+    fn brto_not(&mut self, c: Value, no: ir::Block) {
+        let yes = self.b.create_block();
+        self.b.ins().brif(c, no, &[], yes, &[]);
+        self.b.switch_to_block(yes);
+    }
+
+    fn inline_setprop(&mut self, n: NodeId, idx: u32, site: u64, a: Value, v: Value, vty: SpecType) -> Value {
+        let l = self.layout.unwrap();
+        let join = self.b.create_block();
+        self.b.append_block_param(join, types::I64);
+        let slow = self.b.create_block();
+        self.b.set_cold_block(slow);
+        let cache = self.i64c(site as i64);
+        let (o, slot) = match Self::snap(site).filter(|c| c.kind == KIND_OWN_WRITE) {
+            Some(c) => {
+                let o = self.snap_guard(&l, a, c.shape, slow, false);
+                (o, self.snap_slot(&l, o, c.idx))
+            }
+            None => {
+                let o = self.guard_shape(&l, a, cache, slow, false);
+                let kind = self.b.ins().load(types::I32, self.meta, cache, PC_KIND);
+                let own = self.b.ins().icmp_imm(IntCC::Equal, kind, KIND_OWN_WRITE as i64);
+                self.brto(own, slow);
+                (o, self.slot_addr(&l, o, cache))
+            }
+        };
+        let old = self.b.ins().load(types::I64, self.heap, slot, 0);
+        let isacc = self.tag_is(old, T_ACC);
+        let data = self.b.create_block();
+        self.b.ins().brif(isacc, slow, &[], data, &[]);
+        self.b.switch_to_block(data);
+        let fl = self.b.ins().load(types::I8, self.heap, slot, l.prop_flags as i32);
+        let wr = self.b.ins().band_imm(fl, WRITABLE as i64);
+        self.brto(wr, slow);
+        self.release(old);
+        let plain = SpecType(SpecType::NUMBER.0 | SpecType::BOOL.0 | SpecType::OTHER.0);
+        if !(vty.within(plain) && !vty.is_none()) {
+            let f = self.b.ins().load(types::I8, self.meta, o, -12);
+            let t = self.b.ins().band_imm(f, (F_OLD | F_REMEMBERED) as i64);
+            let bar = self.b.create_block();
+            let done = self.b.create_block();
+            self.b.set_cold_block(bar);
+            self.b.ins().brif(t, bar, &[], done, &[]);
+            self.b.switch_to_block(bar);
+            self.call("ov_f_barrier", &[o]);
+            self.b.ins().jump(done, &[]);
+            self.b.switch_to_block(done);
+        }
+        self.b.ins().store(self.heap, v, slot, 0);
+        self.retain(v);
+        self.b.ins().jump(join, &[v.into()]);
+        self.b.switch_to_block(slow);
+        let (d0, d1) = (self.w(0), self.w(1));
+        self.st(a, d0, 0);
+        self.st(v, d1, 0);
+        let e = self.exc_addr();
+        let ic = self.i32c(idx as i64);
+        let (vm, ctx) = (self.vm, self.ctx);
+        let st = self.call("ov_f_setprop_ic", &[vm, ctx, ic, d0, e, cache]).unwrap();
+        self.check(st, n, Some((0, 2)));
+        let d = self.w(0);
+        let r = self.ld(d, 0);
+        self.b.ins().jump(join, &[r.into()]);
+        self.b.switch_to_block(join);
+        self.b.block_params(join)[0]
     }
 
     fn gen_cleanup(&mut self) {
@@ -267,6 +941,14 @@ impl<'a, 'b> Lower<'a, 'b> {
         let s = self.g.states[f.0 as usize].clone();
         let exc_node = self.g.exc;
         let slots: Vec<NodeId> = s.slots.iter().map(|e| e.node()).filter(|n| *n != exc_node).collect();
+        if self.trace_exits {
+            let mut sig = ir::Signature::new(self.b.func.signature.call_conv);
+            sig.params.push(ir::AbiParam::new(types::I32));
+            let sr = self.b.import_signature(sig);
+            let fp = self.i64c(note_exit as *const () as i64);
+            let pcv = self.i32c(s.pc as i64);
+            self.b.ins().call_indirect(sr, fp, &[pcv]);
+        }
         self.adjust(&slots, held);
         let fr = self.frame;
         let fa = self.addr(fr, 0);
@@ -345,16 +1027,121 @@ impl<'a, 'b> Lower<'a, 'b> {
     }
 
     fn exit_if(&mut self, cond: Value, n: NodeId) {
+        let cont = self.b.create_block();
+        if let Some(&bad) = self.exit_blocks.get(&n) {
+            self.b.ins().brif(cond, bad, &[], cont, &[]);
+            self.b.switch_to_block(cont);
+            return;
+        }
         let node = self.g.node(n);
         let f = node.fs.expect("exit state");
         let held = node.fail.clone();
         let bad = self.b.create_block();
-        let cont = self.b.create_block();
+        self.exit_blocks.insert(n, bad);
         self.b.set_cold_block(bad);
         self.b.ins().brif(cond, bad, &[], cont, &[]);
         self.b.switch_to_block(bad);
         self.exit(f, &held);
         self.b.switch_to_block(cont);
+    }
+
+    fn optr(&mut self, e: Edge) -> Value {
+        if let Some(&(o, _)) = self.optr.get(&e.node()) {
+            return o;
+        }
+        let a = self.val(e);
+        let o = self.obj_ptr(a);
+        self.optr.insert(e.node(), (o, None));
+        o
+    }
+
+    fn vals_ptr(&mut self, e: Edge) -> Value {
+        let o = self.optr(e);
+        if let Some(&(_, Some(vp))) = self.optr.get(&e.node()) {
+            return vp;
+        }
+        let l = self.layout.unwrap();
+        let vp = self.b.ins().load(types::I64, self.meta, o, l.vals_ptr as i32);
+        self.optr.insert(e.node(), (o, Some(vp)));
+        vp
+    }
+
+    fn check_shape(&mut self, n: NodeId, a: Value, shape: u64, named: bool) {
+        let l = self.layout.unwrap();
+        let t = self.b.ins().ushr_imm(a, TAG_SHIFT as i64);
+        let nobj = self.b.ins().icmp_imm(IntCC::NotEqual, t, T_OBJ as i64);
+        self.exit_if(nobj, n);
+        let o = self.obj_ptr(a);
+        let raw = self.b.ins().load(types::I64, self.meta, o, l.shape as i32);
+        let bad = if shape == 1 {
+            self.b.ins().icmp_imm(IntCC::UnsignedGreaterThan, raw, 1)
+        } else {
+            self.b.ins().icmp_imm(IntCC::NotEqual, raw, shape as i64)
+        };
+        self.exit_if(bad, n);
+        let fl = self.b.ins().load(types::I8, self.meta, o, if named { l.named } else { l.plain } as i32);
+        let off = self.b.ins().icmp_imm(IntCC::Equal, fl, 0);
+        self.exit_if(off, n);
+        self.optr.insert(n, (o, None));
+    }
+
+    fn get_by_offset(&mut self, n: NodeId, e: Edge, idx: u32, holder: u64, hshape: u64) -> Value {
+        let l = self.layout.unwrap();
+        let vp = if holder == 0 {
+            self.vals_ptr(e)
+        } else {
+            let o = self.optr(e);
+            let prw = self.b.ins().load(types::I64, self.meta, o, l.proto as i32);
+            let ne = self.b.ins().icmp_imm(IntCC::NotEqual, prw, holder as i64);
+            self.exit_if(ne, n);
+            let pr = self.obj_ptr(prw);
+            let hs = self.b.ins().load(types::I64, self.meta, pr, l.shape as i32);
+            let bad = self.b.ins().icmp_imm(IntCC::NotEqual, hs, hshape as i64);
+            self.exit_if(bad, n);
+            self.b.ins().load(types::I64, self.meta, pr, l.vals_ptr as i32)
+        };
+        let w = self.b.ins().load(types::I64, self.heap, vp, (idx * l.prop_size) as i32);
+        let join = self.b.create_block();
+        let other = self.b.create_block();
+        let isn = self.is_num(w);
+        self.b.ins().brif(isn, join, &[], other, &[]);
+        self.b.switch_to_block(other);
+        let issym = self.tag_is(w, T_SYM);
+        let isempty = self.b.ins().icmp_imm(IntCC::Equal, w, EMPTY_BITS as i64);
+        let bad = self.b.ins().bor(issym, isempty);
+        self.exit_if(bad, n);
+        self.retain(w);
+        self.b.ins().jump(join, &[]);
+        self.b.switch_to_block(join);
+        w
+    }
+
+    fn put_by_offset(&mut self, n: NodeId, e: Edge, v: Value, idx: u32, boxed: bool) {
+        let l = self.layout.unwrap();
+        let vp = self.vals_ptr(e);
+        let off = (idx * l.prop_size) as i32;
+        let old = self.b.ins().load(types::I64, self.heap, vp, off);
+        let acc = self.tag_is(old, T_ACC);
+        self.exit_if(acc, n);
+        let fl = self.b.ins().load(types::I8, self.heap, vp, off + l.prop_flags as i32);
+        let wr = self.b.ins().band_imm(fl, WRITABLE as i64);
+        let ro = self.b.ins().icmp_imm(IntCC::Equal, wr, 0);
+        self.exit_if(ro, n);
+        self.release(old);
+        if boxed {
+            let o = self.optr(e);
+            let f = self.b.ins().load(types::I8, self.meta, o, -12);
+            let t = self.b.ins().band_imm(f, (F_OLD | F_REMEMBERED) as i64);
+            let bar = self.b.create_block();
+            let done = self.b.create_block();
+            self.b.set_cold_block(bar);
+            self.b.ins().brif(t, bar, &[], done, &[]);
+            self.b.switch_to_block(bar);
+            self.call("ov_f_barrier", &[o]);
+            self.b.ins().jump(done, &[]);
+            self.b.switch_to_block(done);
+        }
+        self.b.ins().store(self.heap, v, vp, off);
     }
 
     fn put(&mut self, kids: &[Edge], from: usize) {
@@ -445,6 +1232,26 @@ impl<'a, 'b> Lower<'a, 'b> {
 
     fn node(&mut self, n: NodeId) {
         let node = self.g.node(n).clone();
+        if !matches!(
+            node.kind,
+            Kind::CheckShape { .. }
+                | Kind::GetByOffset { .. }
+                | Kind::PutByOffset { .. }
+                | Kind::CheckNum
+                | Kind::CheckNotEmpty
+                | Kind::NumBinop(_)
+                | Kind::NumCmp(_)
+                | Kind::Const(_)
+                | Kind::Retain
+                | Kind::Release
+                | Kind::Truthy
+                | Kind::Not
+                | Kind::IsNullish
+                | Kind::IsUndef
+                | Kind::ForcePoint
+        ) {
+            self.optr.clear();
+        }
         if self.srcloc {
             self.b.set_srcloc(SourceLoc::new(node.pc));
         }
@@ -616,6 +1423,9 @@ impl<'a, 'b> Lower<'a, 'b> {
                 let r = self.call("ov_f_guardprop", &[vm, ctx, ic, t]).unwrap();
                 Some(self.b.ins().icmp_imm(IntCC::NotEqual, r, 0))
             }
+            Kind::GetGlobal { idx, site } if self.layout.is_some() && *site != 0 => {
+                Some(self.inline_getglobal(n, *idx, *site))
+            }
             Kind::GetGlobal { idx, site } => {
                 let d = self.w(0);
                 let e = self.exc_addr();
@@ -634,6 +1444,15 @@ impl<'a, 'b> Lower<'a, 'b> {
                 let st = self.call("ov_f_setglobal", &[vm, ctx, ic, d, e]).unwrap();
                 self.check(st, n, Some((0, 1)));
                 None
+            }
+            Kind::GetProp { idx, site } if self.layout.is_some() => {
+                let a = self.val(node.kids[0]);
+                Some(self.inline_getprop(n, *idx, *site, a))
+            }
+            Kind::SetProp { idx, site } if self.layout.is_some() => {
+                let (a, v) = (self.val(node.kids[0]), self.val(node.kids[1]));
+                let vty = self.g.ty(node.kids[1].node());
+                Some(self.inline_setprop(n, *idx, *site, a, v, vty))
             }
             Kind::GetProp { idx, site } | Kind::SetProp { idx, site } | Kind::InitProp { idx, site } => {
                 self.put(&node.kids, 0);
@@ -656,6 +1475,15 @@ impl<'a, 'b> Lower<'a, 'b> {
                     Some(self.ld(d, 0))
                 }
             }
+            Kind::GetElem if self.layout.is_some() => {
+                let (a, k) = (self.val(node.kids[0]), self.val(node.kids[1]));
+                Some(self.inline_getelem(n, a, k))
+            }
+            Kind::SetElem if self.layout.is_some() => {
+                let (a, k, v) = (self.val(node.kids[0]), self.val(node.kids[1]), self.val(node.kids[2]));
+                let vty = self.g.ty(node.kids[2].node());
+                Some(self.inline_setelem(n, a, k, v, vty))
+            }
             Kind::GetElem | Kind::SetElem => {
                 self.put(&node.kids, 0);
                 let d = self.w(0);
@@ -674,6 +1502,10 @@ impl<'a, 'b> Lower<'a, 'b> {
                 let d = self.w(0);
                 self.call("ov_f_arraypush", &[vm, d]);
                 None
+            }
+            Kind::Call { argc, site } if Self::intr_known(*argc, *site).is_some() => {
+                let id = Self::intr_known(*argc, *site).unwrap();
+                Some(self.intr_call(n, &node.kids, *argc, *site, id))
             }
             Kind::Call { argc, site } => {
                 self.put(&node.kids, 0);
@@ -750,7 +1582,21 @@ impl<'a, 'b> Lower<'a, 'b> {
                 let a = self.val(node.kids[0]);
                 let bad = self.b.ins().icmp_imm(IntCC::UnsignedGreaterThanOrEqual, a, NUM_LIMIT as i64);
                 self.exit_if(bad, n);
+                self.numeric.insert(node.kids[0].node());
                 Some(a)
+            }
+            Kind::CheckShape { shape, named } => {
+                let a = self.val(node.kids[0]);
+                self.check_shape(n, a, *shape, *named);
+                Some(a)
+            }
+            Kind::GetByOffset { idx, holder, hshape } => {
+                Some(self.get_by_offset(n, node.kids[0], *idx, *holder, *hshape))
+            }
+            Kind::PutByOffset { idx, boxed } => {
+                let v = self.val(node.kids[1]);
+                self.put_by_offset(n, node.kids[0], v, *idx, *boxed);
+                None
             }
             Kind::CheckNotEmpty => {
                 let a = self.val(node.kids[0]);
@@ -770,6 +1616,7 @@ impl<'a, 'b> Lower<'a, 'b> {
                 }
                 None
             }
+            Kind::Retain | Kind::Release if self.numeric.contains(&node.kids[0].node()) => None,
             Kind::Retain => {
                 let a = self.val(node.kids[0]);
                 self.retain(a);
@@ -906,6 +1753,8 @@ impl<'a, 'b> Lower<'a, 'b> {
                 }
             }
             let insts = self.g.block(bid).insts.clone();
+            self.numeric.clear();
+            self.optr.clear();
             for n in insts {
                 self.node(n);
             }

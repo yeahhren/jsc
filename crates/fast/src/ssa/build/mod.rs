@@ -3,7 +3,7 @@ use crate::plan::{local_of, Plan, FN_SID, HINT_NUM};
 use crate::SiteAddrs;
 use overture_engine::bytecode::{FuncCode, Op};
 use overture_engine::object::ClosureKind;
-use overture_engine::value::{EMPTY_BITS, NULL_BITS, T_BOOL, TAG_SHIFT, UNDEFINED_BITS};
+use overture_engine::value::{EMPTY_BITS, NULL_BITS, TAG_SHIFT, T_BOOL, UNDEFINED_BITS};
 use std::collections::HashMap;
 
 pub struct Builder<'a> {
@@ -21,6 +21,40 @@ pub struct Builder<'a> {
     args: HashMap<u32, NodeId>,
     rank: Vec<(usize, usize, usize)>,
     pending: Vec<usize>,
+    shapes: HashMap<NodeId, (u64, bool, NodeId)>,
+    fields: HashMap<(NodeId, u32), NodeId>,
+    inline_props: bool,
+}
+
+pub struct Snap {
+    pub shape: u64,
+    pub kind: u32,
+    pub idx: u32,
+    pub holder: u64,
+    pub hshape: u64,
+}
+
+pub fn snap(site: u64) -> Option<Snap> {
+    use overture_engine::fast_ic::PropCache;
+    if site == 0 {
+        return None;
+    }
+    let p = site as *const PropCache;
+    let rd = || unsafe {
+        (
+            std::ptr::read_volatile(std::ptr::addr_of!((*p).shape)),
+            std::ptr::read_volatile(std::ptr::addr_of!((*p).kind)),
+            std::ptr::read_volatile(std::ptr::addr_of!((*p).idx)),
+            std::ptr::read_volatile(std::ptr::addr_of!((*p).holder)),
+            std::ptr::read_volatile(std::ptr::addr_of!((*p).hshape)),
+        )
+    };
+    let a = rd();
+    let b = rd();
+    if a != b || a.0 == 0 {
+        return None;
+    }
+    Some(Snap { shape: a.0 as u64, kind: a.1, idx: a.2, holder: a.3 as u64, hshape: a.4 as u64 })
 }
 
 type R<T> = Result<T, String>;
@@ -64,7 +98,9 @@ pub fn build(code: &FuncCode, plan: &Plan, sites: &SiteAddrs) -> R<Graph> {
             _ => {}
         }
     }
-    let g = Graph::new();
+    let mut g = Graph::new();
+    g.length_idx =
+        code.strs.iter().position(|s| s.units().iter().copied().eq("length".encode_utf16())).map(|i| i as u32);
     let entry = g.entry;
     let mut b = Builder {
         code,
@@ -81,6 +117,9 @@ pub fn build(code: &FuncCode, plan: &Plan, sites: &SiteAddrs) -> R<Graph> {
         args: HashMap::new(),
         rank,
         pending: Vec::new(),
+        shapes: HashMap::new(),
+        fields: HashMap::new(),
+        inline_props: overture_base::options().ssa_spec && crate::layout().is_some(),
     };
     b.consts.insert(UNDEFINED_BITS, b.g.undef);
     b.run()?;
@@ -119,13 +158,19 @@ impl<'a> Builder<'a> {
         let d = self.plan.depth[ts].max(0) as usize;
         let scopes = &self.plan.scopes[t];
         let undef = Edge::of(self.g.undef);
-        let mut slots: Vec<Edge> = (0..self.nl).map(|l| if scopes.contains(&self.plan.locals[l].sid) { self.locals[l] } else { undef }).collect();
+        let mut slots: Vec<Edge> = (0..self.nl)
+            .map(|l| if scopes.contains(&self.plan.locals[l].sid) { self.locals[l] } else { undef })
+            .collect();
         slots.extend(self.stack[..d.min(self.stack.len())].iter().copied());
         slots.push(Edge::of(self.g.exc));
         Some(self.g.add_state(t as u32, self.nl, slots))
     }
 
     fn emit(&mut self, pc: usize, kind: Kind, kids: Vec<Edge>) -> NodeId {
+        if kind.writes_heap() || kind.may_throw() {
+            self.shapes.clear();
+            self.fields.clear();
+        }
         let throws = kind.may_throw() && kind != Kind::Tick;
         let exits = kind.exits();
         let n = self.g.add_node(self.cur, kind, kids, pc as u32);
@@ -214,7 +259,13 @@ impl<'a> Builder<'a> {
                 self.locals[l] = self.konst(EMPTY_BITS);
             }
         }
-        let specials: [(Option<u32>, u8); 5] = [(code.this_slot, 0), (code.new_target_slot, 1), (code.func_slot, 2), (code.self_slot, 2), (code.home_slot, 3)];
+        let specials: [(Option<u32>, u8); 5] = [
+            (code.this_slot, 0),
+            (code.new_target_slot, 1),
+            (code.func_slot, 2),
+            (code.self_slot, 2),
+            (code.home_slot, 3),
+        ];
         for (slot, kind) in specials {
             if let Some(s) = slot {
                 let l = plan.base[&FN_SID] + s as usize;
@@ -231,6 +282,8 @@ impl<'a> Builder<'a> {
             }
             let blk = self.blocks[&s];
             self.cur = blk;
+            self.shapes.clear();
+            self.fields.clear();
             let params = self.g.blocks[blk.idx()].params.clone();
             self.locals = params[..self.nl].iter().map(|p| Edge::of(*p)).collect();
             self.stack = params[self.nl..].iter().map(|p| Edge::of(*p)).collect();
@@ -273,6 +326,8 @@ impl<'a> Builder<'a> {
         let cont = self.g.add_block(Some(pc as u32 + 1));
         self.finish(Term::Branch { cond: Edge::of(cond), t: Target { block: cont, args: Vec::new() }, f: slow });
         self.cur = cont;
+        self.shapes.clear();
+        self.fields.clear();
         Ok(false)
     }
 
@@ -293,6 +348,92 @@ impl<'a> Builder<'a> {
         false
     }
 
+    fn refine(&mut self, v: Edge, r: Edge) {
+        for e in self.locals.iter_mut().chain(self.stack.iter_mut()) {
+            if e.node() == v.node() {
+                *e = r;
+            }
+        }
+    }
+
+    fn check_shape(&mut self, pc: usize, v: Edge, shape: u64, named: bool) -> Edge {
+        if let Some(&(s, nm, r)) = self.shapes.get(&v.node()) {
+            if s == shape && (nm == named || !nm) {
+                let r = Edge::of(r);
+                self.refine(v, r);
+                return r;
+            }
+        }
+        let r = self.emit(pc, Kind::CheckShape { shape, named }, vec![v]);
+        self.shapes.insert(v.node(), (shape, named, r));
+        self.shapes.insert(r, (shape, named, r));
+        let r = Edge::of(r);
+        self.refine(v, r);
+        r
+    }
+
+    fn prop_read(&mut self, pc: usize, idx: u32, site: u64) -> bool {
+        if !self.inline_props || self.g.length_idx == Some(idx) {
+            return false;
+        }
+        if overture_base::options().ssa_dump.iter().any(|d| d == "snap") {
+            let p = site as *const overture_engine::fast_ic::PropCache;
+            if site != 0 {
+                let c = unsafe { &*p };
+                eprintln!(
+                    "snap pc={pc} site={site:#x} shape={:#x} kind={} idx={} inline={}",
+                    c.shape, c.kind, c.idx, self.inline_props
+                );
+            }
+        }
+        let Some(s) = snap(site) else { return false };
+        if s.kind != overture_engine::fast_ic::KIND_OWN_READ && s.kind != overture_engine::fast_ic::KIND_PROTO_READ {
+            return false;
+        }
+        let o = self.peek(0);
+        let o2 = self.check_shape(pc, o, s.shape, true);
+        let own = s.kind == overture_engine::fast_ic::KIND_OWN_READ;
+        let key = (o2.node(), s.idx);
+        let v = match self.fields.get(&key).copied().filter(|_| own) {
+            Some(v) => v,
+            None => {
+                let (holder, hshape) = if own { (0, 0) } else { (s.holder, s.hshape) };
+                let v = self.emit(pc, Kind::GetByOffset { idx: s.idx, holder, hshape }, vec![o2]);
+                if own {
+                    self.fields.insert(key, v);
+                }
+                v
+            }
+        };
+        self.stack.pop();
+        self.push(v);
+        true
+    }
+
+    fn prop_write(&mut self, pc: usize, idx: u32, site: u64) -> bool {
+        if !self.inline_props || self.g.length_idx == Some(idx) {
+            return false;
+        }
+        let Some(s) = snap(site) else { return false };
+        if s.kind != overture_engine::fast_ic::KIND_OWN_WRITE {
+            return false;
+        }
+        let o = self.peek(1);
+        let o2 = self.check_shape(pc, o, s.shape, false);
+        let v = self.peek(0);
+        let boxed = !self
+            .g
+            .ty(v.node())
+            .within(SpecType(SpecType::NUMBER.0 | SpecType::BOOL.0 | SpecType::UNDEFINED.0 | SpecType::NULL.0));
+        self.emit(pc, Kind::PutByOffset { idx: s.idx, boxed }, vec![o2, v]);
+        self.fields.retain(|k, _| k.1 != s.idx);
+        self.fields.insert((o2.node(), s.idx), v.node());
+        self.stack.pop();
+        self.stack.pop();
+        self.stack.push(v);
+        true
+    }
+
     fn check_num(&mut self, pc: usize, v: Edge) {
         if self.known_number(v) {
             return;
@@ -303,10 +444,16 @@ impl<'a> Builder<'a> {
                 *e = r;
             }
         }
+        for f in self.fields.values_mut() {
+            if *f == v.node() {
+                *f = r.node();
+            }
+        }
     }
 
     fn hint_num(&self, pc: usize) -> bool {
-        self.sites.hints.get(pc).is_some_and(|h| *h & HINT_NUM != 0 && *h & crate::plan::HINT_OTHER == 0)
+        overture_base::options().ssa_spec
+            && self.sites.hints.get(pc).is_some_and(|h| *h & HINT_NUM != 0 && *h & crate::plan::HINT_OTHER == 0)
     }
 
     fn site(&self, v: &[usize], k: usize, what: &str) -> R<u64> {
@@ -319,7 +466,26 @@ impl<'a> Builder<'a> {
         }
         let interesting = matches!(
             op,
-            Op::Call(_) | Op::New(_) | Op::GetProp(_) | Op::SetProp(_) | Op::GetElem | Op::SetElem | Op::GetGlobal(_) | Op::Return | Op::Add | Op::Sub | Op::Mul | Op::Lt | Op::Le | Op::Gt | Op::Ge | Op::StrictEq | Op::SetVar(..) | Op::InitVar(..) | Op::JumpIfFalse(_) | Op::JumpIfTrue(_)
+            Op::Call(_)
+                | Op::New(_)
+                | Op::GetProp(_)
+                | Op::SetProp(_)
+                | Op::GetElem
+                | Op::SetElem
+                | Op::GetGlobal(_)
+                | Op::Return
+                | Op::Add
+                | Op::Sub
+                | Op::Mul
+                | Op::Lt
+                | Op::Le
+                | Op::Gt
+                | Op::Ge
+                | Op::StrictEq
+                | Op::SetVar(..)
+                | Op::InitVar(..)
+                | Op::JumpIfFalse(_)
+                | Op::JumpIfTrue(_)
         ) || matches!(op, Op::Jump(t) if (*t as usize) <= pc);
         if interesting {
             self.emit(pc, Kind::ForcePoint, vec![]);
@@ -482,7 +648,8 @@ impl<'a> Builder<'a> {
             Op::PushScope(_) => {
                 for l in 0..self.nl {
                     if plan.locals[l].sid == pc {
-                        self.locals[l] = if plan.locals[l].tdz { self.konst(EMPTY_BITS) } else { Edge::of(self.g.undef) };
+                        self.locals[l] =
+                            if plan.locals[l].tdz { self.konst(EMPTY_BITS) } else { Edge::of(self.g.undef) };
                     }
                 }
             }
@@ -529,12 +696,18 @@ impl<'a> Builder<'a> {
             }
             Op::GetProp(idx) => {
                 let site = self.site(&self.sites.props, self.rank[pc].2, "prop")?;
+                if self.prop_read(pc, *idx, site) {
+                    return Ok(false);
+                }
                 let o = self.pop()?;
                 let v = self.emit(pc, Kind::GetProp { idx: *idx, site }, vec![o]);
                 self.push(v);
             }
             Op::SetProp(idx) => {
                 let site = self.site(&self.sites.props, self.rank[pc].2, "prop")?;
+                if self.prop_write(pc, *idx, site) {
+                    return Ok(false);
+                }
                 let kids = self.popn(2)?;
                 let r = self.emit(pc, Kind::SetProp { idx: *idx, site }, kids);
                 self.push(r);
@@ -549,11 +722,23 @@ impl<'a> Builder<'a> {
                 let r = self.emit(pc, Kind::SetElem, kids);
                 self.push(r);
             }
-            Op::Add | Op::Sub | Op::Mul | Op::Div | Op::Mod | Op::Exp | Op::BitAnd | Op::BitOr | Op::BitXor | Op::Shl | Op::Shr | Op::UShr => {
+            Op::Add
+            | Op::Sub
+            | Op::Mul
+            | Op::Div
+            | Op::Mod
+            | Op::Exp
+            | Op::BitAnd
+            | Op::BitOr
+            | Op::BitXor
+            | Op::Shl
+            | Op::Shr
+            | Op::UShr => {
                 let c = Self::binop_code(op).unwrap();
                 let (a, b) = (self.peek(1), self.peek(0));
                 let both = self.known_number(a) && self.known_number(b);
-                if c <= 3 && (both || self.hint_num(pc)) {
+                let arith = overture_base::options().ssa_spec && (1..=3).contains(&c);
+                if c <= 3 && (both || arith || self.hint_num(pc)) {
                     self.check_num(pc, a);
                     self.check_num(pc, b);
                     let kids = self.popn(2)?;
@@ -569,7 +754,8 @@ impl<'a> Builder<'a> {
                 let c = Self::cmp_code(op).unwrap();
                 let (a, b) = (self.peek(1), self.peek(0));
                 let both = self.known_number(a) && self.known_number(b);
-                if both || (self.hint_num(pc) && c >= 4) {
+                let one = overture_base::options().ssa_spec && (self.known_number(a) || self.known_number(b));
+                if both || ((one || self.hint_num(pc)) && c >= 4) {
                     self.check_num(pc, a);
                     self.check_num(pc, b);
                     let kids = self.popn(2)?;
@@ -618,7 +804,10 @@ impl<'a> Builder<'a> {
                 self.finish(Term::Branch { cond: Edge::of(cond), t: t1, f: f1 });
                 return Ok(true);
             }
-            Op::JumpIfFalseKeep(t) | Op::JumpIfTrueKeep(t) | Op::JumpIfNotNullishKeep(t) | Op::JumpIfNotUndefinedKeep(t) => {
+            Op::JumpIfFalseKeep(t)
+            | Op::JumpIfTrueKeep(t)
+            | Op::JumpIfNotNullishKeep(t)
+            | Op::JumpIfNotUndefinedKeep(t) => {
                 let v = self.peek(0);
                 let kind = match op {
                     Op::JumpIfFalseKeep(_) | Op::JumpIfTrueKeep(_) => Kind::Truthy,
@@ -680,7 +869,8 @@ impl<'a> Builder<'a> {
                         return unsupported("wide generic op");
                     }
                     let kids = self.popn(pops)?;
-                    let gnode = self.emit(pc, Kind::Generic { pc: pc as u32, pops: pops as u8, pushes: pushes as u8 }, kids);
+                    let gnode =
+                        self.emit(pc, Kind::Generic { pc: pc as u32, pops: pops as u8, pushes: pushes as u8 }, kids);
                     if pushes == 1 {
                         self.push(gnode);
                     } else {

@@ -93,7 +93,13 @@ pub fn build_graph(fc: &FuncCode, plan: &crate::plan::Plan, sites: &SiteAddrs) -
     Ok(g)
 }
 
-fn define_ssa(j: &mut Jit, g: &ir::Graph, plan: &crate::plan::Plan, land: FuncId, ctx_code: Option<usize>) -> Result<FuncId> {
+fn define_ssa(
+    j: &mut Jit,
+    g: &ir::Graph,
+    plan: &crate::plan::Plan,
+    land: FuncId,
+    ctx_code: Option<usize>,
+) -> Result<FuncId> {
     *j.counter += 1;
     let id = j.module.declare_function(&format!("ov_ssa_{}", j.counter), Linkage::Local, &emit::fast_sig(j.cc))?;
     j.ctx.clear();
@@ -117,8 +123,17 @@ fn define_ssa(j: &mut Jit, g: &ir::Graph, plan: &crate::plan::Plan, land: FuncId
     if overture_base::options().dumps("ir") {
         eprintln!("{}", j.ctx.func.display());
     }
+    let asm = overture_base::options().ssa_dump.iter().any(|d| d == "asm");
+    if asm {
+        j.ctx.set_disasm(true);
+    }
     crate::absolute_symbols(j.module.isa(), &mut j.ctx.func);
     j.module.define_function(id, j.ctx).map_err(|e| anyhow!("ssa codegen failed: {e:?}"))?;
+    if asm {
+        if let Some(v) = j.ctx.compiled_code().and_then(|c| c.vcode.as_ref()) {
+            eprintln!("{v}");
+        }
+    }
     if crate::pcmap::enabled() {
         if let Some(c) = j.ctx.compiled_code() {
             crate::pcmap::record(id, crate::pcmap::unit_of(&j.ctx.func, c));
@@ -129,10 +144,15 @@ fn define_ssa(j: &mut Jit, g: &ir::Graph, plan: &crate::plan::Plan, land: FuncId
 }
 
 fn loop_heads(code: &FuncCode) -> Vec<usize> {
-    let mut v: Vec<usize> = code.ops.iter().enumerate().filter_map(|(pc, o)| match o {
-        Op::Jump(t) if (*t as usize) <= pc => Some(*t as usize),
-        _ => None,
-    }).collect();
+    let mut v: Vec<usize> = code
+        .ops
+        .iter()
+        .enumerate()
+        .filter_map(|(pc, o)| match o {
+            Op::Jump(t) if (*t as usize) <= pc => Some(*t as usize),
+            _ => None,
+        })
+        .collect();
     v.sort_unstable();
     v.dedup();
     v
@@ -146,7 +166,13 @@ fn register(j: &mut Jit, id: FuncId, owner: usize, osr: bool, outer: Option<&[u3
                 r.pc = outer.get(r.pc as usize).copied().unwrap_or(r.pc);
             }
         }
-        overture_engine::stackmap::register(start, unit.size, owner as *const FuncCode, osr, overture_engine::stackmap::Table::Owned(unit.rows));
+        overture_engine::stackmap::register(
+            start,
+            unit.size,
+            owner as *const FuncCode,
+            osr,
+            overture_engine::stackmap::Table::Owned(unit.rows),
+        );
     }
     start
 }
@@ -155,7 +181,19 @@ pub fn define_landing(j: &mut Jit, fc: &FuncCode, sites: &SiteAddrs, pcs: Vec<us
     *j.counter += 1;
     let id = j.module.declare_function(&format!("ov_land_{}", j.counter), Linkage::Local, &emit::landing_sig(j.cc))?;
     let wrapped = Sites::Addrs(sites);
-    let ok = crate::define(j.module, j.ctx, j.fbc, id, j.helpers, fc, j.cc, j.frontend, Some(&wrapped), &[], crate::Mode::Landing { pcs })?;
+    let ok = crate::define(
+        j.module,
+        j.ctx,
+        j.fbc,
+        id,
+        j.helpers,
+        fc,
+        j.cc,
+        j.frontend,
+        Some(&wrapped),
+        &[],
+        crate::Mode::Landing { pcs },
+    )?;
     if !ok {
         return Err(anyhow!("landing not definable"));
     }
@@ -189,7 +227,13 @@ fn define_trampoline(j: &mut Jit, landing: FuncId) -> Result<FuncId> {
     Ok(id)
 }
 
-pub fn compile_jit(j: &mut Jit, fc: &FuncCode, sites: &SiteAddrs, owner: usize, outer: Option<&[u32]>) -> Result<usize> {
+pub fn compile_jit(
+    j: &mut Jit,
+    fc: &FuncCode,
+    sites: &SiteAddrs,
+    owner: usize,
+    outer: Option<&[u32]>,
+) -> Result<usize> {
     let o = overture_base::options();
     if o.ssa_landing_test && !o.ssa_enabled {
         let mut pcs = loop_heads(fc);
@@ -207,9 +251,22 @@ pub fn compile_jit(j: &mut Jit, fc: &FuncCode, sites: &SiteAddrs, owner: usize, 
     let id = define_ssa(j, &g, &plan, land, sites.code_ptr)?;
     if overture_base::log::enabled(overture_base::log::Level::Debug, "ssa") {
         let live = g.nodes.iter().filter(|n| !n.dead).count();
-        overture_base::log::debug("ssa", format_args!("compiled {} nodes={} blocks={} exits={}", fc.name.to_string(), live, g.live_blocks().len(), pcs.len()));
+        overture_base::log::debug(
+            "ssa",
+            format_args!(
+                "compiled {} nodes={} blocks={} exits={}",
+                fc.name.to_string(),
+                live,
+                g.live_blocks().len(),
+                pcs.len()
+            ),
+        );
     }
     j.module.finalize_definitions()?;
-    register(j, land, owner, true, outer);
-    Ok(register(j, id, owner, false, outer))
+    let la = register(j, land, owner, true, outer);
+    let sa = register(j, id, owner, false, outer);
+    if overture_base::log::enabled(overture_base::log::Level::Debug, "ssa") {
+        overture_base::log::debug("ssa", format_args!("placed {} ssa={sa:#x} landing={la:#x}", fc.name.to_string()));
+    }
+    Ok(sa)
 }

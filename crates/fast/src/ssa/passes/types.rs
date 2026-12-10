@@ -40,12 +40,18 @@ fn transfer(g: &Graph, n: NodeId) -> SpecType {
             }
         }
         Kind::NumBinop(c) if *c >= 6 => SpecType::INT32,
+        Kind::SetProp { .. } => k(1),
+        Kind::SetElem => k(2),
         Kind::CheckNum => {
             let a = k(0);
             if a.is_none() {
                 SpecType::NONE
             } else {
-                a.inter(SpecType::NUMBER).union(if a.overlaps(SpecType::NUMBER) { SpecType::NONE } else { SpecType::NUMBER })
+                a.inter(SpecType::NUMBER).union(if a.overlaps(SpecType::NUMBER) {
+                    SpecType::NONE
+                } else {
+                    SpecType::NUMBER
+                })
             }
         }
         kind => kind.result_type(),
@@ -119,7 +125,8 @@ pub fn specialize(g: &mut Graph) {
     for b in g.live_blocks() {
         for n in g.blocks[b.idx()].insts.clone() {
             let node = g.node(n);
-            let num = |i: usize| g.ty(node.kids[i].node()).within(SpecType::NUMBER) && !g.ty(node.kids[i].node()).is_none();
+            let num =
+                |i: usize| g.ty(node.kids[i].node()).within(SpecType::NUMBER) && !g.ty(node.kids[i].node()).is_none();
             let new = match &node.kind {
                 Kind::Binop(c) if num(0) && num(1) => Some((Kind::NumBinop(*c), node.kids.clone())),
                 Kind::Cmp(c) if num(0) && num(1) => Some((Kind::NumCmp(*c), node.kids.clone())),

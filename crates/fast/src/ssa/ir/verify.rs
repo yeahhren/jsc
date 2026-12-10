@@ -120,7 +120,13 @@ pub fn verify(g: &Graph) -> Result<(), String> {
                 return Err(format!("b{} jumps to dead b{}", b.0, t.block.0));
             }
             if tb.params.len() != t.args.len() {
-                return Err(format!("b{} -> b{}: {} args for {} params", b.0, t.block.0, t.args.len(), tb.params.len()));
+                return Err(format!(
+                    "b{} -> b{}: {} args for {} params",
+                    b.0,
+                    t.block.0,
+                    t.args.len(),
+                    tb.params.len()
+                ));
             }
             for e in &t.args {
                 if !d.avail(e.node(), b, end) || g.node(e.node()).kind.repr() != Repr::Boxed {

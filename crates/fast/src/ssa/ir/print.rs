@@ -33,7 +33,8 @@ pub fn print(g: &Graph, title: &str) -> String {
         for &n in &blk.insts {
             let node = g.node(n);
             let kids: Vec<String> = node.kids.iter().map(|e| format!("{e:?}")).collect();
-            let mut line = format!("  v{} = {}({}) pc={} ty={}", n.0, node.kind.name(), kids.join(", "), node.pc, node.ty.name());
+            let mut line =
+                format!("  v{} = {}({}) pc={} ty={}", n.0, node.kind.name(), kids.join(", "), node.pc, node.ty.name());
             if let Some(f) = node.fs {
                 let _ = write!(line, " {}", state(g, f));
             }
@@ -50,10 +51,16 @@ pub fn print(g: &Graph, title: &str) -> String {
             Term::Jump(t) => format!("jump {}", target(t)),
             Term::Branch { cond, t, f } => format!("branch {cond:?} ? {} : {}", target(t), target(f)),
             Term::Return(e) => format!("return {e:?}"),
-            Term::Throw { v, cfs } => format!("throw {v:?}{}", cfs.map(|f| format!(" catch {}", state(g, f))).unwrap_or_default()),
+            Term::Throw { v, cfs } => {
+                format!("throw {v:?}{}", cfs.map(|f| format!(" catch {}", state(g, f))).unwrap_or_default())
+            }
             Term::Exit(f) => format!("exit {}", state(g, *f)),
         };
-        let fail = if blk.fail.is_empty() { String::new() } else { format!(" fail={:?}", blk.fail.iter().map(|n| n.0).collect::<Vec<_>>()) };
+        let fail = if blk.fail.is_empty() {
+            String::new()
+        } else {
+            format!(" fail={:?}", blk.fail.iter().map(|n| n.0).collect::<Vec<_>>())
+        };
         let _ = writeln!(o, "  {t}{fail}");
     }
     o

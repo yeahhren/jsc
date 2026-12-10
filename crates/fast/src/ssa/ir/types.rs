@@ -54,7 +54,11 @@ impl SpecType {
             let x = f64::from_bits(bits);
             if x.fract() == 0.0 && x.abs() < 2147483648.0 && !(x == 0.0 && x.is_sign_negative()) {
                 SpecType::INT32
-            } else if x.is_finite() && x.fract() == 0.0 && x.abs() < 9007199254740992.0 && !(x == 0.0 && x.is_sign_negative()) {
+            } else if x.is_finite()
+                && x.fract() == 0.0
+                && x.abs() < 9007199254740992.0
+                && !(x == 0.0 && x.is_sign_negative())
+            {
                 SpecType::INT_AS_DOUBLE
             } else {
                 SpecType::NON_INT_DOUBLE
@@ -83,7 +87,10 @@ impl SpecType {
         if self.is_none() {
             return "None".into();
         }
-        let names = ["I32", "IntD", "Dbl", "Bool", "Undef", "Null", "Empty", "Str", "Big", "Sym", "Obj", "Arr", "Fn", "TA", "ObjX"];
+        let names = [
+            "I32", "IntD", "Dbl", "Bool", "Undef", "Null", "Empty", "Str", "Big", "Sym", "Obj", "Arr", "Fn", "TA",
+            "ObjX",
+        ];
         let mut v = Vec::new();
         for (i, n) in names.iter().enumerate() {
             if self.0 & (1 << i) != 0 {

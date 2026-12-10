@@ -100,11 +100,20 @@ pub struct Graph {
     pub entry: BlockId,
     pub undef: NodeId,
     pub exc: NodeId,
+    pub length_idx: Option<u32>,
 }
 
 impl Graph {
     pub fn new() -> Graph {
-        let mut g = Graph { nodes: Vec::new(), blocks: Vec::new(), states: Vec::new(), entry: BlockId(0), undef: NodeId(0), exc: NodeId(0) };
+        let mut g = Graph {
+            nodes: Vec::new(),
+            blocks: Vec::new(),
+            states: Vec::new(),
+            entry: BlockId(0),
+            undef: NodeId(0),
+            exc: NodeId(0),
+            length_idx: None,
+        };
         let e = g.add_block(None);
         g.entry = e;
         g.undef = g.add_node(e, Kind::Const(overture_engine::value::UNDEFINED_BITS), vec![], 0);
@@ -114,7 +123,17 @@ impl Graph {
 
     pub fn add_block(&mut self, pc: Option<u32>) -> BlockId {
         let id = BlockId(self.blocks.len() as u32);
-        self.blocks.push(Block { params: Vec::new(), insts: Vec::new(), term: Term::None, preds: Vec::new(), pc, loop_head: false, cold: false, fail: Vec::new(), dead: false });
+        self.blocks.push(Block {
+            params: Vec::new(),
+            insts: Vec::new(),
+            term: Term::None,
+            preds: Vec::new(),
+            pc,
+            loop_head: false,
+            cold: false,
+            fail: Vec::new(),
+            dead: false,
+        });
         id
     }
 

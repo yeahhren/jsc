@@ -134,6 +134,7 @@ define_options! {
     ssa_dump: Vec<String> = Vec::new(), "ssa.dump", "Print the SSA graph after these passes (all, build, rc, ...; separated by +)";
     ssa_off: Vec<String> = Vec::new(), "ssa.off", "SSA passes to skip (separated by +)";
     ssa_only: Vec<String> = Vec::new(), "ssa.only", "Compile only these functions with the SSA tier (names separated by +)";
+    ssa_spec: bool = true, "ssa.spec", "Let the ssa tier speculate on profile hints";
     ssa_landing_test: bool = false, "ssa.landing-test", "Run hot functions through the generic landing entry instead of quick code (testing)";
 
     opt_dce: bool = true, "opt.dce", "Remove unused top-level declarations from bundled modules";

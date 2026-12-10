@@ -131,6 +131,9 @@ pub enum Kind {
     Generic { pc: u32, pops: u8, pushes: u8 },
     Proj(u8),
     CheckNum,
+    CheckShape { shape: u64, named: bool },
+    GetByOffset { idx: u32, holder: u64, hshape: u64 },
+    PutByOffset { idx: u32, boxed: bool },
     CheckNotEmpty,
     ForcePoint,
     Retain,
@@ -155,6 +158,7 @@ impl Kind {
             | Kind::ArrayPush
             | Kind::SetOuter(..)
             | Kind::CheckNotEmpty
+            | Kind::PutByOffset { .. }
             | Kind::ForcePoint
             | Kind::Retain
             | Kind::Release
@@ -188,22 +192,48 @@ impl Kind {
     }
 
     pub fn exits(&self) -> bool {
-        matches!(self, Kind::CheckNum | Kind::CheckNotEmpty | Kind::ForcePoint)
+        matches!(
+            self,
+            Kind::CheckNum
+                | Kind::CheckNotEmpty
+                | Kind::ForcePoint
+                | Kind::CheckShape { .. }
+                | Kind::GetByOffset { .. }
+                | Kind::PutByOffset { .. }
+        )
     }
 
     pub fn writes_heap(&self) -> bool {
-        self.may_throw() && !matches!(self, Kind::Binop(_) | Kind::Cmp(_) | Kind::Unop(_)) || matches!(self, Kind::ArrayPush | Kind::NewObject(_) | Kind::NewArray | Kind::Closure(_))
+        self.may_throw() && !matches!(self, Kind::Binop(_) | Kind::Cmp(_) | Kind::Unop(_))
+            || matches!(self, Kind::ArrayPush | Kind::NewObject(_) | Kind::NewArray | Kind::Closure(_))
     }
 
     pub fn pure(&self) -> bool {
-        matches!(self, Kind::Const(_) | Kind::NumBinop(_) | Kind::NumCmp(_) | Kind::Not | Kind::Truthy | Kind::IsNullish | Kind::IsUndef | Kind::Arg(_))
+        matches!(
+            self,
+            Kind::Const(_)
+                | Kind::NumBinop(_)
+                | Kind::NumCmp(_)
+                | Kind::Not
+                | Kind::Truthy
+                | Kind::IsNullish
+                | Kind::IsUndef
+                | Kind::Arg(_)
+        )
     }
 
     pub fn own(&self, i: usize) -> Own {
         match self {
-            Kind::Binop(_) | Kind::Cmp(_) | Kind::Unop(_) | Kind::SetGlobal(_) | Kind::GetProp { .. } | Kind::SetProp { .. } | Kind::GetElem | Kind::SetElem => Own::Consume,
+            Kind::Binop(_)
+            | Kind::Cmp(_)
+            | Kind::Unop(_)
+            | Kind::SetGlobal(_)
+            | Kind::GetProp { .. }
+            | Kind::SetProp { .. }
+            | Kind::GetElem
+            | Kind::SetElem => Own::Consume,
             Kind::Call { .. } | Kind::New(_) | Kind::SetOuter(..) | Kind::Generic { .. } => Own::Consume,
-            Kind::InitProp { .. } | Kind::ArrayPush => {
+            Kind::InitProp { .. } | Kind::ArrayPush | Kind::PutByOffset { .. } => {
                 if i == 0 {
                     Own::Borrow
                 } else {
@@ -228,7 +258,7 @@ impl Kind {
             Kind::NewObject(_) => SpecType::OBJ_ORDINARY,
             Kind::NewArray => SpecType::ARRAY,
             Kind::Closure(_) => SpecType::FUNCTION,
-            Kind::LoadThis => SpecType::OBJECT,
+            Kind::LoadThis | Kind::CheckShape { .. } => SpecType::OBJECT,
             Kind::Str(_) => SpecType::STRING,
             Kind::Unop(4) => SpecType::STRING,
             Kind::Unop(1) => SpecType::NUMBER,
