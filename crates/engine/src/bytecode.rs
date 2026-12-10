@@ -216,6 +216,14 @@ pub enum Op {
     Tni(u32, u32),
     ArgCount,
     ArrayPushPriv,
+    HasProp(u32),
+}
+
+impl Op {
+    #[inline]
+    pub fn prop_site(&self) -> bool {
+        matches!(self, Op::GetProp(_) | Op::SetProp(_) | Op::InitProp(_) | Op::HasProp(_) | Op::In)
+    }
 }
 
 #[derive(Clone, Debug)]

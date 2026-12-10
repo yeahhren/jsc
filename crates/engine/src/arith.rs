@@ -252,6 +252,13 @@ impl Vm {
         self.has_property(o, &k)
     }
 
+    pub fn op_has(&mut self, k: &crate::property::PropKey, obj: &Value) -> JsResult<bool> {
+        let View::Obj(o) = obj.view() else {
+            return self.type_error("Cannot use 'in' operator to search for a key in a non-object");
+        };
+        self.has_property(o, k)
+    }
+
     pub fn op_neg(&mut self, v: Value) -> JsResult<Value> {
         let n = self.to_numeric(&v)?;
         match n.view() {

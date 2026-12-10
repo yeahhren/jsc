@@ -554,6 +554,11 @@ pub fn step_slow(vm: &mut Vm, f: &mut Frame, code: &crate::bytecode::FuncCode) -
             let r = vm.op_in(&k, &o)?;
             f.push(Value::Bool(r));
         }
+        Op::HasProp(i) => {
+            let o = f.pop();
+            let r = vm.op_has(&key_of(f, *i), &o)?;
+            f.push(Value::Bool(r));
+        }
         Op::InstanceOf => {
             let t = f.pop();
             let v = f.pop();

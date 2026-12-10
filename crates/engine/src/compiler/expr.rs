@@ -192,6 +192,12 @@ impl<'s> Compiler<'s> {
             }
             Expression::UnaryExpression(u) => self.unary(u)?,
             Expression::UpdateExpression(u) => self.update(u)?,
+            Expression::BinaryExpression(b) if b.operator == BinaryOperator::In && matches!(&b.left, Expression::StringLiteral(s) if !crate::poly_ic::numeric_key(&crate::property::PropKey::from_jsstr(jsstr(s.value)))) => {
+                let Expression::StringLiteral(s) = &b.left else { unreachable!() };
+                let i = self.str_idx(&jsstr(s.value));
+                self.expr(&b.right)?;
+                self.emit(Op::HasProp(i));
+            }
             Expression::BinaryExpression(b) => {
                 let swap = matches!(b.operator, BinaryOperator::StrictEquality | BinaryOperator::StrictInequality)
                     && matches!(b.left, Expression::StringLiteral(_))

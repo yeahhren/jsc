@@ -932,6 +932,41 @@ pub unsafe fn set_word(vm: *mut Vm, recv: &Value, k: &JsStr, v: &Value) -> Optio
     exec_set(vm, recv, v, &e)
 }
 
+pub unsafe fn has_site(vm: &Vm, c: &mut PropCache, key: &PropKey, recv: &Value) -> Option<bool> {
+    if c.poly == 0 {
+        if c.kind == 0 {
+            return None;
+        }
+        let e = classify(vm, recv, key, Op::Has)?;
+        let t = site(c, key);
+        t.add(Op::Has, &e, recv_pk(recv));
+        return exec_has(vm, recv, &e);
+    }
+    let t = &mut *(c.poly as *mut Site);
+    let sh = recv_shape(recv);
+    if sh == 0 || sh == STR_RECV {
+        return None;
+    }
+    for i in 0..t.n {
+        if t.ents[i].shape == sh {
+            if let Some(r) = exec_has(vm, recv, &*(&t.ents[i] as *const Ent)) {
+                return Some(r);
+            }
+        }
+    }
+    if t.mega {
+        if let Some(e) = mega_get(Op::Has, sh, recv_pk(recv), t.khash, &t.key) {
+            if let Some(r) = exec_has(vm, recv, e) {
+                return Some(r);
+            }
+        }
+    }
+    let key = t.key.clone();
+    let e = classify(vm, recv, &key, Op::Has)?;
+    t.add(Op::Has, &e, recv_pk(recv));
+    exec_has(vm, recv, &e)
+}
+
 pub unsafe fn has_key(vm: &Vm, recv: &Value, key: &PropKey) -> Option<bool> {
     let sh = recv_shape(recv);
     if sh == 0 || sh == STR_RECV {

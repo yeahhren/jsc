@@ -17,6 +17,9 @@ pub const KIND_ADD_CHAIN: u32 = 10;
 pub const KIND_LIT: u32 = 11;
 pub const KIND_ARR_LEN: u32 = 12;
 pub const KIND_PROTO_DEEP: u32 = 13;
+pub const KIND_HAS_OWN: u32 = 14;
+pub const KIND_HAS_PROTO: u32 = 15;
+pub const KIND_HAS_ABSENT: u32 = 16;
 
 #[derive(Clone, Copy)]
 #[repr(C)]
@@ -337,6 +340,148 @@ unsafe fn holder_slot(c: &PropCache) -> Option<Value> {
     }
     let h = Obj(crate::objref::ObjRef::from_word(c.holder as u64));
     data_at(&*h.0.data.as_ptr(), c.idx as usize).cloned()
+}
+
+unsafe fn fill_has(o: &Obj, key: &PropKey, c: &mut PropCache) -> bool {
+    use crate::watch::Lookup;
+    if numeric_key(key) {
+        return false;
+    }
+    let d = &*o.0.data.as_ptr();
+    let addr = d.props.shape_addr();
+    if addr == 0 || !d.props.named {
+        return false;
+    }
+    if d.props.find_named(key).is_some() {
+        retire(c);
+        c.kind = KIND_HAS_OWN;
+        c.shape = addr;
+        c.h2 = 0;
+        c.holder = 0;
+        c.hshape = 0;
+        return true;
+    }
+    if d.props.get(key).is_some() {
+        return false;
+    }
+    let Some(ch) = crate::watch::chain(d.proto.as_ref(), key) else { return false };
+    let kind = match ch.found {
+        Lookup::Hit(..) | Lookup::Accessor(..) => KIND_HAS_PROTO,
+        Lookup::Miss => KIND_HAS_ABSENT,
+    };
+    let Some(id) = crate::watch::install(ch.conds, crate::watch::Dep::Cache(c as *mut PropCache)) else { return false };
+    retire(c);
+    c.shape = addr;
+    c.h2 = ch.first as usize;
+    c.holder = 0;
+    c.hshape = 0;
+    c.kind = kind;
+    c.wset = id;
+    true
+}
+
+#[inline(always)]
+pub(crate) unsafe fn inline_has(c: &PropCache, v: &Value) -> Option<bool> {
+    let View::Obj(o) = v.view() else { return None };
+    let d = &*o.0.data.as_ptr();
+    if c.kind < KIND_HAS_OWN || d.props.shape_addr() != c.shape || !d.props.named {
+        return None;
+    }
+    if c.kind == KIND_HAS_OWN {
+        return Some(true);
+    }
+    if d.proto.as_ref().map_or(0, obj_raw) != c.h2 {
+        return None;
+    }
+    Some(c.kind == KIND_HAS_PROTO)
+}
+
+unsafe fn has_slow(vm: *mut Vm, c: &mut PropCache, key: &PropKey, recv: &Value) -> JsResult<bool> {
+    let View::Obj(o) = recv.view() else {
+        return (*vm).type_error("Cannot use 'in' operator to search for a key in a non-object");
+    };
+    if c.kind == 0 && fill_has(o, key, c) {
+        if let Some(r) = inline_has(c, recv) {
+            return Ok(r);
+        }
+    }
+    if let Some(r) = crate::poly_ic::has_site(&*vm, c, key, recv) {
+        return Ok(r);
+    }
+    (*vm).has_property(o, key)
+}
+
+unsafe fn put_bool(r: JsResult<bool>, dst: *mut Value, exc: *mut Value) -> u32 {
+    match r {
+        Ok(b) => {
+            std::ptr::write(dst, Value::Bool(b));
+            0
+        }
+        Err(e) => {
+            std::ptr::write(exc, e);
+            1
+        }
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ov_f_hasprop_ic(vm: *mut Vm, ctx: *const FastCtx, idx: u32, slot: *mut Value, exc: *mut Value, cache: *mut PropCache) -> u32 {
+    let c = &mut *cache;
+    let o = take(slot);
+    if let Some(r) = inline_has(c, &o) {
+        std::ptr::write(slot, Value::Bool(r));
+        return 0;
+    }
+    let key = PropKey::from_jsstr(code(ctx).strs[idx as usize].clone());
+    put_bool(has_slow(vm, c, &key, &o), slot, exc)
+}
+
+unsafe fn pin_key(c: &mut PropCache, k: &Value) {
+    if c.to == k.to_bits() as usize {
+        return;
+    }
+    if c.to != 0 {
+        drop(Value::from_bits(c.to as u64));
+    }
+    std::mem::forget(k.clone());
+    c.to = k.to_bits() as usize;
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ov_f_in_ic(vm: *mut Vm, base: *mut Value, exc: *mut Value, cache: *mut PropCache) -> u32 {
+    let c = &mut *cache;
+    let k = take(base);
+    let o = take(base.add(1));
+    let atom = matches!(k.view(), View::Str(s) if s.is_atom());
+    if atom && c.to == k.to_bits() as usize {
+        if let Some(r) = inline_has(c, &o) {
+            std::ptr::write(base, Value::Bool(r));
+            return 0;
+        }
+    }
+    let r = (|| -> JsResult<bool> {
+        let View::Obj(ob) = o.view() else {
+            return (*vm).type_error("Cannot use 'in' operator to search for a key in a non-object");
+        };
+        let key = (*vm).to_property_key(&k)?;
+        let refill = atom
+            && (c.kind == 0 || {
+                c.idx += 1;
+                c.idx >= 16
+            });
+        if refill && fill_has(ob, &key, c) {
+            c.idx = 0;
+            pin_key(c, &k);
+            if let Some(r) = inline_has(c, &o) {
+                return Ok(r);
+            }
+        }
+        if let Some(r) = crate::poly_ic::has_key(&*vm, &o, &key) {
+            return Ok(r);
+        }
+        (*vm).has_property(ob, &key)
+    })();
+    put_bool(r, base, exc)
 }
 
 #[no_mangle]
@@ -1010,6 +1155,8 @@ pub unsafe extern "C" fn ov_f_vecloop(_vm: *mut Vm, ctx: *const FastCtx, k: u32,
 pub fn symbols() -> Vec<(&'static str, usize)> {
     vec![
         ("ov_f_getprop_ic", ov_f_getprop_ic as *const () as usize),
+        ("ov_f_hasprop_ic", ov_f_hasprop_ic as *const () as usize),
+        ("ov_f_in_ic", ov_f_in_ic as *const () as usize),
         ("ov_f_setprop_ic", ov_f_setprop_ic as *const () as usize),
         ("ov_f_initprop_ic", ov_f_initprop_ic as *const () as usize),
         ("ov_f_newobject", ov_f_newobject as *const () as usize),
