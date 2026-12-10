@@ -41,9 +41,24 @@ function normalizeArgs(args) {
   return [opts, cb];
 }
 
+function onReadableStreamEnd() {
+  if (this.allowHalfOpen) return;
+  this.write = writeAfterFIN;
+  if (!this.writableEnded) process.nextTick(endAfterFIN, this);
+}
+function endAfterFIN(s) { if (!s.writableEnded) s.end(); }
+function writeAfterFIN(chunk, encoding, cb) {
+  if (!this.writableEnded) return Duplex.prototype.write.call(this, chunk, encoding, cb);
+  if (typeof encoding === "function") cb = encoding;
+  const er = Object.assign(new Error("This socket has been ended by the other party"), { code: "EPIPE" });
+  if (typeof cb === "function") process.nextTick(cb, er);
+  this.destroy(er);
+  return false;
+}
+
 class Socket extends Duplex {
   constructor(options = {}) {
-    super(options._handle !== undefined ? { allowHalfOpen: !!options.allowHalfOpen, autoDestroy: true, emitClose: true } : { allowHalfOpen: !!options.allowHalfOpen, ...options, autoDestroy: true, emitClose: true });
+    super(options._handle !== undefined ? { allowHalfOpen: true, autoDestroy: true, emitClose: true } : { ...options, allowHalfOpen: true, autoDestroy: true, emitClose: true });
     this._h = null;
     this._raw = null;
     this._rawPaused = false;
@@ -58,6 +73,7 @@ class Socket extends Duplex {
     this._timeout = 0; this._timer = null; this._last = 0;
     this._wk = -1; this._io = 0; this._wb = null; this._wo = 0; this._wcb = null;
     this.allowHalfOpen = !!options.allowHalfOpen;
+    this.on("end", onReadableStreamEnd);
     if (options._handle !== undefined) this._attach(options._handle, options._local, options._peer);
   }
   _attach(h, local, peer) {
