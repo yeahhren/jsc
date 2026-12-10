@@ -277,7 +277,12 @@ impl<'a, 'b> Lower<'a, 'b> {
         if let Some(&x) = self.casts.get(&v) {
             return x;
         }
-        self.b.ins().bitcast(types::F64, MemFlagsData::new(), v)
+        let d = self.b.ins().iadd_imm(v, (overture_engine::value::INT_BASE as i64).wrapping_neg());
+        let isint = self.b.ins().icmp_imm(IntCC::UnsignedLessThan, d, 1i64 << 32);
+        let lo = self.b.ins().ireduce(types::I32, v);
+        let xi = self.b.ins().fcvt_from_sint(types::F64, lo);
+        let xd = self.b.ins().bitcast(types::F64, MemFlagsData::new(), v);
+        self.b.ins().select(isint, xi, xd)
     }
 
     fn i(&mut self, v: Value) -> Value {
@@ -1083,7 +1088,7 @@ impl<'a, 'b> Lower<'a, 'b> {
     }
 
     fn canon(&mut self, w: Value) -> Value {
-        let big = self.b.ins().icmp_imm(IntCC::UnsignedGreaterThanOrEqual, w, NUM_LIMIT as i64);
+        let big = self.b.ins().icmp_imm(IntCC::UnsignedGreaterThanOrEqual, w, overture_engine::value::INT_BASE as i64);
         let c = self.i64c(overture_engine::value::CANON_NAN as i64);
         self.b.ins().select(big, c, w)
     }

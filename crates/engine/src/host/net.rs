@@ -346,7 +346,7 @@ thread_local! {
 
 fn num_arg(v: Option<&crate::value::Value>) -> Option<f64> {
     match v.map(|x| x.view()) {
-        Some(crate::value::View::Num(n)) => Some(*n),
+        Some(crate::value::View::Num(n)) => Some(n),
         _ => None,
     }
 }
