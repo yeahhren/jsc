@@ -13,8 +13,8 @@ server.on("stream", (stream) => {
   stream.respond({ ":status": 200 });
   stream.end("ok");
 });
-server.listen(0, () => {
-  const client = http2.connect("http://localhost:" + server.address().port);
+server.listen(0, "127.0.0.1", () => {
+  const client = http2.connect("http://127.0.0.1:" + server.address().port);
   const seen = [];
   client.on("altsvc", (alt, origin, streamId) => seen.push([alt, origin, streamId]));
   client.on("origin", () => seen.push("origin"));

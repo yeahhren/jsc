@@ -12,9 +12,9 @@ server.on("request", (req, res) => {
   res.setHeader("content-type", "text/plain");
   res.end("v" + req.httpVersion + " " + req.url);
 });
-server.listen(0, () => {
+server.listen(0, "127.0.0.1", () => {
   const port = server.address().port;
-  const client = http2.connect("https://localhost:" + port, { ca });
+  const client = http2.connect("https://127.0.0.1:" + port, { ca });
   client.on("origin", (list) => console.log("origin", JSON.stringify(list)));
   client.on("error", (e) => console.log("client error", e.message));
   client.on("connect", () => console.log("encrypted", client.encrypted, "alpn", client.alpnProtocol));
@@ -25,13 +25,13 @@ server.listen(0, () => {
   req.on("close", () => {
     console.log("h2", body, client.originSet.slice(1).join(","));
     client.close();
-    https.get({ host: "localhost", port, path: "/one", ca, agent: false }, (res) => {
+    https.get({ host: "127.0.0.1", port, path: "/one", ca, agent: false }, (res) => {
       let b = "";
       res.setEncoding("utf8");
       res.on("data", (d) => (b += d));
       res.on("end", () => {
         console.log("h1", res.statusCode, b);
-        const bad = http2.connect("https://localhost:" + port);
+        const bad = http2.connect("https://127.0.0.1:" + port);
         bad.on("error", (e) => {
           console.log("untrusted rejected", !!e.code);
           server.close();
