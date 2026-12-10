@@ -1,4 +1,5 @@
 use super::*;
+use crate::property::Prop;
 
 pub fn plain(name: &str) -> Option<(Native, u32, &'static str)> {
     Some(match name {
@@ -189,6 +190,10 @@ fn encode(vm: &mut Vm, _: &Value, args: &[Value], _: Option<&Obj>) -> JsResult<V
     Ok(wrap_buffer(vm, bytes, proto))
 }
 
+thread_local! {
+    static RESULT_SHAPE: std::rc::Rc<crate::shape::Shape> = crate::shape::Shape::root().add(&crate::property::PropKey::name("read")).add(&crate::property::PropKey::name("written"));
+}
+
 fn encode_into(vm: &mut Vm, _: &Value, args: &[Value], _: Option<&Obj>) -> JsResult<Value> {
     let v = args.first().cloned().unwrap_or(Value::Undefined);
     let s = match v.view() {
@@ -202,7 +207,8 @@ fn encode_into(vm: &mut Vm, _: &Value, args: &[Value], _: Option<&Obj>) -> JsRes
     let dst = bytes_of(&dest).unwrap_or(&mut []);
     let (read, written) = codec::utf8_write(s.units(), dst);
     let o = vm.new_object();
-    o.set_raw("read", Value::Num(read as f64), crate::property::ALL);
-    o.set_raw("written", Value::Num(written as f64), crate::property::ALL);
+    RESULT_SHAPE.with(|sh| {
+        o.borrow_mut().props.init_shaped(sh, [Prop::data(Value::Num(read as f64), crate::property::ALL), Prop::data(Value::Num(written as f64), crate::property::ALL)])
+    });
     Ok(Value::Obj(o))
 }

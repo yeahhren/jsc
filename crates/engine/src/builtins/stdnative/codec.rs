@@ -91,9 +91,14 @@ pub fn utf8_encode(units: &[u16]) -> Vec<u8> {
 }
 
 pub fn utf8_write(units: &[u16], dst: &mut [u8]) -> (usize, usize) {
-    let mut w = 0;
-    let mut i = 0;
     let cap = dst.len();
+    let lim = units.len().min(cap);
+    let ascii = units[..lim].iter().position(|&u| u >= 0x80).unwrap_or(lim);
+    for (d, &u) in dst[..ascii].iter_mut().zip(&units[..ascii]) {
+        *d = u as u8;
+    }
+    let mut w = ascii;
+    let mut i = ascii;
     while i < units.len() {
         let u = units[i];
         if u < 0x80 {
