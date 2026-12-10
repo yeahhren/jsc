@@ -1,5 +1,5 @@
 use crate::fast_ic::PropCache;
-use crate::object::{Class, Obj, ObjData};
+use crate::object::{Class, FuncKind, Obj, ObjData};
 use crate::property::{Prop, PropKey, ALL, WRITABLE};
 use crate::value::{JsResult, Value, View};
 use crate::vm::Vm;
@@ -651,4 +651,169 @@ unsafe fn slow_set(vm: *mut Vm, t: &mut Site, recv: &Value, v: &Value, strict: b
         Some(r) => Out::Done(r.map(|_| Value::Undefined)),
         None => Out::Generic,
     }
+}
+
+pub unsafe fn get_key(vm: *mut Vm, recv: &Value, key: &PropKey) -> Option<JsResult<Value>> {
+    let sh = recv_shape(recv);
+    if sh == 0 {
+        return None;
+    }
+    let kh = key_hash(key);
+    if let Some(e) = mega_get(Op::Get, sh, kh, key) {
+        if let Some(r) = exec_get(vm, recv, &e) {
+            return Some(r);
+        }
+    }
+    let e = classify(&*vm, recv, key, Op::Get)?;
+    mega_put(Op::Get, kh, key, &e);
+    exec_get(vm, recv, &e)
+}
+
+pub unsafe fn set_key(vm: *mut Vm, recv: &Value, key: &PropKey, v: &Value, strict: bool) -> Option<JsResult<()>> {
+    let sh = recv_shape(recv);
+    if sh == 0 {
+        return None;
+    }
+    let kh = key_hash(key);
+    if let Some(e) = mega_get(Op::Set, sh, kh, key) {
+        if let Some(r) = exec_set(vm, recv, v, &e) {
+            return Some(r);
+        }
+    }
+    let mut e = classify(&*vm, recv, key, Op::Set)?;
+    if e.kind == S_ADD {
+        let View::Obj(o) = recv.view() else { return None };
+        let before = dat(o).props.shape_addr();
+        let n0 = dat(o).props.named_count();
+        let r = crate::exec::put_value(&mut *vm, recv, key, v.clone(), strict);
+        if r.is_ok() {
+            let d = dat(o);
+            let after = d.props.shape_addr();
+            if after > 1 && after != before && !d.props.has_dict() && d.props.named_count() == n0 + 1 && d.props.find_named(key) == Some(n0) {
+                e.to = after;
+                mega_put(Op::Set, kh, key, &e);
+            }
+        }
+        return Some(r);
+    }
+    mega_put(Op::Set, kh, key, &e);
+    exec_set(vm, recv, v, &e)
+}
+
+pub unsafe fn has_key(vm: &Vm, recv: &Value, key: &PropKey) -> Option<bool> {
+    let sh = recv_shape(recv);
+    if sh == 0 || sh == STR_RECV {
+        return None;
+    }
+    let kh = key_hash(key);
+    if let Some(e) = mega_get(Op::Has, sh, kh, key) {
+        if let Some(r) = exec_has(vm, recv, &e) {
+            return Some(r);
+        }
+    }
+    let e = classify(vm, recv, key, Op::Has)?;
+    mega_put(Op::Has, kh, key, &e);
+    exec_has(vm, recv, &e)
+}
+
+thread_local! {
+    static HI: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
+    static KEYS: Cell<*const (PropKey, u64, PropKey, u64)> = const { Cell::new(std::ptr::null()) };
+}
+
+pub unsafe fn instance_of(vm: *mut Vm, v: &Value, target: &Value) -> Option<bool> {
+    let View::Obj(t) = target.view() else { return None };
+    {
+        let td = dat(t);
+        match &td.class {
+            Class::Function(f) if !matches!(&**f, FuncKind::Bound(_)) => {}
+            _ => return None,
+        }
+    }
+    let keys = KEYS.with(|k| {
+        if k.get().is_null() {
+            let a = PropKey::Sym((*vm).sym.has_instance.clone());
+            let c = PropKey::name("prototype");
+            let (b, d) = (key_hash(&a), key_hash(&c));
+            k.set(Box::into_raw(Box::new((a, b, c, d))));
+        }
+        &*k.get()
+    });
+    let (hi, hik, pk, pkh) = (&keys.0, keys.1, &keys.2, keys.3);
+    let fp = crate::fast_ic::obj_raw(&(*vm).intr.function_proto);
+    let orig = HI.with(|h| {
+        let (p, f) = h.get();
+        if p == fp && f != 0 {
+            return f;
+        }
+        let fpd = dat(&(*vm).intr.function_proto);
+        let f = match fpd.props.find_named(hi).and_then(|i| fpd.props.val_at(i)).and_then(|p| p.val()).map(|v| v.view()) {
+            Some(View::Obj(o)) => crate::fast_ic::obj_raw(o),
+            _ => 0,
+        };
+        h.set((fp, f));
+        f
+    });
+    if orig == 0 {
+        return None;
+    }
+    let tsh = dat(t).props.shape_addr();
+    if tsh == 0 {
+        return None;
+    }
+    let e = match mega_get(Op::Get, tsh, hik, hi) {
+        Some(e) => e,
+        None => {
+            let e = classify(&*vm, target, hi, Op::Get)?;
+            mega_put(Op::Get, hik, hi, &e);
+            e
+        }
+    };
+    if e.kind != G_DATA {
+        return None;
+    }
+    match exec_get(vm, target, &e)? {
+        Ok(h) => match h.view() {
+            View::Obj(o) if crate::fast_ic::obj_raw(o) == orig => {}
+            _ => return None,
+        },
+        Err(_) => return None,
+    }
+    let View::Obj(o) = v.view() else { return Some(false) };
+    let pe = match mega_get(Op::Get, tsh, pkh, pk) {
+        Some(e) => e,
+        None => {
+            let e = classify(&*vm, target, pk, Op::Get)?;
+            mega_put(Op::Get, pkh, pk, &e);
+            e
+        }
+    };
+    if pe.kind != G_DATA {
+        return None;
+    }
+    let proto = match exec_get(vm, target, &pe)? {
+        Ok(p) => p,
+        Err(_) => return None,
+    };
+    let View::Obj(proto) = proto.view() else { return None };
+    let want = crate::fast_ic::obj_raw(proto);
+    let mut cur = dat(o);
+    if matches!(cur.class, Class::Proxy(_)) {
+        return None;
+    }
+    let mut n = 0;
+    while let Some(p) = cur.proto.as_ref() {
+        if crate::fast_ic::obj_raw(p) == want {
+            return Some(true);
+        }
+        cur = dat(p);
+        if matches!(cur.class, Class::Proxy(_)) {
+            return None;
+        }
+        n += 1;
+        if n > 10000 {
+            return None;
+        }
+    }
+    Some(false)
 }

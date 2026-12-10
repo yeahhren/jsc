@@ -349,6 +349,9 @@ impl Vm {
     }
 
     pub fn instance_of(&mut self, v: &Value, target: &Value) -> JsResult<bool> {
+        if let Some(r) = unsafe { crate::poly_ic::instance_of(self, v, target) } {
+            return Ok(r);
+        }
         let View::Obj(t) = target.view() else {
             return self.type_error("Right-hand side of 'instanceof' is not an object");
         };

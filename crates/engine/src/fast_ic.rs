@@ -609,6 +609,15 @@ pub unsafe extern "C" fn ov_f_getelem_ic(vm: *mut Vm, base: *mut Value, exc: *mu
             return 0;
         }
     }
+    if let (View::Obj(_), View::Str(k)) = ((&*base).view(), (&*base.add(1)).view()) {
+        let key = PropKey::from_jsstr(k.clone());
+        if let Some(r) = crate::poly_ic::get_key(vm, &*base, &key) {
+            drop(take(base.add(1)));
+            std::ptr::drop_in_place(base);
+            std::ptr::write(base, Value::Undefined);
+            return done(r, base, exc);
+        }
+    }
     crate::fast::ov_f_getelem(vm, base, exc)
 }
 
@@ -659,6 +668,16 @@ pub unsafe extern "C" fn ov_f_setelem_ic(vm: *mut Vm, ctx: *const FastCtx, base:
             std::ptr::drop_in_place(base);
             std::ptr::write(base, v);
             return 0;
+        }
+    }
+    if let (View::Obj(_), View::Str(k)) = ((&*base).view(), (&*base.add(1)).view()) {
+        let key = PropKey::from_jsstr(k.clone());
+        if let Some(r) = crate::poly_ic::set_key(vm, &*base, &key, &*base.add(2), code(ctx).strict) {
+            let v = take(base.add(2));
+            drop(take(base.add(1)));
+            std::ptr::drop_in_place(base);
+            std::ptr::write(base, Value::Undefined);
+            return done(r.map(|_| v), base, exc);
         }
     }
     crate::fast::ov_f_setelem(vm, ctx, base, exc)

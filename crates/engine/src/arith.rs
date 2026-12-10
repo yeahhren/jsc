@@ -190,6 +190,9 @@ impl Vm {
             return self.type_error("Cannot use 'in' operator to search for a key in a non-object");
         };
         let k = self.to_property_key(key)?;
+        if let Some(r) = unsafe { crate::poly_ic::has_key(self, obj, &k) } {
+            return Ok(r);
+        }
         self.has_property(o, &k)
     }
 
