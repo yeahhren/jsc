@@ -64,12 +64,12 @@ struct Ctx {
 }
 
 fn is_identifier(s: &str) -> bool {
-    let mut chars = s.chars();
-    match chars.next() {
-        Some(c) if c.is_alphabetic() || c == '_' || c == '$' => {}
+    let b = s.as_bytes();
+    match b.first() {
+        Some(c) if c.is_ascii_alphabetic() || *c == b'_' => {}
         _ => return false,
     }
-    chars.all(|c| c.is_alphanumeric() || c == '_' || c == '$')
+    b.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_')
 }
 
 fn quote(s: &str) -> String {
@@ -116,10 +116,12 @@ fn format_number(n: f64) -> String {
 fn format_key(key: &PropKey) -> String {
     match key {
         PropKey::Sym(s) => symbol_text(s),
-        PropKey::Index(i) => i.to_string(),
+        PropKey::Index(i) => format!("'{i}'"),
         PropKey::Str(s) => {
             let name = s.to_rust();
-            if is_identifier(&name) {
+            if name == "__proto__" {
+                "['__proto__']".into()
+            } else if is_identifier(&name) {
                 name
             } else {
                 quote(&name)
@@ -158,7 +160,7 @@ fn constructor_name(vm: &mut Vm, o: &Obj) -> Option<String> {
             if let Some(f) = (match p.into_slot() { Slot::Data(v) => Some(v), _ => None }).as_ref().and_then(|v| v.as_object().cloned()) {
                 let f = &f;
                 let name = function_name(f);
-                if !name.is_empty() {
+                if !name.is_empty() && is_instance(vm, o, f) {
                     return Some(name);
                 }
             }
@@ -166,6 +168,20 @@ fn constructor_name(vm: &mut Vm, o: &Obj) -> Option<String> {
         cur = vm.get_prototype_of(&c).ok().flatten();
     }
     None
+}
+
+fn is_instance(vm: &mut Vm, o: &Obj, f: &Obj) -> bool {
+    let Some(p) = f.get_own(&PropKey::name("prototype")) else { return false };
+    let Slot::Data(v) = p.into_slot() else { return false };
+    let Some(proto) = v.as_object().copied() else { return false };
+    let mut cur = vm.get_prototype_of(o).ok().flatten();
+    while let Some(c) = cur {
+        if c.ptr_eq(&proto) {
+            return true;
+        }
+        cur = vm.get_prototype_of(&c).ok().flatten();
+    }
+    false
 }
 
 fn error_text(vm: &mut Vm, o: &Obj) -> String {
@@ -481,6 +497,7 @@ fn format_object(vm: &mut Vm, ctx: &mut Ctx, o: &Obj, level: usize) -> String {
         return format!("[{label}]");
     }
     ctx.seen.push(o.clone());
+    let prev_depth = ctx.current_depth;
     ctx.current_depth = level;
     let mut output: Vec<String> = Vec::new();
     let mut all_numbers = true;
@@ -577,6 +594,7 @@ fn format_object(vm: &mut Vm, ctx: &mut Ctx, o: &Obj, level: usize) -> String {
         }
     }
     if output.is_empty() {
+        ctx.current_depth = prev_depth;
         let empty = if is_array { "[]" } else { "{}" };
         return if head.is_empty() { empty.to_string() } else { format!("{head} {empty}") };
     }
