@@ -9,6 +9,7 @@ use cranelift_frontend::{FunctionBuilder, Variable};
 use overture_engine::bytecode::{FuncCode, Op};
 use std::collections::HashMap;
 
+pub(crate) mod heap;
 mod ic;
 mod int;
 
@@ -430,7 +431,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 let a = self.pos(i);
                 let t = self.tag_eq(a, 3);
                 self.pure_trap_unless(t);
-                self.b.ins().load(types::F64, TRUSTED, a, 0)
+                self.unbox_num(a)
             }
             _ => {
                 self.pure_fail = true;
@@ -577,7 +578,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         for i in 0..self.num_params.len() {
             let a = self.b.ins().iadd_imm_s(self.args, (i as i64) * VSZ as i64);
             let x = self.num_params[i];
-            self.store_num(a, x);
+            self.box_num(a, x);
         }
     }
 
@@ -590,12 +591,12 @@ impl<'a, 'b> Emitter<'a, 'b> {
             Opd::Mem => {}
             Opd::Num(x) => {
                 let a = self.pos(i);
-                self.store_num(a, x);
+                self.box_num(a, x);
             }
             Opd::Int(x) => {
                 let f = self.int_to_f64(x);
                 let a = self.pos(i);
-                self.store_num(a, f);
+                self.box_num(a, f);
             }
             Opd::Bool(x) => {
                 let a = self.pos(i);
@@ -1141,9 +1142,6 @@ impl<'a, 'b> Emitter<'a, 'b> {
     fn load_word(&mut self, a: Value) -> Value {
         self.b.ins().load(types::I64, TRUSTED, a, 0)
     }
-    fn load_f64(&mut self, a: Value) -> Value {
-        self.b.ins().load(types::F64, TRUSTED, a, 0)
-    }
     pub(super) fn load_shape(&mut self, o: Value, l: &overture_engine::layout::Layout) -> Value {
         let raw = self.b.ins().load(types::I64, TRUSTED, o, l.shape as i32);
         let z = self.b.ins().icmp_imm(IntCC::Equal, raw, 0);
@@ -1151,15 +1149,6 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.ins().select(z, one, raw)
     }
 
-    fn obj_ptr(&mut self, w: Value) -> Value {
-        let idx = self.b.ins().ireduce(types::I32, w);
-        let idx = self.b.ins().uextend(types::I64, idx);
-        let off = self.b.ins().ishl_imm(idx, 3);
-        let vm = self.vm;
-        let base = self.b.ins().load(types::I64, TRUSTED, vm, overture_engine::fast::VM_HANDLES);
-        let a = self.b.ins().iadd(base, off);
-        self.b.ins().load(types::I64, TRUSTED, a, 0)
-    }
     fn load_obj(&mut self, a: Value) -> Value {
         let w = self.load_word(a);
         self.obj_ptr(w)
@@ -1244,76 +1233,6 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let w = self.b.ins().load(types::I64, TRUSTED, src, 0);
         self.b.ins().store(TRUSTED, w, dst, 0);
     }
-    fn is_heap_tag(&mut self, tag: Value) -> Value {
-        let x = self.b.ins().iadd_imm_s(tag, -(overture_engine::value::T_STR as i64));
-        self.b.ins().icmp_imm(IntCC::UnsignedLessThan, x, 3)
-    }
-    fn drop_at(&mut self, a: Value) {
-        let tag = self.load_tag(a);
-        let heap = self.is_heap_tag(tag);
-        let d = self.blk();
-        let cont = self.blk();
-        self.b.ins().brif(heap, d, &[], cont, &[]);
-        self.b.switch_to_block(d);
-        self.drop_heap(a, tag);
-        self.b.ins().jump(cont, &[]);
-        self.b.switch_to_block(cont);
-    }
-    fn drop_heap(&mut self, a: Value, tag: Value) {
-        let sym = self.tag_cmp(tag, 6);
-        let slow = self.blk();
-        let inl = self.blk();
-        let last = self.blk();
-        let dec = self.blk();
-        let done = self.blk();
-        self.b.ins().brif(sym, slow, &[], inl, &[]);
-        self.b.switch_to_block(inl);
-        let p = self.load_ptr(a);
-        let rc = self.b.ins().load(types::I64, TRUSTED, p, 0);
-        let one = self.b.ins().icmp_imm(IntCC::Equal, rc, 1);
-        self.b.ins().brif(one, last, &[], dec, &[]);
-        self.b.switch_to_block(dec);
-        let n = self.b.ins().iadd_imm_s(rc, -1);
-        self.b.ins().store(TRUSTED, n, p, 0);
-        self.store_tag(a, 0);
-        self.b.ins().jump(done, &[]);
-        self.b.switch_to_block(last);
-        self.b.ins().jump(slow, &[]);
-        self.b.switch_to_block(slow);
-        self.call("ov_f_drop", &[a]);
-        self.b.ins().jump(done, &[]);
-        self.b.switch_to_block(done);
-    }
-    fn copy_or_clone(&mut self, dst: Value, src: Value) {
-        let tag = self.load_tag(src);
-        let heap = self.is_heap_tag(tag);
-        let cl = self.blk();
-        let cp = self.blk();
-        let j = self.blk();
-        self.b.ins().brif(heap, cl, &[], cp, &[]);
-        self.b.switch_to_block(cl);
-        let sym = self.tag_cmp(tag, 6);
-        let slow = self.blk();
-        let inl = self.blk();
-        self.b.ins().brif(sym, slow, &[], inl, &[]);
-        self.b.switch_to_block(inl);
-        let p = self.load_ptr(src);
-        let rc = self.b.ins().load(types::I64, TRUSTED, p, 0);
-        let n = self.b.ins().iadd_imm_s(rc, 1);
-        self.b.ins().store(TRUSTED, n, p, 0);
-        self.copy_val(dst, src);
-        self.b.ins().jump(j, &[]);
-        self.b.switch_to_block(slow);
-        self.call("ov_f_clone", &[dst, src]);
-        self.b.ins().jump(j, &[]);
-        self.b.switch_to_block(cp);
-        self.copy_val(dst, src);
-        self.b.ins().jump(j, &[]);
-        self.b.switch_to_block(j);
-    }
-    fn store_num(&mut self, a: Value, x: Value) {
-        self.b.ins().store(TRUSTED, x, a, 0);
-    }
     fn store_bool(&mut self, a: Value, x: Value) {
         let w = self.b.ins().uextend(types::I64, x);
         let w = self.b.ins().bor_imm(w, (overture_engine::value::T_BOOL << overture_engine::value::TAG_SHIFT) as i64);
@@ -1330,13 +1249,13 @@ impl<'a, 'b> Emitter<'a, 'b> {
             }
             Opd::Num(x) => {
                 let a = self.pos(i);
-                self.store_num(a, x);
+                self.box_num(a, x);
                 self.stack[i] = Opd::Mem;
             }
             Opd::Int(x) => {
                 let f = self.int_to_f64(x);
                 let a = self.pos(i);
-                self.store_num(a, f);
+                self.box_num(a, f);
                 self.stack[i] = Opd::Mem;
             }
             Opd::Bool(x) => {
@@ -1778,10 +1697,10 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.b.switch_to_block(jb);
             let a = self.pos(depth - 1);
             match kind {
-                0 => self.store_num(a, p),
+                0 => self.box_num(a, p),
                 1 => {
                     let f = self.int_to_f64(p);
-                    self.store_num(a, f);
+                    self.box_num(a, f);
                 }
                 _ => self.store_bool(a, p),
             }
@@ -2291,18 +2210,18 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.b.switch_to_block(load);
             let x = match oa {
                 Opd::Num(v) => v,
-                Opd::Ref(_, a) => self.b.ins().load(types::F64, TRUSTED, a, 0),
+                Opd::Ref(_, a) => self.unbox_num(a),
                 _ => {
                     let a = self.pos(ia);
-                    self.b.ins().load(types::F64, TRUSTED, a, 0)
+                    self.unbox_num(a)
                 }
             };
             let y = match ob {
                 Opd::Num(v) => v,
-                Opd::Ref(_, a) => self.b.ins().load(types::F64, TRUSTED, a, 0),
+                Opd::Ref(_, a) => self.unbox_num(a),
                 _ => {
                     let a = self.pos(ib);
-                    self.b.ins().load(types::F64, TRUSTED, a, 0)
+                    self.unbox_num(a)
                 }
             };
             let fastb = self.blk();
@@ -2325,7 +2244,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             } else {
                 let r = self.fcompute(kind.unwrap(), x, y);
                 let a = self.pos(ia);
-                self.store_num(a, r);
+                self.box_num(a, r);
                 self.b.ins().jump(join, &[]);
             }
         } else {
@@ -2414,7 +2333,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.b.ins().brif(isn, fastb, &[], slow, &[]);
             self.b.switch_to_block(fastb);
             if f != 1 {
-                let x = self.b.ins().load(types::F64, TRUSTED, a, 0);
+                let x = self.unbox_num(a);
                 let r = self.num_unary(f, x);
                 self.b.ins().store(TRUSTED, r, a, 0);
             }
@@ -2634,7 +2553,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 if let (Some(v), Some(_)) = (self.var_of[l], self.mem_of[l]) {
                     let x = self.b.use_var(v);
                     let a = self.mem_local(l);
-                    self.store_num(a, x);
+                    self.box_num(a, x);
                 }
             }
         }
@@ -2681,7 +2600,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                     Some(v) => self.b.def_var(v, x),
                     None => {
                         let a = self.mem_local(*l);
-                        self.store_num(a, x);
+                        self.box_num(a, x);
                     }
                 }
             }
@@ -2711,7 +2630,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                             let ok = self.blk();
                             self.b.ins().brif(t, ok, &[], g, &[]);
                             self.b.switch_to_block(ok);
-                            let x = self.b.ins().load(types::F64, TRUSTED, a, 0);
+                            let x = self.unbox_num(a);
                             self.b.def_var(v, x);
                         }
                     }
@@ -2856,7 +2775,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 if let (Some(v), Some(_)) = (self.var_of[l], self.mem_of[l]) {
                     let x = self.b.use_var(v);
                     let a = self.mem_local(l);
-                    self.store_num(a, x);
+                    self.box_num(a, x);
                 }
             }
         }
@@ -2909,7 +2828,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 let a = self.operand_addr(i);
                 let t = self.tag_eq(a, 3);
                 self.spec_guard(t, resume);
-                self.b.ins().load(types::F64, TRUSTED, a, 0)
+                self.unbox_num(a)
             }
         }
     }
@@ -2925,7 +2844,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.ins().trap(TrapCode::unwrap_user(8));
         self.cold_off();
         self.b.switch_to_block(cont);
-        self.b.ins().load(types::F64, TRUSTED, a, 0)
+        self.unbox_num(a)
     }
 
     fn helper_ic(&mut self, name: &'static str, idx: u32, base: Value) {
@@ -3099,7 +3018,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let wr = self.b.ins().band_imm(fl, overture_engine::property::WRITABLE as i64);
         self.b.ins().brif(wr, steps[5], &[], fail, &[]);
         self.b.switch_to_block(steps[5]);
-        let n = self.b.ins().load(types::F64, TRUSTED, vp, 0);
+        let n = self.unbox_num(vp);
         let elen = self.b.ins().load(types::I64, TRUSTED, o, l.elems_len as i32);
         let ecap = self.b.ins().load(types::I64, TRUSTED, o, l.elems_cap as i32);
         let lenf = self.b.ins().fcvt_from_sint(types::F64, elen);
@@ -3140,7 +3059,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let ic = self.blk();
         self.b.ins().brif(it, ic, &[], fail, &[]);
         self.b.switch_to_block(ic);
-        let ix = self.b.ins().load(types::F64, TRUSTED, arg, 0);
+        let ix = self.unbox_num(arg);
         let (ixi, iok) = self.i32_exact(ix);
         self.b.ins().brif(iok, kiok, &[], fail, &[]);
         self.b.switch_to_block(kiok);
@@ -3152,7 +3071,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let at = self.tag_eq(arg, 3);
         self.b.ins().brif(at, kdok, &[], fail, &[]);
         self.b.switch_to_block(kdok);
-        let x = self.b.ins().load(types::F64, TRUSTED, arg, 0);
+        let x = self.unbox_num(arg);
         let off = self.b.ins().imul_imm(elen, 8);
         let slot = self.b.ins().iadd(ep, off);
         self.b.ins().store(TRUSTED, x, slot, 0);
@@ -3171,7 +3090,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let n1 = self.b.ins().fcvt_from_sint(types::F64, nl);
         self.b.ins().store(TRUSTED, n1, vp, 0);
         self.drop_range(base + 1, base + 3);
-        self.store_num(a, n1);
+        self.box_num(a, n1);
         self.kill_after_push();
         self.b.ins().jump(join, &[]);
     }
@@ -3263,10 +3182,10 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.ins().brif(ok.unwrap(), calc, &[], direct, &[]);
         self.b.switch_to_block(calc);
         let p0 = self.pos(base + 2);
-        let x = self.b.ins().load(types::F64, TRUSTED, p0, 0);
+        let x = self.unbox_num(p0);
         let y = if argc == 2 {
             let p1 = self.pos(base + 3);
-            Some(self.b.ins().load(types::F64, TRUSTED, p1, 0))
+            Some(self.unbox_num(p1))
         } else {
             None
         };
@@ -3307,7 +3226,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let r = self.b.block_params(fin)[0];
         let this = self.b.ins().iadd_imm_s(a, VSZ as i64);
         self.drop_at(this);
-        self.store_num(a, r);
+        self.box_num(a, r);
         self.b.ins().jump(join, &[]);
         self.b.switch_to_block(miss);
     }
@@ -3729,7 +3648,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.switch_to_block(gj);
         let o = self.b.block_params(gj)[0];
         let vp = self.b.block_params(gj)[1];
-        let n = self.b.ins().load(types::F64, TRUSTED, vp, 0);
+        let n = self.unbox_num(vp);
         let elen = self.b.ins().load(types::I64, TRUSTED, o, l.elems_len as i32);
         let ecap = self.b.ins().load(types::I64, TRUSTED, o, l.elems_cap as i32);
         let lenf = self.b.ins().fcvt_from_sint(types::F64, elen);
@@ -3797,7 +3716,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.switch_to_block(kv);
         let off = self.b.ins().imul_imm(elen, VSZ as i64);
         let slot = self.b.ins().iadd(ep, off);
-        self.store_num(slot, x);
+        self.box_num(slot, x);
         self.b.ins().jump(cont, &[]);
         self.b.switch_to_block(cont);
         let nl = self.b.ins().iadd_imm_s(elen, 1);
@@ -3809,12 +3728,12 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let rs = self.pos(base);
         let vs = self.pos(base + 1);
         self.copy_val(rs, src);
-        self.store_num(vs, x);
+        self.box_num(vs, x);
         let vmv = self.vm;
         self.call("ov_f_arraypush", &[vmv, rs]);
         self.store_tag(rs, 0);
         let vp2 = self.b.ins().load(types::I64, TRUSTED, o, l.vals_ptr as i32);
-        let n2 = self.b.ins().load(types::F64, TRUSTED, vp2, 0);
+        let n2 = self.unbox_num(vp2);
         self.b.ins().jump(join, &[n2.into()]);
         self.b.switch_to_block(join);
         let nres = self.b.block_params(join)[0];
@@ -3854,7 +3773,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 let c = self.blk();
                 self.br(isn, c, slow);
                 self.b.switch_to_block(c);
-                self.b.ins().load(types::F64, TRUSTED, v, 0)
+                self.unbox_num(v)
             }
         };
         let isobj = self.tag_eq(src, 7);
@@ -3880,7 +3799,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let c5 = self.blk();
         self.br(wr, c5, slow);
         self.b.switch_to_block(c5);
-        let len = self.b.ins().load(types::F64, TRUSTED, vp, 0);
+        let len = self.unbox_num(vp);
         let elen = self.b.ins().load(types::I64, TRUSTED, o, l.elems_len as i32);
         let ecap = self.b.ins().load(types::I64, TRUSTED, o, l.elems_cap as i32);
         let lenf = self.b.ins().fcvt_from_sint(types::F64, elen);
@@ -3925,7 +3844,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.switch_to_block(kv);
         let off = self.b.ins().imul_imm(elen, VSZ as i64);
         let slot = self.b.ins().iadd(ep, off);
-        self.store_num(slot, x);
+        self.box_num(slot, x);
         self.b.ins().jump(cont, &[]);
         self.b.switch_to_block(cont);
         let nl = self.b.ins().iadd_imm_s(elen, 1);
@@ -3942,7 +3861,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.copy_or_clone(rs, src);
         }
         if let Some(x) = vnum {
-            self.store_num(vs, x);
+            self.box_num(vs, x);
         }
         let vmv = self.vm;
         self.call("ov_f_arraypush", &[vmv, rs]);
@@ -3988,7 +3907,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 let c = self.blk();
                 self.br(isn, c, slow);
                 self.b.switch_to_block(c);
-                self.b.ins().load(types::F64, TRUSTED, v, 0)
+                self.unbox_num(v)
             }
         };
         let o = self.load_obj(src);
@@ -4031,7 +3950,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.switch_to_block(kv);
         let off = self.b.ins().imul_imm(elen, VSZ as i64);
         let slot = self.b.ins().iadd(ep, off);
-        self.store_num(slot, x);
+        self.box_num(slot, x);
         self.b.ins().jump(cont, &[]);
         self.b.switch_to_block(cont);
         let nl = self.b.ins().iadd_imm_s(elen, 1);
@@ -4049,7 +3968,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.copy_or_clone(rs, src);
         }
         if let Some(x) = vnum {
-            self.store_num(vs, x);
+            self.box_num(vs, x);
         }
         let vmv = self.vm;
         self.call("ov_f_arraypush", &[vmv, rs]);
@@ -4324,7 +4243,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.br(ok, fast, slow);
         self.b.switch_to_block(fast);
         let r = self.intr_calc(id, xs[0], xs.get(1).copied());
-        self.store_num(a, r);
+        self.box_num(a, r);
         self.b.ins().jump(join, &[]);
         self.b.switch_to_block(slow);
         let n = self.stack.len();
@@ -4389,7 +4308,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             let bad = self.blk();
             self.b.ins().brif(fl, bad, &[], good, &[]);
             self.b.switch_to_block(good);
-            self.store_num(a, r);
+            self.box_num(a, r);
             self.drop_call_args(base, &nh);
             self.b.ins().jump(join, &[]);
             self.b.switch_to_block(bad);
@@ -4801,7 +4720,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                                 self.drop_at(dst);
                             }
                             match self.stack[i] {
-                                Opd::Num(x) => self.store_num(dst, x),
+                                Opd::Num(x) => self.box_num(dst, x),
                                 Opd::Bool(x) => self.store_bool(dst, x),
                                 _ => {
                                     let src = self.pos(i);
@@ -5036,7 +4955,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                             self.materialize(base + 1);
                             let r = self.intr_calc(id, xs[0], xs.get(1).copied());
                             let a = self.pos(base);
-                            self.store_num(a, r);
+                            self.box_num(a, r);
                             self.stack.truncate(base);
                             self.stack.push(Opd::Mem);
                             return;
@@ -5158,7 +5077,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 match self.stack[i] {
                     Opd::Num(x) => {
                         if retnum.is_none() {
-                            self.store_num(out, x)
+                            self.box_num(out, x)
                         }
                     }
                     Opd::Bool(x) => self.store_bool(out, x),
@@ -5206,7 +5125,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                             let no = self.blk();
                             self.b.ins().brif(isn, yes, &[], no, &[]);
                             self.b.switch_to_block(yes);
-                            let x = self.b.ins().load(types::F64, TRUSTED, out, 0);
+                            let x = self.unbox_num(out);
                             self.b.ins().return_(&[x]);
                             self.b.switch_to_block(no);
                             let fl = self.b.ins().iconst(types::I8, 2);
