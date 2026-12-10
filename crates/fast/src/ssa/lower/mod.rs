@@ -1277,11 +1277,13 @@ impl<'a, 'b> Lower<'a, 'b> {
         vp
     }
 
-    fn check_shape(&mut self, n: NodeId, a: Value, shape: u64, named: bool) {
+    fn check_shape(&mut self, n: NodeId, a: Value, shape: u64, named: bool, known: bool) {
         let l = self.layout.unwrap();
-        let t = self.b.ins().ushr_imm(a, TAG_SHIFT as i64);
-        let nobj = self.b.ins().icmp_imm(IntCC::NotEqual, t, T_OBJ as i64);
-        self.exit_if(nobj, n);
+        if !known {
+            let t = self.b.ins().ushr_imm(a, TAG_SHIFT as i64);
+            let nobj = self.b.ins().icmp_imm(IntCC::NotEqual, t, T_OBJ as i64);
+            self.exit_if(nobj, n);
+        }
         let o = self.obj_ptr(a);
         let raw = self.b.ins().load(types::I64, self.meta, o, l.shape as i32);
         let bad = if shape == 1 {
@@ -1365,7 +1367,7 @@ impl<'a, 'b> Lower<'a, 'b> {
         self.b.block_params(join)[0]
     }
 
-    fn load_elem(&mut self, n: NodeId, oe: Edge, ke: Edge) -> Value {
+    fn load_elem(&mut self, n: NodeId, oe: Edge, ke: Edge, obj: bool) -> Value {
         let l = self.layout.unwrap();
         let a = self.val(oe);
         let k = self.val(ke);
@@ -1386,6 +1388,17 @@ impl<'a, 'b> Lower<'a, 'b> {
         self.exit_if(oob, n);
         let ep = self.b.ins().load(types::I64, self.meta, o, l.elems_ptr as i32);
         let kind = self.b.ins().load(types::I8, self.meta, o, l.elems_kind as i32);
+        if obj {
+            let nv = self.b.ins().icmp_imm(IntCC::NotEqual, kind, 0);
+            self.exit_if(nv, n);
+            let off = self.b.ins().ishl_imm(ii, 3);
+            let el = self.b.ins().iadd(ep, off);
+            let w = self.b.ins().load(types::I64, self.heap, el, 0);
+            let no = self.b.ins().ushr_imm(w, TAG_SHIFT as i64);
+            let no = self.b.ins().icmp_imm(IntCC::NotEqual, no, T_OBJ as i64);
+            self.exit_if(no, n);
+            return w;
+        }
         let join = self.b.create_block();
         self.b.append_block_param(join, types::I64);
         let valb = self.b.create_block();
@@ -1636,6 +1649,7 @@ impl<'a, 'b> Lower<'a, 'b> {
                 | Kind::PutByOffset { .. }
                 | Kind::GetLength
                 | Kind::LoadElem
+                | Kind::LoadElemObj
                 | Kind::CheckCallee(_)
                 | Kind::Intrinsic(_)
                 | Kind::CheckNum
@@ -2122,7 +2136,10 @@ impl<'a, 'b> Lower<'a, 'b> {
                         self.exit_if(off, n);
                         self.optr.insert(n, (o, vp));
                     }
-                    _ => self.check_shape(n, a, *shape, *named),
+                    _ => {
+                        let known = matches!(self.g.kind(k), Kind::LoadElemObj);
+                        self.check_shape(n, a, *shape, *named, known)
+                    }
                 }
                 Some(a)
             }
@@ -2157,7 +2174,8 @@ impl<'a, 'b> Lower<'a, 'b> {
                 let rb = self.canon(rb);
                 Some(rb)
             }
-            Kind::LoadElem => Some(self.load_elem(n, node.kids[0], node.kids[1])),
+            Kind::LoadElem => Some(self.load_elem(n, node.kids[0], node.kids[1], false)),
+            Kind::LoadElemObj => Some(self.load_elem(n, node.kids[0], node.kids[1], true)),
             Kind::CheckNotEmpty => {
                 let a = self.val(node.kids[0]);
                 let bad = self.b.ins().icmp_imm(IntCC::Equal, a, EMPTY_BITS as i64);

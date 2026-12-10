@@ -143,6 +143,7 @@ pub enum Kind {
     PutByOffset { idx: u32, boxed: bool, old_num: bool },
     GetLength,
     LoadElem,
+    LoadElemObj,
     LoadGlobal { idx: u32, site: u64 },
     CheckCallee(u64),
     Intrinsic(u8),
@@ -215,6 +216,7 @@ impl Kind {
                 | Kind::PutByOffset { .. }
                 | Kind::GetLength
                 | Kind::LoadElem
+                | Kind::LoadElemObj
                 | Kind::LoadGlobal { .. }
                 | Kind::CheckCallee(_)
                 | Kind::PushNum
@@ -281,7 +283,7 @@ impl Kind {
             Kind::NewObject(_) => SpecType::OBJ_ORDINARY,
             Kind::NewArray => SpecType::ARRAY,
             Kind::Closure(_) => SpecType::FUNCTION,
-            Kind::LoadThis | Kind::CheckShape { .. } => SpecType::OBJECT,
+            Kind::LoadThis | Kind::CheckShape { .. } | Kind::LoadElemObj => SpecType::OBJECT,
             Kind::Str(_) => SpecType::STRING,
             Kind::Unop(4) => SpecType::STRING,
             Kind::Unop(1) => SpecType::NUMBER,

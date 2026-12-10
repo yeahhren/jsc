@@ -119,6 +119,17 @@ pub fn specialize(g: &mut Graph) {
             g.nodes[i].cfs = None;
         }
     }
+    for i in 0..g.nodes.len() {
+        let node = &g.nodes[i];
+        if node.dead || !matches!(node.kind, Kind::CheckShape { .. }) {
+            continue;
+        }
+        let k = node.kids[0].node();
+        if g.nodes[k.idx()].kind == Kind::LoadElem && g.nodes[k.idx()].block == node.block {
+            g.nodes[k.idx()].kind = Kind::LoadElemObj;
+            g.nodes[k.idx()].ty = SpecType::OBJECT;
+        }
+    }
     let one = {
         let bits = 1.0f64.to_bits();
         let found = g.blocks[g.entry.idx()].insts.iter().copied().find(|n| g.konst(*n) == Some(bits));
