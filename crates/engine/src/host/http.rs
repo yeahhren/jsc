@@ -566,9 +566,18 @@ use crate::string::JsStr;
 use crate::value::{JsResult, Value, View};
 use crate::vm::Vm;
 
-#[derive(Default)]
+const CAP_INLINE: usize = 232;
+
 pub struct Captured {
-    data: Vec<u8>,
+    len: usize,
+    inl: [u8; CAP_INLINE],
+    heap: Vec<u8>,
+}
+
+impl Default for Captured {
+    fn default() -> Self {
+        Captured { len: 0, inl: [0; CAP_INLINE], heap: Vec::new() }
+    }
 }
 
 crate::host_leaf!(Captured);
@@ -587,18 +596,42 @@ pub fn with_captured<R>(v: &Value, f: impl FnOnce(&mut Captured) -> R) -> Option
 impl Captured {
     pub fn new(buf: &[u8], fields: &[(Span, Span)]) -> Captured {
         let total: usize = fields.iter().map(|(n, v)| 4 + n.len as usize + v.len as usize).sum();
-        let mut data = Vec::with_capacity(total);
+        let mut c = Captured { len: total, inl: [0; CAP_INLINE], heap: Vec::new() };
+        if total <= CAP_INLINE {
+            let mut i = 0;
+            for (n, v) in fields {
+                let (a, b) = (n.of(buf), v.of(buf));
+                c.inl[i..i + 2].copy_from_slice(&(n.len as u16).to_le_bytes());
+                c.inl[i + 2..i + 4].copy_from_slice(&(v.len as u16).to_le_bytes());
+                i += 4;
+                c.inl[i..i + a.len()].copy_from_slice(a);
+                i += a.len();
+                c.inl[i..i + b.len()].copy_from_slice(b);
+                i += b.len();
+            }
+            return c;
+        }
+        let data = &mut c.heap;
+        data.reserve_exact(total);
         for (n, v) in fields {
             data.extend_from_slice(&(n.len as u16).to_le_bytes());
             data.extend_from_slice(&(v.len as u16).to_le_bytes());
             data.extend_from_slice(n.of(buf));
             data.extend_from_slice(v.of(buf));
         }
-        Captured { data }
+        c
+    }
+
+    fn data(&self) -> &[u8] {
+        if self.len <= CAP_INLINE {
+            &self.inl[..self.len]
+        } else {
+            &self.heap
+        }
     }
 
     fn each(&self, mut f: impl FnMut(&[u8], &[u8])) {
-        let d = &self.data;
+        let d = self.data();
         let mut i = 0;
         while i + 4 <= d.len() {
             let nl = u16::from_le_bytes([d[i], d[i + 1]]) as usize;
