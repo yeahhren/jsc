@@ -94,6 +94,12 @@ impl Trace for CoRec {
             let e = std::mem::ManuallyDrop::new(unsafe { std::mem::transmute::<usize, Env>(self.env) });
             (*e).trace(t);
         }
+        for &w in self.tries.iter() {
+            if w != 0 {
+                let e = std::mem::ManuallyDrop::new(unsafe { std::mem::transmute::<usize, Env>(w) });
+                (*e).trace(t);
+            }
+        }
     }
 }
 
@@ -267,6 +273,10 @@ pub unsafe extern "C" fn ov_r_save_try(rec: *mut CoRec, k: u32, w: usize) {
         r.tries.resize(k + 1, 0);
     }
     r.tries[k] = w;
+    if w != 0 && crate::gc::collect::marking() {
+        crate::gc::collect::shade_env(w);
+    }
+    mark_dirty(r);
 }
 
 #[no_mangle]
