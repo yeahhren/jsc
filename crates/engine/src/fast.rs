@@ -528,7 +528,7 @@ fn default_derived(code: &FuncCode) -> bool {
     !code.has_fields && code.ops.len() <= 12 && matches!(code.ops.get(2), Some(Op::GetRestArgs(0))) && matches!(code.ops.get(3), Some(Op::SuperCallSpread))
 }
 
-unsafe fn proto_of_target(nt: &Obj) -> Option<Obj> {
+unsafe fn proto_of_target(vm: &Vm, nt: &Obj) -> Option<Obj> {
     let nd = &*nt.0.data.as_ptr();
     if !matches!(nd.class, crate::object::Class::Function(_)) {
         return None;
@@ -544,13 +544,18 @@ unsafe fn proto_of_target(nt: &Obj) -> Option<Obj> {
         }
         i
     };
-    match nd.props.val_at(i) {
+    let lazy = match nd.props.val_at(i) {
         Some(p) => match p.val().map(|v| v.view()) {
-            Some(View::Obj(o)) => Some(o.clone()),
-            _ => None,
+            Some(View::Obj(o)) => return Some(o.clone()),
+            Some(View::Empty) => true,
+            _ => false,
         },
-        None => None,
+        None => false,
+    };
+    if lazy {
+        return vm.materialize_proto(nt);
     }
+    None
 }
 
 pub(crate) unsafe fn construct_fast(vm: &mut Vm, f: &Obj, args: &[Value], nt: &Obj) -> Option<JsResult<Value>> {
@@ -565,7 +570,7 @@ pub(crate) unsafe fn construct_fast(vm: &mut Vm, f: &Obj, args: &[Value], nt: &O
     match c.kind {
         ClosureKind::Normal | ClosureKind::ClassConstructor => {
             let ff = code.fast.get()?;
-            let proto = proto_of_target(nt)?;
+            let proto = proto_of_target(vm, nt)?;
             let hint = CTOR_HINT.with(|h| h.replace(0));
             let cap = (code.ctor_cap.get() as usize).max(hint);
             let obj = Obj::with_inline(Some(proto), Class::Ordinary, if cap > 0 { cap } else { 4 });

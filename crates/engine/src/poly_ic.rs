@@ -306,7 +306,7 @@ pub unsafe fn exec_get(vm: *mut Vm, recv: &Value, e: &Ent) -> Option<JsResult<Va
     let h = verify(&*vm, recv, e)?;
     match e.kind {
         G_ABSENT => Some(Ok(Value::Undefined)),
-        G_DATA => h?.props.val_at(e.idx as usize)?.val().cloned().map(Ok),
+        G_DATA => h?.props.val_at(e.idx as usize)?.val().filter(|v| !v.is_empty()).cloned().map(Ok),
         G_GETTER => {
             let g = getter_of(h?, e)?;
             Some((*vm).call_obj(&g, recv, &[]))

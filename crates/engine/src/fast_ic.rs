@@ -132,7 +132,7 @@ fn class_ok(c: &Class) -> bool {
 
 fn data_at(d: &crate::object::ObjData, i: usize) -> Option<&Value> {
     match d.props.val_at(i) {
-        Some(p) => p.val(),
+        Some(p) => p.val().filter(|v| !v.is_empty()),
         _ => None,
     }
 }

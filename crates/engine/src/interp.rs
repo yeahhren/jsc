@@ -201,6 +201,7 @@ struct FnShapes {
     plain: &'static crate::shape::Shape,
     with_proto: &'static crate::shape::Shape,
     ctor: &'static crate::shape::Shape,
+    proto_key: PropKey,
 }
 
 thread_local! {
@@ -209,7 +210,7 @@ thread_local! {
         let plain = root.add_always(&PropKey::name("length")).add_always(&PropKey::name("name"));
         let with_proto = plain.add_always(&PropKey::name("prototype"));
         let ctor = root.add_always(&PropKey::name("constructor"));
-        FnShapes { plain, with_proto, ctor }
+        FnShapes { plain, with_proto, ctor, proto_key: PropKey::name("prototype") }
     };
 }
 
@@ -232,11 +233,7 @@ impl Vm {
         let nm = Prop::data(Value::Str(name), CONFIGURABLE);
         match kind {
             ClosureKind::Normal => {
-                let p = self.new_object();
-                FN_SHAPES.with(|s| {
-                    p.borrow_mut().props.init_shaped(s.ctor, [Prop::data(Value::Obj(f.clone()), HIDDEN)]);
-                    f.borrow_mut().props.init_shaped(s.with_proto, [len, nm, Prop::data(Value::Obj(p), WRITABLE)]);
-                });
+                FN_SHAPES.with(|s| f.borrow_mut().props.init_shaped(s.with_proto, [len, nm, Prop::data(Value::Empty, WRITABLE)]));
             }
             _ => FN_SHAPES.with(|s| f.borrow_mut().props.init_shaped(s.plain, [len, nm])),
         }
@@ -251,6 +248,42 @@ impl Vm {
             _ => {}
         }
         f
+    }
+
+    pub fn has_lazy_proto(f: &Obj) -> bool {
+        let d = f.borrow();
+        if !matches!(&d.class, Class::Function(k) if matches!(&**k, FuncKind::Closure(c) if c.kind == ClosureKind::Normal)) {
+            return false;
+        }
+        FN_SHAPES.with(|s| match d.props.get(&s.proto_key) {
+            Some(crate::property::PropRef::Stored(p)) => p.val().is_some_and(|v| v.is_empty()),
+            _ => false,
+        })
+    }
+
+    pub fn materialize_proto(&self, f: &Obj) -> Option<Obj> {
+        let realm = {
+            let d = f.borrow();
+            let Class::Function(k) = &d.class else { return None };
+            let FuncKind::Closure(c) = &**k else { return None };
+            if c.kind != ClosureKind::Normal {
+                return None;
+            }
+            c.realm
+        };
+        if !Vm::has_lazy_proto(f) {
+            return None;
+        }
+        let op = self.proto_in_realm(realm, &self.intr.object_proto);
+        let p = Obj::new(Some(op), Class::Ordinary);
+        FN_SHAPES.with(|s| {
+            p.borrow_mut().props.init_shaped(s.ctor, [Prop::data(Value::Obj(*f), HIDDEN)]);
+            let mut d = f.borrow_mut();
+            if let Some(v) = d.props.get_mut(&s.proto_key).and_then(|x| x.val_mut()) {
+                *v = Value::Obj(p);
+            }
+        });
+        Some(p)
     }
 
     pub fn proto_from_constructor(&mut self, nt: &Obj, default: &Obj) -> JsResult<Obj> {
@@ -269,6 +302,9 @@ impl Vm {
             }
         });
         if let Some(p) = direct {
+            return Ok(p);
+        }
+        if let Some(p) = self.materialize_proto(nt) {
             return Ok(p);
         }
         match self.get_str(nt, "prototype")?.view() {

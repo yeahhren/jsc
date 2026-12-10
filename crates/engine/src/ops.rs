@@ -184,6 +184,16 @@ impl Vm {
             }
         }
         let found = d.props.get(key).map(|p| p.to_prop());
+        if let (Class::Function(_), Some(fp)) = (&d.class, &found) {
+            if fp.val().is_some_and(|v| v.is_empty()) {
+                drop(d);
+                let flags = fp.flags;
+                return match self.materialize_proto(o) {
+                    Some(p) => Some(Prop::data(Value::Obj(p), flags)),
+                    None => found,
+                };
+            }
+        }
         if let (Class::MappedArguments(m), PropKey::Index(i), Some(fp)) = (&d.class, key, &found) {
             if fp.val().is_none() {
                 return found;
@@ -614,6 +624,7 @@ impl Vm {
         if o.is_proxy() {
             return crate::proxy::own_keys(self, o);
         }
+        self.materialize_proto(o);
         let d = o.borrow();
         let mut indices: Vec<u32> = Vec::new();
         if let Class::String(s) = &d.class {
