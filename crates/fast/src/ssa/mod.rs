@@ -78,11 +78,18 @@ pub fn build_graph(fc: &FuncCode, plan: &crate::plan::Plan, sites: &SiteAddrs, o
     passes::types::infer(&mut g);
     passes::types::specialize(&mut g);
     passes::types::infer(&mut g);
+    passes::types::strip_int_states(&mut g);
+    let gvn = overture_base::options().ssa_gvn;
+    if gvn {
+        passes::gvn::run(&mut g);
+    }
     if overture_base::options().ssa_licm {
         passes::licm::run(&mut g);
-        passes::types::infer(&mut g);
+        if gvn {
+            passes::gvn::run(&mut g);
+        }
     }
-    passes::types::strip_int_states(&mut g);
+    passes::types::infer(&mut g);
     if dump_on("types", &name) {
         eprintln!("{}", ir::print::print(&g, &format!("{name} after types")));
     }

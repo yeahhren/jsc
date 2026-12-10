@@ -134,6 +134,7 @@ define_options! {
     ssa_dump: Vec<String> = Vec::new(), "ssa.dump", "Print the SSA graph after these passes (all, build, rc, ...; separated by +)";
     ssa_off: Vec<String> = Vec::new(), "ssa.off", "SSA passes to skip (separated by +)";
     ssa_only: Vec<String> = Vec::new(), "ssa.only", "Compile only these functions with the SSA tier (names separated by +)";
+    ssa_gvn: bool = true, "ssa.gvn", "Value-number pure nodes and heap checks and loads across dominating blocks in the ssa tier, then drop dead ones";
     ssa_licm: bool = true, "ssa.licm", "Hoist loop-invariant checks and loads in the ssa tier";
     ssa_osr: bool = true, "ssa.osr", "Enter the ssa tier at hot loop headers";
     ssa_int: bool = true, "ssa.int", "Speculate integral add, sub and mul in the ssa tier and keep integral values in integer registers";

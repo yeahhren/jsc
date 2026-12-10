@@ -94,7 +94,7 @@ pub enum Repr {
     Bool,
 }
 
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub enum Kind {
     Const(u64),
     Param,
