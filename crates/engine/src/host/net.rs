@@ -344,47 +344,86 @@ thread_local! {
     static SCRATCH: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-pub fn try_read(a: &[Data]) -> OpResult {
-    let id = arg(a, 0).num()? as u32;
-    let max = match arg(a, 1) {
-        Data::Num(n) => (*n as usize).clamp(1, 1 << 20),
-        _ => 65536,
+fn num_arg(v: Option<&crate::value::Value>) -> Option<f64> {
+    match v.map(|x| x.view()) {
+        Some(crate::value::View::Num(n)) => Some(*n),
+        _ => None,
+    }
+}
+
+pub fn try_read_native(vm: &mut crate::vm::Vm, _: &crate::value::Value, args: &[crate::value::Value], _: Option<&crate::object::Obj>) -> crate::value::JsResult<crate::value::Value> {
+    let id = num_arg(args.first()).unwrap_or(0.0) as u32;
+    let max = num_arg(args.get(1)).map(|n| (n as usize).clamp(1, 1 << 20)).unwrap_or(65536);
+    let s = match stream(id, "read") {
+        Ok(s) => s,
+        Err(f) => return Err(vm.fault_value(f)),
     };
-    let s = stream(id, "read")?;
     s.ensure_nb();
-    SCRATCH.with(|b| {
+    let r = SCRATCH.with(|b| {
         let mut b = b.borrow_mut();
         if b.len() < max {
             b.resize(max, 0);
         }
         loop {
             match (&s.sock).read(&mut b[..max]) {
-                Ok(n) => return Ok(Data::Bytes(b[..n].to_vec())),
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return Ok(Data::Undef),
+                Ok(n) => return Ok(Some(b[..n].to_vec())),
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return Ok(None),
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(e) => return Err(net_fault(&e, "read")),
             }
         }
-    })
+    });
+    match r {
+        Ok(Some(bytes)) => vm.u8_value(&bytes),
+        Ok(None) => Ok(crate::value::Value::Undefined),
+        Err(f) => Err(vm.fault_value(f)),
+    }
 }
 
-pub fn try_write(a: &[Data]) -> OpResult {
-    let id = arg(a, 0).num()? as u32;
-    let (data, text): (&[u8], bool) = match arg(a, 1) {
-        Data::Bytes(b) => (b, false),
-        Data::Str(s) => (s.as_bytes(), true),
-        _ => return Err(Fault::type_error("expected a string or byte array argument")),
+thread_local! {
+    static WSCRATCH: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+pub fn try_write_native(vm: &mut crate::vm::Vm, _: &crate::value::Value, args: &[crate::value::Value], _: Option<&crate::object::Obj>) -> crate::value::JsResult<crate::value::Value> {
+    use crate::value::{Value, View};
+    let id = num_arg(args.first()).unwrap_or(0.0) as u32;
+    let data = args.get(1).cloned().unwrap_or(Value::Undefined);
+    let s = match stream(id, "write") {
+        Ok(s) => s,
+        Err(f) => return Err(vm.fault_value(f)),
     };
-    let s = stream(id, "write")?;
     s.ensure_nb();
+    let r = if let Some(b) = crate::builtins::stdnative::bytes_of(&data) {
+        write_nb(&s, b, false)
+    } else if data.as_object().is_some_and(|o| matches!(o.borrow().class, crate::object::Class::Array)) {
+        Err(Fault::type_error("expected a string or byte array argument"))
+    } else {
+        let js = match data.view() {
+            View::Str(x) => x.clone(),
+            _ => vm.to_string(&data)?,
+        };
+        WSCRATCH.with(|w| {
+            let mut w = w.borrow_mut();
+            w.clear();
+            crate::builtins::stdnative::codec::utf8_encode_into(js.units(), &mut w);
+            write_nb(&s, &w, true)
+        })
+    };
+    match r {
+        Ok(n) => Ok(Value::Num(n)),
+        Err(f) => Err(vm.fault_value(f)),
+    }
+}
+
+fn write_nb(s: &Conn, data: &[u8], text: bool) -> Result<f64, Fault> {
     if data.is_empty() {
-        return Ok(Data::Num(if text { -1.0 } else { 0.0 }));
+        return Ok(if text { -1.0 } else { 0.0 });
     }
     loop {
         match (&s.sock).write(data) {
-            Ok(n) if text && n == data.len() => return Ok(Data::Num(-(n as f64) - 1.0)),
-            Ok(n) => return Ok(Data::Num(n as f64)),
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return Ok(Data::Num(0.0)),
+            Ok(n) if text && n == data.len() => return Ok(-(n as f64) - 1.0),
+            Ok(n) => return Ok(n as f64),
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return Ok(0.0),
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(e) => return Err(net_fault(&e, "write")),
         }

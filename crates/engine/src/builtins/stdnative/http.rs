@@ -9,6 +9,8 @@ pub fn plain(name: &str) -> Option<(Native, u32, &'static str)> {
         "http.badValue" => (bad_value, 1, "badValue"),
         "http.utf8len" => (utf8_len, 1, "utf8len"),
         "http.snapHeaders" => (snap_headers, 1, "snapHeaders"),
+        "net.tryRead" => (crate::host::try_read_native, 2, "tryRead"),
+        "net.tryWrite" => (crate::host::try_write_native, 2, "tryWrite"),
         _ => return None,
     })
 }

@@ -11,6 +11,7 @@ mod wasm;
 #[cfg(feature = "ffi")]
 pub use ffi::register_builtin_library;
 mod net;
+pub use net::{try_read_native, try_write_native};
 mod reactor;
 #[cfg(feature = "sqlite")]
 mod sqlite;
