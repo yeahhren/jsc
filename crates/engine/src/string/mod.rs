@@ -27,6 +27,9 @@ struct Header {
 
 const HEADER: usize = std::mem::size_of::<Header>();
 const GROW_MIN: usize = 32;
+const VIEW_MIN: usize = 16;
+const RETAIN_BIG: usize = 64 * 1024;
+const ROPE_MIN: usize = 32;
 
 #[repr(C)]
 struct Handle {
@@ -338,7 +341,61 @@ impl JsStr {
 
     #[inline]
     pub fn repr(&self) -> Repr<'_> {
-        unsafe { handle_repr(self.h()) }
+        let h = self.h();
+        if h.meta.get() & M_ROPE != 0 {
+            self.flatten();
+        }
+        unsafe { handle_repr(h) }
+    }
+
+    #[inline(always)]
+    pub fn is_rope(&self) -> bool {
+        self.h().meta.get() & M_ROPE != 0
+    }
+
+    fn rope(&self, other: &JsStr, wide: bool, total: usize) -> JsStr {
+        let (l, r) = (self.clone(), other.clone());
+        let (la, ra) = (l.addr(), r.addr());
+        std::mem::forget(l);
+        std::mem::forget(r);
+        let meta = M_ROPE | if wide { M_WIDE } else { 0 };
+        JsStr { ptr: new_handle(Handle { rc: Cell::new(1), len: total as u32, meta: Cell::new(meta), data: Cell::new(la as *const u8), owner: Cell::new(ra) }) }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn flatten(&self) {
+        let h = self.h();
+        let wide = h.meta.get() & M_WIDE != 0;
+        let w = wide as usize;
+        let n = h.len as usize;
+        let (l, r) = (h.data.get() as usize, h.owner.get());
+        let ll = unsafe { (*(l as *const Handle)).len as usize };
+        let cap = if n >= GROW_MIN && (n - ll) * 8 <= ll { n + n / 2 } else { n };
+        let buf = alloc_buf(cap << w);
+        let d = buf_data(buf.as_ptr());
+        unsafe {
+            buf.as_ref().used.set((n << w) as u32);
+            let mut work: Vec<(usize, usize)> = vec![(l, 0), (r, ll)];
+            while let Some((p, off)) = work.pop() {
+                let c = &*(p as *const Handle);
+                if c.meta.get() & M_ROPE != 0 {
+                    let cl = c.data.get() as usize;
+                    let cll = (*(cl as *const Handle)).len as usize;
+                    work.push((cl, off));
+                    work.push((c.owner.get(), off + cll));
+                } else {
+                    write_repr(d.add(off << w), wide, handle_repr(c));
+                }
+            }
+        }
+        h.data.set(d);
+        h.owner.set(buf.as_ptr() as usize);
+        h.meta.set(h.meta.get() & !M_ROPE);
+        unsafe {
+            release_handle(l);
+            release_handle(r);
+        }
     }
 
     pub fn units(&self) -> Cow<'_, [u16]> {
@@ -374,18 +431,23 @@ impl JsStr {
         let total = self.len() + other.len();
         let w = wide as usize;
         let sh = self.h();
-        if self.is_wide() == wide {
+        if self.is_wide() == wide && !self.is_rope() {
             let buf = sh.owner.get() as *const Header;
             unsafe {
                 let b = &*buf;
-                if sh.data.get() == buf_data(buf) as *const u8 && b.used.get() as usize == self.len() << w && total << w <= b.cap as usize {
-                    write_repr(buf_data(buf).add(self.len() << w), wide, other.repr());
-                    b.used.set((total << w) as u32);
+                let off = sh.data.get() as usize - buf_data(buf) as usize;
+                let used = b.used.get() as usize;
+                if off + (self.len() << w) == used && off + (total << w) <= b.cap as usize {
+                    write_repr(buf_data(buf).add(used), wide, other.repr());
+                    b.used.set((off + (total << w)) as u32);
                     b.rc.set(b.rc.get() + 1);
                     let meta = if wide { M_WIDE } else { 0 };
                     return JsStr { ptr: new_handle(Handle { rc: Cell::new(1), len: total as u32, meta: Cell::new(meta), data: Cell::new(sh.data.get()), owner: Cell::new(buf as usize) }) };
                 }
             }
+        }
+        if total >= ROPE_MIN {
+            return self.rope(other, wide, total);
         }
         let cap = if total >= GROW_MIN && other.len() * 8 <= self.len() { total + total / 2 } else { total };
         let (s, d) = Self::fresh(total, cap, wide);
@@ -397,7 +459,27 @@ impl JsStr {
     }
 
     pub fn slice(&self, start: usize, end: usize) -> JsStr {
-        Self::from_repr(self.repr().sub(start, end))
+        let n = end.saturating_sub(start);
+        if n == self.len() && start == 0 {
+            return self.clone();
+        }
+        let r = self.repr();
+        if n < VIEW_MIN {
+            return Self::from_repr(r.sub(start, end));
+        }
+        let h = self.h();
+        let w = r.is_wide() as usize;
+        let buf = h.owner.get() as *const Header;
+        unsafe {
+            let b = &*buf;
+            if b.cap as usize >= RETAIN_BIG && (n << w) * 16 < b.cap as usize {
+                return Self::from_repr(r.sub(start, end));
+            }
+            assert!(end <= self.len());
+            b.rc.set(b.rc.get() + 1);
+            let meta = h.meta.get() & M_WIDE;
+            JsStr { ptr: new_handle(Handle { rc: Cell::new(1), len: n as u32, meta: Cell::new(meta), data: Cell::new(h.data.get().add(start << w)), owner: Cell::new(buf as usize) }) }
+        }
     }
 
     pub fn to_rust(&self) -> String {
@@ -436,11 +518,12 @@ impl JsStr {
 
     pub fn ptr_eq(&self, other: &JsStr) -> bool {
         let (a, b) = (self.h(), other.h());
-        std::ptr::eq(a, b) || (a.data.get() == b.data.get() && a.len == b.len && a.meta.get() & M_WIDE == b.meta.get() & M_WIDE)
+        std::ptr::eq(a, b) || ((a.meta.get() | b.meta.get()) & M_ROPE == 0 && a.data.get() == b.data.get() && a.len == b.len && a.meta.get() & M_WIDE == b.meta.get() & M_WIDE)
     }
 
     #[inline(always)]
     pub fn data_addr(&self) -> usize {
+        self.repr();
         self.h().data.get() as usize
     }
 
@@ -651,14 +734,48 @@ impl Drop for JsStr {
 impl JsStr {
     #[inline(never)]
     fn drop_slow(&mut self) {
-        let h = self.h();
-        let owner = h.owner.get();
-        if h.meta.get() & M_ATOM != 0 {
-            let p = self.addr();
-            ATOMS.with(|a| unsafe { (*a.get()).remove(p) });
+        unsafe { destroy(self.addr()) }
+    }
+}
+
+unsafe fn release_handle(p: usize) {
+    let h = &*(p as *const Handle);
+    let n = h.rc.get() - 1;
+    if n == 0 {
+        destroy(p);
+    } else {
+        h.rc.set(n);
+    }
+}
+
+unsafe fn destroy(p: usize) {
+    let mut stack: Vec<usize> = Vec::new();
+    let mut cur = p;
+    loop {
+        let h = &*(cur as *const Handle);
+        let m = h.meta.get();
+        let (a, b) = (h.data.get() as usize, h.owner.get());
+        if m & M_ATOM != 0 {
+            ATOMS.with(|t| (*t.get()).remove(cur));
         }
-        free_handle(self.addr() as *mut Handle);
-        release_buf(owner as *const Header);
+        free_handle(cur as *mut Handle);
+        if m & M_ROPE != 0 {
+            for c in [a, b] {
+                let ch = &*(c as *const Handle);
+                let n = ch.rc.get() - 1;
+                if n == 0 {
+                    stack.push(c);
+                } else {
+                    ch.rc.set(n);
+                }
+            }
+        } else {
+            release_buf(b as *const Header);
+        }
+        match stack.pop() {
+            Some(x) => cur = x,
+            None => break,
+        }
     }
 }
 
