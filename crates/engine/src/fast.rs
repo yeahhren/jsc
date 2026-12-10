@@ -702,6 +702,18 @@ pub unsafe extern "C" fn ov_f_env_enter(vm: *mut Vm, ctx: *const FastCtx, out: *
     let c = code(ctx);
     let cenv = (*(*ctx).env).clone();
     let env = Env::new(c.fn_layout.clone(), cenv);
+    std::ptr::write(out, env_word(env));
+    let st = ov_f_env_specials(vm, ctx, env.word() as usize, exc);
+    if st != 0 {
+        std::ptr::write(out, 0);
+    }
+    st
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ov_f_env_specials(vm: *mut Vm, ctx: *const FastCtx, cur: usize, exc: *mut Value) -> u32 {
+    let c = code(ctx);
+    let env = *env_borrowed(cur);
     let this = &*(*ctx).this;
     let r: JsResult<()> = (|| {
         if let Some(s) = c.this_slot {
@@ -739,12 +751,8 @@ pub unsafe extern "C" fn ov_f_env_enter(vm: *mut Vm, ctx: *const FastCtx, out: *
         env.set(s as usize, h);
     }
     match r {
-        Ok(()) => {
-            std::ptr::write(out, env_word(env));
-            0
-        }
+        Ok(()) => 0,
         Err(e) => {
-            std::ptr::write(out, 0);
             std::ptr::write(exc, e);
             1
         }
@@ -1183,6 +1191,7 @@ fn symbols_core() -> Vec<(&'static str, usize)> {
         ("ov_f_supercall", ov_f_supercall as usize),
         ("ov_f_tdz", ov_f_tdz as usize),
         ("ov_f_env_enter", ov_f_env_enter as usize),
+        ("ov_f_env_specials", ov_f_env_specials as usize),
         ("ov_f_env_push", ov_f_env_push as usize),
         ("ov_f_env_pop", ov_f_env_pop as usize),
         ("ov_f_env_copy", ov_f_env_copy as usize),
