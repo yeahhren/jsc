@@ -520,11 +520,31 @@ pub fn build(code: &FuncCode) -> Option<Plan> {
     build_with(code, &[])
 }
 
-fn fail(line: u32, name: &str) -> Option<Plan> {
+thread_local! {
+    static WHY: std::cell::Cell<(&'static str, usize)> = const { std::cell::Cell::new(("malformed", 0)) };
+}
+
+fn fail(why: &'static str, pc: usize) -> Option<Plan> {
+    WHY.with(|w| w.set((why, pc)));
     if std::env::var_os("OV_PLAN_FAIL").is_some() {
-        eprintln!("plan-fail line {line} {name}");
+        eprintln!("plan-fail {why} at pc {pc}");
     }
     None
+}
+
+pub fn reject_reason(code: &FuncCode) -> Option<String> {
+    if build(code).is_some() {
+        return None;
+    }
+    let (why, pc) = WHY.with(|w| w.get());
+    Some(match why {
+        "kind" => format!("kind {:?}", code.kind),
+        "unsupported op" | "stack underflow" | "stack or scope mismatch at merge" | "stack or scope mismatch at handler" => match code.ops.get(pc) {
+            Some(op) => format!("{why}: {}", format!("{op:?}").split('(').next().unwrap_or("")),
+            None => why.to_string(),
+        },
+        _ => why.to_string(),
+    })
 }
 
 pub fn resumable(code: &FuncCode) -> bool {
@@ -533,35 +553,39 @@ pub fn resumable(code: &FuncCode) -> bool {
 
 pub fn build_with(code: &FuncCode, hints: &[u8]) -> Option<Plan> {
     let lazy = LAZY.with(|l| l.replace(false));
+    WHY.with(|w| w.set(("malformed", 0)));
     match code.kind {
         ClosureKind::Normal | ClosureKind::Arrow | ClosureKind::Method | ClosureKind::ClassConstructor | ClosureKind::DerivedConstructor => {}
         _ if resumable(code) => {}
-        _ => return fail(line!(), &code.name.to_string()),
+        _ => return fail("kind", 0),
     }
     if !resumable(code) && code.ops.iter().any(|o| matches!(o, Op::Yield | Op::Await | Op::GeneratorStart)) {
-        return fail(line!(), &code.name.to_string());
+        return fail("suspend in non-resumable", 0);
     }
     if resumable(code) {
         let starts = code.ops.iter().filter(|o| matches!(o, Op::GeneratorStart)).count();
         if starts != matches!(code.kind, ClosureKind::Generator | ClosureKind::AsyncGenerator) as usize {
-            return fail(line!(), &code.name.to_string());
+            return fail("generator start count", 0);
         }
         if code.kind == ClosureKind::AsyncGenerator && code.ops.iter().any(|o| matches!(o, Op::YieldDelegate)) {
-            return fail(line!(), &code.name.to_string());
+            return fail("yield* in async generator", 0);
         }
         if let Some(gs) = code.ops.iter().position(|o| matches!(o, Op::GeneratorStart | Op::Await)) {
             if code.ops.iter().enumerate().any(|(pc, o)| pc > gs && matches!(o, Op::GetArg(_) | Op::GetRestArgs(_) | Op::CreateArguments)) {
-                return fail(line!(), &code.name.to_string());
+                return fail("arguments after first suspension", 0);
             }
         }
     }
     let args_ok = code.args_slot.is_none() || code.param_slots.is_empty() || code.strict || !code.simple_params;
-    if !args_ok || (code.has_fields && code.kind != ClosureKind::ClassConstructor) {
-        return fail(line!(), &code.name.to_string());
+    if !args_ok {
+        return fail("mapped arguments object", 0);
+    }
+    if code.has_fields && code.kind != ClosureKind::ClassConstructor {
+        return fail("derived constructor with fields", 0);
     }
     let n = code.ops.len();
     if n == 0 {
-        return fail(line!(), &code.name.to_string());
+        return fail("empty body", 0);
     }
     let mut depth = vec![-1i32; n];
     let mut scopes: Vec<Vec<usize>> = vec![Vec::new(); n];
@@ -585,10 +609,10 @@ pub fn build_with(code: &FuncCode, hints: &[u8]) -> Option<Plan> {
     let mut max_depth = 0usize;
     while let Some(pc) = work.pop() {
         let op = &code.ops[pc];
-        let Some((pops, pushes)) = effect(op) else { return fail(line!(), &code.name.to_string()) };
+        let Some((pops, pushes)) = effect(op) else { return fail("unsupported op", pc) };
         let d = depth[pc] as usize;
         if d < pops {
-            return fail(line!(), &code.name.to_string());
+            return fail("stack underflow", pc);
         }
         let nd = d - pops + pushes;
         max_depth = max_depth.max(nd).max(d);
@@ -601,7 +625,7 @@ pub fn build_with(code: &FuncCode, hints: &[u8]) -> Option<Plan> {
             Op::TryStart(_) => hc.push(pc),
             Op::TryEnd => {
                 if hc.pop().is_none() {
-                    return fail(line!(), &code.name.to_string());
+                    return fail("unbalanced try end", pc);
                 }
             }
             Op::PushScope(l) => {
@@ -616,23 +640,23 @@ pub fn build_with(code: &FuncCode, hints: &[u8]) -> Option<Plan> {
             }
             Op::PopScope => {
                 if sc.len() <= 1 {
-                    return fail(line!(), &code.name.to_string());
+                    return fail("scope underflow", pc);
                 }
                 sc.pop();
             }
             Op::GetVar(h, s) | Op::SetVar(h, s) | Op::InitVar(h, s) => {
                 if let Ok(sid) = resolve(&sc, *h) {
                     let b = *base.get(&sid)?;
-                    let total = if sid == FN_SID { fn_slots } else { code.layouts[match &code.ops[sid] { Op::PushScope(l) => *l as usize, _ => return fail(line!(), &code.name.to_string()) }].names.len() };
+                    let total = if sid == FN_SID { fn_slots } else { code.layouts[match &code.ops[sid] { Op::PushScope(l) => *l as usize, _ => return fail("bad scope", pc) }].names.len() };
                     let _ = b;
                     if *s as usize >= total {
-                        return fail(line!(), &code.name.to_string());
+                        return fail("var slot out of range", pc);
                     }
                 }
             }
             Op::Str(i) | Op::GetGlobal(i) | Op::SetGlobal(i) | Op::GetProp(i) | Op::SetProp(i) => {
                 if *i as usize >= code.strs.len() {
-                    return fail(line!(), &code.name.to_string());
+                    return fail("string index out of range", pc);
                 }
             }
             _ => {}
@@ -678,7 +702,7 @@ pub fn build_with(code: &FuncCode, hints: &[u8]) -> Option<Plan> {
         }
         if let Some(t) = target_of(op) {
             if t as usize >= n {
-                return fail(line!(), &code.name.to_string());
+                return fail("jump target out of range", pc);
             }
             leaders[t as usize] = true;
         }
@@ -687,7 +711,7 @@ pub fn build_with(code: &FuncCode, hints: &[u8]) -> Option<Plan> {
         }
         for (s, sd) in succs {
             if s >= n {
-                return fail(line!(), &code.name.to_string());
+                return fail("successor out of range", pc);
             }
             if depth[s] == -1 {
                 depth[s] = sd;
@@ -695,7 +719,7 @@ pub fn build_with(code: &FuncCode, hints: &[u8]) -> Option<Plan> {
                 hs[s] = hc.clone();
                 work.push(s);
             } else if depth[s] != sd || scopes[s] != sc || hs[s] != hc {
-                return fail(line!(), &code.name.to_string());
+                return fail("stack or scope mismatch at merge", s);
             }
         }
         if let Op::TryStart(t) = op {
@@ -709,7 +733,7 @@ pub fn build_with(code: &FuncCode, hints: &[u8]) -> Option<Plan> {
                 hs[s] = outer;
                 work.push(s);
             } else if depth[s] != sd || scopes[s] != sc || hs[s] != outer {
-                return fail(line!(), &code.name.to_string());
+                return fail("stack or scope mismatch at handler", s);
             }
         }
     }
@@ -732,14 +756,26 @@ pub fn build_with(code: &FuncCode, hints: &[u8]) -> Option<Plan> {
         }
     }
     if env_mode && code.args_slot.is_some() {
-        return fail(line!(), &code.name.to_string());
+        return fail("captured env with arguments object", 0);
     }
     if code.kind == ClosureKind::DerivedConstructor {
         let binds = code.ops.iter().enumerate().filter(|(pc, o)| depth[*pc] >= 0 && matches!(o, Op::BindThis(..))).count();
         let outer = code.ops.iter().enumerate().any(|(pc, o)| depth[pc] >= 0 && matches!(o, Op::BindThis(h, _) if *h != 0));
         let looped = code.ops.iter().enumerate().any(|(pc, o)| depth[pc] >= 0 && matches!(o, Op::Jump(t) | Op::JumpIfFalse(t) | Op::JumpIfTrue(t) | Op::JumpIfFalseKeep(t) | Op::JumpIfTrueKeep(t) | Op::JumpIfNotNullishKeep(t) | Op::JumpIfNotUndefinedKeep(t) if (*t as usize) <= pc));
-        if binds != 1 || outer || looped || code.this_slot.is_none() || code.has_fields {
-            return fail(line!(), &code.name.to_string());
+        if binds != 1 {
+            return fail("derived constructor super() count", 0);
+        }
+        if outer {
+            return fail("derived constructor super() in arrow", 0);
+        }
+        if looped {
+            return fail("derived constructor with loop", 0);
+        }
+        if code.this_slot.is_none() {
+            return fail("derived constructor without this slot", 0);
+        }
+        if code.has_fields {
+            return fail("derived constructor with fields", 0);
         }
     }
     let reg_sids = if env_mode { reg_scopes(code, &depth, &scopes) } else { Vec::new() };

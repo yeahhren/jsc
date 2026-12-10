@@ -169,6 +169,9 @@ impl NativeJit {
                     }
                 }
             }
+            if fid.is_none() {
+                crate::fast::report_fallback(code, "jit");
+            }
             fast_ids.push(fid);
         }
         self.module.finalize_definitions()?;

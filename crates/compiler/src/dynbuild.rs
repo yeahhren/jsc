@@ -51,6 +51,7 @@ pub fn native_object(root: &Rc<FuncCode>, image: &[u8], inline_targets: &[Vec<us
     let definable: Vec<bool> = all.iter().map(|c| crate::fast::definable(c)).collect();
     for (i, ok) in definable.iter().enumerate() {
         if !*ok {
+            crate::fast::report_fallback(&all[i], "aot");
             overture_base::log::debug("aot", format_args!("fn#{i} {} is not natively definable (interpreted)", all[i].name.to_string()));
             let mut why: Vec<String> = Vec::new();
             let c = &all[i];
@@ -107,6 +108,9 @@ pub fn native_object(root: &Rc<FuncCode>, image: &[u8], inline_targets: &[Vec<us
             let sd = crate::fast::SiteData { calls, globals, props, flag, hot, prof, shapes: if have_shapes { Some(shape_tab) } else { None }, pred: prediction.funcs.get(i).cloned() };
             let sites = crate::fast::Sites::Packed(&sd);
             let done = crate::fast::define(&mut module, &mut ctx, &mut fbc, fid, &helpers, code, cc, frontend, Some(&sites), &targets, crate::fast::Mode::Fast)?;
+            if !done {
+                crate::fast::report_fallback(code, "aot-emit");
+            }
             if done {
                 fast = Some(fid);
                 variants.push((i, fid));

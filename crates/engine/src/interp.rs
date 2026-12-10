@@ -103,7 +103,37 @@ impl Drop for FrameGuard {
     }
 }
 
+fn note_interpreted(code: &FuncCode) {
+    thread_local! {
+        static ON: bool = overture_base::log::enabled(overture_base::log::Level::Debug, "fallback");
+        static COUNTS: std::cell::RefCell<std::collections::HashMap<usize, u64>> = std::cell::RefCell::new(std::collections::HashMap::new());
+    }
+    if !ON.with(|o| *o) {
+        return;
+    }
+    let n = COUNTS.with(|c| {
+        let mut c = c.borrow_mut();
+        let e = c.entry(code as *const FuncCode as usize).or_insert(0);
+        *e += 1;
+        *e
+    });
+    let mut p = 1u64;
+    while p < n {
+        p *= 10;
+    }
+    if p != n {
+        return;
+    }
+    let at = (code.span.0 as usize).min(code.source.len());
+    let line = code.source.as_bytes()[..at].iter().filter(|b| **b == b'\n').count() + 1;
+    let name = code.name.to_string();
+    overture_base::log::debug("fallback", format_args!("interpreted call #{n} {}@{}:{} kind={:?}", if name.is_empty() { "<anon>" } else { &name }, code.origin, line, code.kind));
+}
+
 pub fn run(vm: &mut Vm, f: &mut Frame) -> JsResult<Flow> {
+    if f.pc == 0 {
+        note_interpreted(&f.code);
+    }
     let _guard = FrameGuard(vm as *mut Vm);
     vm.frames.push((f as *const Frame, &_guard as *const FrameGuard as usize));
     if let Some(n) = f.code.native.get() {

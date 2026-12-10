@@ -280,6 +280,21 @@ pub fn eligible(code: &FuncCode) -> bool {
     plan::build(code).is_some()
 }
 
+pub fn site_of(code: &FuncCode) -> String {
+    let at = (code.span.0 as usize).min(code.source.len());
+    let line = code.source.as_bytes()[..at].iter().filter(|b| **b == b'\n').count() + 1;
+    let name = code.name.to_string();
+    format!("{}@{}:{}", if name.is_empty() { "<anon>" } else { &name }, code.origin, line)
+}
+
+pub fn report_fallback(code: &FuncCode, stage: &str) {
+    if !overture_base::log::enabled(overture_base::log::Level::Info, "fallback") {
+        return;
+    }
+    let why = plan::reject_reason(code).unwrap_or_else(|| if plan::build(code).is_some_and(|p| p.env_mode) && layout().is_none() { "env without layout".into() } else { "emitter refused".into() });
+    overture_base::log::info("fallback", format_args!("{stage} {} kind={:?} ops={}: {why}", site_of(code), code.kind, code.ops.len()));
+}
+
 pub fn definable(code: &FuncCode) -> bool {
     match plan::build(code) {
         Some(p) => !(p.env_mode && layout().is_none()),
