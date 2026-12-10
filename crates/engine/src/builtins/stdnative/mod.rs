@@ -1,6 +1,7 @@
 pub mod buffer;
 pub mod codec;
 pub mod events;
+pub mod qs;
 pub mod text;
 
 use crate::builtins::arraybuffer::{BufferData, ViewData};
@@ -21,7 +22,7 @@ pub fn make(vm: &mut Vm, name: &str) -> Option<Obj> {
 }
 
 fn plain(name: &str) -> Option<(Native, u32, &'static str)> {
-    buffer::plain(name).or_else(|| text::plain(name)).or_else(|| events::plain(name))
+    buffer::plain(name).or_else(|| text::plain(name)).or_else(|| events::plain(name)).or_else(|| qs::plain(name))
 }
 
 pub fn view_bytes<'a>(v: &ViewData) -> Option<&'a mut [u8]> {

@@ -1,43 +1,116 @@
 "use strict";
-const unreserved = /[A-Za-z0-9\-_.!~*'()]/;
-function escape(s) {
-  s = typeof s === "string" ? s : String(s);
-  let out = "";
-  const bytes = __host.op("text.utf8encode")(s);
-  for (let i = 0; i < bytes.length; i++) {
-    const b = bytes[i];
-    out += b < 128 && unreserved.test(String.fromCharCode(b)) ? String.fromCharCode(b) : "%" + (b < 16 ? "0" : "") + b.toString(16).toUpperCase();
+const N = __host.fn;
+const qsEscape = N("qs.escape");
+const qsUnescape = N("qs.unescape");
+const nParse = N("qs.parse");
+const nStringify = N("qs.stringify");
+
+const unhex = (c) => (c >= 48 && c <= 57 ? c - 48 : c >= 65 && c <= 70 ? c - 55 : c >= 97 && c <= 102 ? c - 87 : -1);
+
+function unescapeBuffer(s, decodeSpaces) {
+  const out = Buffer.allocUnsafe(s.length);
+  let index = 0;
+  let outIndex = 0;
+  let currentChar;
+  let hexHigh;
+  let hexLow;
+  const maxLength = s.length - 2;
+  let hasHex = false;
+  while (index < s.length) {
+    currentChar = s.charCodeAt(index);
+    if (currentChar === 43 && decodeSpaces) {
+      out[outIndex++] = 32;
+      index++;
+      continue;
+    }
+    if (currentChar === 37 && index < maxLength) {
+      currentChar = s.charCodeAt(++index);
+      hexHigh = unhex(currentChar);
+      if (!(hexHigh >= 0)) {
+        out[outIndex++] = 37;
+        continue;
+      } else {
+        hexLow = unhex(s.charCodeAt(++index));
+        if (!(hexLow >= 0)) {
+          out[outIndex++] = 37;
+          index--;
+        } else {
+          hasHex = true;
+          currentChar = hexHigh * 16 + hexLow;
+        }
+      }
+    }
+    out[outIndex++] = currentChar;
+    index++;
   }
-  return out;
+  return hasHex ? out.slice(0, outIndex) : out;
 }
-function unescape(s) { try { return decodeURIComponent(s); } catch { return s.replace(/%([0-9a-fA-F]{2})/g, (m, h) => String.fromCharCode(parseInt(h, 16))); } }
-function stringify(obj, sep = "&", eq = "=", opts) {
-  const esc = (opts && opts.encodeURIComponent) || escape;
-  if (obj === null || typeof obj !== "object") return "";
-  const prim = (v) => (typeof v === "string" ? v : typeof v === "number" && isFinite(v) ? "" + v : typeof v === "bigint" ? "" + v : typeof v === "boolean" ? (v ? "true" : "false") : "");
-  const out = [];
-  for (const k of Object.keys(obj)) {
-    const v = obj[k];
-    if (Array.isArray(v)) for (const x of v) out.push(esc(prim(k)) + eq + esc(prim(x)));
-    else out.push(esc(prim(k)) + eq + esc(prim(v)));
+
+function stringifyPrimitive(v) {
+  if (typeof v === "string") return v;
+  if (typeof v === "number" && isFinite(v)) return "" + v;
+  if (typeof v === "bigint") return "" + v;
+  if (typeof v === "boolean") return v ? "true" : "false";
+  return "";
+}
+
+function encodeStringified(v, encode) {
+  if (typeof v === "string") return v.length ? encode(v) : "";
+  if (typeof v === "number" && isFinite(v)) return Math.abs(v) < 1e21 ? "" + v : encode("" + v);
+  if (typeof v === "bigint") return "" + v;
+  if (typeof v === "boolean") return v ? "true" : "false";
+  return "";
+}
+
+function encodeStringifiedCustom(v, encode) {
+  return encode(stringifyPrimitive(v));
+}
+
+function stringify(obj, sep, eq, options) {
+  sep = sep || "&";
+  eq = eq || "=";
+  let encode = module.exports.escape;
+  if (options && typeof options.encodeURIComponent === "function") encode = options.encodeURIComponent;
+  if (encode === qsEscape && typeof sep === "string" && typeof eq === "string") return nStringify(obj, sep, eq);
+  const convert = encode === qsEscape ? encodeStringified : encodeStringifiedCustom;
+  if (obj !== null && typeof obj === "object") {
+    const keys = Object.keys(obj);
+    const len = keys.length;
+    let fields = "";
+    for (let i = 0; i < len; ++i) {
+      const k = keys[i];
+      const v = obj[k];
+      let ks = convert(k, encode);
+      ks += eq;
+      if (Array.isArray(v)) {
+        const vlen = v.length;
+        if (vlen === 0) continue;
+        if (fields) fields += sep;
+        for (let j = 0; j < vlen; ++j) {
+          if (j) fields += sep;
+          fields += ks;
+          fields += convert(v[j], encode);
+        }
+      } else {
+        if (fields) fields += sep;
+        fields += ks;
+        fields += convert(v, encode);
+      }
+    }
+    return fields;
   }
-  return out.join(sep);
+  return "";
 }
-function parse(qs, sep = "&", eq = "=", opts) {
-  const out = Object.create(null);
-  if (typeof qs !== "string" || qs.length === 0) return out;
-  const dec = (opts && opts.decodeURIComponent) || unescape;
-  let max = opts && typeof opts.maxKeys === "number" ? opts.maxKeys : 1000;
-  let parts = qs.split(sep);
-  if (max > 0 && parts.length > max) parts = parts.slice(0, max);
-  for (const part of parts) {
-    if (part === "") continue;
-    const i = part.indexOf(eq);
-    const k = dec((i >= 0 ? part.slice(0, i) : part).replace(/\+/g, " "));
-    const v = i >= 0 ? dec(part.slice(i + eq.length).replace(/\+/g, " ")) : "";
-    if (k in out) { if (Array.isArray(out[k])) out[k].push(v); else out[k] = [out[k], v]; }
-    else out[k] = v;
-  }
-  return out;
+
+function parse(qs, sep, eq, options) {
+  if (typeof qs !== "string" || qs.length === 0) return Object.create(null);
+  const s = !sep ? undefined : String(sep);
+  const e = !eq ? undefined : String(eq);
+  let pairs = 1000;
+  if (options && typeof options.maxKeys === "number") pairs = options.maxKeys > 0 ? options.maxKeys : -1;
+  let decode = module.exports.unescape;
+  if (options && typeof options.decodeURIComponent === "function") decode = options.decodeURIComponent;
+  return nParse(qs, s, e, pairs, decode === qsUnescape ? undefined : decode, module.exports.unescape);
 }
-module.exports = { stringify, parse, escape, unescape, encode: stringify, decode: parse };
+
+module.exports = { unescapeBuffer, unescape: qsUnescape, escape: qsEscape, stringify, encode: stringify, parse, decode: parse };
