@@ -174,8 +174,10 @@ Object.assign(process, {
     if (typeof type === "object" && type) { code = type.code; type = type.type; }
     const w = warning instanceof Error ? warning : Object.assign(new Error(String(warning)), { name: type || "Warning" });
     if (code) w.code = code;
-    if (process.emit("warning", w)) return;
-    if (!process.noProcessWarnings) op("io.stderr")("(overture:" + process.pid + ") " + (w.code ? "[" + w.code + "] " : "") + w.name + ": " + w.message + "\n");
+    process.nextTick(() => {
+      process.emit("warning", w);
+      if (!process.noProcessWarnings) op("io.stderr")("(overture:" + process.pid + ") " + (w.code ? "[" + w.code + "] " : "") + w.name + ": " + w.message + "\n");
+    });
   },
   exit(code) {
     if (code !== undefined) exitCode = code;
