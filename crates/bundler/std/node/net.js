@@ -6,7 +6,7 @@ const EventEmitter = require("node:events");
 const READ_SIZE = 65536;
 const WRITE_SIZE = 262144;
 const IO_READ = 1, IO_WRITE = 2, IO_EOF = 4, IO_FAIL = 8;
-const ioWatch = H.watch, ioInterest = H.interest, ioUnwatch = H.unwatch, ioRef = H.watchRef, sockWrite = H.sockWrite;
+const ioWatch = H.watch, ioInterest = H.interest, ioUnwatch = H.unwatch, ioRef = H.watchRef, sockWrite = H.sockWrite, httpMode = H.httpMode;
 const tick1 = H.tick1;
 
 const op = {
@@ -71,7 +71,7 @@ class Socket extends Duplex {
     this.remoteAddress = undefined; this.remotePort = undefined; this.remoteFamily = undefined;
     this.localAddress = undefined; this.localPort = undefined; this.localFamily = undefined;
     this._timeout = 0; this._timer = null; this._last = 0;
-    this._wk = -1; this._io = 0; this._wb = null; this._wo = 0; this._wcb = null;
+    this._wk = -1; this._io = 0; this._wb = null; this._wo = 0; this._wcb = null; this._http = null; this._onFlushed = null; this._due = 0;
     this.allowHalfOpen = !!options.allowHalfOpen;
     this.on("end", onReadableStreamEnd);
     if (options._handle !== undefined) this._attach(options._handle, options._local, options._peer);
@@ -79,7 +79,7 @@ class Socket extends Duplex {
   _attach(h, local, peer) {
     this._h = h;
     if (!this._blocking) {
-      this._wk = ioWatch(h, (f, x) => this._onIo(f, x), true);
+      this._wk = ioWatch(h, (f, a, b, c, d, e) => this._onIo(f, a, b, c, d, e), true);
       if (this._refed === false) ioRef(this._wk, false);
     }
     if (local) { this.localAddress = local[0]; this.localPort = local[1]; this.localFamily = local[2]; }
@@ -125,7 +125,13 @@ class Socket extends Duplex {
     this._reading = false;
     this._setIo(this._io & ~IO_READ);
   }
-  _onIo(f, x) {
+  _onIo(f, x, b, c, d, e) {
+    if (f >= 16) {
+      if (this.destroyed) { this._stopRead(); return; }
+      if (this._timeout > 0) this._touch();
+      this._http(f, x, b, c, d, e);
+      return;
+    }
     if (f === IO_READ) {
       if (this.destroyed) { this._stopRead(); return; }
       this._touch();
@@ -141,6 +147,24 @@ class Socket extends Duplex {
   }
   _setRaw(fn) { this._raw = fn; this._rawPaused = false; this._read(); }
   _rawResume() { this._rawPaused = false; this._read(); }
+  _rawPause() { this._rawPaused = true; this._stopRead(); }
+  _setHttp(fn) {
+    if (this._wk < 0 || this._blocking || this.constructor !== Socket) return false;
+    this._http = fn;
+    httpMode(this._wk, true);
+    this._rawPaused = false;
+    this._read();
+    return true;
+  }
+  _httpOff() {
+    if (this._http === null) return;
+    this._http = null;
+    if (this._wk >= 0) httpMode(this._wk, false);
+  }
+  _whenFlushed(fn) {
+    if (this._wb === null && this.writableLength === 0) fn();
+    else this._onFlushed = fn;
+  }
   _writeNow(x) {
     const s = this._writableState;
     if (this._wk < 0 || s.writing || s.corked || s.ending || s.destroyed || s.queue.length !== 0) return false;
@@ -231,6 +255,7 @@ class Socket extends Duplex {
     this._wb = null; this._wcb = null;
     this._setIo(this._io & ~IO_WRITE);
     cb();
+    if (this._onFlushed !== null && this._wb === null && this.writableLength === 0) { const f = this._onFlushed; this._onFlushed = null; f(); }
   }
   _final(cb) {
     if (this._h !== null) { try { op.shutdown(this._h); } catch {} cb(); return; }
@@ -251,6 +276,7 @@ class Socket extends Duplex {
     }
   }
   _arm(ms) {
+    this._due = Date.now() + ms;
     this._timer = setTimeout(() => {
       this._timer = null;
       if (this._timeout <= 0) return;
@@ -262,8 +288,11 @@ class Socket extends Duplex {
   setTimeout(ms, cb) {
     this._timeout = ms;
     if (cb) this.once("timeout", cb);
-    if (this._timer) { clearTimeout(this._timer); this._timer = null; }
-    if (ms > 0) { this._last = Date.now(); this._arm(ms); }
+    if (ms > 0) {
+      const now = this._last = Date.now();
+      if (this._timer !== null && now + ms < this._due) { clearTimeout(this._timer); this._timer = null; }
+      if (this._timer === null) this._arm(ms);
+    } else if (this._timer !== null) { clearTimeout(this._timer); this._timer = null; }
     return this;
   }
   setNoDelay(v = true) { if (this._h !== null) op.noDelay(this._h, !!v); return this; }
