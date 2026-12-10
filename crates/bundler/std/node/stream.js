@@ -1,6 +1,8 @@
 "use strict";
 const EventEmitter = require("events");
 const eeEmit = EventEmitter.prototype.emit;
+const arrayIterProto = Object.getPrototypeOf([][Symbol.iterator]());
+const arrayIterNext = arrayIterProto.next;
 
 const kShapeMode = __host.fn("events.shapeKey")();
 const kPreset = Symbol("kPreset");
@@ -216,7 +218,7 @@ function fromList(n, s) {
       }
     }
   }
-  if (idx === len) { buf.length = 0; s.bufferIndex = 0; }
+  if (idx === len) { if (len === 1) buf.pop(); else buf.length = 0; s.bufferIndex = 0; }
   else if (idx > 1024) { buf.splice(0, idx); s.bufferIndex = 0; }
   else s.bufferIndex = idx;
   return ret;
@@ -373,7 +375,7 @@ class Readable extends Stream {
         const buf = s.buffer;
         const idx = s.bufferIndex;
         ret = buf[idx];
-        if (idx + 1 === buf.length) { buf.length = 0; if (idx !== 0) s.bufferIndex = 0; }
+        if (idx + 1 === buf.length) { if (idx === 0) buf.pop(); else { buf.length = 0; s.bufferIndex = 0; } }
         else { buf[idx] = null; if (idx + 1 > 1024) { buf.splice(0, idx + 1); s.bufferIndex = 0; } else s.bufferIndex = idx + 1; }
       } else ret = fromList(n, s);
     }
@@ -530,6 +532,8 @@ class Readable extends Stream {
     }
     const isAsync = !!iterable[Symbol.asyncIterator];
     const it = isAsync ? iterable[Symbol.asyncIterator]() : iterable[Symbol.iterator]();
+    const arr = !isAsync && Array.isArray(iterable) && Object.getPrototypeOf(it) === arrayIterProto && arrayIterProto.next === arrayIterNext && !Object.prototype.hasOwnProperty.call(it, "next");
+    let ai = 0;
     let reading = false;
     let asyncValues = isAsync;
     const readable = new Readable({
@@ -540,7 +544,11 @@ class Readable extends Stream {
     function nextSync() {
       for (;;) {
         try {
-          const { value, done } = it.next();
+          let value, done;
+          if (arr && arrayIterProto.next === arrayIterNext) {
+            if (ai >= 0 && ai < iterable.length) { value = iterable[ai++]; done = false; }
+            else { ai = -1; done = true; }
+          } else ({ value, done } = it.next());
           if (done) readable.push(null);
           else if (value && typeof value.then === "function") { asyncValues = true; firstAsync(value); }
           else {
