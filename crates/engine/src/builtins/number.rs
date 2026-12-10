@@ -248,7 +248,7 @@ fn to_fixed(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
     if !x.is_finite() || x.abs() >= 1e21 {
         return Ok(Value::Str(number_to_jsstr(x)));
     }
-    let (sign, abs) = if x < 0.0 { ("-", -x) } else { ("", x) };
+    let (sign, abs) = if x < 0.0 { ("-", -x) } else { ("", x.abs()) };
     let body = to_fixed_string(abs, f as usize);
     let negative_zero = body.chars().all(|c| c == '0' || c == '.');
     Ok(Value::str(&format!("{}{body}", if negative_zero && x == 0.0 { "" } else { sign })))
