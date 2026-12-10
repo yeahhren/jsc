@@ -3163,6 +3163,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.ins().store(TRUSTED, n1, vp, 0);
         self.drop_range(base + 1, base + 3);
         self.store_num(a, n1);
+        self.kill_after_push();
         self.b.ins().jump(join, &[]);
     }
 
