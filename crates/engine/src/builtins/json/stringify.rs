@@ -3,7 +3,7 @@ use crate::builtins::array::is_array;
 use crate::convert::number_to_jsstr;
 use crate::native::arg;
 use crate::object::{Class, Obj};
-use crate::property::PropKey;
+use crate::property::{PropKey, PropRef, SlotRef};
 use crate::string::JsStr;
 use crate::value::{JsResult, Value};
 use crate::vm::Vm;
@@ -14,55 +14,125 @@ struct State {
     gap: Vec<u16>,
     indent: Vec<u16>,
     stack: Vec<Obj>,
+    out: Vec<u16>,
 }
 
-fn utf16(s: &str) -> Vec<u16> {
-    s.encode_utf16().collect()
+thread_local! {
+    static KEYS: (PropKey, PropKey) = (PropKey::name("toJSON"), PropKey::name("length"));
 }
 
-pub fn quote(units: &[u16]) -> Vec<u16> {
-    let mut out = vec![0x22];
+fn push_ascii(out: &mut Vec<u16>, s: &[u8]) {
+    out.extend(s.iter().map(|&b| b as u16));
+}
+
+fn push_u_escape(out: &mut Vec<u16>, c: u16) {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    out.extend_from_slice(&[0x5C, b'u' as u16]);
+    for shift in [12, 8, 4, 0] {
+        out.push(HEX[((c >> shift) & 0xF) as usize] as u16);
+    }
+}
+
+fn needs_escape(c: u16) -> bool {
+    c < 0x20 || c == 0x22 || c == 0x5C || (0xD800..0xE000).contains(&c)
+}
+
+fn quote_into(out: &mut Vec<u16>, units: &[u16]) {
+    out.reserve(units.len() + 2);
+    out.push(0x22);
+    let mut start = 0;
     let mut i = 0;
     while i < units.len() {
         let c = units[i];
+        if !needs_escape(c) {
+            i += 1;
+            continue;
+        }
+        out.extend_from_slice(&units[start..i]);
         match c {
-            0x22 => out.extend(utf16("\\\"")),
-            0x5C => out.extend(utf16("\\\\")),
-            0x08 => out.extend(utf16("\\b")),
-            0x09 => out.extend(utf16("\\t")),
-            0x0A => out.extend(utf16("\\n")),
-            0x0C => out.extend(utf16("\\f")),
-            0x0D => out.extend(utf16("\\r")),
-            c if c < 0x20 => out.extend(utf16(&format!("\\u{c:04x}"))),
+            0x22 => push_ascii(out, b"\\\""),
+            0x5C => push_ascii(out, b"\\\\"),
+            0x08 => push_ascii(out, b"\\b"),
+            0x09 => push_ascii(out, b"\\t"),
+            0x0A => push_ascii(out, b"\\n"),
+            0x0C => push_ascii(out, b"\\f"),
+            0x0D => push_ascii(out, b"\\r"),
             0xD800..=0xDBFF if i + 1 < units.len() && (0xDC00..=0xDFFF).contains(&units[i + 1]) => {
                 out.push(c);
                 out.push(units[i + 1]);
                 i += 1;
             }
-            0xD800..=0xDFFF => out.extend(utf16(&format!("\\u{c:04x}"))),
-            c => out.push(c),
+            _ => push_u_escape(out, c),
         }
         i += 1;
+        start = i;
     }
+    out.extend_from_slice(&units[start..]);
     out.push(0x22);
-    out
 }
 
-fn property_value(vm: &mut Vm, st: &mut State, holder: &Obj, key: &PropKey) -> JsResult<Option<Vec<u16>>> {
-    let mut value = vm.get(holder, key)?;
+fn push_number(out: &mut Vec<u16>, n: f64) {
+    if !n.is_finite() {
+        push_ascii(out, b"null");
+    } else if n.fract() == 0.0 && n.abs() < 9.0e15 {
+        let mut v = n as i64;
+        if v < 0 {
+            out.push(0x2D);
+            v = -v;
+        }
+        let mut buf = [0u8; 20];
+        let mut p = buf.len();
+        loop {
+            p -= 1;
+            buf[p] = b'0' + (v % 10) as u8;
+            v /= 10;
+            if v == 0 {
+                break;
+            }
+        }
+        push_ascii(out, &buf[p..]);
+    } else {
+        out.extend_from_slice(number_to_jsstr(n).units());
+    }
+}
+
+fn plain(o: &Obj) -> bool {
+    !o.is_proxy() && !o.is_namespace() && matches!(o.borrow().class, Class::Ordinary | Class::Array)
+}
+
+fn get_fast(vm: &mut Vm, o: &Obj, key: &PropKey) -> JsResult<Value> {
+    if plain(o) {
+        let d = o.borrow();
+        match d.props.get(key) {
+            Some(PropRef::Elem(v)) => return Ok(v),
+            Some(PropRef::Stored(p)) => {
+                if let SlotRef::Data(v) = p.slot() {
+                    return Ok(v.clone());
+                }
+            }
+            None => {}
+        }
+    }
+    vm.get(o, key)
+}
+
+fn serialize(vm: &mut Vm, st: &mut State, holder: &Value, key: &PropKey, mut value: Value) -> JsResult<bool> {
     if value.is_object() || matches!(value.view(), View::BigInt(_)) {
-        let to_json = vm.get_v(&value, &PropKey::name("toJSON"))?;
+        let to_json = KEYS.with(|k| k.0.clone());
+        let to_json = vm.get_v(&value, &to_json)?;
         if to_json.is_callable() {
             value = vm.call(&to_json, &value, &[key.to_value()])?;
         }
     }
     if let Some(r) = &st.replacer {
-        value = vm.call(r, &Value::Obj(holder.clone()), &[key.to_value(), value])?;
+        let r = r.clone();
+        value = vm.call(&r, holder, &[key.to_value(), value])?;
     }
     if super::raw::is_raw_json(&value) {
         if let View::Obj(o) = (&value).view() {
             if let View::Str(s) = vm.get_str(o, "rawJSON")?.view() {
-                return Ok(Some(s.units().to_vec()));
+                st.out.extend_from_slice(s.units());
+                return Ok(true);
             }
         }
     }
@@ -86,110 +156,138 @@ fn property_value(vm: &mut Vm, st: &mut State, holder: &Obj, key: &PropKey) -> J
             None => value,
         };
     }
-    Ok(match (&value).view() {
-        View::Null => Some(utf16("null")),
-        View::Bool(true) => Some(utf16("true")),
-        View::Bool(false) => Some(utf16("false")),
-        View::Str(s) => Some(quote(s.units())),
+    match (&value).view() {
+        View::Null => push_ascii(&mut st.out, b"null"),
+        View::Bool(true) => push_ascii(&mut st.out, b"true"),
+        View::Bool(false) => push_ascii(&mut st.out, b"false"),
+        View::Str(s) => quote_into(&mut st.out, s.units()),
         View::BigInt(_) => return vm.type_error("Do not know how to serialize a BigInt"),
-        View::Num(n) => Some(if n.is_finite() { number_to_jsstr(*n).units().to_vec() } else { utf16("null") }),
+        View::Num(n) => push_number(&mut st.out, *n),
         View::Obj(o) if !o.is_callable() => {
             if is_array(vm, &value)? {
-                Some(serialize_array(vm, st, o)?)
+                serialize_array(vm, st, o)?;
             } else {
-                Some(serialize_object(vm, st, o)?)
+                serialize_object(vm, st, o)?;
             }
         }
-        _ => None,
-    })
+        _ => return Ok(false),
+    }
+    Ok(true)
 }
 
-fn enter(vm: &mut Vm, st: &mut State, o: &Obj) -> JsResult<Vec<u16>> {
+fn enter(vm: &mut Vm, st: &mut State, o: &Obj) -> JsResult<usize> {
     if st.stack.iter().any(|s| s.ptr_eq(o)) {
         return vm.type_error("Converting circular structure to JSON");
     }
     st.stack.push(o.clone());
-    let stepback = st.indent.clone();
-    st.indent.extend_from_slice(&st.gap.clone());
+    let stepback = st.indent.len();
+    st.indent.extend_from_slice(&st.gap);
     Ok(stepback)
 }
 
-fn wrap(st: &State, open: u16, close: u16, parts: Vec<Vec<u16>>, stepback: &[u16]) -> Vec<u16> {
-    let mut out = vec![open];
-    if parts.is_empty() {
-        out.push(close);
-        return out;
+fn open_item(st: &mut State, first: bool) {
+    if !first {
+        st.out.push(0x2C);
     }
-    if st.gap.is_empty() {
-        for (i, p) in parts.iter().enumerate() {
-            if i > 0 {
-                out.push(0x2C);
-            }
-            out.extend_from_slice(p);
-        }
-    } else {
-        let mut sep = vec![0x2C, 0x0A];
-        sep.extend_from_slice(&st.indent);
-        out.push(0x0A);
-        out.extend_from_slice(&st.indent);
-        for (i, p) in parts.iter().enumerate() {
-            if i > 0 {
-                out.extend_from_slice(&sep);
-            }
-            out.extend_from_slice(p);
-        }
-        out.push(0x0A);
-        out.extend_from_slice(stepback);
+    if !st.gap.is_empty() {
+        st.out.push(0x0A);
+        st.out.extend_from_slice(&st.indent);
     }
-    out.push(close);
-    out
 }
 
-fn serialize_object(vm: &mut Vm, st: &mut State, o: &Obj) -> JsResult<Vec<u16>> {
-    let stepback = enter(vm, st, o)?;
-    let keys: Vec<PropKey> = match &st.allowed {
-        Some(list) => list.clone(),
-        None => {
+fn close(st: &mut State, any: bool, stepback: usize, close: u16) {
+    st.stack.pop();
+    st.indent.truncate(stepback);
+    if any && !st.gap.is_empty() {
+        st.out.push(0x0A);
+        st.out.extend_from_slice(&st.indent);
+    }
+    st.out.push(close);
+}
+
+fn own_enumerable_keys(vm: &mut Vm, o: &Obj) -> JsResult<Vec<PropKey>> {
+    if plain(o) {
+        let d = o.borrow();
+        if !d.props.is_sparse() && d.props.elems().len() == 0 {
             let mut keys = Vec::new();
-            for k in vm.own_keys(o)? {
-                if !k.is_symbol() && vm.get_own_property(o, &k)?.is_some_and(|p| p.enumerable()) {
-                    keys.push(k);
+            let mut ok = true;
+            for (k, p) in d.props.named_iter() {
+                match k {
+                    PropKey::Str(_) => {
+                        if p.enumerable() {
+                            keys.push(k.clone());
+                        }
+                    }
+                    PropKey::Sym(_) => {}
+                    PropKey::Index(_) => {
+                        ok = false;
+                        break;
+                    }
                 }
             }
-            keys
-        }
-    };
-    let mut parts = Vec::new();
-    for k in keys {
-        if let Some(v) = property_value(vm, st, o, &k)? {
-            let name = k.as_jsstr().unwrap_or_else(JsStr::empty);
-            let mut member = quote(name.units());
-            member.push(0x3A);
-            if !st.gap.is_empty() {
-                member.push(0x20);
+            if ok {
+                return Ok(keys);
             }
-            member.extend(v);
-            parts.push(member);
         }
     }
-    st.stack.pop();
-    let out = wrap(st, 0x7B, 0x7D, parts, &stepback);
-    st.indent = stepback;
-    Ok(out)
+    let mut keys = Vec::new();
+    for k in vm.own_keys(o)? {
+        if !k.is_symbol() && vm.get_own_property(o, &k)?.is_some_and(|p| p.enumerable()) {
+            keys.push(k);
+        }
+    }
+    Ok(keys)
 }
 
-fn serialize_array(vm: &mut Vm, st: &mut State, o: &Obj) -> JsResult<Vec<u16>> {
+fn serialize_object(vm: &mut Vm, st: &mut State, o: &Obj) -> JsResult<()> {
     let stepback = enter(vm, st, o)?;
-    let len_v = vm.get_str(o, "length")?;
-    let len = vm.to_length(&len_v)? as u32;
-    let mut parts = Vec::new();
-    for i in 0..len {
-        parts.push(property_value(vm, st, o, &PropKey::Index(i))?.unwrap_or_else(|| utf16("null")));
+    let keys = match &st.allowed {
+        Some(list) => list.clone(),
+        None => own_enumerable_keys(vm, o)?,
+    };
+    st.out.push(0x7B);
+    let holder = Value::Obj(o.clone());
+    let mut first = true;
+    for k in keys {
+        let mark = st.out.len();
+        open_item(st, first);
+        match &k {
+            PropKey::Str(s) => quote_into(&mut st.out, s.units()),
+            PropKey::Index(i) => quote_into(&mut st.out, JsStr::from(i.to_string()).units()),
+            PropKey::Sym(_) => quote_into(&mut st.out, &[]),
+        }
+        st.out.push(0x3A);
+        if !st.gap.is_empty() {
+            st.out.push(0x20);
+        }
+        let v = get_fast(vm, o, &k)?;
+        if serialize(vm, st, &holder, &k, v)? {
+            first = false;
+        } else {
+            st.out.truncate(mark);
+        }
     }
-    st.stack.pop();
-    let out = wrap(st, 0x5B, 0x5D, parts, &stepback);
-    st.indent = stepback;
-    Ok(out)
+    close(st, !first, stepback, 0x7D);
+    Ok(())
+}
+
+fn serialize_array(vm: &mut Vm, st: &mut State, o: &Obj) -> JsResult<()> {
+    let stepback = enter(vm, st, o)?;
+    let len_key = KEYS.with(|k| k.1.clone());
+    let len_v = vm.get(o, &len_key)?;
+    let len = vm.to_length(&len_v)? as u32;
+    st.out.push(0x5B);
+    let holder = Value::Obj(o.clone());
+    for i in 0..len {
+        open_item(st, i == 0);
+        let k = PropKey::Index(i);
+        let v = get_fast(vm, o, &k)?;
+        if !serialize(vm, st, &holder, &k, v)? {
+            push_ascii(&mut st.out, b"null");
+        }
+    }
+    close(st, len > 0, stepback, 0x5D);
+    Ok(())
 }
 
 fn build_allowed(vm: &mut Vm, list: &Obj) -> JsResult<Vec<PropKey>> {
@@ -214,7 +312,7 @@ fn build_allowed(vm: &mut Vm, list: &Obj) -> JsResult<Vec<PropKey>> {
 }
 
 pub fn stringify(vm: &mut Vm, args: &[Value]) -> JsResult<Value> {
-    let mut st = State { replacer: None, allowed: None, gap: Vec::new(), indent: Vec::new(), stack: Vec::new() };
+    let mut st = State { replacer: None, allowed: None, gap: Vec::new(), indent: Vec::new(), stack: Vec::new(), out: Vec::new() };
     if let View::Obj(r) = (&arg(args, 1)).view() {
         if r.is_callable() {
             st.replacer = Some(Value::Obj(r.clone()));
@@ -243,10 +341,17 @@ pub fn stringify(vm: &mut Vm, args: &[Value]) -> JsResult<Value> {
         View::Str(s) => st.gap = s.units().iter().take(10).copied().collect(),
         _ => {}
     }
-    let wrapper = vm.new_object();
-    wrapper.set_raw("", arg(args, 0), crate::property::ALL);
-    match property_value(vm, &mut st, &wrapper, &PropKey::name(""))? {
-        Some(units) => Ok(Value::Str(JsStr::new(units))),
-        None => Ok(Value::Undefined),
+    let holder = if st.replacer.is_some() {
+        let wrapper = vm.new_object();
+        wrapper.set_raw("", arg(args, 0), crate::property::ALL);
+        Value::Obj(wrapper)
+    } else {
+        Value::Undefined
+    };
+    let key = PropKey::name("");
+    if serialize(vm, &mut st, &holder, &key, arg(args, 0))? {
+        Ok(Value::Str(JsStr::new(st.out)))
+    } else {
+        Ok(Value::Undefined)
     }
 }

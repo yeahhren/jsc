@@ -948,7 +948,7 @@ impl PropMap {
         out
     }
 
-    fn named_iter(&self) -> Box<dyn Iterator<Item = (&PropKey, &Prop)> + '_> {
+    pub fn named_iter(&self) -> Box<dyn Iterator<Item = (&PropKey, &Prop)> + '_> {
         match (&self.dict, &self.shape) {
             (Some(d), _) => Box::new(d.iter()),
             (None, Some(s)) => Box::new(s.keys().iter().zip(self.vals.iter())),
