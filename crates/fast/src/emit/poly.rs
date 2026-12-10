@@ -2,7 +2,7 @@ use super::{fast_sig, Emitter, TRUSTED, VSZ};
 use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::{self, types, InstBuilder, StackSlotData, StackSlotKind, Value};
 use overture_engine::layout::Layout;
-use overture_engine::poly_ic::{ME_E, ME_KHASH, ME_KID, ME_OP, ME_SIZE, MEGA_MUL, MEGA_SHIFT, PK_ROT, SITE_KHASH, SITE_KID, SITE_MEGA, SITE_MTAB, ACC_GET, ACC_SET, ENT_CHAIN, ENT_DEPTH, ENT_IDX, ENT_KIND, ENT_SHAPE, ENT_SIZE, G_ABSENT, G_DATA, G_GETTER, PC_POLY, POLY_ENTS, SITE_ENTS, SITE_SAMPLING, S_DATA, S_SETTER};
+use overture_engine::poly_ic::{ME_E, ME_KHASH, ME_KID, ME_OP, ME_SIZE, MEGA_MUL, MEGA_SHIFT, PK_ROT, SITE_KHASH, SITE_KID, SITE_MEGA, SITE_MTAB, ACC_GET, ACC_SET, ENT_CHAIN, ENT_DEPTH, ENT_HOLDER, ENT_IDX, ENT_KIND, ENT_P1, ENT_SET, ENT_SHAPE, ENT_SIZE, G_ABSENT, G_DATA, G_GETTER, PC_POLY, POLY_ENTS, SITE_ENTS, SITE_SAMPLING, S_DATA, S_SETTER};
 
 impl<'a, 'b> Emitter<'a, 'b> {
     pub(super) fn poly_on(&self) -> bool {
@@ -117,6 +117,27 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.append_block_param(hdr, types::I64);
         self.b.append_block_param(hdr, types::I64);
         let zero = self.b.ins().iconst(types::I64, 0);
+        let deep = self.blk();
+        self.b.ins().brif(depth, deep, &[], found, &[e.into(), o.into()]);
+        self.b.switch_to_block(deep);
+        let set = self.b.ins().load(types::I64, TRUSTED, e, ENT_SET);
+        let armed = self.blk();
+        let walk = self.blk();
+        self.b.ins().brif(set, armed, &[], walk, &[]);
+        self.b.switch_to_block(armed);
+        let p = self.b.ins().load(types::I64, TRUSTED, o, l.proto as i32);
+        let want = self.b.ins().load(types::I64, TRUSTED, e, ENT_P1);
+        let same = self.b.ins().icmp(IntCC::Equal, p, want);
+        let a1 = self.blk();
+        self.b.ins().brif(same, a1, &[], fail, &[i.into()]);
+        self.b.switch_to_block(a1);
+        let hw = self.b.ins().load(types::I64, TRUSTED, e, ENT_HOLDER);
+        let a2 = self.blk();
+        self.b.ins().brif(hw, a2, &[], fail, &[i.into()]);
+        self.b.switch_to_block(a2);
+        let hp = self.obj_ptr(hw);
+        self.b.ins().jump(found, &[e.into(), hp.into()]);
+        self.b.switch_to_block(walk);
         self.b.ins().jump(hdr, &[o.into(), zero.into()]);
         self.b.switch_to_block(hdr);
         let cur = self.b.block_params(hdr)[0];
