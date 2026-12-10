@@ -483,7 +483,10 @@ pub fn call_closure(vm: &mut Vm, f: &Obj, this: &Value, args: &[Value], nt: Opti
         if let Some(rf) = code.resume.get() {
             match code.kind {
                 ClosureKind::Generator => return crate::generator::start_native(vm, f, code, cenv, this, rf, args),
-                ClosureKind::Async | ClosureKind::AsyncArrow => return crate::asyncfn::start_native(vm, f, code, cenv, this, rf, args),
+                ClosureKind::Async | ClosureKind::AsyncArrow => {
+                    let direct = crate::fast::await_marked(vm, f);
+                    return crate::asyncfn::start_native(vm, f, code, cenv, this, rf, args, direct);
+                }
                 _ => {}
             }
         }
@@ -491,7 +494,10 @@ pub fn call_closure(vm: &mut Vm, f: &Obj, this: &Value, args: &[Value], nt: Opti
     let frame = vm.new_frame(&code, f, cenv, home, this, nt, args)?;
     match code.kind {
         ClosureKind::Generator => crate::generator::start_generator(vm, f, frame),
-        ClosureKind::Async | ClosureKind::AsyncArrow => crate::generator::start_async(vm, frame),
+        ClosureKind::Async | ClosureKind::AsyncArrow => {
+            vm.await_callee = 0;
+            crate::generator::start_async(vm, frame)
+        }
         ClosureKind::AsyncGenerator => crate::generator::start_async_generator(vm, f, frame),
         _ => run_to_value(vm, frame),
     }

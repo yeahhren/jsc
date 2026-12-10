@@ -74,6 +74,11 @@ pub unsafe fn header_of(payload: *mut u8) -> *mut Header {
 }
 
 #[inline(always)]
+pub fn serial_of(p: usize) -> u32 {
+    unsafe { (*header(p)).serial() }
+}
+
+#[inline(always)]
 pub unsafe fn header(p: usize) -> *mut Header {
     (p - HEADER) as *mut Header
 }

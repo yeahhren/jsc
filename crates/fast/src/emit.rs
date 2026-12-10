@@ -5290,7 +5290,19 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 for i in base..n {
                     self.materialize(i);
                 }
+                let awaited = self.resumable && matches!(self.code.kind, overture_engine::object::ClosureKind::Async | overture_engine::object::ClosureKind::AsyncArrow) && matches!(self.code.ops.get(pc + 1), Some(Op::Await));
+                if awaited {
+                    let vm = self.vm;
+                    let fa = self.pos(base);
+                    let r = self.hrefs["ov_f_await_mark"];
+                    self.b.ins().call(r, &[vm, fa]);
+                }
                 self.emit_call(base, *argc, nums, nh);
+                if awaited {
+                    let vm = self.vm;
+                    let z = self.b.ins().iconst(types::I64, 0);
+                    self.b.ins().store(TRUSTED, z, vm, overture_engine::fast::VM_AWAIT_CALLEE);
+                }
                 self.stack.truncate(base);
                 self.stack.push(Opd::Mem);
             }

@@ -30,7 +30,7 @@ pub fn await_value(vm: &mut Vm, v: Value, on_ok: NativeHandler, on_err: NativeHa
 struct AsyncCo {
     frame: RefCell<Option<Frame>>,
     rec: RefCell<Option<Box<CoRec>>>,
-    promise: Obj,
+    promise: std::cell::Cell<Option<Obj>>,
     me: std::rc::Weak<AsyncCo>,
 }
 
@@ -38,36 +38,92 @@ impl AsyncCo {
     fn rec_ptr(&self) -> Option<*mut CoRec> {
         self.rec.borrow_mut().as_mut().map(|b| &mut **b as *mut CoRec)
     }
+
+    fn promise(&self, vm: &mut Vm) -> Obj {
+        match self.promise.get() {
+            Some(p) => p,
+            None => {
+                let p = vm.new_promise();
+                self.promise.set(Some(p));
+                p
+            }
+        }
+    }
 }
 
-fn step_native(vm: &mut Vm, co: &AsyncCo, p: *mut CoRec, mode: Option<Resume>, args: &[Value]) -> Option<Value> {
+enum Out {
+    Pending(Value),
+    Done(Value),
+    Threw(Value),
+}
+
+fn run_native(vm: &mut Vm, co: &AsyncCo, p: *mut CoRec, mode: Option<Resume>, args: &[Value]) -> Out {
     let r = unsafe {
         match mode {
             None => crate::coro::run(vm, p, args),
             Some(m) => crate::coro::resume(vm, p, m),
         }
     };
-    match r {
-        Ok(Step::Suspend(v)) => return Some(v),
-        Ok(Step::Done(v)) => vm.resolve_promise(&co.promise, v),
-        Err(e) => vm.reject_promise(&co.promise, e),
-    }
+    let out = match r {
+        Ok(Step::Suspend(v)) => return Out::Pending(v),
+        Ok(Step::Done(v)) => Out::Done(v),
+        Err(e) => Out::Threw(e),
+    };
     *co.rec.borrow_mut() = None;
+    out
+}
+
+fn finish(vm: &mut Vm, co: &AsyncCo, out: Out) -> Option<Value> {
+    match out {
+        Out::Pending(v) => return Some(v),
+        Out::Done(v) => {
+            let p = co.promise(vm);
+            vm.resolve_promise(&p, v)
+        }
+        Out::Threw(e) => {
+            let p = co.promise(vm);
+            vm.reject_promise(&p, e)
+        }
+    }
     None
 }
 
-pub fn start_native(vm: &mut Vm, f: &Obj, code: Rc<crate::bytecode::FuncCode>, cenv: Option<crate::env::Env>, this: &Value, rf: crate::fast::FastFn, args: &[Value]) -> JsResult<Value> {
-    let promise = vm.new_promise();
+fn step_native(vm: &mut Vm, co: &AsyncCo, p: *mut CoRec, mode: Option<Resume>, args: &[Value]) -> Option<Value> {
+    let out = run_native(vm, co, p, mode, args);
+    finish(vm, co, out)
+}
+
+thread_local! {
+    static CTOR_KEY: PropKey = PropKey::name("constructor");
+}
+
+fn promise_intact(vm: &Vm) -> bool {
+    let (Some(pp), Some(pc)) = (vm.intr.protos.get("Promise.prototype"), vm.intr.ctors.get("Promise")) else { return false };
+    let Some(p) = CTOR_KEY.with(|k| pp.get_own(k)) else { return false };
+    match p.into_slot() {
+        crate::property::Slot::Data(v) => matches!(v.view(), crate::value::View::Obj(o) if o.ptr_eq(pc)),
+        _ => false,
+    }
+}
+
+pub fn start_native(vm: &mut Vm, f: &Obj, code: Rc<crate::bytecode::FuncCode>, cenv: Option<crate::env::Env>, this: &Value, rf: crate::fast::FastFn, args: &[Value], direct: bool) -> JsResult<Value> {
     let rec = CoRec::new(code, cenv, this.clone(), *f, rf);
-    let co = Rc::new_cyclic(|me| AsyncCo { frame: RefCell::new(None), rec: RefCell::new(Some(rec)), promise: promise.clone(), me: me.clone() });
+    let co = Rc::new_cyclic(|me| AsyncCo { frame: RefCell::new(None), rec: RefCell::new(Some(rec)), promise: std::cell::Cell::new(None), me: me.clone() });
     vm.temp_roots.push(co.clone());
     let p = co.rec_ptr().unwrap();
-    let pending = step_native(vm, &co, p, None, args);
+    let out = run_native(vm, &co, p, None, args);
     vm.temp_roots.pop();
-    if let Some(v) = pending {
-        suspend(vm, co, v);
+    if direct {
+        if let Out::Done(v) = &out {
+            if !v.is_object() && promise_intact(vm) {
+                return Ok(v.clone());
+            }
+        }
     }
-    Ok(Value::Obj(promise))
+    if let Some(v) = finish(vm, &co, out) {
+        suspend(vm, co.clone(), v);
+    }
+    Ok(Value::Obj(co.promise(vm)))
 }
 
 impl HandlerFn for AsyncCo {
@@ -101,7 +157,9 @@ impl HandlerFn for AsyncCo {
                 c.trace(t);
             }
         }
-        self.promise.trace(t);
+        if let Some(p) = self.promise.get() {
+            p.trace(t);
+        }
     }
 }
 
@@ -118,12 +176,19 @@ fn step(vm: &mut Vm, co: &AsyncCo, mut frame: Frame, mode: Option<Resume>) -> Op
             *co.frame.borrow_mut() = Some(frame);
             return Some(v);
         }
-        Ok(Flow::Return(v)) => vm.resolve_promise(&co.promise, v),
+        Ok(Flow::Return(v)) => {
+            let p = co.promise(vm);
+            vm.resolve_promise(&p, v)
+        }
         Ok(_) => {
             let e = vm.make_error(crate::vm::ErrorKind::Type, "unexpected suspension in async function");
-            vm.reject_promise(&co.promise, e);
+            let p = co.promise(vm);
+            vm.reject_promise(&p, e);
         }
-        Err(e) => vm.reject_promise(&co.promise, e),
+        Err(e) => {
+            let p = co.promise(vm);
+            vm.reject_promise(&p, e)
+        }
     }
     None
 }
@@ -162,7 +227,7 @@ fn suspend(vm: &mut Vm, co: Rc<AsyncCo>, v: Value) {
 
 pub fn start_async(vm: &mut Vm, frame: Frame) -> JsResult<Value> {
     let promise = vm.new_promise();
-    let co = Rc::new_cyclic(|me| AsyncCo { frame: RefCell::new(None), rec: RefCell::new(None), promise: promise.clone(), me: me.clone() });
+    let co = Rc::new_cyclic(|me| AsyncCo { frame: RefCell::new(None), rec: RefCell::new(None), promise: std::cell::Cell::new(Some(promise)), me: me.clone() });
     vm.temp_roots.push(co.clone());
     let pending = step(vm, &co, frame, None);
     vm.temp_roots.pop();

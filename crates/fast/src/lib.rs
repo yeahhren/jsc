@@ -95,6 +95,7 @@ pub const HELPERS: &[(&str, &str, bool)] = &[
     ("ov_f_forin_start", "ppp", true),
     ("ov_f_forin_next", "pppp", true),
     ("ov_f_forin_state", "p;", false),
+    ("ov_f_await_mark", "pp", false),
     ("ov_r_enter", "p;", false),
     ("ov_r_restore", "pppp", true),
     ("ov_r_try", "pi;", false),

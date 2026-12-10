@@ -345,6 +345,7 @@ pub const VM_OP_WORD: i32 = std::mem::offset_of!(Vm, op_word) as i32;
 pub const VM_REALM: i32 = std::mem::offset_of!(Vm, realm) as i32;
 pub const VM_EPOCH: i32 = std::mem::offset_of!(Vm, lex_epoch) as i32;
 pub const VM_FORIN_HINT: i32 = std::mem::offset_of!(Vm, forin_hint) as i32;
+pub const VM_AWAIT_CALLEE: i32 = std::mem::offset_of!(Vm, await_callee) as i32;
 pub const FI_INDEX: i32 = std::mem::offset_of!(crate::objops::ForInState, index) as i32;
 pub const FI_LEN: i32 = std::mem::offset_of!(crate::objops::ForInState, len) as i32;
 pub const FI_KEYS: i32 = std::mem::offset_of!(crate::objops::ForInState, keys_ptr) as i32;
@@ -884,6 +885,23 @@ pub unsafe extern "C" fn ov_f_forin_start(vm: *mut Vm, a: *mut Value, exc: *mut 
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn ov_f_await_mark(vm: *mut Vm, f: *const Value) {
+    let vm = &mut *vm;
+    match (*f).view() {
+        View::Obj(o) => {
+            vm.await_callee = o.0.word();
+            vm.await_serial = crate::gc::handle::serial_of(o.0.addr());
+            vm.await_realm = vm.realm;
+        }
+        _ => vm.await_callee = 0,
+    }
+}
+
+pub fn await_marked(vm: &mut Vm, f: &Obj) -> bool {
+    std::mem::take(&mut vm.await_callee) == f.0.word() && vm.await_serial == crate::gc::handle::serial_of(f.0.addr()) && vm.await_realm == vm.realm
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn ov_f_forin_state(it: *const Value) -> *mut crate::objops::ForInState {
     crate::objops::forin_state(&*it)
 }
@@ -1035,6 +1053,7 @@ fn symbols_core() -> Vec<(&'static str, usize)> {
         ("ov_f_forin_start", ov_f_forin_start as usize),
         ("ov_f_forin_next", ov_f_forin_next as usize),
         ("ov_f_forin_state", ov_f_forin_state as usize),
+        ("ov_f_await_mark", ov_f_await_mark as usize),
     ]
 }
 

@@ -119,6 +119,9 @@ pub struct Vm {
     pub temp_roots: Vec<Rc<dyn crate::gc::capture::HandlerFn>>,
     pub native_depth: u32,
     pub forin_hint: crate::objops::ForInHint,
+    pub await_callee: u64,
+    pub await_realm: u32,
+    pub await_serial: u32,
 }
 
 #[inline(never)]
@@ -206,6 +209,9 @@ impl Vm {
             temp_roots: Vec::new(),
             native_depth: 0,
             forin_hint: Default::default(),
+            await_callee: 0,
+            await_realm: 0,
+            await_serial: 0,
         };
         vm.sync_proto_words();
         vm.intr.array_proto.set_raw("length", Value::Num(0.0), crate::property::WRITABLE);

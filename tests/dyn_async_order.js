@@ -187,6 +187,58 @@ async function part2() {
   await new Promise((r) => setTimeout(r, 1));
   console.log("o7", o7.join());
   await part3();
+  await part4();
+}
+
+async function part4() {
+  const o = [];
+  async function syncLeaf(x) { o.push("leaf" + x); return x; }
+  async function syncThrow(x) { o.push("throw" + x); throw x; }
+  async function objLeaf(x) { return { v: x }; }
+  async function thenLeaf(x) { return { then(r) { o.push("then" + x); r(x); } }; }
+  async function caller(tag) {
+    o.push(tag + ":a");
+    const a = await syncLeaf(1);
+    o.push(tag + ":b" + a);
+    try { await syncThrow(2); } catch (e) { o.push(tag + ":c" + e); }
+    const b = await objLeaf(3);
+    o.push(tag + ":d" + b.v);
+    const c = await thenLeaf(4);
+    o.push(tag + ":e" + c);
+    return a + c;
+  }
+  async function run() {
+    const p1 = caller("X");
+    const p2 = caller("Y");
+    Promise.resolve().then(() => o.push("t1")).then(() => o.push("t2")).then(() => o.push("t3")).then(() => o.push("t4")).then(() => o.push("t5")).then(() => o.push("t6"));
+    o.push("sync");
+    const r = await p1 + await p2;
+    o.push("r" + r);
+  }
+  for (let i = 0; i < 3; i++) {
+    o.length = 0;
+    await run();
+    await new Promise((r) => setTimeout(r, 1));
+    console.log("p4", o.join());
+  }
+  const o2 = [];
+  async function leaf2() { return 7; }
+  async function c2() { o2.push("c2a"); const v = await leaf2(); o2.push("c2b" + v); }
+  const saved = Object.getOwnPropertyDescriptor(Promise.prototype, "constructor");
+  Object.defineProperty(Promise.prototype, "constructor", { get() { o2.push("ctor"); return Promise; }, configurable: true });
+  c2();
+  Promise.resolve().then(() => o2.push("u1")).then(() => o2.push("u2"));
+  await new Promise((r) => setTimeout(r, 1));
+  Object.defineProperty(Promise.prototype, "constructor", saved);
+  console.log("ctor", o2.join());
+  const o3 = [];
+  Promise.prototype.constructor = function Fake() {};
+  c3();
+  async function c3() { o3.push("a"); const v = await leaf2(); o3.push("b" + v); }
+  Promise.resolve().then(() => o3.push("v1")).then(() => o3.push("v2")).then(() => o3.push("v3"));
+  await new Promise((r) => setTimeout(r, 1));
+  Promise.prototype.constructor = Promise;
+  console.log("fake", o3.join());
 }
 
 async function part3() {
