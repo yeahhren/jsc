@@ -153,6 +153,7 @@ function hasEndListeners(r) {
   const e = r._events;
   return e !== undefined && (e.end !== undefined || e.close !== undefined || e.data !== undefined || e.readable !== undefined);
 }
+const Q_DEFER = 1, Q_BODIED = 2, Q_RSDONE = 4, Q_DEAD = 8;
 const DEFER_EVENTS = new Set(["end", "data", "readable", "close"]);
 const KEEP_FIRST = new Set(["age", "authorization", "content-length", "content-type", "etag", "expires", "from", "host", "if-modified-since", "if-unmodified-since", "last-modified", "location", "max-forwards", "proxy-authorization", "referer", "retry-after", "server", "user-agent"]);
 
@@ -169,39 +170,41 @@ class IncomingMessage extends Readable {
     this.complete = false;
     this.headers = {}; this.rawHeaders = [];
     this.url = ""; this.method = null;
-    this._deferEnd = false; this._bodied = false; this._rsDone = false; this._deadEnd = false;
+    this._rqf = 0;
   }
   get _readableState() {
     const s = stream.makeReadableState(IM_STATE);
-    if (this._deadEnd) { s.ended = true; s.endEmitted = true; s.destroyed = true; s.closed = true; }
-    this._rsDone = true;
+    const q = this._rqf;
+    if ((q & Q_DEAD) !== 0) { s.ended = true; s.endEmitted = true; s.destroyed = true; s.closed = true; }
+    this._rqf = q | Q_RSDONE;
     Object.defineProperty(this, "_readableState", { value: s, writable: true, configurable: true, enumerable: true });
     return s;
   }
-  set _readableState(v) { this._rsDone = true; Object.defineProperty(this, "_readableState", { value: v, writable: true, configurable: true, enumerable: true }); }
+  set _readableState(v) { this._rqf |= Q_RSDONE; Object.defineProperty(this, "_readableState", { value: v, writable: true, configurable: true, enumerable: true }); }
   get connection() { return this.socket; }
   get headers() { const c = this._hcap; const h = c === null ? {} : httpHeadersOp(c); ownValue(this, "headers", h); return h; }
   set headers(v) { ownValue(this, "headers", v); }
   get rawHeaders() { const c = this._hcap; const r = c === null ? [] : httpRawHeadersOp(c); ownValue(this, "rawHeaders", r); return r; }
   set rawHeaders(v) { ownValue(this, "rawHeaders", v); }
-  _flushEnd() { if (this._deferEnd) { this._deferEnd = false; this.push(null); } }
+  _flushEnd() { const q = this._rqf; if ((q & Q_DEFER) !== 0) { this._rqf = q & ~Q_DEFER; this.push(null); } }
   _dumpDeferred() {
-    if (!this._deferEnd) return;
-    this._deferEnd = false;
+    const q = this._rqf;
+    if ((q & Q_DEFER) === 0) return;
     this.readable = false;
-    if (!this._rsDone) { this._deadEnd = true; return; }
+    if ((q & Q_RSDONE) === 0) { this._rqf = (q & ~Q_DEFER) | Q_DEAD; return; }
+    this._rqf = q & ~Q_DEFER;
     const s = this._readableState;
     s.ended = true; s.endEmitted = true; s.destroyed = true; s.closed = true;
   }
-  on(ev, fn) { if (this._deferEnd && DEFER_EVENTS.has(ev)) this._flushEnd(); return super.on(ev, fn); }
-  addListener(ev, fn) { if (this._deferEnd && DEFER_EVENTS.has(ev)) this._flushEnd(); return super.addListener(ev, fn); }
-  prependListener(ev, fn) { if (this._deferEnd && DEFER_EVENTS.has(ev)) this._flushEnd(); return super.prependListener(ev, fn); }
-  once(ev, fn) { if (this._deferEnd && DEFER_EVENTS.has(ev)) this._flushEnd(); return super.once(ev, fn); }
-  prependOnceListener(ev, fn) { if (this._deferEnd && DEFER_EVENTS.has(ev)) this._flushEnd(); return super.prependOnceListener(ev, fn); }
-  read(n) { if (this._deferEnd) this._flushEnd(); return super.read(n); }
-  resume() { if (this._deferEnd) this._flushEnd(); return super.resume(); }
-  pipe(d, o) { if (this._deferEnd) this._flushEnd(); return super.pipe(d, o); }
-  [Symbol.asyncIterator]() { if (this._deferEnd) this._flushEnd(); return super[Symbol.asyncIterator](); }
+  on(ev, fn) { if ((this._rqf & Q_DEFER) !== 0 && DEFER_EVENTS.has(ev)) this._flushEnd(); return super.on(ev, fn); }
+  addListener(ev, fn) { if ((this._rqf & Q_DEFER) !== 0 && DEFER_EVENTS.has(ev)) this._flushEnd(); return super.addListener(ev, fn); }
+  prependListener(ev, fn) { if ((this._rqf & Q_DEFER) !== 0 && DEFER_EVENTS.has(ev)) this._flushEnd(); return super.prependListener(ev, fn); }
+  once(ev, fn) { if ((this._rqf & Q_DEFER) !== 0 && DEFER_EVENTS.has(ev)) this._flushEnd(); return super.once(ev, fn); }
+  prependOnceListener(ev, fn) { if ((this._rqf & Q_DEFER) !== 0 && DEFER_EVENTS.has(ev)) this._flushEnd(); return super.prependOnceListener(ev, fn); }
+  read(n) { if ((this._rqf & Q_DEFER) !== 0) this._flushEnd(); return super.read(n); }
+  resume() { if ((this._rqf & Q_DEFER) !== 0) this._flushEnd(); return super.resume(); }
+  pipe(d, o) { if ((this._rqf & Q_DEFER) !== 0) this._flushEnd(); return super.pipe(d, o); }
+  [Symbol.asyncIterator]() { if ((this._rqf & Q_DEFER) !== 0) this._flushEnd(); return super[Symbol.asyncIterator](); }
   get headersDistinct() {
     if (this._distinct === undefined) {
       const d = {}, raw = this.rawHeaders;
@@ -614,16 +617,12 @@ function newIncoming(sock, method, url, bits, cap) {
     r.httpVersion = ver; r.httpVersionMajor = major; r.httpVersionMinor = minor;
     return r;
   }
-  return { __proto__: IM_PROTO, _events: { __proto__: null }, readable: true, socket: sock, httpVersionMajor: major, httpVersionMinor: minor, httpVersion: ver, complete: false, _hcap: cap, url, method, _res: undefined };
+  return { __proto__: IM_PROTO, _events: { __proto__: null }, readable: true, socket: sock, httpVersionMajor: major, httpVersionMinor: minor, httpVersion: ver, complete: false, _hcap: cap, url, method, _rqf: 0 };
 }
 IM_PROTO.complete = false;
 IM_PROTO._eventsCount = 0;
 IM_PROTO._maxListeners = undefined;
-IM_PROTO._deferEnd = false;
-IM_PROTO._bodied = false;
-IM_PROTO._rsDone = false;
-IM_PROTO._deadEnd = false;
-IM_PROTO._res = undefined;
+IM_PROTO._rqf = 0;
 function newServerResponse(req, server, bits, st) {
   const v10 = (bits & B_LEGACY) !== 0;
   const ka = v10 ? (bits & B_KEEPALIVE) !== 0 : (bits & B_CLOSE) === 0;
@@ -663,11 +662,15 @@ function advance(st, res) {
   st.cur = null;
   st.inflight--;
   const rq = res.req;
-  if (rq._deferEnd) {
-    rq._deferEnd = false;
+  const q = rq._rqf;
+  if ((q & Q_DEFER) !== 0) {
     rq.readable = false;
-    if (!rq._rsDone) rq._deadEnd = true;
-    else { const s = rq._readableState; s.ended = true; s.endEmitted = true; s.destroyed = true; s.closed = true; }
+    if ((q & Q_RSDONE) === 0) rq._rqf = (q & ~Q_DEFER) | Q_DEAD;
+    else {
+      rq._rqf = q & ~Q_DEFER;
+      const s = rq._readableState;
+      s.ended = true; s.endEmitted = true; s.destroyed = true; s.closed = true;
+    }
   }
   if (res._sk !== undefined) res._sk = null;
   const sock = st.sock;
@@ -1002,7 +1005,7 @@ function noop() {}
 
 class HttpConn {
   constructor(server, sock) {
-    this.server = server; this.sock = sock; this.cur = null; this.queue = []; this.held = null; this.inflight = 0; this.req = null; this.native = false; this.dead = false;
+    this.server = server; this.sock = sock; this.cur = null; this.queue = []; this.held = null; this.res = null; this.inflight = 0; this.req = null; this.native = false; this.dead = false;
     this.onEnd = () => onSockEnd(this);
     this.onClose = () => onSockClose(this);
     this.onTimeout = () => onSockTimeout(this);
@@ -1012,8 +1015,8 @@ class HttpConn {
 function headCommon(st, req, bits) {
   const server = st.server, sock = st.sock;
   const res = newServerResponse(req, server, bits, st);
-  req._res = res;
   st.req = req;
+  st.res = res;
   st.inflight++;
   sock._idle = false;
   if (st.cur === null) st.cur = res;
@@ -1038,7 +1041,7 @@ function headCommon(st, req, bits) {
 function onBodyChunk(st, chunk) {
   const req = st.req;
   if (req === null) return;
-  req._bodied = true;
+  req._rqf |= Q_BODIED;
   if (!req.push(chunk)) {
     const sock = st.sock;
     if (st.native) sock._rawPause(); else sock._rawPaused = true;
@@ -1050,10 +1053,11 @@ function onBodyEnd(st) {
   const req = st.req;
   if (req === null) return;
   req.complete = true;
-  if (req._bodied || req._rsDone || hasEndListeners(req)) { req.push(null); return; }
-  req._deferEnd = true;
-  const rs = req._res;
-  if (rs !== undefined && rs.finished && st.cur !== rs) req._dumpDeferred();
+  const q = req._rqf;
+  if ((q & (Q_BODIED | Q_RSDONE)) !== 0 || hasEndListeners(req)) { req.push(null); return; }
+  req._rqf = q | Q_DEFER;
+  const rs = st.res;
+  if (rs !== null && rs.finished && st.cur !== rs) req._dumpDeferred();
 }
 
 function parseError(st, code) {
