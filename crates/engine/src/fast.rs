@@ -346,6 +346,7 @@ pub const VM_REALM: i32 = std::mem::offset_of!(Vm, realm) as i32;
 pub const VM_EPOCH: i32 = std::mem::offset_of!(Vm, lex_epoch) as i32;
 pub const VM_FORIN_HINT: i32 = std::mem::offset_of!(Vm, forin_hint) as i32;
 pub const VM_AWAIT_CALLEE: i32 = std::mem::offset_of!(Vm, await_callee) as i32;
+pub const VM_CO_CUR: i32 = std::mem::offset_of!(Vm, co_cur) as i32;
 pub const FI_INDEX: i32 = std::mem::offset_of!(crate::objops::ForInState, index) as i32;
 pub const FI_LEN: i32 = std::mem::offset_of!(crate::objops::ForInState, len) as i32;
 pub const FI_KEYS: i32 = std::mem::offset_of!(crate::objops::ForInState, keys_ptr) as i32;

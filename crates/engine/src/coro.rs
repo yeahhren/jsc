@@ -6,7 +6,6 @@ use crate::interp::{Flow, Resume};
 use crate::object::Obj;
 use crate::value::{JsResult, Value};
 use crate::vm::Vm;
-use std::cell::Cell;
 use std::rc::Rc;
 
 pub const MODE_NEXT: u32 = 0;
@@ -29,10 +28,6 @@ pub struct CoRec {
 
 pub fn resumable(code: &FuncCode) -> bool {
     matches!(code.kind, crate::object::ClosureKind::Generator | crate::object::ClosureKind::Async | crate::object::ClosureKind::AsyncArrow)
-}
-
-thread_local! {
-    static CUR: Cell<*mut CoRec> = const { Cell::new(std::ptr::null_mut()) };
 }
 
 impl CoRec {
@@ -77,7 +72,7 @@ pub unsafe fn run(vm: &mut Vm, rec: *mut CoRec, args: &[Value]) -> JsResult<Step
     let r = &*rec;
     let ctx = FastCtx { code: &*r.code, env: &r.cenv, this: &r.this, func: &r.func, nt: std::ptr::null() };
     let ff = r.ff;
-    CUR.with(|c| c.set(rec));
+    vm.co_cur = rec as usize;
     let mut out = std::mem::MaybeUninit::<Value>::uninit();
     let st = ff(vm, &ctx, args.as_ptr(), args.len() as u32, out.as_mut_ptr());
     let v = out.assume_init();
@@ -107,8 +102,8 @@ pub unsafe fn resume_flow(vm: &mut Vm, rec: *mut CoRec, mode: Resume) -> JsResul
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn ov_r_enter(_vm: *mut Vm) -> *mut CoRec {
-    CUR.with(|c| c.replace(std::ptr::null_mut()))
+pub unsafe extern "C" fn ov_r_enter(vm: *mut Vm) -> *mut CoRec {
+    std::mem::replace(&mut (*vm).co_cur, 0) as *mut CoRec
 }
 
 #[no_mangle]
@@ -120,10 +115,7 @@ pub unsafe extern "C" fn ov_r_restore(rec: *mut CoRec, base: *mut Value, ret: *m
     let n = r.slots.len();
     let src = r.slots.as_ptr();
     if n > 0 {
-        for i in 0..n - 1 {
-            std::ptr::drop_in_place(base.add(i));
-            std::ptr::write(base.add(i), std::ptr::read(src.add(i)));
-        }
+        std::ptr::copy_nonoverlapping(src, base, n - 1);
         std::ptr::drop_in_place(ret);
         std::ptr::write(ret, std::ptr::read(src.add(n - 1)));
     }
@@ -152,12 +144,13 @@ pub unsafe extern "C" fn ov_r_val(rec: *mut CoRec, dst: *mut Value) {
 #[no_mangle]
 pub unsafe extern "C" fn ov_r_save(rec: *mut CoRec, base: *mut Value, live: u32, ret: *mut Value, env: usize, state: u32) {
     let r = &mut *rec;
+    let live = live as usize;
     r.slots.clear();
-    r.slots.reserve(live as usize + 1);
-    for i in 0..live as usize {
-        r.slots.push(std::mem::replace(&mut *base.add(i), Value::Undefined));
-    }
-    r.slots.push(std::mem::replace(&mut *ret, Value::Undefined));
+    r.slots.reserve(live + 1);
+    let dst = r.slots.as_mut_ptr();
+    std::ptr::copy_nonoverlapping(base, dst, live);
+    std::ptr::write(dst.add(live), std::mem::replace(&mut *ret, Value::Undefined));
+    r.slots.set_len(live + 1);
     if r.env != 0 {
         drop(std::mem::transmute::<usize, Env>(r.env));
     }

@@ -3032,7 +3032,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
 
     fn emit_resume_dispatch(&mut self, smap: &HashMap<usize, ir::Block>) {
         let vm = self.vm;
-        let rec = self.call("ov_r_enter", &[vm]).unwrap();
+        let rec = self.b.ins().load(types::I64, TRUSTED, vm, overture_engine::fast::VM_CO_CUR);
+        let z0 = self.b.ins().iconst(types::I64, 0);
+        self.b.ins().store(TRUSTED, z0, vm, overture_engine::fast::VM_CO_CUR);
         let cv = self.b.declare_var(types::I64);
         self.b.def_var(cv, rec);
         self.co = Some(cv);

@@ -76,18 +76,49 @@ pub fn is_generator(v: &Value) -> bool {
     }
 }
 
-thread_local! {
-    static GEN_NEXT: std::cell::Cell<Option<Obj>> = const { std::cell::Cell::new(None) };
+pub fn set_next(vm: &mut Vm, f: Obj) {
+    vm.gen_next = f.0.word();
 }
 
-pub fn set_next(f: Obj) {
-    GEN_NEXT.with(|c| c.set(Some(f)));
+fn state_ptr(o: &Obj) -> Option<*mut GenState> {
+    let mut d = o.borrow_mut();
+    match &mut d.class {
+        Class::Host(h) => h.downcast_mut::<GenState>().map(|s| s as *mut GenState),
+        _ => None,
+    }
 }
 
 pub fn step_fast(vm: &mut Vm, iter: &Value, next_fn: &Value) -> Option<JsResult<Option<Value>>> {
     let (View::Obj(o), View::Obj(nf)) = (iter.view(), next_fn.view()) else { return None };
-    if !GEN_NEXT.with(|c| c.get()).is_some_and(|g| g.ptr_eq(nf)) {
+    if vm.gen_next != nf.0.word() {
         return None;
+    }
+    let sp = state_ptr(o)?;
+    let (status, co) = unsafe {
+        let s = &mut *sp;
+        (s.status, s.co.as_mut().map(|b| &mut **b as *mut CoRec))
+    };
+    if let (Some(p), GenStatus::Start | GenStatus::Suspended) = (co, status) {
+        unsafe { (*sp).status = GenStatus::Running };
+        let r = unsafe { crate::coro::resume(vm, p, Resume::Next(Value::Undefined)) };
+        o.0.barrier();
+        let s = unsafe { &mut *sp };
+        return Some(match r {
+            Ok(Step::Suspend(v)) => {
+                s.status = GenStatus::Suspended;
+                Ok(Some(v))
+            }
+            Ok(Step::Done(_)) => {
+                s.status = GenStatus::Done;
+                s.co = None;
+                Ok(None)
+            }
+            Err(e) => {
+                s.status = GenStatus::Done;
+                s.co = None;
+                Err(e)
+            }
+        });
     }
     let (status, frame, co) = with_state(o, |s| {
         let st = s.status;

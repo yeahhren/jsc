@@ -29,7 +29,7 @@ pub fn init(vm: &mut Vm) {
         if let crate::property::Slot::Data(v) = p.into_slot() {
             if let crate::value::View::Obj(f) = v.view() {
                 vm.intr.protos.insert("Generator.next", f.clone());
-                crate::generator::set_next(*f);
+                crate::generator::set_next(vm, *f);
             }
         }
     }
