@@ -79,49 +79,10 @@ function debuglog(section) {
   return f;
 }
 
-const tag = (v) => Object.prototype.toString.call(v).slice(8, -1);
-const types = {
-  isDate: (v) => v instanceof Date,
-  isRegExp: (v) => v instanceof RegExp,
-  isMap: (v) => v instanceof Map,
-  isSet: (v) => v instanceof Set,
-  isWeakMap: (v) => v instanceof WeakMap,
-  isWeakSet: (v) => v instanceof WeakSet,
-  isPromise: (v) => v instanceof Promise,
-  isTypedArray: (v) => ArrayBuffer.isView(v) && !(v instanceof DataView),
-  isUint8Array: (v) => v instanceof Uint8Array,
-  isUint8ClampedArray: (v) => v instanceof Uint8ClampedArray,
-  isUint16Array: (v) => v instanceof Uint16Array,
-  isUint32Array: (v) => v instanceof Uint32Array,
-  isInt8Array: (v) => v instanceof Int8Array,
-  isInt16Array: (v) => v instanceof Int16Array,
-  isInt32Array: (v) => v instanceof Int32Array,
-  isFloat32Array: (v) => v instanceof Float32Array,
-  isFloat64Array: (v) => v instanceof Float64Array,
-  isBigInt64Array: (v) => v instanceof BigInt64Array,
-  isBigUint64Array: (v) => v instanceof BigUint64Array,
-  isArrayBuffer: (v) => v instanceof ArrayBuffer,
-  isSharedArrayBuffer: (v) => typeof SharedArrayBuffer !== "undefined" && v instanceof SharedArrayBuffer,
-  isAnyArrayBuffer: (v) => v instanceof ArrayBuffer || (typeof SharedArrayBuffer !== "undefined" && v instanceof SharedArrayBuffer),
-  isArrayBufferView: (v) => ArrayBuffer.isView(v),
-  isDataView: (v) => v instanceof DataView,
-  isNativeError: (v) => v instanceof Error,
-  isBoxedPrimitive: (v) => v instanceof Number || v instanceof String || v instanceof Boolean || v instanceof BigInt || v instanceof Symbol,
-  isNumberObject: (v) => v instanceof Number,
-  isStringObject: (v) => v instanceof String,
-  isBooleanObject: (v) => v instanceof Boolean,
-  isBigIntObject: (v) => v instanceof BigInt,
-  isSymbolObject: (v) => v instanceof Symbol,
-  isGeneratorFunction: (v) => typeof v === "function" && tag(v) === "GeneratorFunction",
-  isGeneratorObject: (v) => tag(v) === "Generator",
-  isAsyncFunction: (v) => typeof v === "function" && (tag(v) === "AsyncFunction" || tag(v) === "AsyncGeneratorFunction"),
-  isMapIterator: (v) => tag(v) === "Map Iterator",
-  isSetIterator: (v) => tag(v) === "Set Iterator",
-  isProxy: () => false,
-  isModuleNamespaceObject: (v) => tag(v) === "Module",
-  isExternal: () => false,
-  isWeakRef: (v) => typeof WeakRef !== "undefined" && v instanceof WeakRef,
-};
+const types = {};
+for (const k of ["isArgumentsObject", "isArrayBuffer", "isAsyncFunction", "isBigIntObject", "isBooleanObject", "isDate", "isExternal", "isGeneratorFunction", "isGeneratorObject", "isMap", "isMapIterator", "isModuleNamespaceObject", "isNativeError", "isNumberObject", "isPromise", "isProxy", "isRegExp", "isSet", "isSetIterator", "isSharedArrayBuffer", "isStringObject", "isSymbolObject", "isWeakMap", "isWeakSet", "isAnyArrayBuffer", "isBoxedPrimitive", "isArrayBufferView", "isDataView", "isTypedArray", "isUint8Array", "isUint8ClampedArray", "isUint16Array", "isUint32Array", "isInt8Array", "isInt16Array", "isInt32Array", "isFloat16Array", "isFloat32Array", "isFloat64Array", "isBigInt64Array", "isBigUint64Array", "isKeyObject", "isCryptoKey"]) {
+  types[k] = k === "isExternal" || k === "isKeyObject" || k === "isCryptoKey" ? () => false : H.fn("types." + k);
+}
 
 const nEncode = H.fn("text.encode");
 const nEncodeInto = H.fn("text.encodeInto");

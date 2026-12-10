@@ -213,3 +213,7 @@ impl Trace for AsyncGenState {
 }
 
 crate::host_traced!(AsyncGenState);
+
+pub fn is_async_gen(h: &dyn crate::gc::trace::HostData) -> bool {
+    h.is::<AsyncGenState>()
+}

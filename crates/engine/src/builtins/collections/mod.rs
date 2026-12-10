@@ -2,6 +2,7 @@ mod map;
 mod set;
 mod table;
 mod weak;
+pub use weak::host_weak_kind;
 
 pub use table::Table;
 
@@ -133,5 +134,13 @@ impl Trace for CollectionIter {
 }
 
 crate::host_traced!(MapData);
+
+pub fn host_iter_kind(h: &dyn crate::gc::trace::HostData) -> u8 {
+    match h.downcast_ref::<CollectionIter>() {
+        Some(i) if i.is_map => 1,
+        Some(_) => 2,
+        None => 0,
+    }
+}
 crate::host_traced!(SetData);
 crate::host_traced!(CollectionIter);

@@ -398,6 +398,18 @@ impl Trace for RegistryData {
 }
 
 crate::host_traced!(WeakMapData);
+
+pub fn host_weak_kind(h: &dyn crate::gc::trace::HostData) -> u8 {
+    if h.is::<WeakMapData>() {
+        1
+    } else if h.is::<WeakSetData>() {
+        2
+    } else if h.is::<WeakRefData>() {
+        3
+    } else {
+        0
+    }
+}
 crate::host_traced!(WeakSetData);
 crate::host_traced!(RegistryData);
 crate::host_leaf!(WeakRefData);
