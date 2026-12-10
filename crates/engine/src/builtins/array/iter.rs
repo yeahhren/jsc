@@ -120,6 +120,32 @@ pub fn recycle_iter(vm: &mut Vm, iter: &Value) {
     }
 }
 
+#[inline]
+pub fn step_values(vm: &Vm, iter: &Value, next_fn: &Value) -> Option<Value> {
+    let (View::Obj(o), View::Obj(nf)) = (iter.view(), next_fn.view()) else { return None };
+    if vm.arr_next != nf.0.word() {
+        return None;
+    }
+    let d = unsafe { &mut *o.0.data.as_ptr() };
+    let Class::Host(h) = &mut d.class else { return None };
+    let s = h.downcast_mut::<ArrayIter>()?;
+    if !matches!(s.kind, Kind::Values) {
+        return None;
+    }
+    let t = s.target.as_ref()?;
+    let td = unsafe { &*t.0.data.as_ptr() };
+    if !matches!(td.class, Class::Array) {
+        return None;
+    }
+    let i = s.index;
+    if i >= td.props.array_len()? as f64 {
+        return None;
+    }
+    let v = td.props.elems().get(i as usize)?;
+    s.index = i + 1.0;
+    Some(v)
+}
+
 pub fn step_fast(_vm: &mut Vm, iter: &Value, next_fn: &Value) -> Option<JsResult<Option<Value>>> {
     let View::Obj(nf) = next_fn.view() else { return None };
     if !ARRAY_NEXT.with(|c| c.get()).is_some_and(|g| g.ptr_eq(nf)) {
@@ -212,6 +238,7 @@ pub fn init(vm: &mut Vm, proto: &Obj) {
             if let View::Obj(f) = v.view() {
                 vm.intr.protos.insert("ArrayIterator.next", f.clone());
                 ARRAY_NEXT.with(|c| c.set(Some(*f)));
+                vm.arr_next = f.0.word();
             }
         }
     }

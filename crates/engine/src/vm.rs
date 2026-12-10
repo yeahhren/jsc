@@ -132,6 +132,7 @@ pub struct Vm {
     pub inline_rec: usize,
     pub co_cur: usize,
     pub gen_next: u64,
+    pub arr_next: u64,
     pub iter_pool: Vec<crate::object::Obj>,
     pub forin_pool: Vec<crate::object::Obj>,
 }
@@ -234,6 +235,7 @@ impl Vm {
             inline_rec: 0,
             co_cur: 0,
             gen_next: 0,
+            arr_next: 0,
             iter_pool: Vec::new(),
             forin_pool: Vec::new(),
         };
