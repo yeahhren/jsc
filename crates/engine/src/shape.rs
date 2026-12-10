@@ -1,7 +1,7 @@
 use crate::property::PropKey;
 use crate::string::JsStr;
 use rustc_hash::FxHashMap;
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::Rc;
 
 const LINEAR_LIMIT: usize = 8;
@@ -16,10 +16,12 @@ pub struct Shape {
     table: OnceCell<FxHashMap<PropKey, u32>>,
     next: RefCell<FxHashMap<PropKey, Rc<Shape>>>,
     strs: OnceCell<Rc<[JsStr]>>,
+    kv: OnceCell<Rc<[crate::value::Value]>>,
+    asked: Cell<bool>,
 }
 
 thread_local! {
-    static ROOT: Rc<Shape> = Rc::new(Shape { cacheable: true, keys: Vec::new(), table: OnceCell::new(), next: RefCell::new(FxHashMap::default()), strs: OnceCell::new() });
+    static ROOT: Rc<Shape> = Rc::new(Shape { cacheable: true, keys: Vec::new(), table: OnceCell::new(), next: RefCell::new(FxHashMap::default()), strs: OnceCell::new(), kv: OnceCell::new(), asked: Cell::new(false) });
 }
 
 impl Shape {
@@ -32,7 +34,7 @@ impl Shape {
     }
 
     pub fn unique(&self) -> Rc<Shape> {
-        Rc::new(Shape { cacheable: true, keys: self.keys.clone(), table: OnceCell::new(), next: RefCell::new(FxHashMap::default()), strs: OnceCell::new() })
+        Rc::new(Shape { cacheable: true, keys: self.keys.clone(), table: OnceCell::new(), next: RefCell::new(FxHashMap::default()), strs: OnceCell::new(), kv: OnceCell::new(), asked: Cell::new(false) })
     }
 
     pub fn cacheable(&self) -> bool {
@@ -57,6 +59,16 @@ impl Shape {
             .clone()
     }
 
+    pub fn key_values(&self) -> Option<Rc<[crate::value::Value]>> {
+        if let Some(v) = self.kv.get() {
+            return Some(v.clone());
+        }
+        if !self.asked.replace(true) {
+            return None;
+        }
+        Some(self.kv.get_or_init(|| self.string_keys().iter().map(|k| crate::value::Value::Str(k.clone())).collect()).clone())
+    }
+
     pub fn find(&self, key: &PropKey) -> Option<usize> {
         if self.keys.len() <= LINEAR_LIMIT {
             return self.keys.iter().position(|k| k == key);
@@ -75,7 +87,7 @@ impl Shape {
         let mut next = self.next.borrow_mut();
         let cap = if self.keys.is_empty() { MAX_ROOT_CHILDREN } else { MAX_CHILDREN };
         let linked = next.len() < cap && self.cacheable;
-        let child = Rc::new(Shape { cacheable: linked, keys, table: OnceCell::new(), next: RefCell::new(FxHashMap::default()), strs: OnceCell::new() });
+        let child = Rc::new(Shape { cacheable: linked, keys, table: OnceCell::new(), next: RefCell::new(FxHashMap::default()), strs: OnceCell::new(), kv: OnceCell::new(), asked: Cell::new(false) });
         if linked {
             next.insert(key.clone(), child.clone());
         }

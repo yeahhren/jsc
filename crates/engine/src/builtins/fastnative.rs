@@ -781,6 +781,11 @@ pub fn install(vm: &mut Vm) {
     if let Some(ctor) = vm.intr.ctors.get("Array").cloned() {
         mark(&ctor, "isArray", arr_is_array);
     }
+    if let Some(ctor) = vm.intr.ctors.get("Object").cloned() {
+        for (name, f) in super::object::fast_entries() {
+            mark(&ctor, name, f);
+        }
+    }
     if let Some(ctor) = vm.intr.ctors.get("Number").cloned() {
         mark(&ctor, "isInteger", num_is_integer);
         mark(&ctor, "isSafeInteger", num_is_safe_integer);

@@ -648,6 +648,13 @@ impl PropMap {
         Some(shape.string_keys())
     }
 
+    pub fn shape_key_values(&self) -> Option<Rc<[Value]>> {
+        if self.dict.is_some() {
+            return None;
+        }
+        self.shape.as_ref()?.key_values()
+    }
+
     pub fn has_enum_string_keys(&self) -> bool {
         if self.dict.is_some() || self.sparse || !self.elems.is_empty() {
             return true;

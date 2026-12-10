@@ -112,7 +112,10 @@ fn enumerable_own_fast(vm: &mut Vm, o: &Obj, kind: &Kind) -> Option<Vec<Value>> 
     }
     let keys = d.props.enum_string_keys(!matches!(kind, Kind::Keys))?;
     Some(match kind {
-        Kind::Keys => keys.iter().map(|k| Value::Str(k.clone())).collect(),
+        Kind::Keys => match d.props.shape_key_values() {
+            Some(block) => block.to_vec(),
+            None => keys.iter().map(|k| Value::Str(k.clone())).collect(),
+        },
         Kind::Values => d.props.string_vals().map(|p| p.val().cloned().unwrap_or(Value::Undefined)).collect(),
         Kind::Entries => {
             let vals: Vec<Value> = d.props.string_vals().map(|p| p.val().cloned().unwrap_or(Value::Undefined)).collect();
@@ -120,6 +123,34 @@ fn enumerable_own_fast(vm: &mut Vm, o: &Obj, kind: &Kind) -> Option<Vec<Value>> 
             keys.iter().zip(vals).map(|(k, v)| Value::Obj(vm.new_array(vec![Value::Str(k.clone()), v]))).collect()
         }
     })
+}
+
+type FastFn = unsafe extern "C" fn(*mut Vm, *const Value, *const Value, u32, *mut Value) -> u32;
+
+unsafe fn fast_own(vm: *mut Vm, args: *const Value, argc: u32, out: *mut Value, kind: Kind) -> u32 {
+    if argc == 0 {
+        return 2;
+    }
+    let View::Obj(o) = (&*args).view() else { return 2 };
+    let Some(items) = enumerable_own_fast(&mut *vm, o, &kind) else { return 2 };
+    std::ptr::write(out, Value::Obj((*vm).new_array(items)));
+    0
+}
+
+unsafe extern "C" fn fast_keys(vm: *mut Vm, _: *const Value, args: *const Value, argc: u32, out: *mut Value) -> u32 {
+    fast_own(vm, args, argc, out, Kind::Keys)
+}
+
+unsafe extern "C" fn fast_values(vm: *mut Vm, _: *const Value, args: *const Value, argc: u32, out: *mut Value) -> u32 {
+    fast_own(vm, args, argc, out, Kind::Values)
+}
+
+unsafe extern "C" fn fast_entries_of(vm: *mut Vm, _: *const Value, args: *const Value, argc: u32, out: *mut Value) -> u32 {
+    fast_own(vm, args, argc, out, Kind::Entries)
+}
+
+pub fn fast_entries() -> [(&'static str, FastFn); 3] {
+    [("keys", fast_keys as FastFn), ("values", fast_values as FastFn), ("entries", fast_entries_of as FastFn)]
 }
 
 fn enumerable_own(vm: &mut Vm, o: &Obj, kind: Kind) -> JsResult<Vec<Value>> {
