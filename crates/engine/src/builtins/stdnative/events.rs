@@ -30,7 +30,7 @@ fn chain_allows_add(mut cur: Option<Obj>, key: &PropKey) -> bool {
 
 impl Named {
     pub fn new(s: &str) -> Named {
-        Named { key: PropKey::name(s), at: Cell::new((0, 0)), add: Cell::new(None), pat: Cell::new((0, 0)) }
+        Named { key: PropKey::from_jsstr(crate::string::JsStr::from(s).atomize()), at: Cell::new((0, 0)), add: Cell::new(None), pat: Cell::new((0, 0)) }
     }
 
     fn index(&self, d: &crate::object::ObjData) -> Option<usize> {
@@ -164,10 +164,32 @@ fn key_of(vm: &mut Vm, v: &Value) -> JsResult<PropKey> {
     }
 }
 
+thread_local! {
+    static OWN_AT: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
+}
+
 pub fn own_get(vm: &mut Vm, o: &Obj, key: &PropKey) -> JsResult<Value> {
     {
         let d = o.borrow();
         if matches!(d.class, Class::Ordinary) {
+            let sa = d.props.shape_addr();
+            if sa > 1 {
+                let (cs, ci) = OWN_AT.with(|c| c.get());
+                let i = if cs == sa && d.props.shaped_key_at(ci).is_some_and(|k| k == key) {
+                    Some(ci)
+                } else {
+                    let i = d.props.find_named(key);
+                    if let Some(i) = i {
+                        OWN_AT.with(|c| c.set((sa, i)));
+                    }
+                    i
+                };
+                if let Some(i) = i {
+                    if let Some(v) = d.props.val_at(i).and_then(|p| p.val()) {
+                        return Ok(v.clone());
+                    }
+                }
+            }
             match d.props.get(key) {
                 Some(PropRef::Stored(p)) => {
                     if let Some(v) = p.val() {
