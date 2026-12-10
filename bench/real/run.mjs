@@ -30,7 +30,7 @@ const bun = process.env.BUN || (isWin ? path.join(os.homedir(), ".bun", "bin", "
 const node = process.execPath;
 fs.mkdirSync(opts.out, { recursive: true });
 
-const files = fs.readdirSync(here).filter((f) => /\.(js|ts)$/.test(f) && f !== "run.mjs").filter((f) => !opts.filter || f.includes(opts.filter)).sort();
+const files = fs.readdirSync(here).filter((f) => /\.(js|ts)$/.test(f) && f !== "run.mjs").filter((f) => (opts.filter ? f.includes(opts.filter) : f !== "churn.js")).sort();
 
 function measure(cmd, args) {
   if (isWin) {
