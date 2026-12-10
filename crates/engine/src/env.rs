@@ -286,33 +286,32 @@ pub struct EnvTemplate {
 }
 
 pub fn env_template() -> Option<EnvTemplate> {
-    let e = Env::new(empty_layout(), None);
-    let base = e.addr();
-    let d = e.borrow();
-    let dbase = &*d as *const EnvData as usize;
-    let off = |p: usize| (p - base) as u32;
-    let vars = std::ptr::addr_of!(d.vars) as usize;
     let words = (ENV_BASE - ENV_HEADER) / 8;
-    let t = EnvTemplate {
+    if words > ENV_TMPL_WORDS || std::mem::size_of::<RefCell<EnvData>>() != ENV_BASE - ENV_HEADER || std::mem::offset_of!(EnvVars, cap) != std::mem::offset_of!(EnvVars, len) + 4 {
+        return None;
+    }
+    let mut buf = [0u64; ENV_TMPL_WORDS];
+    let base = buf.as_mut_ptr() as usize;
+    let layout = Rc::new(ScopeLayout { konst: Vec::new(), names: Vec::new(), tdz: Vec::new(), var_scope: false });
+    let vars = EnvVars { ptr: std::ptr::NonNull::dangling().as_ptr(), len: 0, cap: 0, spilled: 0 };
+    let cell = base as *mut RefCell<EnvData>;
+    unsafe { cell.write(RefCell::new(EnvData { vars, layout, kind: EnvKind::Declarative, parent: None })) };
+    let d = unsafe { &*(*cell).as_ptr() };
+    let off = |p: usize| (p - base) as u32;
+    let va = std::ptr::addr_of!(d.vars) as usize;
+    let mut t = EnvTemplate {
         words: words as u32,
-        vars_ptr: off(vars + std::mem::offset_of!(EnvVars, ptr)),
-        vars_lencap: off(vars + std::mem::offset_of!(EnvVars, len)),
-        spilled: off(vars + std::mem::offset_of!(EnvVars, spilled)),
+        vars_ptr: off(va + std::mem::offset_of!(EnvVars, ptr)),
+        vars_lencap: off(va + std::mem::offset_of!(EnvVars, len)),
+        spilled: off(va + std::mem::offset_of!(EnvVars, spilled)),
         layout: off(std::ptr::addr_of!(d.layout) as usize),
         parent: off(std::ptr::addr_of!(d.parent) as usize),
         inline: (ENV_INLINE - ENV_HEADER) as u32,
         tmpl: [0; ENV_TMPL_WORDS],
     };
-    if words > ENV_TMPL_WORDS || std::mem::offset_of!(EnvVars, cap) != std::mem::offset_of!(EnvVars, len) + 4 || dbase < base {
-        return None;
-    }
     let kind_off = off(std::ptr::addr_of!(d.kind) as usize) as usize;
-    drop(d);
-    let mut t = t;
-    let p = base as *const u64;
-    for i in 0..words {
-        t.tmpl[i] = unsafe { *p.add(i) };
-    }
+    t.tmpl[..words].copy_from_slice(&buf[..words]);
+    unsafe { std::ptr::drop_in_place(cell) };
     if t.tmpl[t.parent as usize / 8] != 0 || t.tmpl[t.spilled as usize / 8] != 0 || kind_off % 8 != 0 {
         return None;
     }
@@ -342,11 +341,8 @@ pub struct EnvInline {
 }
 
 pub fn env_inline_info() -> Option<EnvInline> {
-    thread_local! {
-        static INFO: std::cell::OnceCell<Option<EnvInline>> = const { std::cell::OnceCell::new() };
-    }
-    INFO.with(|c| {
-        *c.get_or_init(|| {
+    static INFO: std::sync::OnceLock<Option<EnvInline>> = std::sync::OnceLock::new();
+    *INFO.get_or_init(|| {
             let t = env_template()?;
             let (code_fn_layout, code_layouts) = code_layout_offsets()?;
             let patched = [t.vars_ptr, t.vars_lencap, t.layout, t.parent];
@@ -359,6 +355,5 @@ pub fn env_inline_info() -> Option<EnvInline> {
                 }
             }
             Some(EnvInline { t, code_fn_layout, code_layouts })
-        })
     })
 }
