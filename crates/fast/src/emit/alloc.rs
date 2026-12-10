@@ -15,6 +15,7 @@ pub(crate) struct AllocState {
     pub gv: Option<ir::GlobalValue>,
     lit: HashMap<usize, (u32, usize)>,
     fresh: HashMap<usize, usize>,
+    from: HashMap<usize, usize>,
     pub skip_wb: bool,
 }
 
@@ -223,6 +224,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
         if let Some(lit) = &scan {
             if lit.plain && self.lit_keys_ok(&lit.props) {
                 let props = lit.props.clone();
+                for (k, _) in &props {
+                    self.alloc.from.insert(*k, pc);
+                }
                 self.emit_lit(&l, &props);
                 return true;
             }
@@ -242,6 +246,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             let m = self.mark();
             for (k, _) in lit.props {
                 self.alloc.fresh.insert(k, m);
+                self.alloc.from.insert(k, pc);
             }
         }
         true
@@ -307,6 +312,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
 
     pub(super) fn emit_lit_store(&mut self, pc: usize) -> bool {
         let Some((slot, mark)) = self.alloc.lit.get(&pc).copied() else { return false };
+        if self.entered_since(pc) {
+            return false;
+        }
         let Some(l) = self.layout else { return false };
         let n = self.stack.len();
         self.materialize(n - 2);
@@ -370,6 +378,12 @@ impl<'a, 'b> Emitter<'a, 'b> {
     }
 
     pub(super) fn fresh_target(&self, pc: usize) -> bool {
-        self.alloc.fresh.get(&pc).is_some_and(|m| self.fresh_since(*m))
+        !self.entered_since(pc) && self.alloc.fresh.get(&pc).is_some_and(|m| self.fresh_since(*m))
+    }
+
+    fn entered_since(&self, pc: usize) -> bool {
+        let Some(&from) = self.alloc.from.get(&pc) else { return true };
+        let inside = |e: usize| e > from && e <= pc;
+        self.osr_pc.is_some_and(inside) || self.landing.as_ref().is_some_and(|ls| ls.iter().any(|&e| inside(e)))
     }
 }
