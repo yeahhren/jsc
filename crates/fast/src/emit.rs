@@ -10,6 +10,7 @@ use overture_engine::bytecode::{FuncCode, Op};
 use std::collections::HashMap;
 
 mod alloc;
+mod envalloc;
 pub(crate) mod heap;
 mod args;
 mod calls;
@@ -1864,7 +1865,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.emit_resume_dispatch(&smap);
             self.gpads = std::mem::take(&mut self.pads);
         }
-        if self.env_mode {
+        if self.env_mode && self.inline_env_enter() {
+        } else if self.env_mode {
             let out = self.b.ins().stack_addr(types::I64, self.env_ss, 0);
             let (vm, ctx, exc) = (self.vm, self.ctx, self.exc());
             let st = self.call("ov_f_env_enter", &[vm, ctx, out, exc]).unwrap();
@@ -5807,16 +5809,23 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 self.stack.pop();
             }
             Op::PushScope(l) if self.env_mode && !self.plan.reg_scope(pc) => {
-                let (ctx, lv) = (self.ctx, self.iconst32(*l as i64));
-                self.env_op("ov_f_env_push", &[ctx, lv]);
+                if !self.inline_env_push(*l) {
+                    let (ctx, lv) = (self.ctx, self.iconst32(*l as i64));
+                    self.env_op("ov_f_env_push", &[ctx, lv]);
+                }
                 self.scope_enter(pc);
             }
             Op::PopScope if self.env_mode && !self.plan.scopes[pc].last().is_some_and(|s| self.plan.reg_scope(*s)) => {
                 self.scope_exit(pc);
-                self.env_op("ov_f_env_pop", &[]);
+                if !self.inline_env_pop() {
+                    self.env_op("ov_f_env_pop", &[]);
+                }
             }
             Op::CopyScope if self.env_mode => {
-                self.env_op("ov_f_env_copy", &[]);
+                let pc = self.cur_pc;
+                if !self.inline_env_copy(pc) {
+                    self.env_op("ov_f_env_copy", &[]);
+                }
             }
             Op::Closure(idx) => {
                 let p = self.stack.len();
