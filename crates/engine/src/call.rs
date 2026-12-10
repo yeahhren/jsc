@@ -118,6 +118,9 @@ impl Vm {
         if self.depth >= self.max_depth {
             return self.range_error("Maximum call stack size exceeded");
         }
+        if let Some(r) = unsafe { crate::fast::construct_fast(self, fo, args, &nt) } {
+            return r;
+        }
         self.depth += 1;
         let previous = self.realm;
         let r = match self.plan(fo) {

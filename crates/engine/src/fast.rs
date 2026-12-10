@@ -1,6 +1,6 @@
 use crate::value::View;
 use crate::arith::Arith;
-use crate::bytecode::FuncCode;
+use crate::bytecode::{FuncCode, Op};
 use crate::convert::strict_equals;
 use crate::env::Env;
 use crate::object::{Class, FuncKind, Obj};
@@ -518,59 +518,118 @@ pub unsafe extern "C" fn ov_f_call(vm: *mut Vm, argc: u32, base: *mut Value, exc
     done(r, base, exc)
 }
 
-unsafe fn construct_direct(vm: &mut Vm, f: &Obj, args: &[Value]) -> Option<JsResult<Value>> {
-    use crate::object::{Class, ClosureKind, FuncKind};
-    thread_local! {
-        static PROTOTYPE: PropKey = PropKey::name("prototype");
-    }
-    let fd = &*f.0.data.as_ptr();
-    let Class::Function(k) = &fd.class else { return None };
-    let FuncKind::Closure(c) = &**k else { return None };
-    if !matches!(c.kind, ClosureKind::Normal | ClosureKind::ClassConstructor) || c.realm != vm.realm || vm.depth >= vm.max_depth {
+thread_local! {
+    static CTOR_HINT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static PROTO_AT: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+    static PROTOTYPE_KEY: PropKey = PropKey::name("prototype");
+}
+
+fn default_derived(code: &FuncCode) -> bool {
+    !code.has_fields && code.ops.len() <= 12 && matches!(code.ops.get(2), Some(Op::GetRestArgs(0))) && matches!(code.ops.get(3), Some(Op::SuperCallSpread))
+}
+
+unsafe fn proto_of_target(nt: &Obj) -> Option<Obj> {
+    let nd = &*nt.0.data.as_ptr();
+    if !matches!(nd.class, crate::object::Class::Function(_)) {
         return None;
     }
-    let code: &FuncCode = &c.code;
-    let ff = code.fast.get()?;
-    if code.has_fields {
-        return None;
-    }
-    thread_local! {
-        static PROTO_AT: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
-    }
-    let sa = fd.props.shape_addr();
+    let sa = nd.props.shape_addr();
     let (cs, ci) = PROTO_AT.with(|c| c.get());
-    let i = if sa != 0 && sa == cs {
+    let i = if sa > 1 && sa == cs && nd.props.shaped_key_at(ci).is_some_and(|k| PROTOTYPE_KEY.with(|p| k == p)) {
         ci
     } else {
-        let i = PROTOTYPE.with(|key| fd.props.find_named(key))?;
+        let i = PROTOTYPE_KEY.with(|key| nd.props.find_named(key))?;
         if sa > 1 {
             PROTO_AT.with(|c| c.set((sa, i)));
         }
         i
     };
-    let proto = match fd.props.val_at(i) {
-        Some(p) if p.val().is_some_and(|v| v.is_object()) => p.val().unwrap().as_object().unwrap().clone(),
-        _ => return None,
-    };
-    let cap = code.ctor_cap.get() as usize;
-    let obj = Obj::with_inline(Some(proto), crate::object::Class::Ordinary, if cap > 0 { cap } else { 4 });
-    let this = Value::Obj(obj);
-    let ctx = FastCtx { code: code as *const FuncCode, env: &c.env, this: &this, func: f, nt: f };
-    let mut out = std::mem::MaybeUninit::<Value>::uninit();
-    vm.depth += 1;
-    let st = ff(vm, &ctx, args.as_ptr(), args.len() as u32, out.as_mut_ptr());
-    vm.depth -= 1;
-    let v = out.assume_init();
-    if st != 0 {
-        return Some(Err(v));
+    match nd.props.val_at(i) {
+        Some(p) => match p.val().map(|v| v.view()) {
+            Some(View::Obj(o)) => Some(o.clone()),
+            _ => None,
+        },
+        None => None,
     }
-    if let View::Obj(o) = (&this).view() {
-        let n = o.borrow().props.named_count();
-        if n > code.ctor_cap.get() as usize && n < 64 {
-            code.ctor_cap.set(n as u8);
+}
+
+pub(crate) unsafe fn construct_fast(vm: &mut Vm, f: &Obj, args: &[Value], nt: &Obj) -> Option<JsResult<Value>> {
+    use crate::object::{Class, ClosureKind, FuncKind};
+    let fd = &*f.0.data.as_ptr();
+    let Class::Function(k) = &fd.class else { return None };
+    let FuncKind::Closure(c) = &**k else { return None };
+    if c.realm != vm.realm || vm.depth >= vm.max_depth {
+        return None;
+    }
+    let code: &FuncCode = &c.code;
+    match c.kind {
+        ClosureKind::Normal | ClosureKind::ClassConstructor => {
+            let ff = code.fast.get()?;
+            if code.has_fields {
+                return None;
+            }
+            let proto = proto_of_target(nt)?;
+            let hint = CTOR_HINT.with(|h| h.replace(0));
+            let cap = (code.ctor_cap.get() as usize).max(hint);
+            let obj = Obj::with_inline(Some(proto), Class::Ordinary, if cap > 0 { cap } else { 4 });
+            let this = Value::Obj(obj);
+            let ctx = FastCtx { code: code as *const FuncCode, env: &c.env, this: &this, func: f, nt };
+            let mut out = std::mem::MaybeUninit::<Value>::uninit();
+            vm.depth += 1;
+            let st = ff(vm, &ctx, args.as_ptr(), args.len() as u32, out.as_mut_ptr());
+            vm.depth -= 1;
+            let v = out.assume_init();
+            if st != 0 {
+                return Some(Err(v));
+            }
+            if let View::Obj(o) = (&this).view() {
+                let n = o.borrow().props.named_count();
+                if n > code.ctor_cap.get() as usize && n < 64 {
+                    code.ctor_cap.set(n as u8);
+                }
+            }
+            Some(Ok(if v.is_object() { v } else { this }))
         }
+        ClosureKind::DerivedConstructor if default_derived(code) => {
+            let parent = fd.proto.clone()?;
+            if !parent.is_constructor() {
+                return None;
+            }
+            vm.depth += 1;
+            let r = match construct_fast(vm, &parent, args, nt) {
+                Some(r) => r,
+                None => vm.construct(&Value::Obj(parent), args, Some(nt)),
+            };
+            vm.depth -= 1;
+            Some(r)
+        }
+        ClosureKind::DerivedConstructor => {
+            let ff = code.fast.get()?;
+            if code.has_fields {
+                return None;
+            }
+            let empty = Value::Empty;
+            let ctx = FastCtx { code: code as *const FuncCode, env: &c.env, this: &empty, func: f, nt };
+            let mut out = std::mem::MaybeUninit::<Value>::uninit();
+            CTOR_HINT.with(|h| h.set(code.ctor_cap.get() as usize));
+            vm.depth += 1;
+            let st = ff(vm, &ctx, args.as_ptr(), args.len() as u32, out.as_mut_ptr());
+            vm.depth -= 1;
+            CTOR_HINT.with(|h| h.set(0));
+            let v = out.assume_init();
+            if st != 0 {
+                return Some(Err(v));
+            }
+            if let View::Obj(o) = (&v).view() {
+                let n = o.borrow().props.named_count();
+                if n > code.ctor_cap.get() as usize && n < 64 {
+                    code.ctor_cap.set(n as u8);
+                }
+            }
+            Some(Ok(v))
+        }
+        _ => None,
     }
-    Some(Ok(if v.is_object() { v } else { this }))
 }
 
 #[no_mangle]
@@ -580,7 +639,7 @@ pub unsafe extern "C" fn ov_f_new(vm: *mut Vm, argc: u32, base: *mut Value, exc:
     let n = argc as usize;
     let args = std::slice::from_raw_parts(base.add(1), n);
     if let View::Obj(f) = (&ctor).view() {
-        if let Some(r) = construct_direct(vm, f, args) {
+        if let Some(r) = construct_fast(vm, f, args, f) {
             for i in 0..n {
                 take(base.add(1 + i));
             }
