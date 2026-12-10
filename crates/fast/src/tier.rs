@@ -461,7 +461,7 @@ impl Main {
             match op {
                 Op::Call(_) => c += 1,
                 Op::GetGlobal(_) => g += 1,
-                Op::GetProp(_) | Op::SetProp(_) | Op::InitProp(_) => p += 1,
+                op if op.prop_site() => p += 1,
                 _ => {}
             }
         }
@@ -485,7 +485,7 @@ impl Main {
             let kind = match op {
                 Op::Call(_) => 0,
                 Op::GetGlobal(_) => 1,
-                Op::GetProp(_) | Op::SetProp(_) | Op::InitProp(_) => 2,
+                op if op.prop_site() => 2,
                 _ => continue,
             };
             let mut addr = None;

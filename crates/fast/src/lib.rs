@@ -53,6 +53,8 @@ pub const HELPERS: &[(&str, &str, bool)] = &[
     ("ov_f_getprop", "ppipp", true),
     ("ov_f_setprop", "ppipp", true),
     ("ov_f_getprop_ic", "ppippp", true),
+    ("ov_f_hasprop_ic", "ppippp", true),
+    ("ov_f_in_ic", "pppp", true),
     ("ov_f_setprop_ic", "ppippp", true),
     ("ov_f_initprop_ic", "ppippp", true),
     ("ov_f_newobject", "ppi", false),
@@ -529,7 +531,7 @@ pub fn write_globals(code: &FuncCode) -> Vec<usize> {
 pub fn site_counts(code: &FuncCode) -> (usize, usize, usize) {
     let calls = code.ops.iter().filter(|o| matches!(o, Op::Call(_))).count();
     let globals = code.ops.iter().filter(|o| matches!(o, Op::GetGlobal(_))).count() + write_globals(code).len();
-    let props = code.ops.iter().filter(|o| matches!(o, Op::GetProp(_) | Op::SetProp(_) | Op::InitProp(_))).count();
+    let props = code.ops.iter().filter(|o| o.prop_site()).count();
     (calls, globals, props)
 }
 

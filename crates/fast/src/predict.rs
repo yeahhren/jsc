@@ -841,7 +841,7 @@ fn key_at(an: &mut An, f: usize, pc: usize) -> Option<u32> {
 }
 
 pub fn prop_rank(code: &FuncCode, pc: usize) -> usize {
-    code.ops[..pc.min(code.ops.len())].iter().filter(|o| matches!(o, Op::GetProp(_) | Op::SetProp(_) | Op::InitProp(_))).count()
+    code.ops[..pc.min(code.ops.len())].iter().filter(|o| o.prop_site()).count()
 }
 
 fn put_u32(v: &mut Vec<u8>, x: u32) {

@@ -2,7 +2,7 @@ use super::{fast_sig, Emitter, TRUSTED, VSZ};
 use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::{self, types, InstBuilder, StackSlotData, StackSlotKind, Value};
 use overture_engine::layout::Layout;
-use overture_engine::poly_ic::{ME_E, ME_KHASH, ME_KID, ME_OP, ME_SIZE, MEGA_MUL, MEGA_SHIFT, PK_ROT, SITE_KHASH, SITE_KID, SITE_MEGA, SITE_MTAB, ACC_GET, ACC_SET, ENT_CHAIN, ENT_DEPTH, ENT_HOLDER, ENT_IDX, ENT_KIND, ENT_P1, ENT_SET, ENT_SHAPE, ENT_SIZE, G_ABSENT, G_DATA, G_GETTER, PC_POLY, POLY_ENTS, SITE_ENTS, SITE_SAMPLING, S_DATA, S_SETTER};
+use overture_engine::poly_ic::{ME_E, ME_KHASH, ME_KID, ME_OP, ME_SIZE, MEGA_MUL, MEGA_SHIFT, PK_ROT, SITE_KHASH, SITE_KID, SITE_MEGA, SITE_MTAB, ACC_GET, ACC_SET, ENT_CHAIN, ENT_DEPTH, ENT_HOLDER, ENT_IDX, ENT_KIND, ENT_P1, ENT_SET, ENT_SHAPE, ENT_SIZE, G_ABSENT, G_DATA, G_GETTER, H_FALSE, H_TRUE, PC_POLY, POLY_ENTS, SITE_ENTS, SITE_SAMPLING, S_DATA, S_SETTER};
 
 impl<'a, 'b> Emitter<'a, 'b> {
     pub(super) fn poly_on(&self) -> bool {
@@ -70,6 +70,49 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let fe = self.b.block_params(found)[0];
         let fh = self.b.block_params(found)[1];
         (o, fe, fh)
+    }
+
+    fn poly_match(&mut self, l: &Layout, a: Value, cache: Value, named: bool, op: i64, miss: ir::Block) -> (Value, Value) {
+        let tag = self.load_tag(a);
+        let isobj = self.tag_cmp(tag, 7);
+        let c0 = self.blk();
+        self.br(isobj, c0, miss);
+        self.b.switch_to_block(c0);
+        let o = self.load_obj(a);
+        let nm = self.b.ins().load(types::I8, TRUSTED, o, if named { l.named } else { l.plain } as i32);
+        let c1 = self.blk();
+        self.br(nm, c1, miss);
+        self.b.switch_to_block(c1);
+        let ps = self.b.ins().load(types::I64, TRUSTED, cache, PC_POLY);
+        let c2 = self.blk();
+        self.br(ps, c2, miss);
+        self.b.switch_to_block(c2);
+        let smp = self.b.ins().load(types::I32, TRUSTED, ps, SITE_SAMPLING);
+        let c3 = self.blk();
+        self.br(smp, miss, c3);
+        self.b.switch_to_block(c3);
+        let sh = self.load_shape(o, l);
+        let pk = self.b.ins().load(types::I64, TRUSTED, o, l.proto as i32);
+        let matched = self.blk();
+        self.b.append_block_param(matched, types::I64);
+        self.b.append_block_param(matched, types::I64);
+        let mega = self.blk();
+        for i in 0..POLY_ENTS {
+            let e = self.b.ins().iadd_imm_s(ps, (SITE_ENTS + i as i32 * ENT_SIZE) as i64);
+            let s = self.b.ins().load(types::I64, TRUSTED, e, ENT_SHAPE);
+            let eq = self.b.ins().icmp(IntCC::Equal, s, sh);
+            let next = if i + 1 == POLY_ENTS { mega } else { self.blk() };
+            let ix = self.b.ins().iconst(types::I64, i as i64);
+            self.b.ins().brif(eq, matched, &[e.into(), ix.into()], next, &[]);
+            if i + 1 < POLY_ENTS {
+                self.b.switch_to_block(next);
+            }
+        }
+        self.b.switch_to_block(mega);
+        self.mega_probe(ps, sh, pk, op, matched, miss);
+        self.b.switch_to_block(matched);
+        let e = self.b.block_params(matched)[0];
+        (o, e)
     }
 
     fn mega_probe(&mut self, ps: Value, sh: Value, pk: Value, op: i64, walk: ir::Block, miss: ir::Block) {
@@ -234,6 +277,38 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let w = self.b.ins().load(types::I64, TRUSTED, out, 0);
         self.b.ins().store(TRUSTED, w, dst, 0);
         self.b.ins().jump(post, &[]);
+    }
+
+    pub(super) fn poly_has(&mut self, a: Value, cache: Value, hit: ir::Block, miss: ir::Block) {
+        let l = self.layout.unwrap();
+        let (o, e) = self.poly_match(&l, a, cache, true, 2, miss);
+        let kind = self.b.ins().load(types::I8, TRUSTED, e, ENT_KIND);
+        let ist = self.b.ins().icmp_imm(IntCC::Equal, kind, H_TRUE as i64);
+        let isf = self.b.ins().icmp_imm(IntCC::Equal, kind, H_FALSE as i64);
+        let d8 = self.b.ins().load(types::I8, TRUSTED, e, ENT_DEPTH);
+        let shallow = self.b.ins().icmp_imm(IntCC::Equal, d8, 0);
+        let own = self.b.ins().band(ist, shallow);
+        let ownb = self.blk();
+        let deep = self.blk();
+        self.br(own, ownb, deep);
+        self.b.switch_to_block(ownb);
+        let one = self.b.ins().iconst(types::I8, 1);
+        self.b.ins().jump(hit, &[one.into()]);
+        self.b.switch_to_block(deep);
+        let set = self.b.ins().load(types::I64, TRUSTED, e, ENT_SET);
+        let armed = self.b.ins().icmp_imm(IntCC::NotEqual, set, 0);
+        let anyk = self.b.ins().bor(ist, isf);
+        let go = self.b.ins().band(armed, anyk);
+        let c1 = self.blk();
+        self.br(go, c1, miss);
+        self.b.switch_to_block(c1);
+        let p = self.b.ins().load(types::I64, TRUSTED, o, l.proto as i32);
+        let want = self.b.ins().load(types::I64, TRUSTED, e, ENT_P1);
+        let same = self.b.ins().icmp(IntCC::Equal, p, want);
+        let c2 = self.blk();
+        self.br(same, c2, miss);
+        self.b.switch_to_block(c2);
+        self.b.ins().jump(hit, &[ist.into()]);
     }
 
     fn value_ok_at(&mut self, vt: Value, slot: Value) -> Value {

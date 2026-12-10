@@ -20,6 +20,9 @@ const KIND_ADD_CHECKED: i64 = 4;
 const KIND_STR_PROTO: i64 = 7;
 const KIND_ABSENT: i64 = 9;
 const KIND_PROTO_DEEP: i64 = overture_engine::fast_ic::KIND_PROTO_DEEP as i64;
+const KIND_HAS_OWN: i64 = overture_engine::fast_ic::KIND_HAS_OWN as i64;
+const KIND_HAS_PROTO: i64 = overture_engine::fast_ic::KIND_HAS_PROTO as i64;
+const KIND_HAS_ABSENT: i64 = overture_engine::fast_ic::KIND_HAS_ABSENT as i64;
 
 impl<'a, 'b> Emitter<'a, 'b> {
     pub(super) fn blk(&mut self) -> ir::Block {
@@ -320,6 +323,94 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let g2 = self.blk();
         self.br(same, g2, slow);
         g2
+    }
+
+    pub(super) fn emit_has(&mut self, idx: Option<u32>, i: usize) {
+        let dst = self.pos(i);
+        let a = if idx.is_some() { dst } else { self.pos(i + 1) };
+        let cache = self.prop_site();
+        let slow = self.blk();
+        let hit = self.blk();
+        self.b.append_block_param(hit, types::I8);
+        let join = self.blk();
+        self.b.append_block_param(join, types::I8);
+        if let Some(l) = self.layout {
+            let c1 = self.blk();
+            let isobj = self.is_obj_tag(a);
+            let go = if idx.is_none() {
+                let kw = self.b.ins().load(types::I64, TRUSTED, dst, 0);
+                let want = self.b.ins().load(types::I64, TRUSTED, cache, PC_TO);
+                let same = self.b.ins().icmp(IntCC::Equal, kw, want);
+                self.b.ins().band(isobj, same)
+            } else {
+                isobj
+            };
+            self.br(go, c1, slow);
+            self.b.switch_to_block(c1);
+            let o = self.load_obj(a);
+            let sh = self.load_shape(o, &l);
+            let cs = self.b.ins().load(types::I64, TRUSTED, cache, PC_SHAPE);
+            let eq = self.b.ins().icmp(IntCC::Equal, sh, cs);
+            let c2 = self.blk();
+            self.br(eq, c2, slow);
+            self.b.switch_to_block(c2);
+            let named = self.b.ins().load(types::I8, TRUSTED, o, l.named as i32);
+            let c3 = self.blk();
+            self.br(named, c3, slow);
+            self.b.switch_to_block(c3);
+            let kind = self.b.ins().load(types::I32, TRUSTED, cache, PC_KIND);
+            let own = self.b.ins().icmp_imm(IntCC::Equal, kind, KIND_HAS_OWN);
+            let ownb = self.blk();
+            let notown = self.blk();
+            self.br(own, ownb, notown);
+            self.b.switch_to_block(ownb);
+            let one = self.b.ins().iconst(types::I8, 1);
+            self.b.ins().jump(hit, &[one.into()]);
+            self.b.switch_to_block(notown);
+            let isp = self.b.ins().icmp_imm(IntCC::Equal, kind, KIND_HAS_PROTO);
+            let isa = self.b.ins().icmp_imm(IntCC::Equal, kind, KIND_HAS_ABSENT);
+            let anyk = self.b.ins().bor(isp, isa);
+            let p1 = self.blk();
+            self.br(anyk, p1, slow);
+            self.b.switch_to_block(p1);
+            let p2 = self.proto_guard(&l, o, cache, slow);
+            self.b.switch_to_block(p2);
+            self.b.ins().jump(hit, &[isp.into()]);
+        } else {
+            self.b.ins().jump(slow, &[]);
+        }
+        self.b.switch_to_block(hit);
+        let r = self.b.block_params(hit)[0];
+        if idx.is_none() {
+            self.drop_at(dst);
+        }
+        self.b.ins().jump(join, &[r.into()]);
+        self.b.switch_to_block(slow);
+        if idx.is_some() && self.poly_on() {
+            let helper = self.blk();
+            self.poly_has(a, cache, join, helper);
+            self.b.switch_to_block(helper);
+        } else {
+            self.b.set_cold_block(slow);
+        }
+        self.cold_on();
+        let (vm, exc) = (self.vm, self.exc());
+        let st = match idx {
+            Some(k) => {
+                let ctx = self.ctx;
+                let k = self.iconst32(k as i64);
+                self.call("ov_f_hasprop_ic", &[vm, ctx, k, dst, exc, cache]).unwrap()
+            }
+            None => self.call("ov_f_in_ic", &[vm, dst, exc, cache]).unwrap(),
+        };
+        self.check(st);
+        let r = self.b.ins().load(types::I8, TRUSTED, dst, 0);
+        self.b.ins().jump(join, &[r.into()]);
+        self.cold_off();
+        self.b.switch_to_block(join);
+        let v = self.b.block_params(join)[0];
+        self.stack.truncate(i);
+        self.stack.push(Opd::Bool(v));
     }
 
     pub(super) fn emit_getprop(&mut self, idx: u32, i: usize, borrowed: Option<Value>, want_num: bool) {

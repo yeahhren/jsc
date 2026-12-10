@@ -3309,7 +3309,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         }
         let rank = self.code.ops[..self.cur_pc.min(self.code.ops.len())]
             .iter()
-            .filter(|o| matches!(o, Op::GetProp(_) | Op::SetProp(_) | Op::InitProp(_)))
+            .filter(|o| o.prop_site())
             .count();
         let s = match &self.prop_sites {
             Some(p) => p.at(rank, "prop cache"),
@@ -6102,6 +6102,17 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 let src = self.pos(i);
                 self.emit_setglobal(*idx as u32, src);
                 self.stack.pop();
+            }
+            Op::HasProp(idx) => {
+                let i = self.stack.len() - 1;
+                self.materialize(i);
+                self.emit_has(Some(*idx), i);
+            }
+            Op::In => {
+                let n = self.stack.len();
+                self.materialize(n - 2);
+                self.materialize(n - 1);
+                self.emit_has(None, n - 2);
             }
             Op::GetProp(idx) => {
                 let i = self.stack.len() - 1;

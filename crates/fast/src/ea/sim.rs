@@ -470,6 +470,16 @@ impl<'a> Sim<'a> {
                     }
                 }
             }
+            Op::HasProp(i) => {
+                let e = st.pop().ok_or(Fail)?;
+                if !e.is_real() {
+                    self.f.escape(&e);
+                    self.f.changed = true;
+                    return Err(Fail);
+                }
+                self.out.push(Op::HasProp(*i + off));
+                st.push(E::Real);
+            }
             Op::SetProp(i) => {
                 let val = st.pop().ok_or(Fail)?;
                 let obj = st.pop().ok_or(Fail)?;

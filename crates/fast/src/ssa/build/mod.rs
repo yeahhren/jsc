@@ -161,7 +161,7 @@ pub fn build(code: &FuncCode, plan: &Plan, sites: &SiteAddrs, osr: Option<usize>
         match op {
             Op::Call(_) => c += 1,
             Op::GetGlobal(_) => gl += 1,
-            Op::GetProp(_) | Op::SetProp(_) | Op::InitProp(_) => p += 1,
+            op if op.prop_site() => p += 1,
             _ => {}
         }
     }
@@ -927,6 +927,18 @@ impl<'a> Builder<'a> {
                 }
                 let o = self.pop()?;
                 let v = self.emit(pc, Kind::GetProp { idx: *idx, site }, vec![o]);
+                self.push(v);
+            }
+            Op::HasProp(idx) => {
+                let site = self.site(&self.sites.props, self.rank[pc].2, "prop")?;
+                let o = self.pop()?;
+                let v = self.emit(pc, Kind::HasProp { idx: *idx, site }, vec![o]);
+                self.push(v);
+            }
+            Op::In => {
+                let site = self.site(&self.sites.props, self.rank[pc].2, "prop")?;
+                let kids = self.popn(2)?;
+                let v = self.emit(pc, Kind::InOp { site }, kids);
                 self.push(v);
             }
             Op::SetProp(idx) => {

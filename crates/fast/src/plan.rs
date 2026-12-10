@@ -285,7 +285,7 @@ pub fn generic_effect(op: &Op) -> Option<(usize, usize)> {
         InitGlobalLex(_) | DeclareGlobalFunc(_) => (1, 0),
         GetIterator | GetAsyncIterator => (1, 2),
         ForAwaitNext => (2, 3),
-        In | InstanceOf | GetPrivate | HasPrivate => (2, 1),
+        InstanceOf | GetPrivate | HasPrivate => (2, 1),
         SetPrivate | CallSpread => (3, 1),
         IterNextValue | IterNextValueAt(_) | IterRest | IterRestAt(_) => (0, 1),
         SuperCall(n) => (*n as usize + 2, 1),
@@ -329,7 +329,8 @@ pub fn effect(op: &Op) -> Option<(usize, usize)> {
         SetVar(..) | InitVar(..) | SetVarEnv(..) => (1, 0),
         GetGlobal(_) => (0, 1),
         SetGlobal(_) => (1, 0),
-        GetProp(_) => (1, 1),
+        GetProp(_) | HasProp(_) => (1, 1),
+        In => (2, 1),
         SetProp(_) => (2, 1),
         GetElem => (2, 1),
         SetElem => (3, 1),
@@ -691,7 +692,7 @@ pub fn build_with(code: &FuncCode, hints: &[u8]) -> Option<Plan> {
                     }
                 }
             }
-            Op::Str(i) | Op::GetGlobal(i) | Op::SetGlobal(i) | Op::GetProp(i) | Op::SetProp(i) => {
+            Op::Str(i) | Op::GetGlobal(i) | Op::SetGlobal(i) | Op::GetProp(i) | Op::SetProp(i) | Op::HasProp(i) => {
                 if *i as usize >= code.strs.len() {
                     return fail("string index out of range", pc);
                 }

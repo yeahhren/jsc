@@ -2194,6 +2194,27 @@ impl<'a, 'b> Lower<'a, 'b> {
                 let vty = self.g.ty(node.kids[1].node());
                 Some(self.inline_setprop(n, *idx, *site, a, v, vty))
             }
+            Kind::HasProp { idx, site } => {
+                self.put(&node.kids, 0);
+                let d = self.w(0);
+                let e = self.exc_addr();
+                let ic = self.i32c(*idx as i64);
+                let s = self.i64c(*site as i64);
+                let st = self.call("ov_f_hasprop_ic", &[vm, ctx, ic, d, e, s]).unwrap();
+                self.check(st, n, Some((0, 1)));
+                let d = self.w(0);
+                Some(self.ld(d, 0))
+            }
+            Kind::InOp { site } => {
+                self.put(&node.kids, 0);
+                let d = self.w(0);
+                let e = self.exc_addr();
+                let s = self.i64c(*site as i64);
+                let st = self.call("ov_f_in_ic", &[vm, d, e, s]).unwrap();
+                self.check(st, n, Some((0, 2)));
+                let d = self.w(0);
+                Some(self.ld(d, 0))
+            }
             Kind::GetProp { idx, site } | Kind::SetProp { idx, site } | Kind::InitProp { idx, site } => {
                 self.put(&node.kids, 0);
                 let d = self.w(0);

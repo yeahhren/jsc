@@ -120,6 +120,8 @@ pub enum Kind {
     GetGlobal { idx: u32, site: u64 },
     SetGlobal(u32),
     GetProp { idx: u32, site: u64 },
+    HasProp { idx: u32, site: u64 },
+    InOp { site: u64 },
     SetProp { idx: u32, site: u64 },
     InitProp { idx: u32, site: u64 },
     GetElem,
@@ -219,6 +221,8 @@ impl Kind {
                 | Kind::GetGlobal { .. }
                 | Kind::SetGlobal(_)
                 | Kind::GetProp { .. }
+                | Kind::HasProp { .. }
+                | Kind::InOp { .. }
                 | Kind::SetProp { .. }
                 | Kind::InitProp { .. }
                 | Kind::GetElem
@@ -288,6 +292,8 @@ impl Kind {
             | Kind::Unop(_)
             | Kind::SetGlobal(_)
             | Kind::GetProp { .. }
+            | Kind::HasProp { .. }
+            | Kind::InOp { .. }
             | Kind::SetProp { .. }
             | Kind::GetElem
             | Kind::HofElem
@@ -330,7 +336,7 @@ impl Kind {
                 overture_engine::tni::Ty::Str => SpecType::STRING,
                 _ => SpecType::TOP,
             },
-            Kind::NumCmp(_) | Kind::Cmp(_) | Kind::Not => SpecType::BOOL,
+            Kind::NumCmp(_) | Kind::Cmp(_) | Kind::Not | Kind::HasProp { .. } | Kind::InOp { .. } => SpecType::BOOL,
             Kind::NewObject(_) => SpecType::OBJ_ORDINARY,
             Kind::NewArray => SpecType::ARRAY,
             Kind::Closure(_) => SpecType::FUNCTION,

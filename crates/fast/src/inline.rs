@@ -176,6 +176,7 @@ pub(super) fn allowed(op: &Op) -> bool {
             | GetGlobal(_)
             | GetProp(_)
             | SetProp(_)
+            | HasProp(_)
             | GetElem
             | SetElem
             | Add
@@ -945,6 +946,7 @@ pub(super) fn emit_site(
             Op::GetProp(i) => out.push(Op::GetProp(sb + *i)),
             Op::SetProp(i) => out.push(Op::SetProp(sb + *i)),
             Op::InitProp(i) => out.push(Op::InitProp(sb + *i)),
+            Op::HasProp(i) => out.push(Op::HasProp(sb + *i)),
             other => {
                 if plan::target_of(other).is_some() {
                     jumps.push(out.len());
