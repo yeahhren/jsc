@@ -468,6 +468,7 @@ fn proc_exit(a: &[Data]) -> OpResult {
     };
     let _ = std::io::stdout().flush();
     overture_rt::flush_out();
+    crate::tier::shutdown();
     std::process::exit(code)
 }
 

@@ -144,13 +144,15 @@ fn run() -> i32 {
     if let Some(s) = sampler {
         s.finish();
     }
-    match outcome {
+    let rc = match outcome {
         Ok(_) => vm.run_exit_hook().unwrap_or(0),
         Err(e) => {
             eprintln!("Uncaught {}", inspect(&mut vm, &e));
             1
         }
-    }
+    };
+    overture_engine::tier::shutdown();
+    rc
 }
 
 #[no_mangle]

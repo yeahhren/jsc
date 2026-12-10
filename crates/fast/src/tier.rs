@@ -10,10 +10,15 @@ use overture_engine::bytecode::{FuncCode, Op};
 use overture_engine::fast::{CallCache, FastFn};
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::panic::AssertUnwindSafe;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+const AGE_PER_MS: u64 = 64;
 
 struct Row {
     calls: usize,
@@ -35,24 +40,113 @@ struct Attempt {
     outer: Option<Vec<u32>>,
 }
 
+enum Work {
+    Quick(Vec<Attempt>),
+}
+
+enum Output {
+    Quick(usize),
+}
+
 struct Job {
+    id: u64,
     code: usize,
     osr_pc: Option<usize>,
-    attempts: Vec<Attempt>,
+    gen: u32,
+    cancel: Arc<AtomicBool>,
+    heat: Arc<AtomicU32>,
+    born: Instant,
+    name: String,
+    work: Work,
 }
 
 struct Done {
+    id: u64,
     code: usize,
     osr_pc: Option<usize>,
-    result: std::result::Result<usize, String>,
+    gen: u32,
+    fb: Option<Arc<Feedback>>,
+    result: std::result::Result<Output, String>,
+    born: Instant,
+}
+
+struct Flight {
+    heat: Arc<AtomicU32>,
+    jobs: Vec<(u64, Arc<AtomicBool>)>,
+}
+
+struct QState {
+    jobs: Vec<Job>,
+    closed: bool,
+}
+
+struct Queue {
+    st: Mutex<QState>,
+    cv: Condvar,
+}
+
+fn score(osr: bool, heat: u32, age: Duration, id: u64) -> (bool, u64, std::cmp::Reverse<u64>) {
+    (osr, heat as u64 + age.as_millis() as u64 * AGE_PER_MS, std::cmp::Reverse(id))
+}
+
+impl Queue {
+    fn new() -> Self {
+        Queue { st: Mutex::new(QState { jobs: Vec::new(), closed: false }), cv: Condvar::new() }
+    }
+
+    fn push(&self, j: Job) -> bool {
+        let Ok(mut st) = self.st.lock() else { return false };
+        if st.closed {
+            return false;
+        }
+        st.jobs.push(j);
+        self.cv.notify_one();
+        true
+    }
+
+    fn best(jobs: &[Job], now: Instant) -> Option<usize> {
+        (0..jobs.len()).max_by_key(|&i| {
+            let j = &jobs[i];
+            score(j.osr_pc.is_some(), j.heat.load(Ordering::Relaxed), now.saturating_duration_since(j.born), j.id)
+        })
+    }
+
+    fn pop(&self) -> Option<Job> {
+        let mut st = self.st.lock().ok()?;
+        loop {
+            if st.closed {
+                return None;
+            }
+            st.jobs.retain(|j| !j.cancel.load(Ordering::Acquire));
+            if let Some(i) = Self::best(&st.jobs, Instant::now()) {
+                return Some(st.jobs.swap_remove(i));
+            }
+            st = self.cv.wait(st).ok()?;
+        }
+    }
+
+    fn close(&self) {
+        if let Ok(mut st) = self.st.lock() {
+            st.closed = true;
+            for j in st.jobs.iter() {
+                j.cancel.store(true, Ordering::Release);
+            }
+            st.jobs.clear();
+        }
+        self.cv.notify_all();
+    }
 }
 
 struct Main {
     pending: Pending,
     index: HashMap<usize, usize>,
     keep: Vec<Rc<FuncCode>>,
-    tx: Option<Sender<Job>>,
+    queue: Option<Arc<Queue>>,
     rx: Option<Receiver<Done>>,
+    workers: Vec<JoinHandle<()>>,
+    flights: HashMap<usize, Flight>,
+    next_id: u64,
+    closed: bool,
 }
 
 struct Worker {
@@ -147,43 +241,40 @@ impl Worker {
         }
     }
 
-    fn run(&mut self, job: Job) -> std::result::Result<usize, String> {
+    fn run(&mut self, attempts: Vec<Attempt>, owner: usize, cancel: &AtomicBool) -> (std::result::Result<Output, String>, Option<Arc<Feedback>>) {
         let mut last = String::from("no attempt");
-        for a in job.attempts {
-            match self.attempt(a, job.code) {
-                Ok(f) => return Ok(f),
+        for a in attempts {
+            if cancel.load(Ordering::Acquire) {
+                return (Err("cancelled".to_string()), None);
+            }
+            let fb = a.sites.fb.clone();
+            match self.attempt(a, owner) {
+                Ok(f) => return (Ok(Output::Quick(f)), Some(fb)),
                 Err(e) => last = e.to_string(),
             }
         }
-        Err(last)
+        (Err(last), None)
     }
 }
 
-fn worker_loop(rx: std::sync::Arc<std::sync::Mutex<Receiver<Job>>>, tx: Sender<Done>) {
+fn worker_loop(q: Arc<Queue>, tx: Sender<Done>) {
     let mut w = Worker::new().ok();
-    loop {
-        let job = match rx.lock() {
-            Ok(g) => match g.recv() {
-                Ok(j) => j,
-                Err(_) => return,
-            },
-            Err(_) => return,
-        };
-        let t0 = std::time::Instant::now();
-        let (code, osr_pc) = (job.code, job.osr_pc);
-        let result = match &mut w {
-            Some(w) => w.run(job),
-            None => Err("tier init failed".to_string()),
+    while let Some(job) = q.pop() {
+        let t0 = Instant::now();
+        let Job { id, code, osr_pc, gen, cancel, born, name, work, .. } = job;
+        let (result, fb) = match (&mut w, work) {
+            (Some(w), Work::Quick(attempts)) => w.run(attempts, code, &cancel),
+            (None, _) => (Err("tier init failed".to_string()), None),
         };
         if verbose() {
-            let name = unsafe { (*(code as *const FuncCode)).name.to_string() };
+            let (wait, took) = (t0.saturating_duration_since(born), t0.elapsed());
             match (&result, osr_pc) {
-                (Ok(_), Some(pc)) => overture_base::log::debug("tier", format_args!("tier: osr unit for {name} at {pc} in {:?}", t0.elapsed())),
-                (Ok(_), None) => overture_base::log::debug("tier", format_args!("tier: compiled {name} in {:?}", t0.elapsed())),
+                (Ok(_), Some(pc)) => overture_base::log::debug("tier", format_args!("tier: osr unit for {name} at {pc} in {took:?} after {wait:?} queued")),
+                (Ok(_), None) => overture_base::log::debug("tier", format_args!("tier: compiled {name} in {took:?} after {wait:?} queued")),
                 (Err(e), _) => overture_base::log::debug("tier", format_args!("tier: compile of {name} failed: {e}")),
             }
         }
-        if tx.send(Done { code, osr_pc, result }).is_err() {
+        if tx.send(Done { id, code, osr_pc, gen, fb, result, born }).is_err() {
             return;
         }
         overture_engine::tier::signal_ready();
@@ -418,32 +509,53 @@ impl Main {
     }
 
     fn spawn(&mut self) -> bool {
-        if self.tx.is_some() {
+        if self.closed {
+            return false;
+        }
+        if self.queue.is_some() {
             return true;
         }
         let _ = crate::layout();
-        let (jtx, jrx) = channel::<Job>();
+        let q = Arc::new(Queue::new());
         let (dtx, drx) = channel::<Done>();
-        let jrx = std::sync::Arc::new(std::sync::Mutex::new(jrx));
-        let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2);
-        let want = overture_base::options().tier_threads.unwrap_or_else(|| cores.saturating_sub(1).clamp(1, 2));
-        let mut started = 0;
+        let want = threads();
         for k in 0..want {
-            let (r, d) = (jrx.clone(), dtx.clone());
-            if std::thread::Builder::new().name(format!("overture-tier-{k}")).stack_size(64 << 20).spawn(move || worker_loop(r, d)).is_ok() {
-                started += 1;
+            let (q, d) = (q.clone(), dtx.clone());
+            if let Ok(h) = std::thread::Builder::new().name(format!("overture-tier-{k}")).stack_size(64 << 20).spawn(move || worker_loop(q, d)) {
+                self.workers.push(h);
             }
         }
-        if started == 0 {
+        if self.workers.is_empty() {
             return false;
         }
-        self.tx = Some(jtx);
+        self.queue = Some(q);
         self.rx = Some(drx);
         true
     }
 
+    fn cancel(&mut self, code: usize) {
+        if let Some(f) = self.flights.remove(&code) {
+            for (_, c) in f.jobs {
+                c.store(true, Ordering::Release);
+            }
+        }
+    }
+
+    fn shutdown(&mut self) -> Vec<JoinHandle<()>> {
+        self.closed = true;
+        if let Some(q) = self.queue.take() {
+            q.close();
+        }
+        let codes: Vec<usize> = self.flights.keys().copied().collect();
+        for c in codes {
+            self.cancel(c);
+        }
+        std::mem::take(&mut self.workers)
+    }
+
     fn submit(&mut self, code: *const FuncCode, osr_pc: Option<usize>) -> bool {
         let Some(&i) = self.index.get(&(code as usize)) else { return false };
+        let Some(q) = self.queue.clone() else { return false };
         let mut attempts = Vec::new();
         if let Some((fc, sites, map, outer)) = self.plan_fb(i, osr_pc) {
             let osr = match (osr_pc, map) {
@@ -453,17 +565,51 @@ impl Main {
             attempts.push(Attempt { fc: Rc::as_ptr(&fc) as usize, sites, osr, outer: Some(outer) });
         }
         attempts.push(Attempt { fc: code as usize, sites: self.addrs(i), osr: osr_pc.map(|pc| (pc, None)), outer: None });
-        match &self.tx {
-            Some(tx) => tx.send(Job { code: code as usize, osr_pc, attempts }).is_ok(),
-            None => false,
+        let id = self.next_id;
+        self.next_id += 1;
+        let gen = unsafe { overture_engine::tier::gen_of(code) };
+        let cancel = Arc::new(AtomicBool::new(false));
+        let flight = self.flights.entry(code as usize).or_insert_with(|| Flight { heat: Arc::new(AtomicU32::new(overture_engine::tier::threshold() as u32)), jobs: Vec::new() });
+        flight.jobs.push((id, cancel.clone()));
+        let heat = flight.heat.clone();
+        let name = if verbose() { self.pending.codes[i].name.to_string() } else { String::new() };
+        let ok = q.push(Job { id, code: code as usize, osr_pc, gen, cancel, heat, born: Instant::now(), name, work: Work::Quick(attempts) });
+        if !ok {
+            self.retire(code as usize, id);
+        }
+        ok
+    }
+
+    fn retire(&mut self, code: usize, id: u64) {
+        if let Some(f) = self.flights.get_mut(&code) {
+            f.jobs.retain(|(j, _)| *j != id);
+            if f.jobs.is_empty() {
+                self.flights.remove(&code);
+            }
+        }
+    }
+
+    fn heat(&self, code: usize, n: u32) {
+        if let Some(f) = self.flights.get(&code) {
+            let _ = f.heat.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |h| Some(h.saturating_add(n)));
         }
     }
 
     fn finish(&mut self, d: Done) {
+        self.retire(d.code, d.id);
         let code = d.code as *const FuncCode;
+        if d.gen != unsafe { overture_engine::tier::gen_of(code) } {
+            if verbose() {
+                overture_base::log::debug("tier", format_args!("tier: dropped stale result for {:#x}", d.code));
+            }
+            return;
+        }
+        if verbose() && d.result.is_ok() {
+            overture_base::log::debug("tier", format_args!("tier: installed {:#x}{} {:?} after submit", d.code, if d.osr_pc.is_some() { " osr" } else { "" }, d.born.elapsed()));
+        }
         match (d.result, d.osr_pc) {
-            (Ok(f), Some(pc)) => unsafe { overture_engine::tier::install_osr(code, f, pc as u32) },
-            (Ok(f), None) => {
+            (Ok(Output::Quick(f)), Some(pc)) => unsafe { overture_engine::tier::install_osr(code, f, pc as u32) },
+            (Ok(Output::Quick(f)), None) => {
                 let calls = self.all_call_caches();
                 unsafe { overture_engine::tier::install(code, std::mem::transmute::<usize, FastFn>(f), &calls) };
             }
@@ -471,6 +617,42 @@ impl Main {
             (Err(_), None) => overture_engine::tier::mark_failed(code),
         }
     }
+}
+
+fn threads() -> usize {
+    let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2);
+    overture_base::options().tier_threads.unwrap_or_else(|| cores.saturating_sub(1).clamp(1, 4))
+}
+
+fn heat(code: *const FuncCode, n: u32) {
+    MAIN.with(|m| {
+        if let Ok(g) = m.try_borrow() {
+            if let Some(main) = g.as_ref() {
+                main.heat(code as usize, n);
+            }
+        }
+    });
+}
+
+fn shutdown() {
+    let handles = MAIN.with(|m| match m.try_borrow_mut() {
+        Ok(mut g) => g.as_mut().map(|main| main.shutdown()).unwrap_or_default(),
+        Err(_) => Vec::new(),
+    });
+    for h in handles {
+        let _ = h.join();
+    }
+}
+
+pub fn invalidate(code: *const FuncCode) {
+    unsafe { overture_engine::tier::bump_gen(code) };
+    MAIN.with(|m| {
+        if let Ok(mut g) = m.try_borrow_mut() {
+            if let Some(main) = g.as_mut() {
+                main.cancel(code as usize);
+            }
+        }
+    });
 }
 
 fn drain() {
@@ -540,9 +722,11 @@ pub unsafe fn init(root: &Rc<FuncCode>, site_table: *const usize, targets: &[u8]
     }
     overture_engine::tier::set_hook(hook);
     overture_engine::tier::set_drain(drain);
+    overture_engine::tier::set_heat(heat);
+    overture_engine::tier::set_shutdown(shutdown);
     overture_engine::tier::attach_hot(root, &hots);
     MAIN.with(|m| {
-        let mut main = Main { pending: Pending { codes, rows, targets: tg }, index, keep: Vec::new(), tx: None, rx: None };
+        let mut main = Main { pending: Pending { codes, rows, targets: tg }, index, keep: Vec::new(), queue: None, rx: None, workers: Vec::new(), flights: HashMap::new(), next_id: 0, closed: false };
         if overture_engine::tier::enabled() {
             main.spawn();
         }
@@ -557,4 +741,123 @@ fn start(root: &Rc<FuncCode>, site_table: *const usize, targets: &[u8]) {
 #[no_mangle]
 pub extern "C" fn ov_feature_jit() {
     overture_engine::features::register_tier("jit", start);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn job(id: u64, osr: bool, heat: u32, age_ms: u64) -> Job {
+        Job {
+            id,
+            code: 0,
+            osr_pc: if osr { Some(0) } else { None },
+            gen: 0,
+            cancel: Arc::new(AtomicBool::new(false)),
+            heat: Arc::new(AtomicU32::new(heat)),
+            born: Instant::now() - Duration::from_millis(age_ms),
+            name: String::new(),
+            work: Work::Quick(Vec::new()),
+        }
+    }
+
+    fn order(q: &Queue, n: usize) -> Vec<u64> {
+        (0..n).map(|_| q.pop().unwrap().id).collect()
+    }
+
+    #[test]
+    fn osr_jobs_come_first() {
+        let q = Queue::new();
+        q.push(job(0, false, 1_000_000, 0));
+        q.push(job(1, true, 1, 0));
+        assert_eq!(order(&q, 2), vec![1, 0]);
+    }
+
+    #[test]
+    fn hotter_jobs_come_first() {
+        let q = Queue::new();
+        q.push(job(0, false, 10, 0));
+        q.push(job(1, false, 50_000, 0));
+        q.push(job(2, false, 600, 0));
+        assert_eq!(order(&q, 3), vec![1, 2, 0]);
+    }
+
+    #[test]
+    fn heat_bumps_while_queued_reorder() {
+        let q = Queue::new();
+        let a = job(0, false, 300, 0);
+        let b = job(1, false, 300, 0);
+        let hb = b.heat.clone();
+        q.push(a);
+        q.push(b);
+        hb.fetch_add(512, Ordering::Relaxed);
+        assert_eq!(order(&q, 2), vec![1, 0]);
+    }
+
+    #[test]
+    fn old_jobs_age_past_hot_ones() {
+        let q = Queue::new();
+        q.push(job(0, false, 2_000, 0));
+        q.push(job(1, false, 0, 1_000));
+        assert_eq!(order(&q, 2), vec![1, 0]);
+    }
+
+    #[test]
+    fn ties_are_fifo() {
+        let q = Queue::new();
+        let born = Instant::now();
+        for id in [3, 1, 2] {
+            let mut j = job(id, false, 7, 0);
+            j.born = born;
+            q.push(j);
+        }
+        assert_eq!(order(&q, 3), vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn cancelled_jobs_are_skipped() {
+        let q = Queue::new();
+        let a = job(0, false, 9_000, 0);
+        a.cancel.store(true, Ordering::Release);
+        q.push(a);
+        q.push(job(1, false, 1, 0));
+        assert_eq!(order(&q, 1), vec![1]);
+    }
+
+    #[test]
+    fn closed_queue_wakes_and_refuses() {
+        let q = Arc::new(Queue::new());
+        let q2 = q.clone();
+        let h = std::thread::spawn(move || q2.pop().map(|j| j.id));
+        q.close();
+        assert_eq!(h.join().unwrap(), None);
+        assert!(!q.push(job(5, false, 1, 0)));
+        assert!(q.pop().is_none());
+    }
+
+    #[test]
+    fn workers_share_one_queue() {
+        let q = Arc::new(Queue::new());
+        let (tx, rx) = channel::<u64>();
+        let hs: Vec<_> = (0..4)
+            .map(|_| {
+                let (q, tx) = (q.clone(), tx.clone());
+                std::thread::spawn(move || {
+                    while let Some(j) = q.pop() {
+                        tx.send(j.id).unwrap();
+                    }
+                })
+            })
+            .collect();
+        for id in 0..200 {
+            q.push(job(id, id % 7 == 0, (id * 37 % 101) as u32, 0));
+        }
+        let mut got: Vec<u64> = (0..200).map(|_| rx.recv().unwrap()).collect();
+        q.close();
+        for h in hs {
+            h.join().unwrap();
+        }
+        got.sort();
+        assert_eq!(got, (0..200).collect::<Vec<_>>());
+    }
 }

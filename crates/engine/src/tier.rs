@@ -12,6 +12,8 @@ pub struct Hot {
     pub osr_fn: usize,
     pub osr_pc: u32,
     pub osr_tried: u32,
+    pub gen: u32,
+    pub pad: u32,
 }
 
 pub const HOT_COUNT: i32 = 0;
@@ -28,16 +30,58 @@ pub const STATE_FAILED: u32 = 3;
 
 pub type Hook = fn(*const FuncCode, i32, bool);
 pub type Drain = fn();
+pub type Heat = fn(*const FuncCode, u32);
+pub type Shutdown = fn();
 
 const POLL_EVERY: i32 = 512;
 
 static HOOK: AtomicUsize = AtomicUsize::new(0);
 static DRAIN: AtomicUsize = AtomicUsize::new(0);
+static HEAT: AtomicUsize = AtomicUsize::new(0);
+static SHUTDOWN: AtomicUsize = AtomicUsize::new(0);
 static READY: AtomicBool = AtomicBool::new(false);
 static LIMIT: AtomicUsize = AtomicUsize::new(0);
 
 pub fn set_drain(f: Drain) {
     DRAIN.store(f as usize, Ordering::Release);
+}
+
+pub fn set_heat(f: Heat) {
+    HEAT.store(f as usize, Ordering::Release);
+}
+
+pub fn set_shutdown(f: Shutdown) {
+    SHUTDOWN.store(f as usize, Ordering::Release);
+}
+
+pub fn shutdown() {
+    let f = SHUTDOWN.swap(0, Ordering::AcqRel);
+    if f != 0 {
+        let f: Shutdown = unsafe { std::mem::transmute::<usize, Shutdown>(f) };
+        f();
+    }
+}
+
+fn heat(code: *const FuncCode, n: u32) {
+    let f = HEAT.load(Ordering::Acquire);
+    if f != 0 {
+        let f: Heat = unsafe { std::mem::transmute::<usize, Heat>(f) };
+        f(code, n);
+    }
+}
+
+pub unsafe fn gen_of(code: *const FuncCode) -> u32 {
+    hot_of(code).map(|h| h.gen).unwrap_or(0)
+}
+
+pub unsafe fn bump_gen(code: *const FuncCode) -> u32 {
+    match hot_of(code) {
+        Some(h) => {
+            h.gen = h.gen.wrapping_add(1);
+            h.gen
+        }
+        None => 0,
+    }
 }
 
 pub fn signal_ready() {
@@ -122,6 +166,7 @@ pub unsafe fn tick(code: *const FuncCode, pc: u32) -> bool {
             }
         }
         STATE_DONE | STATE_QUEUED => {
+            heat(code, 100);
             if pc != NO_OSR && h.osr_fn == 0 && h.osr_tried == 0 {
                 h.osr_tried = 1;
                 let hook = HOOK.load(Ordering::Acquire);
@@ -172,7 +217,10 @@ pub unsafe extern "C" fn ov_f_hot(_vm: *mut Vm, ctx: *const FastCtx) -> usize {
     let code = (*ctx).code;
     poll();
     match hot_of(code) {
-        Some(h) if h.state == STATE_QUEUED => h.count = POLL_EVERY,
+        Some(h) if h.state == STATE_QUEUED => {
+            h.count = POLL_EVERY;
+            heat(code, POLL_EVERY as u32);
+        }
         _ => fire(code, -1),
     }
     match hot_of(code) {
