@@ -238,6 +238,12 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 return;
             }
         }
+        if let (lower::ARRAY_PUSH, Some(l), 1) = (d.lower, self.layout, d.params.len()) {
+            let ent = self.blk();
+            let payload = self.load_word(a);
+            self.inline_push(&l, base, a, payload, join, ent);
+            self.b.switch_to_block(ent);
+        }
         if d.eff.kills_memos() {
             self.pre_call();
         }
@@ -349,6 +355,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let l = self.layout.expect("layout");
         let get = d.lower == lower::DENSE_GET;
         self.materialize(base);
+        self.materialize_ref(base + 1);
         let oa = self.pos(base);
         let kopd = self.stack[base + 1];
         let slow = self.blk();
