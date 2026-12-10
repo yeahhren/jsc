@@ -763,7 +763,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
     }
 
     fn guard_call_env(&mut self, tidx: u32, cache: Value) {
-        if self.inline_codes.is_some() {
+        if self.inline_codes.is_some() || self.code.ops.iter().any(|o| matches!(o, Op::GetVarEnv(t, ..) | Op::SetVarEnv(t, ..) if *t == tidx)) {
             let ep = self.b.ins().load(types::I64, TRUSTED, cache, overture_engine::fast::CC_ENV);
             let callee = self.b.ins().load(types::I64, TRUSTED, cache, overture_engine::fast::CC_OBJ);
             self.guard_call_env_at(tidx, ep, callee);

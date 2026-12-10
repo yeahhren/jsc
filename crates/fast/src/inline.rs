@@ -1197,3 +1197,30 @@ fn rebuild(c: &Rc<FuncCode>, counter: &mut usize, exps: &mut [Option<Expanded>])
         None => c.clone(),
     }
 }
+
+pub fn expand_chosen(root: &Rc<FuncCode>, targets: &[Vec<usize>], chosen: &[Vec<(usize, usize)>]) -> (Tree, usize, Vec<Option<Vec<Option<(usize, usize)>>>>) {
+    let all = overture_engine::aot::flatten(root);
+    let mut exps: Vec<Option<Expanded>> = (0..all.len()).map(|_| None).collect();
+    let mut out_targets: Vec<Vec<usize>> = (0..all.len()).map(|i| targets.get(i).cloned().unwrap_or_default()).collect();
+    let mut sites = 0;
+    let mut origins: Vec<Option<Vec<Option<(usize, usize)>>>> = vec![None; all.len()];
+    for i in 0..all.len() {
+        let Some(ch) = chosen.get(i) else { continue };
+        if ch.is_empty() {
+            continue;
+        }
+        let before = all[i].ops.iter().filter(|o| matches!(o, Op::GuardCall(..))).count();
+        if let Some(e) = expand_fb(&all, i, ch, &out_targets[i]) {
+            sites += e.code.ops.iter().filter(|o| matches!(o, Op::GuardCall(..))).count().saturating_sub(before);
+            out_targets[i] = e.targets.clone();
+            origins[i] = Some(e.origin.clone());
+            exps[i] = Some(Expanded { code: e.code, targets: e.targets });
+        }
+    }
+    if sites == 0 {
+        return (Tree { root: root.clone(), targets: out_targets }, 0, origins);
+    }
+    let mut counter = 0;
+    let root = rebuild(root, &mut counter, &mut exps);
+    (Tree { root, targets: out_targets }, sites, origins)
+}

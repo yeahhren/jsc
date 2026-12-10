@@ -36,10 +36,11 @@ pub fn native_object(root: &Rc<FuncCode>, image: &[u8], inline_targets: &[Vec<us
     let mut variants: Vec<(usize, cranelift_module::FuncId)> = Vec::new();
     let mut site_rows: Vec<[Option<cranelift_module::DataId>; crate::fast::SITE_COLS]> = Vec::with_capacity(all.len());
     let predict_on = overture_base::options().opt_predict;
-    let prediction = if predict_on { crate::fast::predict::run(&all) } else { crate::fast::predict::Prediction::default() };
+    let mut prediction = if predict_on { crate::fast::predict::run(&all) } else { crate::fast::predict::Prediction::default() };
     let facts = crate::fast::facts::analyze(&all);
+    let fact_hints = if overture_base::options().build_aot { facts.merge_hints(&mut prediction, &all) } else { crate::fast::facts::speculate(&all).merge_hints(&mut prediction, &all) };
     if overture_base::log::enabled(overture_base::log::Level::Debug, "facts") {
-        overture_base::log::debug("facts", format_args!("{}", facts.summary()));
+        overture_base::log::debug("facts", format_args!("{} spec_hints={fact_hints}", facts.summary()));
     }
     if overture_base::log::enabled(overture_base::log::Level::Debug, "predict") {
         overture_base::log::debug("predict", format_args!("predict: {} shapes {:?}", prediction.shapes.len(), prediction.shapes));
@@ -306,6 +307,32 @@ pub fn native_object(root: &Rc<FuncCode>, image: &[u8], inline_targets: &[Vec<us
     module.finish().emit().map_err(|e| anyhow!("object emission failed: {e}"))
 }
 
+fn devirtualize(tree: crate::fast::inline::Tree) -> Result<crate::fast::inline::Tree> {
+    let o = overture_base::options();
+    let fb = o.opt_inline && o.tier_fb_inline;
+    let mut tree = tree;
+    if o.opt_facts && fb {
+        let all = overture_engine::aot::flatten(&tree.root);
+        let facts = crate::fast::facts::speculate(&all);
+        let definable: Vec<bool> = all.iter().map(|c| crate::fast::definable(c)).collect();
+        let chosen: Vec<Vec<(usize, usize)>> = (0..all.len())
+            .map(|i| {
+                if !definable[i] {
+                    return Vec::new();
+                }
+                let Some(ff) = facts.func(i) else { return Vec::new() };
+                let mut v: Vec<(usize, usize)> = ff.callee.iter().map(|(pc, t)| (*pc as usize, *t as usize)).filter(|(_, t)| *t != i && definable[*t]).collect();
+                v.sort();
+                v
+            })
+            .collect();
+        let (t2, n, _) = crate::fast::inline::expand_chosen(&tree.root, &tree.targets, &chosen);
+        overture_base::log::debug("facts", format_args!("facts: devirtualized_sites={n}"));
+        tree = t2;
+    }
+    Ok(tree)
+}
+
 fn define_stackmap<M: Module>(module: &mut M, variants: &[(usize, cranelift_module::FuncId)]) -> Result<()> {
     const ENTRY: usize = 24;
     let mut entries: Vec<(usize, cranelift_module::FuncId, crate::fast::pcmap::Unit)> = Vec::new();
@@ -468,6 +495,7 @@ pub fn build_executable(src: &Path, out: &Path, opts: &CompileOptions, force_int
     drop_completion_value(&mut code);
     crate::fast::inline::set_lto(opts.lto);
     let tree = crate::fast::inline::expand_tree(&code);
+    let tree = devirtualize(tree)?;
     let code = tree.root;
     let image = overture_engine::image::encode(&code).map_err(|e| anyhow!(e))?;
     let mut t = Timings::default();
