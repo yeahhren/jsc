@@ -29,3 +29,8 @@ for (let r = 0; r < 40; r++) {
   }
 }
 console.log(sum, keys);
+
+function mk3(i) { return { a: i, b: "x" + i, c: i * 2 }; }
+let ktotal = 0;
+for (let i = 0; i < 100000; i++) ktotal += Object.keys(mk3(i)).length;
+console.log(ktotal);
