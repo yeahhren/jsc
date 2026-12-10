@@ -45,6 +45,25 @@ pub struct Plan {
     pub try_at: Vec<Option<usize>>,
     pub da_ok: Vec<bool>,
     pub rets: HashMap<usize, Vec<usize>>,
+    pub snap: Vec<bool>,
+    pub snap_at: Vec<bool>,
+}
+
+thread_local! {
+    static LAZY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub fn build_lazy(code: &FuncCode, hints: &[u8]) -> Option<Plan> {
+    LAZY.with(|l| l.set(true));
+    let p = build_with(code, hints);
+    LAZY.with(|l| l.set(false));
+    p
+}
+
+impl Plan {
+    pub fn snap_closure(&self, pc: usize) -> bool {
+        self.snap_at.get(pc).copied().unwrap_or(false)
+    }
 }
 
 pub fn ret_sites(code: &FuncCode) -> HashMap<usize, Vec<usize>> {
@@ -358,6 +377,7 @@ pub fn resumable(code: &FuncCode) -> bool {
 }
 
 pub fn build_with(code: &FuncCode, hints: &[u8]) -> Option<Plan> {
+    let lazy = LAZY.with(|l| l.replace(false));
     match code.kind {
         ClosureKind::Normal | ClosureKind::Arrow | ClosureKind::Method | ClosureKind::ClassConstructor | ClosureKind::DerivedConstructor => {}
         _ if resumable(code) => {}
@@ -546,7 +566,15 @@ pub fn build_with(code: &FuncCode, hints: &[u8]) -> Option<Plan> {
         }
     }
     let try_at: Vec<Option<usize>> = hs.iter().map(|h| h.last().copied()).collect();
-    let env_mode = code.ops.iter().enumerate().any(|(pc, o)| matches!(o, Op::Closure(i) if depth[pc] >= 0 && captures(&code.funcs[*i as usize])));
+    let mut env_mode = code.ops.iter().enumerate().any(|(pc, o)| matches!(o, Op::Closure(i) if depth[pc] >= 0 && captures(&code.funcs[*i as usize])));
+    let (mut snap, mut snap_at) = (Vec::new(), Vec::new());
+    if env_mode && lazy {
+        if let Some((s, a)) = snap_plan(code, &depth, &scopes, &base, locals.len(), &try_at) {
+            env_mode = false;
+            snap = s;
+            snap_at = a;
+        }
+    }
     if env_mode && code.args_slot.is_some() {
         return fail(line!(), &code.name.to_string());
     }
@@ -558,11 +586,18 @@ pub fn build_with(code: &FuncCode, hints: &[u8]) -> Option<Plan> {
             return fail(line!(), &code.name.to_string());
         }
     }
-    let mut plan = Plan { depth, scopes, max_depth, locals, base, leaders, num_class, env_mode, spec_class: Vec::new(), int_class: Vec::new(), idx_class: Vec::new(), unread: Vec::new(), entry_da: HashMap::new(), spec: false, try_at, da_ok: Vec::new(), rets };
+    let mut plan = Plan { depth, scopes, max_depth, locals, base, leaders, num_class, env_mode, spec_class: Vec::new(), int_class: Vec::new(), idx_class: Vec::new(), unread: Vec::new(), entry_da: HashMap::new(), spec: false, try_at, da_ok: Vec::new(), rets, snap, snap_at };
     classify(code, &mut plan, hints);
     if env_mode {
         plan.num_class.iter_mut().for_each(|c| *c = false);
         plan.spec_class = vec![false; plan.locals.len()];
+    }
+    let snapped: Vec<usize> = (0..plan.snap.len()).filter(|l| plan.snap[*l]).collect();
+    for &l in &snapped {
+        plan.num_class[l] = false;
+        if let Some(c) = plan.spec_class.get_mut(l) {
+            *c = false;
+        }
     }
     plan.spec = spec_useful(code, &plan) && !(resumable(code) && (env_mode || code.ops.iter().any(|o| matches!(o, Op::YieldDelegate))));
     if !plan.spec {
@@ -571,7 +606,14 @@ pub fn build_with(code: &FuncCode, hints: &[u8]) -> Option<Plan> {
     plan.int_class = if plan.spec { int_classify(code, &plan, false) } else { vec![false; plan.locals.len()] };
     plan.idx_class = if plan.spec { int_classify(code, &plan, true) } else { vec![false; plan.locals.len()] };
     plan.unread = unread_locals(code, &plan);
+    let tdz: Vec<bool> = snapped.iter().map(|&l| plan.locals[l].tdz).collect();
     refine_tdz(code, &mut plan);
+    for (k, &l) in snapped.iter().enumerate() {
+        plan.int_class[l] = false;
+        plan.idx_class[l] = false;
+        plan.unread[l] = false;
+        plan.locals[l].tdz = tdz[k];
+    }
     Some(plan)
 }
 
@@ -694,6 +736,94 @@ fn captures(code: &FuncCode) -> bool {
                 _ => false,
             }
     })
+}
+
+fn outer_refs(code: &FuncCode, out: &mut Vec<(u32, u32, bool)>) -> bool {
+    let Some(p) = build(code) else { return false };
+    for (pc, op) in code.ops.iter().enumerate() {
+        if p.depth[pc] < 0 {
+            continue;
+        }
+        match op {
+            Op::GetVar(h, s) | Op::SetVar(h, s) | Op::InitVar(h, s) => {
+                if let Err(r) = resolve(&p.scopes[pc], *h) {
+                    out.push((r, *s, !matches!(op, Op::GetVar(..))));
+                }
+            }
+            Op::Closure(i) => {
+                let mut inner = Vec::new();
+                if !outer_refs(&code.funcs[*i as usize], &mut inner) {
+                    return false;
+                }
+                for (r, s, w) in inner {
+                    if let Err(r2) = resolve(&p.scopes[pc], r) {
+                        out.push((r2, s, w));
+                    }
+                }
+            }
+            Op::BindThis(..) | Op::DirectEval(..) | Op::TailDirectEval(..) | Op::CheckEvalVar(_) | Op::DeclareEvalVar(_) | Op::SetEvalVar(_) | Op::GetVarEnv(..) | Op::SetVarEnv(..) => return false,
+            _ => {}
+        }
+    }
+    true
+}
+
+fn snap_plan(code: &FuncCode, depth: &[i32], scopes: &[Vec<usize>], base: &HashMap<usize, usize>, nl: usize, try_at: &[Option<usize>]) -> Option<(Vec<bool>, Vec<bool>)> {
+    if !matches!(code.kind, ClosureKind::Normal | ClosureKind::Arrow | ClosureKind::Method) || resumable(code) || code.args_slot.is_some() || code.has_fields {
+        return None;
+    }
+    if code.ops.iter().any(|o| matches!(o, Op::BindThis(..) | Op::DirectEval(..) | Op::TailDirectEval(..) | Op::CheckEvalVar(_) | Op::DeclareEvalVar(_) | Op::SetEvalVar(_) | Op::GetVarEnv(..) | Op::SetVarEnv(..))) {
+        return None;
+    }
+    let n = code.ops.len();
+    let mut cap = vec![false; nl];
+    let mut at = vec![false; n];
+    for pc in 0..n {
+        if depth[pc] < 0 {
+            continue;
+        }
+        let Op::Closure(i) = &code.ops[pc] else { continue };
+        let mut refs = Vec::new();
+        if !outer_refs(&code.funcs[*i as usize], &mut refs) {
+            return None;
+        }
+        if refs.is_empty() {
+            continue;
+        }
+        at[pc] = true;
+        for (r, s, w) in refs {
+            if let Ok(sid) = resolve(&scopes[pc], r) {
+                if w {
+                    return None;
+                }
+                cap[*base.get(&sid)? + s as usize] = true;
+            }
+        }
+    }
+    let mut seen = vec![false; n];
+    let mut work: Vec<usize> = (0..n).filter(|pc| at[*pc]).collect();
+    while let Some(pc) = work.pop() {
+        let handler = try_at[pc].and_then(|t| target_of(&code.ops[t])).map(|t| t as usize);
+        for t in successors(code, pc).into_iter().chain(handler) {
+            if t < n && !seen[t] {
+                seen[t] = true;
+                work.push(t);
+            }
+        }
+    }
+    for pc in 0..n {
+        if !seen[pc] || depth[pc] < 0 {
+            continue;
+        }
+        if let Op::SetVar(h, s) | Op::InitVar(h, s) = &code.ops[pc] {
+            if let Ok(sid) = resolve(&scopes[pc], *h) {
+                if cap[*base.get(&sid)? + *s as usize] {
+                    return None;
+                }
+            }
+        }
+    }
+    Some((cap, at))
 }
 
 pub fn block_starts(code: &FuncCode, plan: &Plan) -> Vec<usize> {

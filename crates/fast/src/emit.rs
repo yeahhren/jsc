@@ -1478,6 +1478,32 @@ impl<'a, 'b> Emitter<'a, 'b> {
         }
     }
 
+    fn emit_snap_closure(&mut self, pc: usize, k: Value, dst: Value) {
+        let (vm, ctx, exc) = (self.vm, self.ctx, self.exc());
+        let out = self.b.ins().stack_addr(types::I64, self.env_ss, 0);
+        let st = self.call("ov_f_env_enter", &[vm, ctx, out, exc]).unwrap();
+        self.check(st);
+        let mut e = self.b.ins().load(types::I64, TRUSTED, out, 0);
+        let chain = self.plan.scopes[pc].clone();
+        for (d, sid) in chain.iter().enumerate() {
+            if d > 0 {
+                let Op::PushScope(l) = self.code.ops[*sid] else { continue };
+                let lv = self.iconst32(l as i64);
+                let out = self.b.ins().stack_addr(types::I64, self.env_ss, 0);
+                self.call("ov_f_env_push", &[ctx, lv, e, out]);
+                e = self.b.ins().load(types::I64, TRUSTED, out, 0);
+            }
+            let ls: Vec<usize> = (0..self.plan.locals.len()).filter(|l| self.plan.snap[*l] && self.plan.locals[*l].sid == *sid && self.mem_of[*l].is_some()).collect();
+            for l in ls {
+                let a = self.mem_local(l);
+                let sv = self.iconst32(self.plan.locals[l].slot as i64);
+                self.call("ov_f_env_put", &[e, sv, a]);
+            }
+        }
+        self.call("ov_f_closure", &[vm, ctx, k, e, dst]);
+        self.call("ov_f_env_release", &[e]);
+    }
+
     fn env_op(&mut self, name: &'static str, extra: &[Value]) {
         let cur = self.b.use_var(self.cur_env);
         let out = self.b.ins().stack_addr(types::I64, self.env_ss, 0);
@@ -2791,6 +2817,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
     fn osr_ok(&self) -> bool {
         self.num_arity.is_none()
             && !self.env_mode
+            && self.plan.snap_at.is_empty()
             && self.hot_site.is_some()
             && self.osr_ss.is_some()
             && self.pure_self.is_none()
@@ -5534,6 +5561,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 if self.env_mode {
                     let cur = self.b.use_var(self.cur_env);
                     self.call("ov_f_closure", &[vm, ctx, k, cur, dst]);
+                } else if self.plan.snap_closure(pc) {
+                    self.emit_snap_closure(pc, k, dst);
                 } else {
                     self.call("ov_f_closure_plain", &[vm, ctx, k, dst]);
                 }

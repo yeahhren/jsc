@@ -80,6 +80,7 @@ pub const HELPERS: &[(&str, &str, bool)] = &[
     ("ov_f_env_pop", "pp", false),
     ("ov_f_env_copy", "pp", false),
     ("ov_f_env_release", "p", false),
+    ("ov_f_env_put", "pip", false),
     ("ov_f_closure", "ppipp", false),
     ("ov_f_closure_plain", "ppip", false),
     ("ov_f_getvar_env", "ppiipp", true),
@@ -472,7 +473,8 @@ pub fn define<M: Module>(
         Some(Sites::Packed(sd)) => sd.pred.as_ref().map(|p| &p.hints[..]).unwrap_or(&[]),
         _ => &[],
     };
-    let Some(plan) = plan::build_with(code, hints) else { return Ok(false) };
+    let lazy = matches!(mode, Mode::Fast) && overture_base::options().opt_lazy_env;
+    let Some(plan) = (if lazy { plan::build_lazy(code, hints) } else { plan::build_with(code, hints) }) else { return Ok(false) };
     if overture_base::options().dumps("ops") {
         eprintln!("== {} kind={:?} this={:?}", code.name.to_string(), code.kind, code.this_slot);
         eprintln!("num={:?} spec={:?} int={:?} spec_on={} hints={:?}", plan.num_class, plan.spec_class, plan.int_class, plan.spec, hints);

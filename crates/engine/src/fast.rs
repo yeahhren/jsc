@@ -735,6 +735,11 @@ pub unsafe extern "C" fn ov_f_env_copy(cur: usize, out: *mut usize) {
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn ov_f_env_put(cur: usize, slot: u32, src: *const Value) {
+    (*env_borrowed(cur)).set(slot as usize, (*src).clone());
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn ov_f_env_release(cur: usize) {
     if cur != 0 {
         drop(env_owned(cur));
@@ -1085,6 +1090,7 @@ fn symbols_core() -> Vec<(&'static str, usize)> {
         ("ov_f_env_pop", ov_f_env_pop as usize),
         ("ov_f_env_copy", ov_f_env_copy as usize),
         ("ov_f_env_release", ov_f_env_release as usize),
+        ("ov_f_env_put", ov_f_env_put as usize),
         ("ov_f_closure", ov_f_closure as usize),
         ("ov_f_closure_plain", ov_f_closure_plain as usize),
         ("ov_f_getvar_env", ov_f_getvar_env as usize),
