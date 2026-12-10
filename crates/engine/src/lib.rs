@@ -21,6 +21,7 @@ pub mod exec;
 pub mod crash;
 pub mod fast;
 pub mod fast_ic;
+pub mod poly_ic;
 pub mod layout;
 pub mod exec_fast;
 pub mod generator;

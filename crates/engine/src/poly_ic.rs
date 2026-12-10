@@ -1,0 +1,581 @@
+use crate::fast_ic::PropCache;
+use crate::object::{Class, Obj, ObjData};
+use crate::property::{Prop, PropKey, ALL, WRITABLE};
+use crate::value::{JsResult, Value, View};
+use crate::vm::Vm;
+use std::hash::Hasher;
+
+pub const MAXD: usize = 8;
+const POLY: usize = 8;
+const SAMPLE: u32 = 32;
+const K0: u32 = 16;
+const KMAX: u32 = 1 << 16;
+const NONE: usize = usize::MAX;
+const STR_RECV: usize = 2;
+
+pub const G_DATA: u8 = 1;
+pub const G_GETTER: u8 = 2;
+pub const G_ABSENT: u8 = 3;
+pub const S_DATA: u8 = 4;
+pub const S_ADD: u8 = 5;
+pub const S_SETTER: u8 = 6;
+pub const H_TRUE: u8 = 7;
+pub const H_FALSE: u8 = 8;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Op {
+    Get,
+    Set,
+    Has,
+}
+
+#[derive(Clone, Copy)]
+pub struct Ent {
+    pub shape: usize,
+    pub to: usize,
+    pub idx: u32,
+    pub kind: u8,
+    pub depth: u8,
+    pub chain: [usize; MAXD],
+}
+
+const EMPTY_ENT: Ent = Ent { shape: 0, to: 0, idx: 0, kind: 0, depth: 0, chain: [0; MAXD] };
+
+pub struct Site {
+    n: usize,
+    ents: [Ent; POLY],
+    hits: [u32; POLY],
+    key: PropKey,
+    miss: u32,
+    k: u32,
+    sampling: u32,
+    saved: PropCache,
+    inl: u32,
+    want: usize,
+}
+
+pub enum Out {
+    Done(JsResult<Value>),
+    Legacy,
+    Generic,
+}
+
+#[inline(always)]
+unsafe fn dat<'a>(o: &Obj) -> &'a mut ObjData {
+    &mut *o.0.data.as_ptr()
+}
+
+#[inline(always)]
+fn ok_class(c: &Class) -> bool {
+    !matches!(c, Class::Proxy(_) | Class::Namespace(_))
+}
+
+#[inline(always)]
+fn write_ok(c: &Class) -> bool {
+    matches!(c, Class::Ordinary | Class::Array | Class::Function(_))
+}
+
+pub fn numeric_key(key: &PropKey) -> bool {
+    match key {
+        PropKey::Index(_) => true,
+        PropKey::Str(s) => crate::builtins::typedarray::exotic::canonical_numeric(s).is_some(),
+        PropKey::Sym(_) => false,
+    }
+}
+
+fn is_length(key: &PropKey) -> bool {
+    matches!(key, PropKey::Str(s) if s.units().iter().copied().eq("length".encode_utf16()))
+}
+
+pub fn key_hash(key: &PropKey) -> u64 {
+    let mut h = rustc_hash::FxHasher::default();
+    match key {
+        PropKey::Str(s) => {
+            let u = s.units();
+            h.write_usize(u.len());
+            for x in u {
+                h.write_u16(*x);
+            }
+        }
+        PropKey::Sym(s) => std::hash::Hash::hash(s, &mut h),
+        PropKey::Index(i) => h.write_u32(*i),
+    }
+    h.finish() | 1
+}
+
+unsafe fn recv_shape(recv: &Value) -> usize {
+    match recv.view() {
+        View::Obj(o) => dat(o).props.shape_addr(),
+        View::Str(_) => STR_RECV,
+        _ => 0,
+    }
+}
+
+unsafe fn verify<'a>(vm: &'a Vm, recv: &'a Value, e: &Ent) -> Option<Option<&'a mut ObjData>> {
+    let mut holder: Option<&'a mut ObjData>;
+    let mut cur: Option<&'a Obj>;
+    match recv.view() {
+        View::Obj(o) => {
+            let d = dat(o);
+            if d.props.shape_addr() != e.shape || !ok_class(&d.class) {
+                return None;
+            }
+            cur = dat(o).proto.as_ref();
+            holder = Some(dat(o));
+        }
+        View::Str(_) if e.shape == STR_RECV => {
+            holder = None;
+            cur = Some(&vm.intr.string_proto);
+        }
+        _ => return None,
+    }
+    for i in 0..e.depth as usize {
+        let p = cur?;
+        let pd = dat(p);
+        if pd.props.shape_addr() != e.chain[i] || !ok_class(&pd.class) {
+            return None;
+        }
+        cur = dat(p).proto.as_ref();
+        holder = Some(dat(p));
+    }
+    if matches!(e.kind, G_ABSENT | H_FALSE | S_ADD) {
+        if cur.is_some() {
+            return None;
+        }
+        return Some(None);
+    }
+    Some(holder)
+}
+
+pub unsafe fn classify(vm: &Vm, recv: &Value, key: &PropKey, op: Op) -> Option<Ent> {
+    let e = classify_any(vm, recv, key, op)?;
+    if matches!(e.kind, G_GETTER | S_SETTER) || (matches!(e.kind, G_DATA | H_TRUE) && e.depth > 1) {
+        return None;
+    }
+    Some(e)
+}
+
+unsafe fn classify_any(vm: &Vm, recv: &Value, key: &PropKey, op: Op) -> Option<Ent> {
+    if numeric_key(key) {
+        return None;
+    }
+    let mut e = EMPTY_ENT;
+    let mut cur: Option<&Obj>;
+    let mut level = 0usize;
+    let recv_cls: Option<&Class>;
+    match recv.view() {
+        View::Obj(o) => {
+            let d = dat(o);
+            let sa = d.props.shape_addr();
+            if sa == 0 || !ok_class(&d.class) {
+                return None;
+            }
+            if op == Op::Get && is_length(key) && matches!(d.class, Class::TypedArray(_)) {
+                return None;
+            }
+            e.shape = sa;
+            recv_cls = Some(&d.class);
+            if let Some(i) = d.props.find_named(key) {
+                let p = d.props.val_at(i)?;
+                e.idx = i as u32;
+                e.kind = match op {
+                    Op::Get => match p.val() {
+                        Some(_) => G_DATA,
+                        None => {
+                            p.accessor_ref()?.get.as_ref()?;
+                            G_GETTER
+                        }
+                    },
+                    Op::Has => H_TRUE,
+                    Op::Set => match p.val() {
+                        Some(_) => {
+                            if p.flags & WRITABLE == 0 || !write_ok(&d.class) || (matches!(d.class, Class::Array) && is_length(key)) {
+                                return None;
+                            }
+                            S_DATA
+                        }
+                        None => {
+                            p.accessor_ref()?.set.as_ref()?;
+                            S_SETTER
+                        }
+                    },
+                };
+                return Some(e);
+            }
+            cur = d.proto.as_ref();
+        }
+        View::Str(_) if op == Op::Get && !is_length(key) => {
+            e.shape = STR_RECV;
+            recv_cls = None;
+            cur = Some(&vm.intr.string_proto);
+        }
+        _ => return None,
+    }
+    while let Some(p) = cur {
+        if level >= MAXD {
+            return None;
+        }
+        let d = dat(p);
+        let sa = d.props.shape_addr();
+        if sa == 0 || !ok_class(&d.class) {
+            return None;
+        }
+        e.chain[level] = sa;
+        level += 1;
+        if let Some(i) = d.props.find_named(key) {
+            let p = d.props.val_at(i)?;
+            e.idx = i as u32;
+            e.depth = level as u8;
+            e.kind = match op {
+                Op::Get => match p.val() {
+                    Some(_) => G_DATA,
+                    None => {
+                        p.accessor_ref()?.get.as_ref()?;
+                        G_GETTER
+                    }
+                },
+                Op::Has => H_TRUE,
+                Op::Set => match p.val() {
+                    Some(_) => return None,
+                    None => {
+                        p.accessor_ref()?.set.as_ref()?;
+                        S_SETTER
+                    }
+                },
+            };
+            return Some(e);
+        }
+        cur = d.proto.as_ref();
+    }
+    e.depth = level as u8;
+    e.kind = match op {
+        Op::Get => G_ABSENT,
+        Op::Has => H_FALSE,
+        Op::Set => {
+            if !matches!(recv_cls, Some(Class::Ordinary)) {
+                return None;
+            }
+            let View::Obj(o) = recv.view() else { return None };
+            if !dat(o).props.extensible {
+                return None;
+            }
+            S_ADD
+        }
+    };
+    Some(e)
+}
+
+pub unsafe fn exec_get(vm: *mut Vm, recv: &Value, e: &Ent) -> Option<JsResult<Value>> {
+    let h = verify(&*vm, recv, e)?;
+    match e.kind {
+        G_ABSENT => Some(Ok(Value::Undefined)),
+        G_DATA => h?.props.val_at(e.idx as usize)?.val().cloned().map(Ok),
+        G_GETTER => {
+            let g = getter_of(h?, e)?;
+            Some((*vm).call_obj(&g, recv, &[]))
+        }
+        _ => None,
+    }
+}
+
+unsafe fn getter_of(h: &ObjData, e: &Ent) -> Option<Obj> {
+    h.props.val_at(e.idx as usize)?.accessor_ref()?.get.clone()
+}
+
+pub unsafe fn exec_set(vm: *mut Vm, recv: &Value, v: &Value, e: &Ent) -> Option<JsResult<()>> {
+    let View::Obj(o) = recv.view() else { return None };
+    let h = verify(&*vm, recv, e)?;
+    match e.kind {
+        S_DATA => {
+            let d = h?;
+            if !write_ok(&d.class) {
+                return None;
+            }
+            let p = d.props.val_at(e.idx as usize)?;
+            if p.flags & WRITABLE == 0 || p.val().is_none() {
+                return None;
+            }
+            o.0.barrier();
+            let d = dat(o);
+            *d.props.val_at_mut(e.idx as usize)?.val_mut()? = v.clone();
+            Some(Ok(()))
+        }
+        S_ADD => {
+            let d = dat(o);
+            if e.to == 0 || !d.props.extensible || !matches!(d.class, Class::Ordinary) {
+                return None;
+            }
+            o.0.barrier();
+            dat(o).props.push_with_shape(e.to, Prop::data(v.clone(), ALL));
+            Some(Ok(()))
+        }
+        S_SETTER => {
+            let s = h?.props.val_at(e.idx as usize)?.accessor_ref()?.set.clone()?;
+            Some((*vm).call(&Value::Obj(s), recv, &[v.clone()]).map(|_| ()))
+        }
+        _ => None,
+    }
+}
+
+pub unsafe fn exec_has(vm: &Vm, recv: &Value, e: &Ent) -> Option<bool> {
+    verify(vm, recv, e)?;
+    match e.kind {
+        H_TRUE => Some(true),
+        H_FALSE => Some(false),
+        _ => None,
+    }
+}
+
+unsafe fn site<'a>(c: &mut PropCache, key: &PropKey) -> &'a mut Site {
+    if c.poly == 0 {
+        let s = Box::new(Site {
+            n: 0,
+            ents: [EMPTY_ENT; POLY],
+            hits: [0; POLY],
+            key: key.clone(),
+            miss: 0,
+            k: K0,
+            sampling: 0,
+            saved: *c,
+            inl: 0,
+            want: NONE,
+        });
+        c.poly = Box::into_raw(s) as usize;
+    }
+    &mut *(c.poly as *mut Site)
+}
+
+fn projectable(e: &Ent) -> bool {
+    match e.kind {
+        G_DATA => e.depth <= 1,
+        G_ABSENT | S_DATA | S_ADD => e.shape != STR_RECV,
+        _ => false,
+    }
+}
+
+impl Site {
+    fn add(&mut self, _op: Op, e: &Ent) {
+        if self.n < POLY {
+            self.ents[self.n] = *e;
+            self.hits[self.n] = 0;
+            self.n += 1;
+        }
+    }
+
+    fn start_sampling(&mut self, c: &mut PropCache) {
+        self.miss = 0;
+        self.saved = *c;
+        c.kind = 0;
+        self.sampling = SAMPLE;
+        self.inl = 0;
+        self.hits = [0; POLY];
+    }
+
+    fn decide(&mut self, c: &mut PropCache) {
+        let mut best = NONE;
+        for i in 0..self.n {
+            if projectable(&self.ents[i]) && (best == NONE || self.hits[i] > self.hits[best]) {
+                best = i;
+            }
+        }
+        if best != NONE && self.hits[best] > self.inl {
+            self.want = best;
+        } else {
+            let p = c.poly;
+            *c = self.saved;
+            c.poly = p;
+        }
+        self.k = (self.k * 2).min(KMAX);
+    }
+}
+
+pub unsafe fn get(vm: *mut Vm, c: &mut PropCache, key: impl FnOnce() -> PropKey, recv: &Value) -> Out {
+    if c.poly == 0 {
+        if c.kind == 0 {
+            return Out::Legacy;
+        }
+        let key = key();
+        let Some(e) = classify(&*vm, recv, &key, Op::Get) else { return Out::Legacy };
+        let t = site(c, &key);
+        t.add(Op::Get, &e);
+        return match exec_get(vm, recv, &e) {
+            Some(r) => Out::Done(r),
+            None => Out::Generic,
+        };
+    }
+    let t = &mut *(c.poly as *mut Site);
+    let sh = recv_shape(recv);
+    if t.sampling > 0 {
+        t.sampling -= 1;
+        let saved = t.saved;
+        let mut found = None;
+        for i in 0..t.n {
+            if t.ents[i].shape == sh && verify(&*vm, recv, &t.ents[i]).is_some() {
+                found = Some(i);
+                break;
+            }
+        }
+        let inl = crate::fast_ic::inline_get(vm, &saved, recv);
+        if inl.is_some() {
+            t.inl += 1;
+        } else if let Some(i) = found {
+            t.hits[i] += 1;
+        }
+        if t.sampling == 0 {
+            t.decide(c);
+        }
+        if let Some(v) = inl {
+            return Out::Done(Ok(v));
+        }
+        if let Some(i) = found {
+            let e = t.ents[i];
+            if let Some(r) = exec_get(vm, recv, &e) {
+                return Out::Done(r);
+            }
+        }
+        return slow_get(vm, t, recv, true);
+    }
+    if t.want != NONE && t.ents[t.want].shape == sh && verify(&*vm, recv, &t.ents[t.want]).is_some() {
+        t.want = NONE;
+        c.kind = 0;
+        return Out::Legacy;
+    }
+    for i in 0..t.n {
+        if t.ents[i].shape == sh {
+            let e = t.ents[i];
+            if let Some(r) = exec_get_counted(vm, t, c, recv, &e) {
+                return Out::Done(r);
+            }
+        }
+    }
+    slow_get(vm, t, recv, false)
+}
+
+pub unsafe fn register_get(vm: *mut Vm, c: &mut PropCache, key: &PropKey, recv: &Value) -> Option<JsResult<Value>> {
+    let e = classify(&*vm, recv, key, Op::Get)?;
+    site(c, key).add(Op::Get, &e);
+    exec_get(vm, recv, &e)
+}
+
+pub unsafe fn register_set(vm: *mut Vm, c: &mut PropCache, key: &PropKey, recv: &Value) {
+    if let Some(e) = classify(&*vm, recv, key, Op::Set) {
+        if e.kind == S_DATA || e.kind == S_SETTER {
+            site(c, key).add(Op::Set, &e);
+        }
+    }
+}
+
+unsafe fn exec_get_counted(vm: *mut Vm, t: &mut Site, c: &mut PropCache, recv: &Value, e: &Ent) -> Option<JsResult<Value>> {
+    if e.kind == G_GETTER {
+        let g = getter_of(verify(&*vm, recv, e)??, e)?;
+        bump(t, c);
+        return Some((*vm).call_obj(&g, recv, &[]));
+    }
+    let r = exec_get(vm, recv, e)?;
+    bump(t, c);
+    Some(r)
+}
+
+fn bump(t: &mut Site, c: &mut PropCache) {
+    t.miss += 1;
+    if t.miss >= t.k {
+        t.want = NONE;
+        t.start_sampling(c);
+    }
+}
+
+unsafe fn slow_get(vm: *mut Vm, t: &mut Site, recv: &Value, sampling: bool) -> Out {
+    let key = t.key.clone();
+    let Some(e) = classify(&*vm, recv, &key, Op::Get) else { return if sampling { Out::Generic } else { Out::Legacy } };
+    t.add(Op::Get, &e);
+    match exec_get(vm, recv, &e) {
+        Some(r) => Out::Done(r),
+        None => Out::Generic,
+    }
+}
+
+pub unsafe fn set(vm: *mut Vm, c: &mut PropCache, key: impl FnOnce() -> PropKey, recv: &Value, v: &Value, strict: bool) -> Out {
+    if c.poly == 0 {
+        if c.kind == 0 {
+            return Out::Legacy;
+        }
+        let key = key();
+        if classify(&*vm, recv, &key, Op::Set).is_none() {
+            return Out::Legacy;
+        }
+        let t = site(c, &key);
+        return slow_set(vm, t, recv, v, strict, false);
+    }
+    let t = &mut *(c.poly as *mut Site);
+    let sh = recv_shape(recv);
+    if t.sampling > 0 {
+        t.sampling -= 1;
+        let saved = t.saved;
+        let mut found = None;
+        for i in 0..t.n {
+            if t.ents[i].shape == sh && verify(&*vm, recv, &t.ents[i]).is_some() {
+                found = Some(i);
+                break;
+            }
+        }
+        let View::Obj(o) = recv.view() else { return Out::Generic };
+        let inl = crate::fast_ic::inline_set_probe(vm, &saved, o);
+        if inl {
+            t.inl += 1;
+        } else if let Some(i) = found {
+            t.hits[i] += 1;
+        }
+        if t.sampling == 0 {
+            t.decide(c);
+        }
+        if let Some(i) = found {
+            let e = t.ents[i];
+            if let Some(r) = exec_set(vm, recv, v, &e) {
+                return Out::Done(r.map(|_| Value::Undefined));
+            }
+        }
+        return slow_set(vm, t, recv, v, strict, true);
+    }
+    if t.want != NONE && t.ents[t.want].shape == sh && verify(&*vm, recv, &t.ents[t.want]).is_some() {
+        t.want = NONE;
+        c.kind = 0;
+        return Out::Legacy;
+    }
+    for i in 0..t.n {
+        if t.ents[i].shape == sh {
+            let e = t.ents[i];
+            if verify(&*vm, recv, &e).is_some() {
+                bump(t, c);
+                if let Some(r) = exec_set(vm, recv, v, &e) {
+                    return Out::Done(r.map(|_| Value::Undefined));
+                }
+            }
+        }
+    }
+    slow_set(vm, t, recv, v, strict, false)
+}
+
+unsafe fn slow_set(vm: *mut Vm, t: &mut Site, recv: &Value, v: &Value, strict: bool, sampling: bool) -> Out {
+    let key = t.key.clone();
+    let Some(mut e) = classify(&*vm, recv, &key, Op::Set) else { return if sampling { Out::Generic } else { Out::Legacy } };
+    if e.kind == S_ADD {
+        let View::Obj(o) = recv.view() else { return Out::Generic };
+        let before = dat(o).props.shape_addr();
+        let n0 = dat(o).props.named_count();
+        let r = crate::exec::put_value(&mut *vm, recv, &key, v.clone(), strict);
+        if r.is_ok() {
+            let d = dat(o);
+            let after = d.props.shape_addr();
+            if after > 1 && after != before && !d.props.has_dict() && d.props.named_count() == n0 + 1 && d.props.find_named(&key) == Some(n0) {
+                e.to = after;
+                t.add(Op::Set, &e);
+            }
+        }
+        return Out::Done(r.map(|_| Value::Undefined));
+    }
+    t.add(Op::Set, &e);
+    match exec_set(vm, recv, v, &e) {
+        Some(r) => Out::Done(r.map(|_| Value::Undefined)),
+        None => Out::Generic,
+    }
+}

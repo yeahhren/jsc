@@ -15,6 +15,7 @@ pub const KIND_TA_LEN: u32 = 8;
 pub const KIND_ABSENT: u32 = 9;
 pub const KIND_ADD_CHAIN: u32 = 10;
 
+#[derive(Clone, Copy)]
 #[repr(C)]
 pub struct PropCache {
     pub shape: usize,
@@ -26,6 +27,7 @@ pub struct PropCache {
     pub kind: u32,
     pub h2: usize,
     pub chain: usize,
+    pub poly: usize,
 }
 
 pub const PC_SHAPE: i32 = 0;
@@ -40,7 +42,7 @@ pub const PC_H2SHAPE: i32 = 32;
 pub const PROP_CACHE_SIZE: usize = std::mem::size_of::<PropCache>();
 
 pub fn new_prop_cache() -> usize {
-    crate::gc::pin(Box::new(PropCache { shape: 0, to: 0, holder: 0, hshape: 0, h2shape: 0, idx: 0, kind: 0, h2: 0, chain: 0 })) as usize
+    crate::gc::pin(Box::new(PropCache { shape: 0, to: 0, holder: 0, hshape: 0, h2shape: 0, idx: 0, kind: 0, h2: 0, chain: 0, poly: 0 })) as usize
 }
 
 pub fn obj_raw(o: &Obj) -> usize {
@@ -72,7 +74,7 @@ fn named_ok(c: &Class) -> bool {
     matches!(c, Class::Ordinary | Class::Array | Class::Function(_) | Class::TypedArray(_))
 }
 
-fn numeric_key(key: &PropKey) -> bool {
+pub(crate) fn numeric_key(key: &PropKey) -> bool {
     match key {
         PropKey::Index(_) => true,
         PropKey::Str(s) => crate::builtins::typedarray::exotic::canonical_numeric(s).is_some(),
@@ -214,10 +216,8 @@ unsafe fn fill_ta_len(o: &Obj, c: &mut PropCache) {
     }
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn ov_f_getprop_ic(vm: *mut Vm, ctx: *const FastCtx, idx: u32, slot: *mut Value, exc: *mut Value, cache: *mut PropCache) -> u32 {
-    let c = &mut *cache;
-    if let View::Obj(o) = (&*slot).view() {
+pub(crate) unsafe fn inline_get(vm: *mut Vm, c: &PropCache, v: &Value) -> Option<Value> {
+    if let View::Obj(o) = v.view() {
         if c.kind == KIND_OWN_READ || c.kind == KIND_PROTO_READ {
             let d = &*o.0.data.as_ptr();
             if d.props.shape_addr() == c.shape && named_ok(&d.class) {
@@ -236,26 +236,22 @@ pub unsafe extern "C" fn ov_f_getprop_ic(vm: *mut Vm, ctx: *const FastCtx, idx: 
                         _ => None,
                     }
                 };
-                if let Some(r) = hit {
-                    std::ptr::drop_in_place(slot);
-                    std::ptr::write(slot, r);
-                    return 0;
+                if hit.is_some() {
+                    return hit;
                 }
             }
         }
     }
     if c.kind == KIND_ABSENT {
-        if let View::Obj(o) = (&*slot).view() {
+        if let View::Obj(o) = v.view() {
             let d = &*o.0.data.as_ptr();
             if d.props.shape_addr() == c.shape && matches!(d.class, Class::Ordinary) && d.props.no_indexed() && chain_valid(d, &*(c.chain as *const Chain)) {
-                std::ptr::drop_in_place(slot);
-                std::ptr::write(slot, Value::Undefined);
-                return 0;
+                return Some(Value::Undefined);
             }
         }
     }
     if c.kind == KIND_TA_LEN {
-        if let View::Obj(o) = (&*slot).view() {
+        if let View::Obj(o) = v.view() {
             let d = &*o.0.data.as_ptr();
             if d.props.shape_addr() == c.shape {
                 let chain = &*(c.holder as *const Chain);
@@ -273,26 +269,45 @@ pub unsafe extern "C" fn ov_f_getprop_ic(vm: *mut Vm, ctx: *const FastCtx, idx: 
                 }
                 if ok {
                     if let Some(n) = crate::builtins::typedarray::direct::length(o) {
-                        std::ptr::drop_in_place(slot);
-                        std::ptr::write(slot, Value::Num(n as f64));
-                        return 0;
+                        return Some(Value::Num(n as f64));
                     }
                 }
             }
         }
     }
-    if let View::Str(_) = (&*slot).view() {
+    if let View::Str(_) = v.view() {
         if c.kind == KIND_STR_PROTO {
             let h = &*(&(*vm).intr.string_proto.0).data.as_ptr();
             if h.props.shape_addr() == c.hshape {
                 if let Some(v) = data_at(h, c.idx as usize) {
-                    let r = v.clone();
-                    std::ptr::drop_in_place(slot);
-                    std::ptr::write(slot, r);
-                    return 0;
+                    return Some(v.clone());
                 }
             }
         }
+    }
+    None
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ov_f_getprop_ic(vm: *mut Vm, ctx: *const FastCtx, idx: u32, slot: *mut Value, exc: *mut Value, cache: *mut PropCache) -> u32 {
+    let c = &mut *cache;
+    if let Some(r) = inline_get(vm, c, &*slot) {
+        std::ptr::drop_in_place(slot);
+        std::ptr::write(slot, r);
+        return 0;
+    }
+    match crate::poly_ic::get(vm, c, || PropKey::from_jsstr(code(ctx).strs[idx as usize].clone()), &*slot) {
+        crate::poly_ic::Out::Done(r) => {
+            std::ptr::drop_in_place(slot);
+            std::ptr::write(slot, Value::Undefined);
+            return done(r, slot, exc);
+        }
+        crate::poly_ic::Out::Generic => {
+            let key = PropKey::from_jsstr(code(ctx).strs[idx as usize].clone());
+            let o = take(slot);
+            return done((*vm).get_v(&o, &key), slot, exc);
+        }
+        crate::poly_ic::Out::Legacy => {}
     }
     let key = PropKey::from_jsstr(code(ctx).strs[idx as usize].clone());
     let o = take(slot);
@@ -315,6 +330,11 @@ pub unsafe extern "C" fn ov_f_getprop_ic(vm: *mut Vm, ctx: *const FastCtx, idx: 
                     }
                 }
             }
+        }
+    }
+    if c.kind == 0 && c.poly == 0 {
+        if let Some(r) = crate::poly_ic::register_get(vm, c, &key, &o) {
+            return done(r, slot, exc);
         }
     }
     done((*vm).get_v(&o, &key), slot, exc)
@@ -410,36 +430,56 @@ unsafe fn fill_add_checked2(vm: &Vm, o: &Obj, key: &PropKey, before: usize, c: &
     c.h2shape = h2;
 }
 
+pub(crate) unsafe fn inline_set_probe(vm: *mut Vm, c: &PropCache, o: &Obj) -> bool {
+    if c.kind != KIND_OWN_WRITE && c.kind != KIND_ADD_CHECKED && c.kind != KIND_ADD_CHAIN {
+        return false;
+    }
+    let d = &*o.0.data.as_ptr();
+    let sa = d.props.shape_addr();
+    if sa == 0 || (if sa == 1 { 0 } else { sa }) != c.shape || d.props.has_dict() || !named_ok(&d.class) {
+        return false;
+    }
+    if c.kind == KIND_OWN_WRITE {
+        return d.props.val_at(c.idx as usize).is_some_and(|p| p.flags & WRITABLE != 0 && p.val().is_some());
+    }
+    d.props.extensible && (if c.kind == KIND_ADD_CHAIN { matches!(d.class, Class::Ordinary) && chain_valid(d, &*(c.chain as *const Chain)) } else { chain_ok(&*vm, d, c) })
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn ov_f_setprop_ic(vm: *mut Vm, ctx: *const FastCtx, idx: u32, base: *mut Value, exc: *mut Value, cache: *mut PropCache) -> u32 {
     let c = &mut *cache;
     if let View::Obj(o) = (&*base).view() {
-        if c.kind == KIND_OWN_WRITE || c.kind == KIND_ADD_CHECKED || c.kind == KIND_ADD_CHAIN {
+        if inline_set_probe(vm, c, o) {
             o.0.barrier();
             let d = &mut *o.0.data.as_ptr();
-            let sa = d.props.shape_addr();
-            if sa != 0 && (if sa == 1 { 0 } else { sa }) == c.shape && !d.props.has_dict() && named_ok(&d.class) {
-                if c.kind == KIND_OWN_WRITE {
-                    if let Some(p) = d.props.val_at_mut(c.idx as usize) {
-                        if p.flags & WRITABLE != 0 && p.val().is_some() {
-                            let v = take(base.add(1));
-                            *p.val_mut().unwrap() = v.clone();
-                            std::ptr::drop_in_place(base);
-                            std::ptr::write(base, v);
-                            return 0;
-                        }
-                    }
-                } else if d.props.extensible && (if c.kind == KIND_ADD_CHAIN { matches!(d.class, Class::Ordinary) && chain_valid(d, &*(c.chain as *const Chain)) } else { chain_ok(&*vm, d, c) }) {
-                    let v = take(base.add(1));
-                    d.props.push_with_shape(c.to, Prop::data(v.clone(), ALL));
-                    std::ptr::drop_in_place(base);
-                    std::ptr::write(base, v);
-                    return 0;
-                }
+            let v = take(base.add(1));
+            if c.kind == KIND_OWN_WRITE {
+                *d.props.val_at_mut(c.idx as usize).unwrap().val_mut().unwrap() = v.clone();
+            } else {
+                d.props.push_with_shape(c.to, Prop::data(v.clone(), ALL));
             }
+            std::ptr::drop_in_place(base);
+            std::ptr::write(base, v);
+            return 0;
         }
     }
     let cd = code(ctx);
+    match crate::poly_ic::set(vm, c, || PropKey::from_jsstr(cd.strs[idx as usize].clone()), &*base, &*base.add(1), cd.strict) {
+        crate::poly_ic::Out::Done(r) => {
+            let v = take(base.add(1));
+            std::ptr::drop_in_place(base);
+            std::ptr::write(base, Value::Undefined);
+            return done(r.map(|_| v), base, exc);
+        }
+        crate::poly_ic::Out::Generic => {
+            let key = PropKey::from_jsstr(cd.strs[idx as usize].clone());
+            let o = take(base);
+            let v = take(base.add(1));
+            let r = crate::exec::put_value(&mut *vm, &o, &key, v.clone(), cd.strict).map(|_| v);
+            return done(r, base, exc);
+        }
+        crate::poly_ic::Out::Legacy => {}
+    }
     let key = PropKey::from_jsstr(cd.strs[idx as usize].clone());
     let o = take(base);
     let v = take(base.add(1));
@@ -466,6 +506,9 @@ pub unsafe extern "C" fn ov_f_setprop_ic(vm: *mut Vm, ctx: *const FastCtx, idx: 
         if let View::Obj(ob) = (&o).view() {
             fill_add_checked(&*vm, ob, &key, before, c);
         }
+    }
+    if r.is_ok() && c.kind == 0 && c.poly == 0 {
+        crate::poly_ic::register_set(vm, c, &key, &o);
     }
     done(r, base, exc)
 }
