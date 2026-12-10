@@ -265,10 +265,6 @@ impl Table {
             Some(Some((e.key.clone(), e.val.clone())))
         }
     }
-
-    pub fn keys(&self) -> impl Iterator<Item = &Value> {
-        self.ents.iter().filter(|e| e.key.to_bits() != EMPTY_BITS).map(|e| &e.key)
-    }
 }
 
 impl Trace for Table {
