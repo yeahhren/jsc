@@ -69,6 +69,7 @@ pub const HELPERS: &[(&str, &str, bool)] = &[
     ("ov_f_hofguard", "ppi", true),
     ("ov_f_hofelem", "pp", true),
     ("ov_f_forof_next", "ppp", true),
+    ("ov_f_forof_pair", "ppp", true),
     ("ov_f_vecloop", "ppipp", true),
     ("ov_f_getelem", "ppp", true),
     ("ov_f_setelem", "pppp", true),

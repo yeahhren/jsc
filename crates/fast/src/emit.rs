@@ -1515,6 +1515,64 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.def_var(self.cur_env, e);
     }
 
+    fn pair_pattern(&self, pc: usize, n: usize) -> Option<(usize, usize, usize)> {
+        if !overture_base::options().opt_forof_pair || n < 2 || n + 3 > self.plan.max_depth {
+            return None;
+        }
+        let o = &self.code.ops;
+        if pc + 14 >= o.len() || !self.blocks.contains_key(&(pc + 14)) {
+            return None;
+        }
+        let ok = matches!(
+            (&o[pc + 1], &o[pc + 2], &o[pc + 3], &o[pc + 4], &o[pc + 5], &o[pc + 6], &o[pc + 7], &o[pc + 8], &o[pc + 9], &o[pc + 10], &o[pc + 11], &o[pc + 12], &o[pc + 13]),
+            (Op::TryStart(_), Op::PushScope(_), Op::GetIterator, Op::TryStart(h), Op::IterNextValue, Op::InitVar(0, _), Op::IterNextValue, Op::InitVar(0, _), Op::TryEnd, Op::IterClose, Op::Jump(j), Op::IterCloseSilent, Op::Throw)
+                if *h as usize == pc + 12 && *j as usize == pc + 14
+        );
+        if !ok || (pc + 1..pc + 12).any(|q| self.plan.leaders[q]) {
+            return None;
+        }
+        Some((pc + 6, pc + 8, pc + 14))
+    }
+
+    fn emit_forof_pair(&mut self, pc: usize, t: u32, n: usize, a: Value, s1: usize, s2: usize, body: usize) {
+        let vm = self.vm;
+        let out = self.pos(n + 1);
+        let st = self.call("ov_f_forof_pair", &[vm, a, out]).unwrap();
+        let fastb = self.blk();
+        let notb = self.blk();
+        let doneb = self.blk();
+        let slowb = self.blk();
+        let hit = self.b.ins().icmp_imm(IntCC::Equal, st, 0);
+        self.b.ins().brif(hit, fastb, &[], notb, &[]);
+        self.b.switch_to_block(notb);
+        let done = self.b.ins().icmp_imm(IntCC::Equal, st, 2);
+        self.b.ins().brif(done, doneb, &[], slowb, &[]);
+        self.b.switch_to_block(doneb);
+        let tb = self.target(t);
+        self.b.ins().jump(tb, &[]);
+        self.b.switch_to_block(fastb);
+        let saved = self.stack.clone();
+        let hole = self.pos(n);
+        self.store_tag(hole, 0);
+        self.stack.push(Opd::Mem);
+        self.op(pc + 1);
+        self.op(pc + 2);
+        self.stack.truncate(n);
+        for (src, at) in [(n + 1, s1), (n + 2, s2)] {
+            let from = self.pos(src);
+            let to = self.pos(n);
+            self.copy_val(to, from);
+            self.store_tag(from, 0);
+            self.stack.push(Opd::Mem);
+            self.op(at);
+        }
+        self.materialize_all();
+        let bb = self.target(body as u32);
+        self.b.ins().jump(bb, &[]);
+        self.stack = saved;
+        self.b.switch_to_block(slowb);
+    }
+
     fn scope_enter(&mut self, pc: usize) {
         self.tdz_ok.clear();
         self.clean.clear();
@@ -5130,7 +5188,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 self.materialize_all();
                 if self.env_mode {
                     let v = match self.try_env.get(&pc) {
-                        Some(v) if self.resumable => *v,
+                        Some(v) => *v,
                         _ => self.b.declare_var(types::I64),
                     };
                     let e = self.b.use_var(self.cur_env);
@@ -5221,6 +5279,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 self.materialize_all();
                 let n = self.stack.len();
                 let a = self.pos(n - 2);
+                if let Some((s1, s2, body)) = self.pair_pattern(pc, n) {
+                    self.emit_forof_pair(pc, *t, n, a, s1, s2, body);
+                }
                 let (vm, exc) = (self.vm, self.exc());
                 let st = self.call("ov_f_forof_next", &[vm, a, exc]).unwrap();
                 let done = self.b.ins().icmp_imm(IntCC::Equal, st, 2);

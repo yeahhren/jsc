@@ -119,6 +119,30 @@ pub fn iter_step(vm: &mut Vm, this: &Value) -> Option<Option<Value>> {
     }))
 }
 
+pub fn pair_step(this: &Value) -> Option<Option<(Value, Value)>> {
+    host_state::<CollectionIter, _>(this, |s| {
+        if !matches!(s.kind, IterKind::Entries) {
+            return None;
+        }
+        if s.done {
+            return Some(None);
+        }
+        let hit = with_table_ref(&s.target, s.is_map, |t| t.next_live(s.pos).map(|(i, e)| (i, e.key.clone(), e.val.clone()))).flatten();
+        match hit {
+            None => {
+                s.done = true;
+                s.pin = None;
+                Some(None)
+            }
+            Some((i, k, v)) => {
+                s.pos = i + 1;
+                Some(Some(if s.is_map { (k, v) } else { (k.clone(), k) }))
+            }
+        }
+    })
+    .flatten()
+}
+
 fn iterator_next(vm: &mut Vm, this: &Value) -> JsResult<Value> {
     match iter_step(vm, this) {
         None => vm.type_error("next method called on incompatible receiver"),

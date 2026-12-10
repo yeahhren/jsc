@@ -791,6 +791,29 @@ pub unsafe extern "C" fn ov_f_forof_next(vm: *mut Vm, base: *mut Value, exc: *mu
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn ov_f_forof_pair(vm: *mut Vm, base: *mut Value, out: *mut Value) -> u32 {
+    let vm = &mut *vm;
+    if !matches!((&*base.add(1)).view(), View::Obj(f) if crate::builtins::collections::is_collection_next(vm, f)) || !crate::builtins::array::pair_pristine(vm) {
+        return 3;
+    }
+    match crate::builtins::collections::pair_step(&*base) {
+        None => 3,
+        Some(None) => {
+            std::ptr::drop_in_place(base);
+            std::ptr::write(base, Value::Undefined);
+            std::ptr::drop_in_place(base.add(1));
+            std::ptr::write(base.add(1), Value::Undefined);
+            2
+        }
+        Some(Some((k, v))) => {
+            std::ptr::write(out, k);
+            std::ptr::write(out.add(1), v);
+            0
+        }
+    }
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn ov_f_vecloop(_vm: *mut Vm, ctx: *const FastCtx, k: u32, base: *mut Value, _exc: *mut Value) -> u32 {
     let m = (k & 0xff) as usize;
     let r = ((k >> 8) & 0xff) as usize;
@@ -830,6 +853,7 @@ pub fn symbols() -> Vec<(&'static str, usize)> {
         ("ov_f_hofguard", ov_f_hofguard as *const () as usize),
         ("ov_f_hofelem", ov_f_hofelem as *const () as usize),
         ("ov_f_forof_next", ov_f_forof_next as *const () as usize),
+        ("ov_f_forof_pair", ov_f_forof_pair as *const () as usize),
         ("ov_f_vecloop", ov_f_vecloop as *const () as usize),
     ]
 }

@@ -156,6 +156,56 @@ pub fn step_fast(_vm: &mut Vm, iter: &Value, next_fn: &Value) -> Option<JsResult
     .map(Ok)
 }
 
+thread_local! {
+    static PAIR_AT: std::cell::Cell<[usize; 6]> = const { std::cell::Cell::new([0; 6]) };
+}
+
+fn slot_is(d: &crate::object::ObjData, i: usize, want: &Obj) -> bool {
+    d.props.val_at(i).and_then(|p| p.val()).is_some_and(|v| matches!(v.view(), View::Obj(o) if o.ptr_eq(want)))
+}
+
+fn stored_is(d: &crate::object::ObjData, key: &PropKey, want: &Obj) -> bool {
+    match d.props.get(key) {
+        Some(crate::property::PropRef::Stored(p)) => p.val().is_some_and(|v| matches!(v.view(), View::Obj(o) if o.ptr_eq(want))),
+        _ => false,
+    }
+}
+
+pub fn pair_pristine(vm: &Vm) -> bool {
+    let p = &vm.intr.protos;
+    let (Some(aip), Some(ip), Some(vals), Some(next)) = (p.get("ArrayIterator.prototype"), p.get("Iterator.prototype"), p.get("Array.values"), p.get("ArrayIterator.next")) else {
+        return false;
+    };
+    let ap = vm.intr.array_proto.borrow();
+    let ai = aip.borrow();
+    let it = ip.borrow();
+    let ob = vm.intr.object_proto.borrow();
+    if !ai.proto.as_ref().is_some_and(|x| x.ptr_eq(ip)) || !it.proto.as_ref().is_some_and(|x| x.ptr_eq(&vm.intr.object_proto)) || ob.proto.is_some() {
+        return false;
+    }
+    let shapes = [ap.props.shape_addr(), ai.props.shape_addr(), it.props.shape_addr(), ob.props.shape_addr()];
+    let c = PAIR_AT.with(|c| c.get());
+    let cacheable = shapes.iter().all(|s| *s > 1);
+    if cacheable && c[0..4] == shapes && slot_is(&ap, c[4], vals) && slot_is(&ai, c[5], next) {
+        return true;
+    }
+    let iter_key = PropKey::Sym(vm.sym.iterator.clone());
+    let next_key = PropKey::name("next");
+    let ret_key = PropKey::name("return");
+    if !stored_is(&ap, &iter_key, vals) || !stored_is(&ai, &next_key, next) {
+        return false;
+    }
+    if ai.props.get(&ret_key).is_some() || it.props.get(&ret_key).is_some() || ob.props.get(&ret_key).is_some() {
+        return false;
+    }
+    if cacheable {
+        if let (Some(i), Some(j)) = (ap.props.find_named(&iter_key), ai.props.find_named(&next_key)) {
+            PAIR_AT.with(|c| c.set([shapes[0], shapes[1], shapes[2], shapes[3], i, j]));
+        }
+    }
+    true
+}
+
 pub fn init(vm: &mut Vm, proto: &Obj) {
     let ip = define_iterator_proto(vm, "ArrayIterator.prototype", "Array Iterator", next);
     if let Some(p) = ip.get_own(&PropKey::name("next")) {
@@ -172,6 +222,7 @@ pub fn init(vm: &mut Vm, proto: &Obj) {
     ARRAY_VALUES.with(|c| c.set(Some(values)));
     proto.set_raw("values", Value::Obj(values.clone()), HIDDEN);
     vm.intr.protos.insert("Array.prototype.values", values.clone());
+    vm.intr.protos.insert("Array.values", values.clone());
     let key = PropKey::Sym(vm.sym.iterator.clone());
     proto.borrow_mut().props.insert(key, Prop::data(Value::Obj(values), HIDDEN));
 }
