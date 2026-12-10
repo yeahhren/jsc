@@ -1,18 +1,19 @@
-use super::handle::{self, Header, HEADER};
+use super::handle::{self, Header, F_DEAD, HEADER};
 use super::global::Global;
 use super::sys;
 
 pub const REGION_SHIFT: usize = 18;
 pub const REGION: usize = 1 << REGION_SHIFT;
 const RESERVE: usize = 16 << 30;
+pub const MIN_HOLE: usize = 256;
 
 pub const R_FREE: u8 = 0;
-pub const R_YOUNG: u8 = 1;
-pub const R_OLD: u8 = 2;
+pub const R_USED: u8 = 2;
 
 pub const RF_PINNED: u8 = 1;
-pub const RF_EVAC: u8 = 2;
+pub const RF_TOUCHED: u8 = 2;
 pub const RF_UNSWEPT: u8 = 4;
+pub const RF_QUEUED: u8 = 8;
 
 #[derive(Clone, Copy)]
 pub struct Region {
@@ -25,12 +26,17 @@ pub struct Region {
 pub struct Space {
     pub base: usize,
     pub regions: Vec<Region>,
+    pub holes: Vec<Vec<(u32, u32)>>,
     pub free: Vec<u32>,
+    pub recycle: Vec<u32>,
+    pub touched: Vec<u32>,
     pub committed_regions: usize,
-    pub young_cur: u32,
-    pub old_cur: u32,
-    pub young_regions: usize,
-    pub old_regions: usize,
+    pub cur: usize,
+    pub lim: usize,
+    pub buf_start: usize,
+    pub buf_region: u32,
+    pub buf_fresh: bool,
+    pub used_regions: usize,
     pub young_budget: usize,
     pub young_bytes: usize,
     pub old_bytes: usize,
@@ -40,13 +46,18 @@ pub struct Space {
 pub static SPACE: Global<Space> = Global::new(Space {
     base: 0,
     regions: Vec::new(),
+    holes: Vec::new(),
     free: Vec::new(),
+    recycle: Vec::new(),
+    touched: Vec::new(),
     committed_regions: 0,
-    young_cur: u32::MAX,
-    old_cur: u32::MAX,
-    young_regions: 0,
-    old_regions: 0,
-    young_budget: 32,
+    cur: 0,
+    lim: 0,
+    buf_start: 0,
+    buf_region: u32::MAX,
+    buf_fresh: false,
+    used_regions: 0,
+    young_budget: 8 << 20,
     young_bytes: 0,
     old_bytes: 0,
     ready: false,
@@ -78,8 +89,9 @@ pub unsafe fn init(young_mb: usize) {
     s.base = aligned;
     let n = (size - (aligned - p as usize)) >> REGION_SHIFT;
     s.regions = vec![Region { kind: R_FREE, flags: 0, top: 0, live: 0 }; n];
+    s.holes = (0..n).map(|_| Vec::new()).collect();
     s.free = (0..n as u32).rev().collect();
-    s.young_budget = ((young_mb << 20) >> REGION_SHIFT).max(2);
+    s.young_budget = (young_mb << 20).max(2 * REGION);
     s.ready = true;
 }
 
@@ -115,7 +127,7 @@ pub fn kind_of(addr: usize) -> u8 {
     }
 }
 
-unsafe fn take_region(s: &mut Space, kind: u8) -> u32 {
+unsafe fn take_region(s: &mut Space) -> u32 {
     let i = match s.free.pop() {
         Some(i) => i,
         None => std::process::abort(),
@@ -128,52 +140,71 @@ unsafe fn take_region(s: &mut Space, kind: u8) -> u32 {
         }
         s.committed_regions = s.committed_regions.max(i as usize + 1);
     }
-    s.regions[i as usize] = Region { kind, flags: 0, top: 0, live: 0 };
-    match kind {
-        R_YOUNG => s.young_regions += 1,
-        _ => s.old_regions += 1,
-    }
+    s.regions[i as usize] = Region { kind: R_USED, flags: 0, top: 0, live: 0 };
+    s.used_regions += 1;
     i
 }
 
 pub unsafe fn release_region(i: u32) {
     let s = &mut *SPACE.get();
     let r = &mut s.regions[i as usize];
-    match r.kind {
-        R_YOUNG => s.young_regions -= 1,
-        R_OLD => s.old_regions -= 1,
-        _ => return,
+    if r.kind == R_FREE {
+        return;
     }
     *r = Region { kind: R_FREE, flags: 0, top: 0, live: 0 };
-    if s.young_cur == i {
-        s.young_cur = u32::MAX;
-    }
-    if s.old_cur == i {
-        s.old_cur = u32::MAX;
+    s.used_regions -= 1;
+    s.holes[i as usize].clear();
+    if s.buf_region == i {
+        s.buf_region = u32::MAX;
+        s.cur = 0;
+        s.lim = 0;
     }
     s.free.push(i);
 }
 
 #[inline(always)]
-unsafe fn bump(s: &mut Space, cur: u32, size: usize) -> *mut u8 {
-    if cur == u32::MAX {
-        return std::ptr::null_mut();
+unsafe fn filler(addr: usize, size: usize) {
+    (addr as *mut Header).write(Header::new(0, 0, F_DEAD, size));
+}
+
+pub unsafe fn close_alloc() {
+    let s = &mut *SPACE.get();
+    if s.buf_region == u32::MAX {
+        return;
     }
-    let r = &mut *s.regions.as_mut_ptr().add(cur as usize);
-    let top = r.top as usize;
-    if top + size > REGION {
-        return std::ptr::null_mut();
+    let start = s.base + ((s.buf_region as usize) << REGION_SHIFT);
+    if s.buf_fresh {
+        s.regions[s.buf_region as usize].top = (s.cur - start) as u32;
+    } else if s.cur < s.lim {
+        filler(s.cur, s.lim - s.cur);
     }
-    r.top = (top + size) as u32;
-    (s.base + ((cur as usize) << REGION_SHIFT) + top) as *mut u8
+    s.young_bytes += s.cur - s.buf_start;
+    s.buf_region = u32::MAX;
+    s.cur = 0;
+    s.lim = 0;
+}
+
+unsafe fn open_buf(s: &mut Space, ri: u32, a: usize, b: usize, fresh: bool) {
+    s.buf_region = ri;
+    s.cur = a;
+    s.lim = b;
+    s.buf_start = a;
+    s.buf_fresh = fresh;
+    let r = &mut s.regions[ri as usize];
+    if r.flags & RF_TOUCHED == 0 {
+        r.flags |= RF_TOUCHED;
+        s.touched.push(ri);
+    }
 }
 
 #[inline(always)]
 pub unsafe fn alloc_young(size: usize) -> *mut u8 {
     let s = &mut *SPACE.get();
-    let p = bump(s, s.young_cur, size);
-    if !p.is_null() {
-        return p;
+    let p = s.cur;
+    let e = p + size;
+    if e <= s.lim {
+        s.cur = e;
+        return p as *mut u8;
     }
     alloc_young_slow(size)
 }
@@ -185,23 +216,88 @@ unsafe fn alloc_young_slow(size: usize) -> *mut u8 {
     if !s.ready {
         init(8);
     }
-    if s.young_regions >= s.young_budget {
+    close_alloc();
+    if s.young_bytes >= s.young_budget {
         GC_REQUESTED = true;
     }
-    let i = take_region(s, R_YOUNG);
-    s.young_cur = i;
-    bump(s, i, size)
+    while let Some(&ri) = s.recycle.last() {
+        let r = s.regions[ri as usize];
+        if r.kind == R_FREE || r.flags & RF_QUEUED == 0 {
+            s.recycle.pop();
+            continue;
+        }
+        let hv = &mut s.holes[ri as usize];
+        let mut found = None;
+        while let Some((a, b)) = hv.pop() {
+            if (b - a) as usize >= size {
+                found = Some((a as usize, b as usize));
+                break;
+            }
+        }
+        if hv.is_empty() {
+            s.regions[ri as usize].flags &= !RF_QUEUED;
+            s.recycle.pop();
+        }
+        if let Some((a, b)) = found {
+            let start = s.base + ((ri as usize) << REGION_SHIFT);
+            let fresh = b == REGION && a == s.regions[ri as usize].top as usize;
+            open_buf(s, ri, start + a, start + b, fresh);
+            let p = s.cur;
+            s.cur += size;
+            return p as *mut u8;
+        }
+    }
+    let i = take_region(s);
+    let start = s.base + ((i as usize) << REGION_SHIFT);
+    open_buf(s, i, start, start + REGION, true);
+    let p = s.cur;
+    s.cur += size;
+    p as *mut u8
 }
 
-pub unsafe fn alloc_old(size: usize) -> *mut u8 {
+pub unsafe fn rebuild_holes(ri: u32) -> usize {
     let s = &mut *SPACE.get();
-    let p = bump(s, s.old_cur, size);
-    if !p.is_null() {
-        return p;
+    let start = s.base + ((ri as usize) << REGION_SHIFT);
+    let top = s.regions[ri as usize].top as usize;
+    let hv = &mut s.holes[ri as usize];
+    hv.clear();
+    let mut off = 0usize;
+    let mut run = usize::MAX;
+    let mut live = 0usize;
+    while off < top {
+        let h = (start + off) as *mut Header;
+        let size = (*h).size as usize;
+        if (*h).has(F_DEAD) {
+            if run == usize::MAX {
+                run = off;
+            }
+        } else {
+            live += size;
+            if run != usize::MAX {
+                filler(start + run, off - run);
+                if off - run >= MIN_HOLE {
+                    hv.push((run as u32, off as u32));
+                }
+                run = usize::MAX;
+            }
+        }
+        off += size;
     }
-    let i = take_region(s, R_OLD);
-    s.old_cur = i;
-    bump(s, i, size)
+    let mut end = top;
+    if run != usize::MAX {
+        end = run;
+        s.regions[ri as usize].top = run as u32;
+    }
+    if REGION - end >= MIN_HOLE {
+        hv.push((end as u32, REGION as u32));
+    }
+    let r = &mut s.regions[ri as usize];
+    r.live = live as u32;
+    if !hv.is_empty() && r.flags & RF_QUEUED == 0 {
+        r.flags |= RF_QUEUED;
+        s.recycle.push(ri);
+    }
+    live
 }
 
 #[inline]
@@ -221,8 +317,12 @@ pub unsafe fn for_each_cell<F: FnMut(*mut u8, &mut Header)>(region: u32, mut f: 
 pub fn account() -> (usize, usize) {
     unsafe {
         let s = &*SPACE.get();
-        (s.young_regions << REGION_SHIFT, s.old_regions << REGION_SHIFT)
+        (s.young_bytes, s.old_bytes)
     }
+}
+
+pub fn used_regions() -> usize {
+    unsafe { (*SPACE.get()).used_regions }
 }
 
 pub fn handle_stats() -> usize {

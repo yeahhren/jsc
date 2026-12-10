@@ -25,6 +25,7 @@ pub struct ObjWeak {
 
 #[inline(always)]
 pub unsafe fn alloc_cell(kind: u8, total: usize) -> (*mut u8, u32) {
+    let total = (total + 15) & !15;
     let p = crate::gc::space::alloc_young(total);
     let idx = handle::alloc(p.add(handle::HEADER));
     (p as *mut Header).write(Header::new(idx, kind, 0, total));

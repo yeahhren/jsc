@@ -223,12 +223,6 @@ unsafe fn finalize(idx: u32) {
     handle::free(idx);
 }
 
-unsafe fn relocate(kind: u8, np: *mut u8) {
-    if kind == K_OBJ {
-        crate::objref::relocate_cell(np);
-    }
-}
-
 struct Minor<'a> {
     work: &'a mut Vec<u32>,
 }
@@ -237,22 +231,16 @@ impl Minor<'_> {
     #[inline]
     unsafe fn visit(&mut self, idx: u32) {
         let p = payload(idx);
-        let a = p as usize;
-        let sp = &mut *SPACE.get();
-        let ri = a.wrapping_sub(sp.base) >> REGION_SHIFT;
+        let sp = &*SPACE.get();
+        let ri = (p as usize).wrapping_sub(sp.base) >> REGION_SHIFT;
         if ri >= sp.regions.len() {
             return;
         }
-        let r = sp.regions.get_unchecked_mut(ri);
-        if r.kind != R_YOUNG {
-            return;
-        }
         let h = header_of(p);
-        if (*h).has(F_MARK) {
+        if (*h).has(F_OLD | F_MARK) {
             return;
         }
         (*h).set_flag(F_MARK);
-        r.live += (*h).size as u32;
         self.work.push(idx);
     }
 }
@@ -418,14 +406,12 @@ unsafe fn handle_roots(w: u64, f: &mut dyn FnMut(u32)) {
 pub unsafe fn minor(vm: &mut Vm) {
     let t0 = Instant::now();
     let c = coll();
+    space::close_alloc();
     clear_pins();
     let mut work: Vec<u32> = Vec::new();
     let mut stack_idx: Vec<u32> = Vec::new();
     scan_stack(&mut |w| handle_roots(w, &mut |i| stack_idx.push(i)));
     scan_ranges(&mut |w| handle_roots(w, &mut |i| stack_idx.push(i)));
-    if c.phase == P_IDLE || c.phase == P_MARK {
-        reclaim_retained();
-    }
     let mut m = Minor { work: &mut work };
     for i in stack_idx.iter() {
         m.visit(*i);
@@ -456,143 +442,46 @@ pub unsafe fn minor(vm: &mut Vm) {
     c.pause_max_us = c.pause_max_us.max(us);
     if c.trace {
         overture_base::log::trace("gc", format_args!("  roots={}us trace={}us", t_roots, t_trace - t_roots));
-        overture_base::log::trace("gc", format_args!("minor #{} {}us promoted={}KB old={}MB handles={}", c.minors, us, promoted >> 10, space::account().1 >> 20, space::handle_stats()));
-    }
-}
-
-unsafe fn reclaim_retained() {
-    let c = coll();
-    if c.retained.is_empty() {
-        return;
-    }
-    let sp = &mut *SPACE.get();
-    let list = std::mem::take(&mut c.retained);
-    for ri in list {
-        let r = &sp.regions[ri as usize];
-        if r.kind != R_OLD {
-            continue;
-        }
-        if r.flags & RF_PINNED != 0 {
-            c.retained.push(ri);
-            continue;
-        }
-        let mut all_moved = true;
-        for_each_cell(ri, |p, h| {
-            if h.has(F_DEAD) {
-                return;
-            }
-            let idx = h.idx();
-            if *base().add(idx as usize) != p as u64 {
-                return;
-            }
-            let busy = if h.kind() == K_OBJ {
-                (*(p as *const ObjCell)).data.try_borrow_mut().is_err()
-            } else {
-                (*(p as *const RefCell<EnvData>)).try_borrow_mut().is_err()
-            };
-            if busy {
-                all_moved = false;
-                return;
-            }
-            let size = h.size as usize;
-            let np = alloc_old(size);
-            std::ptr::copy_nonoverlapping(h as *const Header as *const u8, np, size);
-            let npayload = np.add(HEADER);
-            set_payload(idx, npayload);
-            relocate((*(np as *mut Header)).kind(), npayload);
-            h.set_flag(F_DEAD);
-        });
-        if all_moved {
-            release_region(ri);
-        } else {
-            c.retained.push(ri);
-        }
+        overture_base::log::trace("gc", format_args!("minor #{} {}us promoted={}KB old={}MB regions={} handles={}", c.minors, us, promoted >> 10, space::account().1 >> 20, space::used_regions(), space::handle_stats()));
     }
 }
 
 unsafe fn finish_young() -> usize {
     let sp = &mut *SPACE.get();
-    let n = sp.regions.len().min(sp.committed_regions + 1);
-    let mut todo: Vec<u32> = Vec::new();
-    for i in 0..n {
-        if sp.regions[i].kind == R_YOUNG {
-            todo.push(i as u32);
-        }
-    }
-    sp.young_cur = u32::MAX;
+    let touched = std::mem::take(&mut sp.touched);
     let mut promoted = 0usize;
-    for ri in todo {
-        let reg = sp.regions[ri as usize];
-        let pinned = reg.flags & RF_PINNED != 0;
-        if !pinned && (reg.live as usize) * 2 < reg.top as usize {
-            for_each_cell(ri, |p, h| {
-                if h.has(F_DEAD) {
-                    return;
-                }
-                let idx = h.idx();
-                if *base().add(idx as usize) != p as u64 {
-                    return;
-                }
-                if h.has(F_MARK) {
-                    let size = h.size as usize;
-                    let np = alloc_old(size);
-                    std::ptr::copy_nonoverlapping(h as *const Header as *const u8, np, size);
-                    let nh = np as *mut Header;
-                    (*nh).clear_flag(F_REMEMBERED | F_MARK | F_GRAY);
-                    (*nh).set_flag(F_OLD);
-                    if MARKING {
-                        (*nh).set_flag(F_MARK | F_GRAY);
-                        coll().gray.push(idx);
-                    }
-                    let npayload = np.add(HEADER);
-                    set_payload(idx, npayload);
-                    relocate((*nh).kind(), npayload);
-                    promoted += size;
-                } else {
-                    finalize(idx);
-                }
-            });
-            release_region(ri);
+    for ri in touched {
+        let r = &mut sp.regions[ri as usize];
+        r.flags &= !RF_TOUCHED;
+        if r.kind == R_FREE {
             continue;
         }
-        let mut live = 0u32;
-        for_each_cell(ri, |p, h| {
-            if h.has(F_DEAD) {
+        let unswept = r.flags & RF_UNSWEPT != 0;
+        for_each_cell(ri, |_p, h| {
+            if h.has(F_DEAD | F_OLD) {
                 return;
             }
             let idx = h.idx();
-            let cur = *base().add(idx as usize);
-            if cur != p as u64 {
-                return;
-            }
             if h.has(F_MARK) {
-                h.clear_flag(F_MARK);
-                h.clear_flag(F_REMEMBERED);
+                h.clear_flag(F_MARK | F_REMEMBERED);
                 h.set_flag(F_OLD);
                 if MARKING {
                     h.set_flag(F_MARK | F_GRAY);
                     coll().gray.push(idx);
+                } else if unswept {
+                    h.set_flag(F_MARK);
                 }
-                live += h.size as u32;
+                promoted += h.size as usize;
             } else {
                 finalize(idx);
             }
         });
-        promoted += live as usize;
-        if live == 0 {
+        if rebuild_holes(ri) == 0 {
             release_region(ri);
-        } else {
-            if pinned {
-                coll().retained.push(ri);
-            }
-            let r = &mut sp.regions[ri as usize];
-            r.kind = R_OLD;
-            r.flags = 0;
-            r.live = live;
-            sp.young_regions -= 1;
-            sp.old_regions += 1;
         }
     }
+    sp.young_bytes = 0;
+    sp.old_bytes += promoted;
     promoted
 }
 
@@ -727,10 +616,9 @@ unsafe fn finish_marking(vm: &mut Vm) {
     c.ephem.clear();
     MARKING = false;
     let sp = &mut *SPACE.get();
-    sp.old_cur = u32::MAX;
     c.sweep.clear();
     for i in 0..sp.regions.len().min(sp.committed_regions + 1) {
-        if sp.regions[i].kind == R_OLD {
+        if sp.regions[i].kind != R_FREE {
             sp.regions[i].flags |= RF_UNSWEPT;
             c.sweep.push(i as u32);
         }
@@ -743,26 +631,35 @@ unsafe fn finish_marking(vm: &mut Vm) {
 unsafe fn sweep_step(budget_us: u64) -> bool {
     let c = coll();
     let t0 = Instant::now();
+    space::close_alloc();
     while c.sweep_pos < c.sweep.len() {
         let ri = c.sweep[c.sweep_pos];
         c.sweep_pos += 1;
-        let mut live = 0u32;
+        let sp = &mut *SPACE.get();
+        if sp.regions[ri as usize].kind == R_FREE || sp.regions[ri as usize].flags & RF_UNSWEPT == 0 {
+            continue;
+        }
+        let mut live = 0usize;
+        let mut freed = 0usize;
         for_each_cell(ri, |_p, h| {
             if h.has(F_DEAD) {
                 return;
             }
-            if h.has(F_MARK) {
+            let size = h.size as usize;
+            if !h.has(F_OLD) {
+                live += size;
+            } else if h.has(F_MARK) {
                 h.clear_flag(F_MARK | F_GRAY);
-                live += h.size as u32;
+                live += size;
             } else {
+                freed += size;
                 finalize(h.idx());
             }
         });
-        let sp = &mut *SPACE.get();
-        sp.regions[ri as usize].live = live;
         sp.regions[ri as usize].flags &= !RF_UNSWEPT;
-        c.old_live += live as usize;
-        if live == 0 {
+        c.old_live += live;
+        sp.old_bytes = sp.old_bytes.saturating_sub(freed);
+        if rebuild_holes(ri) == 0 {
             release_region(ri);
         }
         if budget_us != 0 && t0.elapsed().as_micros() as u64 >= budget_us {
@@ -770,25 +667,6 @@ unsafe fn sweep_step(budget_us: u64) -> bool {
         }
     }
     true
-}
-
-unsafe fn start_evac() {
-    let c = coll();
-    let sp = &mut *SPACE.get();
-    c.evac.clear();
-    for ri in c.sweep.iter() {
-        let r = &sp.regions[*ri as usize];
-        if r.kind == R_OLD && (r.live as usize) < REGION / 2 && (*ri != sp.old_cur) {
-            c.evac.push(*ri);
-        }
-    }
-    c.evac_pos = 0;
-    c.evac_cell = 0;
-    if c.evac.is_empty() {
-        end_cycle();
-    } else {
-        c.phase = P_EVAC;
-    }
 }
 
 unsafe fn end_cycle() {
@@ -800,63 +678,10 @@ unsafe fn end_cycle() {
     c.majors += 1;
     c.old_limit = (c.old_live * 2).max(64 << 20);
     let sp = &mut *SPACE.get();
-    c.old_live = sp.old_regions << REGION_SHIFT;
+    sp.old_bytes = c.old_live;
     if c.trace {
-        overture_base::log::trace("gc", format_args!("major end live={}MB limit={}MB regions={}", c.old_live >> 20, c.old_limit >> 20, sp.old_regions));
+        overture_base::log::trace("gc", format_args!("major end live={}MB limit={}MB regions={}", c.old_live >> 20, c.old_limit >> 20, sp.used_regions));
     }
-}
-
-unsafe fn evac_step(vm: &mut Vm, budget_us: u64) -> bool {
-    let c = coll();
-    clear_pins();
-    scan_stack(&mut |w| pin_raw(w));
-    let _ = vm;
-    let t0 = Instant::now();
-    let sp = &mut *SPACE.get();
-    while c.evac_pos < c.evac.len() {
-        let ri = c.evac[c.evac_pos];
-        if sp.regions[ri as usize].flags & RF_PINNED != 0 || sp.regions[ri as usize].kind != R_OLD {
-            c.evac_pos += 1;
-            continue;
-        }
-        let mut all_moved = true;
-        let mut n = 0u32;
-        for_each_cell(ri, |p, h| {
-            if h.has(F_DEAD) {
-                return;
-            }
-            let idx = h.idx();
-            if *base().add(idx as usize) != p as u64 {
-                return;
-            }
-            let busy = if h.kind() == K_OBJ {
-                (*(p as *const ObjCell)).data.try_borrow_mut().is_err()
-            } else {
-                (*(p as *const RefCell<EnvData>)).try_borrow_mut().is_err()
-            };
-            if busy {
-                all_moved = false;
-                return;
-            }
-            let size = h.size as usize;
-            let np = alloc_old(size);
-            std::ptr::copy_nonoverlapping(h as *const Header as *const u8, np, size);
-            let nh = np as *mut Header;
-            let npayload = np.add(HEADER);
-            set_payload(idx, npayload);
-            relocate((*nh).kind(), npayload);
-            h.set_flag(F_DEAD);
-            n += 1;
-        });
-        c.evac_pos += 1;
-        if all_moved {
-            release_region(ri);
-        }
-        if budget_us != 0 && t0.elapsed().as_micros() as u64 >= budget_us {
-            return c.evac_pos >= c.evac.len();
-        }
-    }
-    true
 }
 
 pub unsafe fn step(vm: &mut Vm) {
@@ -878,11 +703,6 @@ pub unsafe fn step(vm: &mut Vm) {
         }
         P_SWEEP => {
             if sweep_step(c.slice_us) {
-                start_evac();
-            }
-        }
-        P_EVAC => {
-            if evac_step(vm, c.slice_us) {
                 end_cycle();
             }
         }
@@ -969,6 +789,7 @@ impl Tracer for Verify {
 
 pub unsafe fn verify_heap(label: &'static str) {
     let c = coll();
+    space::close_alloc();
     let sp = &*SPACE.get();
     let mut v = Verify { holder: 0, old: false, remembered: false, errors: 0, label };
     let n = sp.regions.len().min(sp.committed_regions + 1);
