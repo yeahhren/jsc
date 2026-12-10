@@ -99,6 +99,7 @@ function afterResult(that, result, type, ...args) {
 
 setup("emit", emitSlow);
 setup("afterResult", afterResult);
+setup("kCapture", kCapture);
 EventEmitter.prototype.emit = N("events.emit");
 
 function addCatch(that, promise, type, args) {

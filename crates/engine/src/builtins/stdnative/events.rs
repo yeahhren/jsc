@@ -264,8 +264,30 @@ fn slot_name(name: &str) -> Option<&'static str> {
     })
 }
 
+thread_local! {
+    static CAPTURE: std::cell::RefCell<(usize, Option<PropKey>)> = const { std::cell::RefCell::new((0, None)) };
+}
+
+fn capture_key(vm: &Vm) -> Option<PropKey> {
+    CAPTURE.with(|c| {
+        let c = c.borrow();
+        if c.0 == vm as *const Vm as usize {
+            c.1.clone()
+        } else {
+            None
+        }
+    })
+}
+
 fn setup(vm: &mut Vm, _: &Value, args: &[Value], _: Option<&Obj>) -> JsResult<Value> {
     let name = vm.to_string(&arg(args, 0))?.to_rust();
+    if name == "kCapture" {
+        if let View::Sym(s) = arg(args, 1).view() {
+            let k = PropKey::Sym(s.clone());
+            CAPTURE.with(|c| *c.borrow_mut() = (vm as *const Vm as usize, Some(k)));
+        }
+        return Ok(Value::Undefined);
+    }
     if let (Some(k), Some(f)) = (slot_name(&name), args.get(1).and_then(|v| v.as_object())) {
         vm.intr.protos.insert(k, f.clone());
     }
@@ -282,6 +304,11 @@ fn slow(vm: &mut Vm, which: &'static str, this: &Value, args: &[Value]) -> JsRes
 fn after(vm: &mut Vm, this: &Value, result: Value, args: &[Value]) -> JsResult<()> {
     if result.is_nullish() {
         return Ok(());
+    }
+    if let Some(k) = capture_key(vm) {
+        if !vm.get_v(this, &k)?.to_boolean() {
+            return Ok(());
+        }
     }
     let Some(f) = vm.intr.protos.get("events.afterResult").cloned() else { return Ok(()) };
     let mut a = Vec::with_capacity(args.len() + 2);
@@ -323,10 +350,31 @@ fn emit(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
     if !plain_array(vm, h) {
         return slow(vm, "events.emit", this, args);
     }
+    let n = h.borrow().props.elems().len();
+    if n <= 4 {
+        let mut few: [Value; 4] = [Value::Undefined, Value::Undefined, Value::Undefined, Value::Undefined];
+        {
+            let d = h.borrow();
+            let e = d.props.elems();
+            for (i, slot) in few.iter_mut().enumerate().take(n) {
+                match e.get(i) {
+                    Some(x) if x.is_callable() => *slot = x,
+                    _ => {
+                        drop(d);
+                        return slow(vm, "events.emit", this, args);
+                    }
+                }
+            }
+        }
+        for f in &few[..n] {
+            let r = vm.call(f, this, rest)?;
+            after(vm, this, r, args)?;
+        }
+        return Ok(Value::Bool(true));
+    }
     let list: Vec<Value> = {
         let d = h.borrow();
         let e = d.props.elems();
-        let n = e.len();
         let mut v = Vec::with_capacity(n);
         for i in 0..n {
             match e.get(i) {
