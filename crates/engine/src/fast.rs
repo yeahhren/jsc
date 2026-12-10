@@ -315,6 +315,9 @@ pub struct CallCache {
     pub nf: usize,
     pub nfast: usize,
     pub nctx: usize,
+    pub mono: u32,
+    pub spare: u32,
+    pub link: usize,
 }
 
 pub const CC_OBJ: i32 = 0;
@@ -329,6 +332,8 @@ pub const CC_NARITY: i32 = 60;
 pub const CC_NF: i32 = 64;
 pub const CC_NFAST: i32 = std::mem::offset_of!(CallCache, nfast) as i32;
 pub const CC_NCTX: i32 = std::mem::offset_of!(CallCache, nctx) as i32;
+pub const CC_MONO: i32 = std::mem::offset_of!(CallCache, mono) as i32;
+pub const CC_LINK: i32 = std::mem::offset_of!(CallCache, link) as i32;
 pub const VM_NRET: i32 = std::mem::offset_of!(Vm, nret) as i32;
 pub const VM_TA_EPOCH: i32 = std::mem::offset_of!(Vm, ta_epoch) as i32;
 pub const VM_NFLAG: i32 = std::mem::offset_of!(Vm, nflag) as i32;
@@ -374,7 +379,7 @@ unsafe fn root_cache(cache: *mut CallCache) {
 }
 
 pub fn new_call_cache() -> usize {
-    crate::gc::pin(Box::new(CallCache { obj: 0, ff: 0, code: 0, env: 0, realm: 0, pad: 0, keep: None, nobj: 0, intr: 0, narity: 0, nf: 0, nfast: 0, nctx: 0 })) as usize
+    crate::gc::pin(Box::new(CallCache { obj: 0, ff: 0, code: 0, env: 0, realm: 0, pad: 0, keep: None, nobj: 0, intr: 0, narity: 0, nf: 0, nfast: 0, nctx: 0, mono: 0, spare: 0, link: 0 })) as usize
 }
 
 unsafe fn fill_cache(cache: *mut CallCache, o: &Obj) {
@@ -1042,6 +1047,7 @@ pub fn symbols() -> Vec<(&'static str, usize)> {
     v.extend(crate::fast_ic::symbols());
     v.extend(crate::inline_alloc::symbols());
     v.extend(crate::fwd::symbols());
+    v.extend(crate::call_link::symbols());
     v
 }
 

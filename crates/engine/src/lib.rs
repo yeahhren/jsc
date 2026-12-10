@@ -23,6 +23,7 @@ pub mod crash;
 pub mod fast;
 pub mod fast_ic;
 pub mod fwd;
+pub mod call_link;
 pub mod poly_ic;
 pub mod inline_alloc;
 pub mod layout;

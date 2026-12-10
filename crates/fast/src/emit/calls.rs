@@ -1,7 +1,8 @@
 use super::{Emitter, TRUSTED};
 use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::{self, types, InstBuilder, Value};
-use overture_engine::fast::{FC_CTOR, FC_FAST, FC_NUM, FC_PARAMS, FK_CLOSURE, FK_CODE, FK_ENV, FK_REALM, VM_REALM};
+use overture_engine::call_link::{LINK_SLOTS, LS_HITS, LS_SIZE, LT_MODE, LT_SLOTS};
+use overture_engine::fast::{CC_LINK, CC_MONO, FC_CTOR, FC_FAST, FC_NUM, FC_PARAMS, FK_CLOSURE, FK_CODE, FK_ENV, FK_REALM, VM_REALM};
 
 #[derive(Clone, Copy)]
 pub(super) struct Target {
@@ -86,6 +87,49 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.switch_to_block(c1);
         let env = self.b.ins().iadd_imm_s(k, FK_ENV as i64);
         (env, payload)
+    }
+
+    pub(super) fn count_mono(&mut self, cache: Value) {
+        let n = self.b.ins().load(types::I32, TRUSTED, cache, CC_MONO);
+        let n = self.b.ins().iadd_imm_s(n, 1);
+        self.b.ins().store(TRUSTED, n, cache, CC_MONO);
+    }
+
+    pub(super) fn count_edge(&mut self, cache: Value, code: Value, callee: Value) {
+        let done = self.blk();
+        let note = {
+            self.cold_on();
+            let b = self.blk();
+            self.cold_off();
+            b
+        };
+        let t = self.b.ins().load(types::I64, TRUSTED, cache, CC_LINK);
+        let scan = self.blk();
+        self.b.ins().brif(t, scan, &[], note, &[]);
+        self.b.switch_to_block(scan);
+        let mode = self.b.ins().load(types::I32, TRUSTED, t, LT_MODE);
+        let mut next = self.blk();
+        self.b.ins().brif(mode, done, &[], next, &[]);
+        for i in 0..LINK_SLOTS as i32 {
+            self.b.switch_to_block(next);
+            let at = LT_SLOTS + i * LS_SIZE;
+            let sc = self.b.ins().load(types::I64, TRUSTED, t, at);
+            let eq = self.b.ins().icmp(IntCC::Equal, sc, code);
+            let hit = self.blk();
+            next = if i + 1 < LINK_SLOTS as i32 { self.blk() } else { note };
+            self.b.ins().brif(eq, hit, &[], next, &[]);
+            self.b.switch_to_block(hit);
+            let h = self.b.ins().load(types::I32, TRUSTED, t, at + LS_HITS);
+            let h = self.b.ins().iadd_imm_s(h, 1);
+            self.b.ins().store(TRUSTED, h, t, at + LS_HITS);
+            self.b.ins().jump(done, &[]);
+        }
+        self.b.switch_to_block(note);
+        self.cold_on();
+        self.call("ov_f_link_note", &[cache, callee]);
+        self.b.ins().jump(done, &[]);
+        self.cold_off();
+        self.b.switch_to_block(done);
     }
 
     pub(super) fn target_block(&mut self, with_nf: bool) -> ir::Block {

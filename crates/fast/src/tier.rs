@@ -435,7 +435,15 @@ impl Main {
             if c.obj == 0 || c.code == 0 || c.intr != 0 {
                 continue;
             }
-            if let Some(&ci) = self.index.get(&c.code) {
+            let code = if overture_base::options().opt_call_link {
+                match overture_engine::call_link::hottest(c) {
+                    Some(x) => x,
+                    None => continue,
+                }
+            } else {
+                c.code
+            };
+            if let Some(&ci) = self.index.get(&code) {
                 v.push((pc, ci));
             }
         }

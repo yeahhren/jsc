@@ -4760,6 +4760,10 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let alt = if link { self.blk() } else { slow };
         self.b.ins().brif(hit, mono, &[], alt, &[]);
         self.b.switch_to_block(mono);
+        let count = link && !self.tier2;
+        if count {
+            self.count_mono(cache);
+        }
         let mt = calls::Target {
             code: self.b.ins().load(types::I64, TRUSTED, cache, overture_engine::fast::CC_CODE),
             env: self.b.ins().load(types::I64, TRUSTED, cache, overture_engine::fast::CC_ENV),
@@ -4783,6 +4787,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.br(ok, c, slow);
             self.b.switch_to_block(c);
             let lt = self.closure_target(payload, slow, with_nf);
+            if count {
+                self.count_edge(cache, lt.code, a);
+            }
             self.jump_target(go, lt);
         }
         self.b.switch_to_block(go);

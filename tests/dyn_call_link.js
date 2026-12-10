@@ -179,3 +179,21 @@ console.log(notCallable());
 console.log(closuresCapture());
 console.log(callbacks(20000));
 kinds().then((v) => console.log(v));
+function edgeProfile(n) {
+  const mk = (k) => (x) => x + k;
+  const fs = [];
+  for (let k = 0; k < 6; k++) fs.push(mk(k));
+  const other = (x) => x * 2;
+  const third = function (x) { return x - 1; };
+  let s = 0;
+  for (let i = 0; i < n; i++) {
+    const f = i % 50 === 0 ? other : i % 97 === 0 ? third : fs[i % 6];
+    s += f(i);
+  }
+  const many = [(x) => x + 0, (x) => x + 1, (x) => x + 2, (x) => x + 3, (x) => x + 4, (x) => x + 5,
+    (x) => x + 6, (x) => x + 7, (x) => x + 8, (x) => x + 9, (x) => x + 10, (x) => x + 11];
+  for (let i = 0; i < n; i++) s += many[i % 12](1);
+  for (let i = 0; i < n; i++) s += many[i % 100 === 0 ? 3 : 7](i);
+  return s;
+}
+console.log(edgeProfile(200000));
