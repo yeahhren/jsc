@@ -4,7 +4,7 @@ const net = require("net");
 const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
 const show = (o, ks) => ks.map((k) => k + "=" + JSON.stringify(o[k]) + (own(o, k) ? "" : "(inherited)")).join(" ");
 const REQ = ["httpVersion", "httpVersionMajor", "httpVersionMinor", "complete", "url", "method"];
-const RES = ["sendDate", "useChunkedEncodingByDefault", "finished", "writable"];
+const RES = ["sendDate", "useChunkedEncodingByDefault", "finished", "writable", "statusCode", "statusMessage"];
 
 const server = http.createServer((req, res) => {
   console.log("req", show(req, REQ), "socket=" + own(req, "socket"));
@@ -12,7 +12,7 @@ const server = http.createServer((req, res) => {
   if (req.url === "/named") res.writeHead(201, "Made", { "X-A": "1" });
   else if (req.url === "/set") { res.setHeader("X-B", "2"); res.statusCode = 202; }
   res.end("ok");
-  console.log("after", show(res, ["statusCode", "statusMessage", "finished", "writable"]), "headersSent=" + res.headersSent);
+  console.log("after", show(res, ["statusCode", "statusMessage", "finished", "writable"]), "headersSent=" + res.headersSent, "order=" + Object.keys(res).filter((k) => k.startsWith("status")).join(","));
 });
 
 const reqs = [

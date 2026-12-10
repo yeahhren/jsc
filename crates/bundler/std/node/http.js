@@ -384,8 +384,6 @@ class ServerResponse extends OutgoingMessage {
     super();
     this.req = req;
     this._server = server;
-    this.statusCode = 200;
-    this.statusMessage = undefined;
     this._sk = undefined;
     this._noBody = req.method === "HEAD";
     const v10 = req.httpVersionMinor === 0 && req.httpVersionMajor === 1;
@@ -410,9 +408,11 @@ class ServerResponse extends OutgoingMessage {
   writeHead(status, reason, headers) {
     if (this._headerSent) throw Object.assign(new Error("Cannot write headers after they are sent to the client"), { code: "ERR_HTTP_HEADERS_SENT" });
     if (typeof reason !== "string") { headers = reason; reason = undefined; }
-    this.statusCode = status | 0;
-    if (this.statusCode < 100 || this.statusCode > 999) throw Object.assign(new RangeError("Invalid status code: " + status), { code: "ERR_HTTP_INVALID_STATUS_CODE" });
+    const code = status | 0;
+    if (code < 100 || code > 999) throw Object.assign(new RangeError("Invalid status code: " + status), { code: "ERR_HTTP_INVALID_STATUS_CODE" });
     if (reason !== undefined) this.statusMessage = reason;
+    else if (!this.statusMessage) this.statusMessage = STATUS_CODES[code] || "unknown";
+    this.statusCode = code;
     if (headers) {
       if (Array.isArray(headers)) {
         if (Array.isArray(headers[0])) for (const [k, v] of headers) this.appendHeader(k, v);
@@ -423,16 +423,22 @@ class ServerResponse extends OutgoingMessage {
         for (const k of Object.keys(headers)) this.setHeader(k, headers[k]);
       }
     }
-    this._storeHeader(false, reason !== undefined);
+    this._storeHeader(false);
     return this;
+  }
+  _implicitHead(known) {
+    const status = this.statusCode, code = status | 0;
+    if (code < 100 || code > 999) throw Object.assign(new RangeError("Invalid status code: " + status), { code: "ERR_HTTP_INVALID_STATUS_CODE" });
+    if (!this.statusMessage) this.statusMessage = STATUS_CODES[code] || "unknown";
+    this.statusCode = code;
+    this._storeHeader(known);
   }
   writeContinue(cb) { this._writeRaw("HTTP/1.1 100 Continue\r\n\r\n", cb); }
   writeProcessing(cb) { this._writeRaw("HTTP/1.1 102 Processing\r\n\r\n", cb); }
   writeEarlyHints() {}
   _autoLength(len) { if (!this._noBody && !this._headerSent && this.statusCode >= 200 && this.statusCode !== 204 && this.statusCode !== 304) this.setHeader("Content-Length", len); }
-  _storeHeader(known, named) {
+  _storeHeader(known) {
     const code = this.statusCode;
-    if (named !== true && !this.statusMessage) this.statusMessage = STATUS_CODES[code] || "unknown";
     if (code === 204 || code === 304 || (code >= 100 && code < 200)) this._noBody = true;
     let lines = null, st = 0, teChunked = false, connClose = false, snapL = 0;
     const snap = this._hsnap;
@@ -490,7 +496,7 @@ class ServerResponse extends OutgoingMessage {
   }
   _kaSecs() { const t = this._server.keepAliveTimeout; return t ? Math.floor(t / 1000) : -1; }
   _sendHead() {
-    if ((this._hflags & S_SENT) === 0) this._storeHeader(false);
+    if ((this._hflags & S_SENT) === 0) this._implicitHead(false);
     const hf = this._hflags;
     if ((hf & S_FLUSHED) !== 0) return;
     this._hflags = hf | S_FLUSHED;
@@ -498,7 +504,7 @@ class ServerResponse extends OutgoingMessage {
   }
   _write(chunk, enc, cb) {
     if ((this._hflags & S_FLUSHED) !== 0) { super._write(chunk, enc, cb); return; }
-    if ((this._hflags & S_SENT) === 0) this._storeHeader(false);
+    if ((this._hflags & S_SENT) === 0) this._implicitHead(false);
     const hf = this._hflags;
     this._hflags = hf | S_FLUSHED;
     const b = this._noBody ? null : typeof chunk === "string" ? Buffer.from(chunk, enc) : chunk;
@@ -537,7 +543,7 @@ class ServerResponse extends OutgoingMessage {
     if ((hf0 & S_FLUSHED) !== 0 || (!lazy && (s.ending || s.writing || s.corked || s.destroyed || s.queue.length !== 0))) return this._endSlow(chunk, enc, cb);
     if (str) { if (enc && enc !== "utf8" && enc !== "utf-8") chunk = Buffer.from(chunk, enc); }
     else if (chunk != null && !(chunk instanceof Uint8Array)) return this._endSlow(chunk, enc, cb);
-    if ((hf0 & S_SENT) === 0) this._storeHeader(true);
+    if ((hf0 & S_SENT) === 0) this._implicitHead(true);
     const hf = this._hflags;
     this._hflags = lazy ? hf | S_FLUSHED | W_LEND : hf | S_FLUSHED;
     const lines = linesOf(this, hf);
@@ -631,7 +637,7 @@ function newServerResponse(req, server, bits, st) {
     r._keepAlive = ka; r._conn = st; r.useChunkedEncodingByDefault = !v10;
     return r;
   }
-  const r = { __proto__: SR_PROTO, _events: { __proto__: null }, writable: true, useChunkedEncodingByDefault: !v10, sendDate: true, finished: false, req, statusCode: 200, statusMessage: undefined, _conn: st, _hflags: ka ? S_KA : 0, _hsnap: null, _headers: EMPTY_MAP };
+  const r = { __proto__: SR_PROTO, _events: { __proto__: null }, writable: true, useChunkedEncodingByDefault: !v10, sendDate: true, finished: false, req, _conn: st, _hflags: ka ? S_KA : 0, _hsnap: null, _headers: EMPTY_MAP };
   if (req.method === "HEAD") r._noBody = true;
   return r;
 }
