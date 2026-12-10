@@ -348,6 +348,32 @@ function promiseThen() {
   return go().then(() => p("then", calls > 0, log.join()));
 }
 
+function polyChains() {
+  class A { get k() { return this._k; } set k(v) { this._k = v * 2; } }
+  A.prototype.m = 1;
+  class B extends A {}
+  class C extends B {}
+  const mk = (K, n) => { const o = new K(); for (let j = 0; j < n; j++) o["f" + j] = j; return o; };
+  const objs = [mk(A, 1), mk(B, 2), mk(C, 3), mk(A, 4), mk(B, 5), mk(C, 6), { m: 7, f0: 0 }];
+  const other = { m: 50 };
+  let s = 0;
+  const log = [];
+  for (let i = 0; i < 70000; i++) {
+    if (i === 10000) A.prototype.m = 2;
+    if (i === 20000) B.prototype.m = 3;
+    if (i === 30000) delete B.prototype.m;
+    if (i === 40000) Object.setPrototypeOf(C.prototype, other);
+    if (i === 50000) Object.defineProperty(A.prototype, "m", { get() { return 4; }, configurable: true });
+    if (i === 60000) Object.defineProperty(A.prototype, "k", { set(v) { this._k = v + 1; }, get() { return -this._k; }, configurable: true });
+    const o = objs[i % 7];
+    s += o.m;
+    o.k = i & 7;
+    s += o.k | 0;
+    if (i % 10000 === 9999) log.push(s);
+  }
+  p("polychains", log.join());
+}
+
 replaceMidLoop();
 replaceInsideCall();
 shadowing();
@@ -364,4 +390,5 @@ manyProtos();
 deepChains();
 regexpProtector();
 hofPatch();
+polyChains();
 promiseThen().then(promiseResolveThen).then(() => console.log(out.join("\n")));
