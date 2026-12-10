@@ -470,7 +470,10 @@ fn from_string(vm: &mut Vm, s: &JsStr, enc: &Value) -> JsResult<Value> {
     };
     let u = s.units();
     let thr = pool_threshold(vm);
-    let n = if u.len() < thr && u.len() * 4 < thr { u.len() * 4 } else { codec::byte_length(u, e) };
+    if u.len() >= thr {
+        return own_buffer(vm, codec::byte_length(u, e), |d| codec::write_into(u, e, d));
+    }
+    let n = if u.len() * 4 < thr { u.len() * 4 } else { codec::byte_length(u, e) };
     alloc_with(vm, n, |d| codec::write_into(u, e, d))
 }
 

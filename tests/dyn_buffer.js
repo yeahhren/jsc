@@ -228,14 +228,17 @@ function room(r) {
   if (need > 0) Buffer.allocUnsafe(need);
   return Buffer.allocUnsafe(1);
 }
+const probes = [];
 function poolProbe(label, r, mk) {
-  show("pool " + label, () => {
-    const p = room(r);
-    if (p === null) return "no pool";
-    const b = mk();
-    const same = b.buffer === p.buffer;
-    return [65536 - p.byteOffset - 8, same, same ? b.byteOffset - p.byteOffset : b.byteOffset, b.length, b.buffer.byteLength].join(" ");
-  });
+  const p = room(r);
+  if (p === null) return probes.push(["pool " + label, "no pool"]);
+  const b = mk();
+  const same = b.buffer === p.buffer;
+  probes.push(["pool " + label, [65536 - p.byteOffset - 8, same, same ? b.byteOffset - p.byteOffset : b.byteOffset, b.length, b.buffer.byteLength].join(" ")]);
+}
+function flushProbes() {
+  for (const [l, v] of probes) show(l, () => v);
+  probes.length = 0;
 }
 show("poolSize", () => Buffer.poolSize);
 show("pool adjacent", () => { const x = Buffer.allocUnsafe(10), y = Buffer.allocUnsafe(10), z = Buffer.allocUnsafe(3), w = Buffer.from("hello"), v = Buffer.concat([w, w]); return [x.buffer === y.buffer, y.byteOffset - x.byteOffset, z.byteOffset - y.byteOffset, w.byteOffset - z.byteOffset, v.byteOffset - w.byteOffset, x.buffer.byteLength].join(" "); });
@@ -263,6 +266,7 @@ poolProbe("from empty", 900, () => Buffer.from(""));
 poolProbe("alloc small", 900, () => Buffer.alloc(10));
 poolProbe("slow small", 900, () => Buffer.allocUnsafeSlow(10));
 poolProbe("concat bad", 900, () => { try { Buffer.concat([Buffer.alloc(10), "abc"]); } catch (e) { return Buffer.allocUnsafe(1); } });
+flushProbes();
 show("concat tl zero", () => Array.from(Buffer.concat([Buffer.from([1, 2])], 5)).join(","));
 show("concat bad msg", () => Buffer.concat([Buffer.alloc(1), "abc"]));
 show("own hex partial", () => { const b = Buffer.from("ab".repeat(20000) + "zz", "hex"); return b.length + " " + b.buffer.byteLength + " " + b.byteOffset; });
