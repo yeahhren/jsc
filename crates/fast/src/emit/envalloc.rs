@@ -46,6 +46,11 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.ins().bor_imm_s(q, (T_ENV << TAG_SHIFT) as i64)
     }
 
+    fn publish_env(&mut self, w: Value) {
+        let out = self.b.ins().stack_addr(types::I64, self.env_ss, 0);
+        self.b.ins().store(TRUSTED, w, out, 0);
+    }
+
     fn code_ptr(&mut self) -> Value {
         let ctx = self.ctx;
         self.b.ins().load(types::I64, TRUSTED, ctx, 0)
@@ -72,6 +77,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let (q, inl) = self.env_alloc_raw(&ei, tdz.len(), rc, cur);
         self.fill_tdz(inl, &tdz);
         let w = self.env_word_of(q);
+        self.publish_env(w);
         self.b.def_var(self.cur_env, w);
         true
     }
@@ -103,6 +109,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let (q, inl) = self.env_alloc_raw(&ei, tdz.len(), rc, parent);
         self.fill_tdz(inl, &tdz);
         let w = self.env_word_of(q);
+        self.publish_env(w);
         self.b.def_var(self.cur_env, w);
         true
     }
@@ -148,6 +155,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.b.ins().store(TRUSTED, w, inl, off);
         }
         let w = self.env_word_of(q);
+        self.publish_env(w);
         self.b.ins().jump(join, &[w.into()]);
         self.b.switch_to_block(slow);
         self.b.set_cold_block(slow);
