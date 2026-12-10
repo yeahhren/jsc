@@ -18,7 +18,11 @@ pub const P_THEN: u32 = 1;
 pub const P_PROMISE_CTOR: u32 = 2;
 pub const P_ARRAY_CTOR: u32 = 3;
 pub const P_ARRAY_ITER: u32 = 4;
+pub const P_ARRAY_NEXT: u32 = 5;
+pub const P_STR_ITER: u32 = 6;
 pub const P_HOF: u32 = 8;
+pub const P_MAP_SET: u32 = 16;
+pub const P_SET_ADD: u32 = 17;
 
 #[derive(Clone, PartialEq)]
 pub enum Cond {
@@ -84,6 +88,7 @@ thread_local! {
     static REG: RefCell<Reg> = RefCell::new(Reg::default());
     static PROTECT: Cell<u64> = const { Cell::new(0) };
     static FIRED: Cell<u64> = const { Cell::new(0) };
+    static INTACT: Cell<u64> = const { Cell::new(0) };
     static SLOTS: RefCell<[(u64, u64); 64]> = const { RefCell::new([(0, 0); 64]) };
     static INVALIDATE: Cell<Option<fn(*const FuncCode)>> = const { Cell::new(None) };
 }
@@ -438,6 +443,7 @@ pub fn protected(bit: u32) -> bool {
 
 fn trip(bit: u32) {
     PROTECT.with(|p| p.set(p.get() & !(1u64 << bit)));
+    INTACT.with(|p| p.set(p.get() & !(1u64 << bit)));
     FIRED.with(|p| p.set(p.get() | 1u64 << bit));
 }
 
@@ -476,6 +482,26 @@ pub fn guard_obj(bit: u32, holder: &Obj, key: impl FnOnce() -> PropKey) -> Optio
     }
     SLOTS.with(|s| s.borrow_mut()[bit as usize] = (hw, o.0.word()));
     Some(o)
+}
+
+#[inline]
+pub fn intact(bit: u32, holder: impl FnOnce() -> Option<Obj>, key: impl FnOnce() -> PropKey, want: impl FnOnce() -> Option<Obj>) -> bool {
+    if INTACT.with(|p| p.get() >> bit & 1 != 0) {
+        return true;
+    }
+    intact_slow(bit, holder, key, want)
+}
+
+#[cold]
+fn intact_slow(bit: u32, holder: impl FnOnce() -> Option<Obj>, key: impl FnOnce() -> PropKey, want: impl FnOnce() -> Option<Obj>) -> bool {
+    let (Some(h), Some(w)) = (holder(), want()) else { return false };
+    match guard_obj(bit, &h, key) {
+        Some(o) if o.0.word() == w.0.word() && protected(bit) => {
+            INTACT.with(|p| p.set(p.get() | 1u64 << bit));
+            true
+        }
+        _ => false,
+    }
 }
 
 pub unsafe fn pin_value(holder: &Obj, key: &PropKey, slot: *mut usize) -> Option<Obj> {

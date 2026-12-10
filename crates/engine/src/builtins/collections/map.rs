@@ -20,11 +20,13 @@ fn construct(vm: &mut Vm, args: &[Value], nt: Option<&Obj>) -> JsResult<Value> {
     if iterable.is_nullish() {
         return Ok(Value::Obj(map));
     }
-    let adder = vm.get_str(&map, "set")?;
-    if !adder.is_callable() {
+    let direct = map.proto().is_some_and(|p| vm.intr.protos.get("Map.prototype").is_some_and(|mp| mp.ptr_eq(&p)))
+        && crate::watch::intact(crate::watch::P_MAP_SET, || vm.intr.protos.get("Map.prototype").copied(), || PropKey::name("set"), || vm.intr.protos.get("Map.prototype.set").copied());
+    let adder = if direct { Value::Undefined } else { vm.get_str(&map, "set")? };
+    if !direct && !adder.is_callable() {
         return vm.type_error("'set' returned for property 'set' of object '#<Map>' is not a function");
     }
-    let direct = is_intrinsic(MAP_SET, &adder);
+    let direct = direct || is_intrinsic(MAP_SET, &adder);
     if direct {
         if let Some(t) = copy_source(vm, &iterable, true) {
             with_table(&map, true, |m| *m = t);
@@ -45,7 +47,11 @@ fn construct(vm: &mut Vm, args: &[Value], nt: Option<&Obj>) -> JsResult<Value> {
             }
             let k = vm.get_v(&item, &PropKey::Index(0))?;
             let v = vm.get_v(&item, &PropKey::Index(1))?;
-            vm.call(&adder, &Value::Obj(map.clone()), &[k, v])?;
+            if direct {
+                with_table(&map, true, |t| t.set(k, v));
+            } else {
+                vm.call(&adder, &Value::Obj(map.clone()), &[k, v])?;
+            }
             Ok(())
         })();
         if let Err(e) = added {
@@ -129,6 +135,11 @@ pub fn init(vm: &mut Vm) {
         with_table(&m, true, |t| t.set(arg(args, 0), arg(args, 1)));
         Ok(this.clone())
     });
+    if let Some(crate::property::Slot::Data(f)) = proto.get_own(&PropKey::name("set")).map(|p| p.into_slot()) {
+        if let Some(f) = f.as_object() {
+            vm.intr.protos.insert("Map.prototype.set", f.clone());
+        }
+    }
     vm.def_fn(&proto, "getOrInsert", 2, |vm, this, args, _| {
         let m = this_collection(vm, this, true, "getOrInsert")?;
         if let Some(v) = with_table(&m, true, |t| t.get(&arg(args, 0)).cloned()).flatten() {

@@ -27,6 +27,11 @@ impl Vm {
             if let Some(m) = self.array_iter_method(o) {
                 return self.iterator_from_method(v, &Value::Obj(m));
             }
+        } else if let View::Str(s) = v.view() {
+            if let Some(iter) = crate::builtins::string::iterator_of(self, s) {
+                let next = self.get_v(&iter, &PropKey::name("next"))?;
+                return Ok(IterRecord { iter, next });
+            }
         }
         let key = PropKey::Sym(self.sym.iterator.clone());
         let method = self.get_v(v, &key)?;
@@ -50,6 +55,9 @@ impl Vm {
             return r;
         }
         if let Some(r) = crate::builtins::array::step_fast(self, &rec.iter, &rec.next) {
+            return r;
+        }
+        if let Some(r) = crate::builtins::string::step_fast(&rec.iter, &rec.next) {
             return r;
         }
         let r = self.call(&rec.next, &rec.iter, &[])?;

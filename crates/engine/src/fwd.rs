@@ -1,5 +1,5 @@
 use crate::fast::FastCtx;
-use crate::object::{Class, FuncKind, Obj};
+use crate::object::{Class, FuncKind};
 use crate::property::PropKey;
 use crate::value::{JsResult, Value, View};
 use crate::vm::Vm;
@@ -31,25 +31,10 @@ unsafe fn frame<'a>(args: *const Value, argc: u32, from: u32) -> &'a [Value] {
     }
 }
 
-fn own_data(o: &Obj, key: &PropKey) -> Option<Value> {
-    let d = o.borrow();
-    let i = d.props.find_named(key)?;
-    d.props.val_at(i)?.val().cloned()
-}
-
-fn same(v: Option<Value>, o: Option<&Obj>) -> bool {
-    match (v, o) {
-        (Some(v), Some(o)) => matches!(v.view(), View::Obj(x) if x.ptr_eq(o)),
-        _ => false,
-    }
-}
-
 fn spread_intact(vm: &Vm, rest: bool) -> bool {
-    let values = vm.intr.protos.get("Array.prototype.values");
-    let next = vm.intr.protos.get("ArrayIterator.next");
-    let Some(aip) = vm.intr.protos.get("ArrayIterator.prototype") else { return false };
-    let iter_ok = !rest || same(own_data(&vm.intr.array_proto, &PropKey::Sym(vm.sym.iterator.clone())), values);
-    iter_ok && values.is_some() && same(own_data(aip, &PropKey::name("next")), next)
+    use crate::watch::{intact, P_ARRAY_ITER, P_ARRAY_NEXT};
+    (!rest || intact(P_ARRAY_ITER, || Some(vm.intr.array_proto), || PropKey::Sym(vm.sym.iterator.clone()), || vm.intr.protos.get("Array.prototype.values").copied()))
+        && intact(P_ARRAY_NEXT, || vm.intr.protos.get("ArrayIterator.prototype").copied(), || PropKey::name("next"), || vm.intr.protos.get("ArrayIterator.next").copied())
 }
 
 unsafe fn materialize(vm: &mut Vm, ctx: *const FastCtx, list: &[Value], rest: bool) -> Value {

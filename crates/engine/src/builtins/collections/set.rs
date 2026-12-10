@@ -27,11 +27,13 @@ fn construct(vm: &mut Vm, args: &[Value], nt: Option<&Obj>) -> JsResult<Value> {
     if iterable.is_nullish() {
         return Ok(Value::Obj(set));
     }
-    let adder = vm.get_str(&set, "add")?;
-    if !adder.is_callable() {
+    let direct = set.proto().is_some_and(|p| vm.intr.protos.get("Set.prototype").is_some_and(|sp| sp.ptr_eq(&p)))
+        && crate::watch::intact(crate::watch::P_SET_ADD, || vm.intr.protos.get("Set.prototype").copied(), || PropKey::name("add"), || vm.intr.protos.get("Set.prototype.add").copied());
+    let adder = if direct { Value::Undefined } else { vm.get_str(&set, "add")? };
+    if !direct && !adder.is_callable() {
         return vm.type_error("'add' returned for property 'add' of object '#<Set>' is not a function");
     }
-    let direct = is_intrinsic(SET_ADD, &adder);
+    let direct = direct || is_intrinsic(SET_ADD, &adder);
     if direct {
         if let Some(t) = copy_source(vm, &iterable, false) {
             with_table(&set, false, |s| *s = t);
@@ -325,6 +327,11 @@ pub fn init(vm: &mut Vm) {
         add_to(&s, arg(args, 0));
         Ok(this.clone())
     });
+    if let Some(crate::property::Slot::Data(f)) = proto.get_own(&PropKey::name("add")).map(|p| p.into_slot()) {
+        if let Some(f) = f.as_object() {
+            vm.intr.protos.insert("Set.prototype.add", f.clone());
+        }
+    }
     vm.def_fn(&proto, "has", 1, |vm, this, args, _| {
         let s = this_collection(vm, this, false, "has")?;
         Ok(Value::Bool(this_has(&s, &arg(args, 0))))

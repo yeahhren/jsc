@@ -66,6 +66,36 @@ fn string_iterator(vm: &mut Vm, this: &Value) -> JsResult<Value> {
     Ok(Value::Obj(Obj::new(Some(proto), Class::Host(Box::new(StringIter { s, pos: 0 })))))
 }
 
+thread_local! {
+    static STR_NEXT: std::cell::Cell<Option<Obj>> = const { std::cell::Cell::new(None) };
+}
+
+pub fn iterator_of(vm: &Vm, s: &JsStr) -> Option<Value> {
+    let sp = vm.intr.string_proto;
+    if !crate::watch::intact(crate::watch::P_STR_ITER, || Some(sp), || PropKey::Sym(vm.sym.iterator.clone()), || vm.intr.protos.get("String.prototype[Symbol.iterator]").copied()) {
+        return None;
+    }
+    let proto = vm.intr.protos.get("StringIterator.prototype")?;
+    Some(Value::Obj(Obj::new(Some(*proto), Class::Host(Box::new(StringIter { s: s.clone(), pos: 0 })))))
+}
+
+pub fn step_fast(iter: &Value, next_fn: &Value) -> Option<JsResult<Option<Value>>> {
+    let View::Obj(nf) = next_fn.view() else { return None };
+    if !STR_NEXT.with(|c| c.get()).is_some_and(|g| g.ptr_eq(nf)) {
+        return None;
+    }
+    host_state::<StringIter, _>(iter, |st| {
+        if st.pos >= st.s.len() {
+            return None;
+        }
+        let (_, n) = code_point_at(st.s.units(), st.pos);
+        let piece = st.s.slice(st.pos, st.pos + n);
+        st.pos += n;
+        Some(Value::Str(piece))
+    })
+    .map(Ok)
+}
+
 fn string_iterator_next(vm: &mut Vm, this: &Value) -> JsResult<Value> {
     let step = host_state::<StringIter, _>(this, |st| {
         if st.pos >= st.s.len() {
@@ -156,8 +186,17 @@ pub fn init(vm: &mut Vm) {
     vm.def_fn(&ctor, "raw", 1, |vm, _, args, _| raw(vm, args));
     vm.def_fn(&proto, "toString", 0, |vm, this, _, _| Ok(Value::Str(this_string_value(vm, this)?)));
     vm.def_fn(&proto, "valueOf", 0, |vm, this, _, _| Ok(Value::Str(this_string_value(vm, this)?)));
-    define_iterator_proto(vm, "StringIterator.prototype", "String Iterator", string_iterator_next);
+    let ip = define_iterator_proto(vm, "StringIterator.prototype", "String Iterator", string_iterator_next);
+    if let Some(p) = ip.get_own(&PropKey::name("next")) {
+        if let crate::property::Slot::Data(v) = p.into_slot() {
+            if let View::Obj(f) = v.view() {
+                vm.intr.protos.insert("StringIterator.next", *f);
+                STR_NEXT.with(|c| c.set(Some(*f)));
+            }
+        }
+    }
     let iter = vm.native_fn("[Symbol.iterator]", 0, |vm, this, _, _| string_iterator(vm, this));
+    vm.intr.protos.insert("String.prototype[Symbol.iterator]", iter);
     let key = PropKey::Sym(vm.sym.iterator.clone());
     proto.borrow_mut().props.insert(key, Prop::data(Value::Obj(iter), HIDDEN));
     transform::init(vm, &proto);
