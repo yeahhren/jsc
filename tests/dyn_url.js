@@ -79,6 +79,16 @@ for (const s of inputs) show("parse " + JSON.stringify(s), () => parts(new URL(s
 const rel = ["g", "./g", "g/", "/g", "//g", "?y", "g?y", "#s", "g#s", "..", "../g", "../..", "../../../g", "", ".", "g;x", "http:g", "https://other/x", " g ", "\\g"];
 for (const r of rel) show("rel " + JSON.stringify(r), () => new URL(r, "http://a/b/c/d;p?q").href);
 show("rel base invalid", () => new URL("g", "nope"));
+for (const h of ["xn--a.com", "XN--A.com", "xn--.com", "xn--a.xn--b", "a.xn--a.com:8080", "xn--münchen.de", "u:p@xn--zz.org", "xn--ls8h.la"]) {
+  show("xn " + JSON.stringify(h), () => parts(new URL("https://" + h + "/p?q#f")));
+  show("xn rel " + JSON.stringify(h), () => parts(new URL("../x?y", "https://" + h + "/a/b")));
+  show("xn can " + JSON.stringify(h), () => URL.canParse("https://" + h + "/"));
+}
+show("xn set host", () => { const u = new URL("https://a.com/p"); u.host = "XN--A.com:81"; return parts(u); });
+show("xn set hostname", () => { const u = new URL("https://a.com:9/p"); u.hostname = "xn--b.net"; return parts(u); });
+show("xn set path keeps", () => { const u = new URL("https://xn--a.com/p"); u.pathname = "/q"; u.searchParams.append("k", "v"); return parts(u); });
+show("xn set bad", () => { const u = new URL("https://a.com/p"); u.hostname = "xn--münchen.de"; return u.href; });
+show("xn file", () => url.fileURLToPath("file://xn--a.com/share/x", { windows: true }));
 show("rel base URL obj", () => new URL("x", new URL("https://a.com/b/")).href);
 show("rel opaque base", () => new URL("x", "mailto:a@b"));
 show("err props", () => { try { new URL("nope", "bad"); } catch (e) { return e.code + " " + e.input + " " + e.base; } });

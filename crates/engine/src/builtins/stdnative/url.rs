@@ -24,8 +24,10 @@ fn js(s: &str) -> Value {
     Value::Str(super::codec::str_to_js(s))
 }
 
+type Fix = Option<(String, String)>;
+
 thread_local! {
-    static BASE: std::cell::RefCell<Option<(Vec<u16>, Url)>> = const { std::cell::RefCell::new(None) };
+    static BASE: std::cell::RefCell<Option<(Vec<u16>, Url, Fix)>> = const { std::cell::RefCell::new(None) };
 }
 
 fn js_str(vm: &mut Vm, v: &Value) -> JsResult<JsStr> {
@@ -35,25 +37,76 @@ fn js_str(vm: &mut Vm, v: &Value) -> JsResult<JsStr> {
     }
 }
 
-fn parse_url(vm: &mut Vm, args: &[Value]) -> JsResult<(Option<Url>, JsStr)> {
+fn host_span(t: &str) -> Option<(usize, usize)> {
+    let colon = t.find(':')?;
+    let start = colon + 1 + t[colon + 1..].bytes().take_while(|&b| b == b'/' || b == b'\\').count();
+    if start < colon + 3 {
+        return None;
+    }
+    let end = t[start..].find(['/', '\\', '?', '#']).map_or(t.len(), |i| start + i);
+    let at = t[start..end].rfind('@').map_or(start, |i| start + i + 1);
+    if t[at..end].starts_with('[') {
+        return None;
+    }
+    let he = t[at..end].find(':').map_or(end, |i| at + i);
+    Some((at, he))
+}
+
+fn xn_host(host: &str) -> Option<(String, String)> {
+    if !host.is_ascii() {
+        return None;
+    }
+    let low = host.to_ascii_lowercase();
+    if !low.contains("xn--") || low.contains("xo--") {
+        return None;
+    }
+    Some((low.replace("xn--", "xo--"), low))
+}
+
+fn parse_fixed(t: &str, base: Option<&Url>) -> Option<(Url, Fix)> {
+    let go = |s: &str| match base {
+        Some(b) => b.join(s).ok(),
+        None => Url::parse(s).ok(),
+    };
+    if let Some(u) = go(t) {
+        return Some((u, None));
+    }
+    let (a, b) = host_span(t)?;
+    let (sub, low) = xn_host(&t[a..b])?;
+    let u = go(&format!("{}{}{}", &t[..a], sub, &t[b..]))?;
+    (u.host_str() == Some(sub.as_str())).then_some((u, Some((sub, low))))
+}
+
+fn fixed_href<'a>(u: &'a Url, fix: &Fix) -> std::borrow::Cow<'a, str> {
+    use ::url::Position as P;
+    let raw = u.as_str();
+    match fix {
+        Some((sub, real)) if u.host_str() == Some(sub.as_str()) => {
+            let (a, b) = (u[..P::BeforeHost].len(), u[..P::AfterHost].len());
+            std::borrow::Cow::Owned(format!("{}{}{}", &raw[..a], real, &raw[b..]))
+        }
+        _ => std::borrow::Cow::Borrowed(raw),
+    }
+}
+
+fn parse_url(vm: &mut Vm, args: &[Value]) -> JsResult<(Option<(Url, Fix)>, JsStr)> {
     let input = js_str(vm, &args.first().cloned().unwrap_or(Value::Undefined))?;
     let text = units_to_string(input.units());
     let base = args.get(1).cloned().unwrap_or(Value::Undefined);
     if base.is_undefined() {
-        return Ok((Url::parse(&text).ok(), input));
+        return Ok((parse_fixed(&text, None), input));
     }
     let base = js_str(vm, &base)?;
     let r = BASE.with(|c| {
         let mut c = c.borrow_mut();
-        if let Some((k, b)) = c.as_ref() {
-            if k.as_slice() == base.units() {
-                return b.join(&text).ok();
-            }
+        if !matches!(c.as_ref(), Some((k, _, _)) if k.as_slice() == base.units()) {
+            let (b, f) = parse_fixed(&units_to_string(base.units()), None)?;
+            *c = Some((base.units().to_vec(), b, f));
         }
-        let b = Url::parse(&units_to_string(base.units())).ok()?;
-        let r = b.join(&text).ok();
-        *c = Some((base.units().to_vec(), b));
-        r
+        let (_, b, bf) = c.as_ref()?;
+        let (u, f) = parse_fixed(&text, Some(b))?;
+        let f = f.or_else(|| bf.clone().filter(|(sub, _)| u.host_str() == Some(sub.as_str()) && !text.to_ascii_lowercase().contains("xo--")));
+        Some((u, f))
     });
     Ok((r, input))
 }
@@ -62,9 +115,10 @@ fn same(i: &[u16], s: &str) -> bool {
     i.len() == s.len() && i.iter().zip(s.bytes()).all(|(&a, b)| a == b as u16)
 }
 
-fn parts(vm: &mut Vm, u: &Url, input: Option<&JsStr>) -> Value {
+fn parts(vm: &mut Vm, u: &Url, fix: &Fix, input: Option<&JsStr>) -> Value {
     use ::url::Position as P;
-    let s = u.as_str();
+    let fixed = fixed_href(u, fix);
+    let s: &str = &fixed;
     let href = match input {
         Some(i) if same(i.units(), s) => Value::Str(i.clone()),
         _ => js(s),
@@ -118,7 +172,7 @@ pub fn plain(name: &str) -> Option<(Native, u32, &'static str)> {
 
 fn parse(vm: &mut Vm, _: &Value, args: &[Value], _: Option<&Obj>) -> JsResult<Value> {
     match parse_url(vm, args)? {
-        (Some(u), input) => Ok(parts(vm, &u, Some(&input))),
+        (Some((u, fix)), input) => Ok(parts(vm, &u, &fix, Some(&input))),
         (None, _) => Ok(Value::Null),
     }
 }
@@ -131,14 +185,27 @@ fn update(vm: &mut Vm, _: &Value, args: &[Value], _: Option<&Obj>) -> JsResult<V
     let href = usv(vm, &args.first().cloned().unwrap_or(Value::Undefined))?;
     let kind = args.get(1).and_then(|v| v.as_num()).unwrap_or(-1.0) as i32;
     let value = usv(vm, &args.get(2).cloned().unwrap_or(Value::Undefined))?;
-    let Ok(mut u) = Url::parse(&href) else { return Ok(Value::Null) };
+    let Some((mut u, mut fix)) = parse_fixed(&href, None) else { return Ok(Value::Null) };
+    let mut set_host = |u: &mut Url, f: fn(&mut Url, &str) -> Result<(), ()>| -> bool {
+        if f(u, &value).is_ok() {
+            fix = fix.take().filter(|(sub, _)| u.host_str() == Some(sub.as_str()));
+            return true;
+        }
+        let end = value.find(['/', '\\', '?', '#', ':']).unwrap_or(value.len());
+        let Some((sub, low)) = xn_host(&value[..end]) else { return false };
+        if f(u, &format!("{}{}", sub, &value[end..])).is_err() || u.host_str() != Some(sub.as_str()) {
+            return false;
+        }
+        fix = Some((sub, low));
+        true
+    };
     let ok = match kind {
         0 => quirks::set_href(&mut u, &value).is_ok(),
         1 => quirks::set_protocol(&mut u, &value).is_ok(),
         2 => quirks::set_username(&mut u, &value).is_ok(),
         3 => quirks::set_password(&mut u, &value).is_ok(),
-        4 => quirks::set_host(&mut u, &value).is_ok(),
-        5 => quirks::set_hostname(&mut u, &value).is_ok(),
+        4 => set_host(&mut u, quirks::set_host),
+        5 => set_host(&mut u, quirks::set_hostname),
         6 => quirks::set_port(&mut u, &value).is_ok(),
         7 => {
             quirks::set_pathname(&mut u, &value);
@@ -154,10 +221,10 @@ fn update(vm: &mut Vm, _: &Value, args: &[Value], _: Option<&Obj>) -> JsResult<V
         }
         _ => false,
     };
-    if !ok || u.as_str() == href {
+    if !ok || fixed_href(&u, &fix) == href {
         return Ok(Value::Null);
     }
-    Ok(parts(vm, &u, None))
+    Ok(parts(vm, &u, &fix, None))
 }
 
 fn origin(vm: &mut Vm, _: &Value, args: &[Value], _: Option<&Obj>) -> JsResult<Value> {
