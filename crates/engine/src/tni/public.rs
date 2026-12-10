@@ -471,6 +471,10 @@ unsafe fn scan(vm: *mut Vm, o: &u64, needle: &Value, from: Option<f64>, zero: bo
         }
         return Scan::Done(xs[start..].iter().position(|&x| x == n).map(|i| i + start));
     }
+    if let (Some(xs), View::Num(n)) = (e.i32s(), needle.view()) {
+        let k = if n == 0.0 { Some(0) } else { crate::elems::as_i32(n) };
+        return Scan::Done(k.and_then(|k| xs[start..].iter().position(|&x| x == k).map(|i| i + start)));
+    }
     let mut i = start;
     while i < len {
         match e.get(i) {
