@@ -1,3 +1,4 @@
+use super::httpio::{Fed, HttpState};
 use super::net::Source;
 use crate::value::{JsResult, Value};
 use crate::vm::Vm;
@@ -20,6 +21,9 @@ struct Watch {
     mask: u8,
     refed: bool,
     stream: bool,
+    gen: u32,
+    http_on: bool,
+    http: Option<Box<HttpState>>,
 }
 
 impl Watch {
@@ -38,7 +42,11 @@ pub struct Io {
     ready: Vec<(u32, u8)>,
     active: usize,
     rbuf: Vec<u8>,
-    wbuf: Vec<u8>,
+    pub wbuf: Vec<u8>,
+    pub cork: Vec<u8>,
+    gen: u32,
+    kicked: Vec<u32>,
+    pub date: super::http::DateCache,
 }
 
 fn event(key: u32, mask: u8) -> Event {
@@ -87,7 +95,7 @@ impl Io {
         let key = match self.free.pop() {
             Some(k) => k,
             None => {
-                self.watches.push(Watch { src: None, cb: Value::Undefined, ctx: Value::Undefined, mask: 0, refed: true, stream: false });
+                self.watches.push(Watch { src: None, cb: Value::Undefined, ctx: Value::Undefined, mask: 0, refed: true, stream: false, gen: 0, http_on: false, http: None });
                 (self.watches.len() - 1) as u32
             }
         };
@@ -96,7 +104,8 @@ impl Io {
             return Err(e);
         }
         let stream = stream && matches!(src, Source::Stream(_));
-        self.watches[key as usize] = Watch { src: Some(src), cb, ctx, mask: 0, refed: true, stream };
+        self.gen = self.gen.wrapping_add(1);
+        self.watches[key as usize] = Watch { src: Some(src), cb, ctx, mask: 0, refed: true, stream, gen: self.gen, http_on: false, http: None };
         Ok(key)
     }
 
@@ -104,14 +113,37 @@ impl Io {
         let Some(poller) = self.poller.clone() else {
             return Ok(());
         };
+        let mut kick = false;
         let r = self.update(key, |w| {
             if w.mask == mask {
                 return Ok(());
             }
+            if mask & READ != 0 && w.mask & READ == 0 && w.http.as_ref().is_some_and(|h| !h.pending.is_empty()) {
+                kick = true;
+            }
             w.mask = mask;
             w.src.as_ref().map(|s| s.modify_level(&poller, event(key, mask))).unwrap_or(Ok(()))
         });
+        if kick {
+            self.kicked.push(key);
+        }
         r.unwrap_or(Ok(()))
+    }
+
+    pub fn stream_of(&self, key: u32) -> Option<Arc<super::net::Conn>> {
+        match self.watches.get(key as usize).and_then(|w| w.src.as_ref()) {
+            Some(Source::Stream(c)) => Some(c.clone()),
+            _ => None,
+        }
+    }
+
+    pub fn set_http(&mut self, key: u32, on: bool) {
+        if let Some(w) = self.watches.get_mut(key as usize) {
+            if w.src.is_some() && w.stream && w.http_on != on {
+                w.http_on = on;
+                w.http = if on { Some(Box::default()) } else { None };
+            }
+        }
     }
 
     pub fn set_ref(&mut self, key: u32, refed: bool) {
@@ -131,6 +163,8 @@ impl Io {
         let w = &mut self.watches[key as usize];
         w.cb = Value::Undefined;
         w.ctx = Value::Undefined;
+        w.http_on = false;
+        w.http = None;
         if let Some(s) = src {
             let _ = s.delete(&poller);
         }
@@ -181,7 +215,7 @@ impl Vm {
             return Ok(());
         };
         let delivered = self.drain_host()?;
-        let timeout = if delivered { Some(Duration::ZERO) } else { timeout };
+        let timeout = if delivered || !self.host.io.kicked.is_empty() { Some(Duration::ZERO) } else { timeout };
         let mut events = self.host.io.events.take().unwrap_or_else(|| Events::with_capacity(NonZeroUsize::new(1024).unwrap()));
         events.clear();
         let _ = poller.wait(&mut events, timeout);
@@ -194,6 +228,12 @@ impl Vm {
             }
         }
         self.host.io.events = Some(events);
+        let kicked = std::mem::take(&mut self.host.io.kicked);
+        for k in kicked {
+            if !ready.iter().any(|r| r.0 == k && r.1 & READ != 0) {
+                ready.push((k, 16));
+            }
+        }
         let mut out = Ok(());
         for &(key, f) in ready.iter() {
             if let Err(e) = self.dispatch_io(key, f) {
@@ -225,12 +265,14 @@ impl Vm {
         if w.src.is_none() {
             return Ok(());
         }
+        let kick = f & 16 != 0;
         let f = f & w.mask;
         if f == 0 {
             return Ok(());
         }
         let cb = w.cb.clone();
         let ctx = w.ctx.clone();
+        let gen = w.gen;
         if !w.stream {
             return self.io_call(&cb, ctx, &[Value::Num(f as f64)]);
         }
@@ -244,12 +286,13 @@ impl Vm {
         if f & READ == 0 {
             return Ok(());
         }
-        for rep in 0..REPEAT {
-            if rep > 0 {
-                match self.host.io.watches.get(key as usize) {
-                    Some(w) if w.mask & READ != 0 && w.src.as_ref().is_some_and(|s| matches!(s, Source::Stream(c) if Arc::ptr_eq(c, &conn))) => {}
-                    _ => return Ok(()),
-                }
+        if kick {
+            return self.http_dispatch(key, gen, &cb, &ctx, 0);
+        }
+        for _ in 0..REPEAT {
+            match self.host.io.watches.get(key as usize) {
+                Some(w) if w.gen == gen && w.mask & READ != 0 && w.src.is_some() => {}
+                _ => return Ok(()),
             }
             let io = &mut self.host.io;
             if io.rbuf.len() < RBUF {
@@ -258,9 +301,13 @@ impl Vm {
             match conn.recv_nb(&mut io.rbuf) {
                 Ok(0) => return self.io_call(&cb, ctx, &[Value::Num(EOF as f64)]),
                 Ok(n) => {
-                    let chunk = self.host.io.rbuf[..n].to_vec();
-                    let b = crate::builtins::stdnative::buffer::new_buffer(self, chunk);
-                    self.io_call(&cb, ctx.clone(), &[Value::Num(READ as f64), b])?;
+                    if self.host.io.watches[key as usize].http_on {
+                        self.http_dispatch(key, gen, &cb, &ctx, n)?;
+                    } else {
+                        let chunk = self.host.io.rbuf[..n].to_vec();
+                        let b = crate::builtins::stdnative::buffer::new_buffer(self, chunk);
+                        self.io_call(&cb, ctx.clone(), &[Value::Num(READ as f64), b])?;
+                    }
                     if n < RBUF {
                         return Ok(());
                     }
@@ -270,6 +317,56 @@ impl Vm {
                     let err = self.fault_value(super::net::net_fault(&e, "read"));
                     return self.io_call(&cb, ctx, &[Value::Num(FAIL as f64), err]);
                 }
+            }
+        }
+        Ok(())
+    }
+
+    fn http_dispatch(&mut self, key: u32, gen: u32, cb: &Value, ctx: &Value, n: usize) -> JsResult<()> {
+        let Some(mut st) = self.host.io.watches.get_mut(key as usize).and_then(|w| w.http.take()) else {
+            return Ok(());
+        };
+        let rbuf = std::mem::take(&mut self.host.io.rbuf);
+        let mut input = std::mem::take(&mut st.pending);
+        let joined = !input.is_empty();
+        if joined {
+            input.extend_from_slice(&rbuf[..n]);
+        }
+        let mut still = move |vm: &Vm| match vm.host.io.watches.get(key as usize) {
+            Some(w) if w.gen == gen && w.src.is_some() => Some(w.mask & READ != 0),
+            _ => None,
+        };
+        let r = {
+            let data: &[u8] = if joined { &input } else { &rbuf[..n] };
+            self.http_feed(&mut st, cb, ctx, data, &mut still)
+        };
+        self.host.io.rbuf = rbuf;
+        let fed = r?;
+        let rest_from = match fed {
+            Fed::Gone => return Ok(()),
+            Fed::Upgraded => {
+                if let Some(w) = self.host.io.watches.get_mut(key as usize) {
+                    if w.gen == gen {
+                        w.http_on = false;
+                        w.http = None;
+                    }
+                }
+                return Ok(());
+            }
+            Fed::Consumed(p) => p,
+        };
+        let total = if joined { input.len() } else { n };
+        if rest_from < total {
+            if joined {
+                input.drain(..rest_from);
+                st.pending = input;
+            } else {
+                st.pending = self.host.io.rbuf[rest_from..n].to_vec();
+            }
+        }
+        if let Some(w) = self.host.io.watches.get_mut(key as usize) {
+            if w.gen == gen && w.src.is_some() && w.http_on && w.http.is_none() {
+                w.http = Some(st);
             }
         }
         Ok(())

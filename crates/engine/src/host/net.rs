@@ -50,6 +50,16 @@ impl Conn {
         }
     }
 
+    pub fn send_vec_nb(&self, parts: &[std::io::IoSlice<'_>]) -> std::io::Result<usize> {
+        self.ensure_nb();
+        loop {
+            match (&self.sock).write_vectored(parts) {
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                r => return r,
+            }
+        }
+    }
+
     pub fn send_nb(&self, data: &[u8]) -> std::io::Result<usize> {
         self.ensure_nb();
         loop {

@@ -10,6 +10,8 @@ mod ffi;
 mod wasm;
 #[cfg(feature = "ffi")]
 pub use ffi::register_builtin_library;
+mod http;
+mod httpio;
 mod net;
 pub use net::{try_read_native, try_write_native};
 mod reactor;
@@ -131,12 +133,13 @@ pub struct HostLoop {
     rejections: Vec<Obj>,
     weak: std::collections::HashSet<u32>,
     pub io: reactor::Io,
+    pub http_names: http::Names,
 }
 
 impl Default for HostLoop {
     fn default() -> Self {
         let (tx, rx) = channel();
-        HostLoop { tx, rx, slots: FxHashMap::default(), next: 0, exit_hook: Value::Undefined, rejection_hook: Value::Undefined, uncaught_hook: Value::Undefined, rejections: Vec::new(), weak: Default::default(), io: reactor::Io::default() }
+        HostLoop { tx, rx, slots: FxHashMap::default(), next: 0, exit_hook: Value::Undefined, rejection_hook: Value::Undefined, uncaught_hook: Value::Undefined, rejections: Vec::new(), weak: Default::default(), io: reactor::Io::default(), http_names: http::Names::default() }
     }
 }
 
@@ -520,6 +523,31 @@ fn install_io(vm: &mut Vm, host: &Obj) {
         let k = io_key(vm, &arg(args, 0))?;
         vm.host.io.unwatch(k);
         Ok(Value::Undefined)
+    });
+    vm.def_fn(host, "httpMode", 2, |vm, _, args, _| {
+        let k = io_key(vm, &arg(args, 0))?;
+        let on = matches!(arg(args, 1).view(), View::Bool(true));
+        vm.host.io.set_http(k, on);
+        Ok(Value::Undefined)
+    });
+    vm.def_fn(host, "httpEnd", 7, |vm, _, args, _| vm.http_end(args));
+    vm.def_fn(host, "httpHeaders", 1, |vm, _, args, _| {
+        let c = arg(args, 0);
+        let Some(cap) = http::with_captured(&c, |h| std::mem::take(h)) else {
+            return Ok(Value::Obj(vm.new_object()));
+        };
+        let r = vm.http_headers(&cap);
+        http::with_captured(&c, |h| *h = cap);
+        r
+    });
+    vm.def_fn(host, "httpRawHeaders", 1, |vm, _, args, _| {
+        let c = arg(args, 0);
+        let Some(cap) = http::with_captured(&c, |h| std::mem::take(h)) else {
+            return Ok(Value::Obj(vm.new_array(Vec::new())));
+        };
+        let r = vm.http_raw_headers(&cap);
+        http::with_captured(&c, |h| *h = cap);
+        Ok(r)
     });
     vm.def_fn(host, "watchRef", 2, |vm, _, args, _| {
         let k = io_key(vm, &arg(args, 0))?;
