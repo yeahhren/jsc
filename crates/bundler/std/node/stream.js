@@ -23,7 +23,8 @@ function makeReadableState(options) {
     highWaterMark: options.highWaterMark !== undefined ? options.highWaterMark : options.objectMode ? 16 : 16384,
     buffer: [], length: 0, flowing: null, ended: false, endEmitted: false, reading: false, sync: false,
     destroyed: false, errored: null, encoding: options.encoding || null, needReadable: false, emittedReadable: false,
-    autoDestroy: options.autoDestroy !== false, emitClose: options.emitClose !== false, closed: false, readableListening: false, readAgain: false,
+    autoDestroy: options.autoDestroy !== false, emitClose: options.emitClose !== false, closed: false, readableListening: false, readAgain: false, inRead: false,
+    didRead: false, endScheduled: false, resumeScheduled: false, decoder: null,
   };
 }
 
@@ -82,14 +83,27 @@ class Readable extends Stream {
   }
   _maybeRead() {
     const s = this._readableState;
-    if (s.reading || s.ended || s.destroyed || s.errored) return;
-    if (s.length >= s.highWaterMark && !(s.flowing && s.length === 0)) return;
-    if (s.flowing === null && !s.readableListening && s.length > 0) return;
-    s.reading = true;
-    s.sync = true;
-    try { this._read(s.highWaterMark); } catch (e) { s.reading = false; this.destroy(e); }
-    s.sync = false;
-    if (s.flowing && s.buffer.length) this._flow();
+    if (s.inRead) { s.readAgain = true; return; }
+    s.inRead = true;
+    for (;;) {
+      s.readAgain = false;
+      if (s.reading || s.ended || s.destroyed || s.errored) break;
+      if (s.length >= s.highWaterMark && !(s.flowing && s.length === 0)) break;
+      if (s.flowing === null && !s.readableListening && s.length > 0) break;
+      s.reading = true;
+      s.sync = true;
+      try { this._read(s.highWaterMark); } catch (e) { s.reading = false; s.sync = false; s.inRead = false; this.destroy(e); return; }
+      s.sync = false;
+      while (s.flowing && s.buffer.length) {
+        const c = s.buffer.shift();
+        s.length -= s.objectMode ? 1 : c.length;
+        s.didRead = true;
+        this.emit("data", c);
+      }
+      if (s.ended) { this._scheduleEnd(); break; }
+      if (s.reading && !s.readAgain) break;
+    }
+    s.inRead = false;
   }
   read(n) {
     const s = this._readableState;
@@ -251,7 +265,8 @@ function makeWritableState(options) {
     highWaterMark: options.highWaterMark !== undefined ? options.highWaterMark : options.objectMode ? 16 : 16384,
     decodeStrings: options.decodeStrings !== false, defaultEncoding: options.defaultEncoding || "utf8",
     length: 0, writing: false, queue: [], ending: false, ended: false, finished: false, destroyed: false, errored: null,
-    needDrain: false, corked: 0, autoDestroy: options.autoDestroy !== false, emitClose: options.emitClose !== false, closed: false, pendingcb: 0,
+    needDrain: false, corked: 0, autoDestroy: options.autoDestroy !== false, emitClose: options.emitClose !== false, closed: false, pendingcb: 0, finalCalled: false,
+    onwrite: null, cur: null, wsync: false, wdone: false,
   };
 }
 
@@ -299,32 +314,53 @@ class Writable extends Stream {
     s.queue.push({ chunk, encoding: encoding || s.defaultEncoding, cb, len });
     s.pendingcb++;
     if (!s.writing && !s.corked) this._drainQueue();
-    return ret;
+    return ret && !s.errored && !s.destroyed;
   }
   _drainQueue() {
     const s = this._writableState;
-    if (s.writing || s.destroyed) return;
-    const item = s.queue.shift();
-    if (!item) {
-      if (s.needDrain && s.length === 0 && !s.ending) { s.needDrain = false; nextTick(() => this.emit("drain")); }
-      if (s.ending) this._finishMaybe();
+    while (!s.writing && !s.destroyed && !s.errored) {
+      const item = s.queue.shift();
+      if (!item) {
+        if (s.needDrain && s.length === 0 && !s.ending) { s.needDrain = false; nextTick(() => this.emit("drain")); }
+        if (s.ending) this._finishMaybe();
+        return;
+      }
+      s.writing = true;
+      s.wsync = true;
+      s.wdone = false;
+      s.cur = item;
+      const cb = s.onwrite || (s.onwrite = (e) => this._onwrite(e));
+      try { this._write(item.chunk, item.encoding, cb); } catch (e) { cb(e); }
+      s.wsync = false;
+      if (!s.wdone) return;
+    }
+  }
+  _onwrite(e) {
+    const s = this._writableState;
+    const item = s.cur;
+    if (item === null) return;
+    s.cur = null;
+    s.writing = false;
+    s.length -= item.len;
+    s.pendingcb--;
+    if (e) {
+      if (!s.errored) s.errored = e;
+      const fail = () => {
+        if (item.cb) item.cb(e);
+        const q = s.queue; s.queue = [];
+        for (const it of q) { s.length -= it.len; s.pendingcb--; if (it.cb) it.cb(e); }
+        this.destroy(e);
+      };
+      if (s.wsync) nextTick(fail); else fail();
       return;
     }
-    s.writing = true;
-    let sync = true;
-    const done = (e) => {
-      const finish = () => {
-        s.writing = false;
-        s.length -= item.len;
-        s.pendingcb--;
-        if (e) { if (item.cb) item.cb(e); this.destroy(e); return; }
-        if (item.cb) item.cb(null);
-        this._drainQueue();
-      };
-      if (sync) nextTick(finish); else finish();
-    };
-    try { this._write(item.chunk, item.encoding, done); } catch (e) { done(e); }
-    sync = false;
+    if (s.wsync) {
+      s.wdone = true;
+      if (item.cb) nextTick(item.cb, null);
+      return;
+    }
+    if (item.cb) item.cb(null);
+    this._drainQueue();
   }
   _finishMaybe() {
     const s = this._writableState;
