@@ -180,16 +180,19 @@ pub struct GlobalCache {
     pub gen: u32,
     pub epoch: u32,
     pub realm: u32,
-    pub pad: u32,
+    pub kind: u32,
 }
 
 pub const GC_SLOT: i32 = 0;
 pub const GC_GEN: i32 = 8;
 pub const GC_EPOCH: i32 = 12;
 pub const GC_REALM: i32 = 16;
+pub const GC_KIND: i32 = 20;
+pub const GK_LEX: u32 = 1;
+pub const GK_DICT: u32 = 2;
 
 pub fn new_global_cache() -> usize {
-    crate::gc::pin(Box::new(GlobalCache { slot: 0, gen: 0, epoch: 0, realm: 0, pad: 0 })) as usize
+    crate::gc::pin(Box::new(GlobalCache { slot: 0, gen: 0, epoch: 0, realm: 0, kind: 0 })) as usize
 }
 
 #[no_mangle]
@@ -215,13 +218,14 @@ pub unsafe extern "C" fn ov_f_getglobal_cached(
     if r.is_ok() {
         let gen = vm.global.borrow_mut().props.stable_gen();
         let slot = if let Some(b) = vm.global_lex.get(name) {
-            Some(&b.value as *const Value as usize)
+            Some((&b.value as *const Value as usize, if b.mutable { GK_LEX } else { 0 }))
         } else {
             let key = PropKey::from_jsstr(name.clone());
-            vm.global.borrow().props.dict_value_ptr(&key)
+            vm.global.borrow().props.dict_value_ptr(&key).map(|s| (s, GK_DICT))
         };
-        if let Some(s) = slot {
+        if let Some((s, kind)) = slot {
             c.slot = s;
+            c.kind = kind;
             c.gen = gen;
             c.epoch = vm.lex_epoch;
             c.realm = vm.realm;

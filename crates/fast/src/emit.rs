@@ -15,6 +15,7 @@ pub(crate) mod heap;
 mod args;
 mod calls;
 mod cmp;
+mod gbind;
 mod ic;
 mod poly;
 mod int;
@@ -5972,7 +5973,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 let i = self.stack.len() - 1;
                 self.materialize(i);
                 let src = self.pos(i);
-                self.helper_stmt("ov_f_setglobal", &[*idx as i64], src, true);
+                self.emit_setglobal(*idx as u32, src);
                 self.stack.pop();
             }
             Op::GetProp(idx) => {
