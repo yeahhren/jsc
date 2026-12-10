@@ -1,7 +1,7 @@
 use crate::value::View;
 use super::{function_name, is_class_constructor, link_constructor};
 use crate::native::arg;
-use crate::object::{BoundFunc, Class, ClosureKind, FuncKind, Obj};
+use crate::object::{BoundFunc, Class, FuncKind, Obj};
 use crate::property::{PropKey, CONFIGURABLE};
 use crate::value::Value;
 use crate::vm::Vm;
@@ -41,17 +41,6 @@ fn bind(vm: &mut Vm, this: &Value, args: &[Value]) -> crate::value::JsResult<Val
     f.set_raw("length", Value::Num(length), CONFIGURABLE);
     f.set_raw("name", Value::str(&format!("bound {name}")), CONFIGURABLE);
     Ok(Value::Obj(f))
-}
-
-fn is_sloppy_function(f: &Obj) -> bool {
-    let d = f.borrow();
-    let Class::Function(k) = &d.class else {
-        return false;
-    };
-    match &**k {
-        FuncKind::Closure(c) => !c.code.strict && matches!(c.code.kind, ClosureKind::Normal) && !c.code.is_class_constructor,
-        _ => false,
-    }
 }
 
 fn source_text(f: &Obj) -> Option<String> {
@@ -187,9 +176,8 @@ pub fn init(vm: &mut Vm) {
     let key = PropKey::Sym(vm.sym.has_instance.clone());
     proto.borrow_mut().props.insert(key, crate::property::Prop::data(Value::Obj(has_instance), 0));
 
-    let thrower = vm.native_fn("", 0, |vm, this, args, _| match this.view() {
-        View::Obj(o) if args.is_empty() && is_sloppy_function(o) => Ok(Value::Undefined),
-        _ => vm.type_error("'caller', 'callee', and 'arguments' properties may not be accessed"),
+    let thrower = vm.native_fn("", 0, |vm, _, _, _| {
+        vm.type_error("'caller', 'callee', and 'arguments' properties may not be accessed on strict mode functions or the arguments objects for calls to them")
     });
     {
         let mut d = thrower.borrow_mut();

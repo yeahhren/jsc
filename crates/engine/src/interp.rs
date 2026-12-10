@@ -200,6 +200,7 @@ fn finish(outcome: JsResult<Flow>, f: &mut Frame) -> JsResult<Flow> {
 struct FnShapes {
     plain: &'static crate::shape::Shape,
     with_proto: &'static crate::shape::Shape,
+    sloppy: &'static crate::shape::Shape,
     ctor: &'static crate::shape::Shape,
     proto_key: PropKey,
 }
@@ -209,8 +210,9 @@ thread_local! {
         let root = crate::shape::Shape::root();
         let plain = root.add_always(&PropKey::name("length")).add_always(&PropKey::name("name"));
         let with_proto = plain.add_always(&PropKey::name("prototype"));
+        let sloppy = plain.add_always(&PropKey::name("arguments")).add_always(&PropKey::name("caller")).add_always(&PropKey::name("prototype"));
         let ctor = root.add_always(&PropKey::name("constructor"));
-        FnShapes { plain, with_proto, ctor, proto_key: PropKey::name("prototype") }
+        FnShapes { plain, with_proto, sloppy, ctor, proto_key: PropKey::name("prototype") }
     };
 }
 
@@ -227,13 +229,20 @@ impl Vm {
         .unwrap_or_else(|| self.intr.function_proto.clone());
         let name = code.name.clone();
         let length = code.param_count;
+        let sloppy = matches!(kind, ClosureKind::Normal) && !code.strict && !code.is_class_constructor;
         let closure = Closure { code, env, home: None, kind, fields: Vec::new(), realm: self.realm };
-        let f = Obj::new_function(Some(proto), FuncKind::Closure(closure));
+        let f = Obj::new_function_inline(Some(proto), FuncKind::Closure(closure), if sloppy { 5 } else { 3 });
         let len = Prop::data(Value::Num(length as f64), CONFIGURABLE);
         let nm = Prop::data(Value::Str(name), CONFIGURABLE);
         match kind {
             ClosureKind::Normal => {
-                FN_SHAPES.with(|s| f.borrow_mut().props.init_shaped(s.with_proto, [len, nm, Prop::data(Value::Empty, WRITABLE)]));
+                FN_SHAPES.with(|s| {
+                    if sloppy {
+                        f.borrow_mut().props.init_shaped(s.sloppy, [len, nm, Prop::data(Value::Null, 0), Prop::data(Value::Null, 0), Prop::data(Value::Empty, WRITABLE)]);
+                    } else {
+                        f.borrow_mut().props.init_shaped(s.with_proto, [len, nm, Prop::data(Value::Empty, WRITABLE)]);
+                    }
+                });
             }
             _ => FN_SHAPES.with(|s| f.borrow_mut().props.init_shaped(s.plain, [len, nm])),
         }

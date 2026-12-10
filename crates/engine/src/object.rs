@@ -221,13 +221,17 @@ impl Obj {
 
     #[inline]
     pub fn new_function(proto: Option<Obj>, kind: FuncKind) -> Obj {
+        Obj::new_function_inline(proto, kind, 3)
+    }
+
+    pub fn new_function_inline(proto: Option<Obj>, kind: FuncKind, inline: usize) -> Obj {
         let mut props = PropMap::default();
         props.extensible = true;
         props.plain = true;
         props.named = true;
         let (cell, extra) = crate::objref::ObjRef::with_inline_extra(
             ObjCell { data: RefCell::new(ObjData { proto, props, class: Class::Ordinary }) },
-            3,
+            inline,
             std::mem::size_of::<FuncKind>(),
         );
         unsafe {
