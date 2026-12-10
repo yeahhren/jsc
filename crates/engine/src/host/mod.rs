@@ -525,10 +525,10 @@ fn install_io(vm: &mut Vm, host: &Obj) {
         vm.host.io.unwatch(k);
         Ok(Value::Undefined)
     });
-    vm.def_fn(host, "httpMode", 2, |vm, _, args, _| {
+    vm.def_fn(host, "httpMode", 4, |vm, _, args, _| {
         let k = io_key(vm, &arg(args, 0))?;
         let on = matches!(arg(args, 1).view(), View::Bool(true));
-        vm.host.io.set_http(k, on);
+        vm.host.io.set_http(k, on, arg(args, 2), arg(args, 3));
         Ok(Value::Undefined)
     });
     vm.def_fn(host, "httpEnd", 7, |vm, _, args, _| vm.http_end(args));

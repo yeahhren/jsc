@@ -347,17 +347,23 @@ const EV_HEAD = 16, EV_BODY = 32, EV_END = 64, EV_ERROR = 128, EV_UPGRADE = 256;
 const httpEndOp = __host.httpEnd;
 const tick1 = __host.tick1;
 
+const S_KA = 256, S_FLUSHED = 512, S_CLOSED = 1024, S_SENT = 2048, F_RENDER = 255;
+const eeEmit = EventEmitter.prototype.emit;
+
 function finishNT1(res) { tick1(finishNT2, res); }
 function finishNT2(res) {
   const st = res._conn;
   if (st !== null && st.cur === res) advance(st, res);
-  if (!res._closed) tick1(emitCloseNT, res);
-  res.emit("finish");
+  if ((res._hflags & S_CLOSED) === 0) tick1(emitCloseNT, res);
+  const ev = res._events;
+  if (ev === undefined || ev.finish !== undefined || res.emit !== eeEmit) res.emit("finish");
 }
 function emitCloseNT(res) {
-  if (res._closed) return;
-  res._closed = true;
-  res.emit("close");
+  const f = res._hflags;
+  if ((f & S_CLOSED) !== 0) return;
+  res._hflags = f | S_CLOSED;
+  const ev = res._events;
+  if (ev === undefined || ev.close !== undefined || res.emit !== eeEmit) res.emit("close");
 }
 
 class ServerResponse extends OutgoingMessage {
@@ -369,11 +375,21 @@ class ServerResponse extends OutgoingMessage {
     this.statusMessage = undefined;
     this.socket = req.socket;
     this._noBody = req.method === "HEAD";
-    this._http10 = req.httpVersionMinor === 0 && req.httpVersionMajor === 1;
-    this._keepAlive = !this._http10;
-    if (this._http10) this.useChunkedEncodingByDefault = false;
-    this._hflags = 0; this._hlines = null; this._headFlushed = false; this._held = null; this._heldEnd = false; this._conn = null; this._closed = false;
+    const v10 = req.httpVersionMinor === 0 && req.httpVersionMajor === 1;
+    this._hflags = v10 ? 0 : S_KA;
+    if (v10) this.useChunkedEncodingByDefault = false;
+    this._hlines = null; this._held = null; this._heldEnd = false; this._conn = null;
   }
+  get _headerSent() { return (this._hflags & S_SENT) !== 0; }
+  set _headerSent(v) { this._hflags = v ? this._hflags | S_SENT : this._hflags & ~S_SENT; }
+  get _headFlushed() { return (this._hflags & S_FLUSHED) !== 0; }
+  set _headFlushed(v) { this._hflags = v ? this._hflags | S_FLUSHED : this._hflags & ~S_FLUSHED; }
+  get _keepAlive() { return (this._hflags & S_KA) !== 0; }
+  set _keepAlive(v) { this._hflags = v ? this._hflags | S_KA : this._hflags & ~S_KA; }
+  get _closed() { return (this._hflags & S_CLOSED) !== 0; }
+  set _closed(v) { this._hflags = v ? this._hflags | S_CLOSED : this._hflags & ~S_CLOSED; }
+  get _server() { const st = this._conn; return st !== null ? st.server : this._srv; }
+  set _server(v) { this._srv = v; }
   assignSocket(s) { this.socket = s; }
   detachSocket() { this.socket = null; }
   writeHead(status, reason, headers) {
@@ -402,15 +418,27 @@ class ServerResponse extends OutgoingMessage {
   _storeHeader(known) {
     const code = this.statusCode;
     if (code === 204 || code === 304 || (code >= 100 && code < 200)) this._noBody = true;
-    let lines, st = 0, teChunked = false, connClose = false;
+    let lines = null, st = 0, teChunked = false, connClose = false;
     const snap = this._hsnap;
-    if (snap !== null && (snap[1] & 6) === 0) {
+    if (snap === null) {
+      const h = this._headers;
+      if (h !== EMPTY_MAP && h.size !== 0) {
+        lines = [];
+        h.forEach((e, k) => {
+          const name = e[0], v = e[1];
+          if (Array.isArray(v)) for (let i = 0; i < v.length; i++) lines.push(name, v[i]);
+          else lines.push(name, v);
+          if (k === "content-length") st |= 1;
+          else if (k === "transfer-encoding") { st |= 2; if (/chunked/i.test(String(v))) teChunked = true; }
+          else if (k === "connection") { st |= 4; if (/close/i.test(String(v))) connClose = true; }
+          else if (k === "date") st |= 8;
+        });
+      }
+    } else if ((snap[1] & 6) === 0) {
       lines = snap[0];
       st = snap[1];
-    } else if (snap === null && this._headers.size === 0) {
-      lines = null;
     } else {
-      if (snap !== null) this._mat();
+      this._mat();
       lines = [];
       this._headers.forEach((e, k) => {
         const name = e[0], v = e[1];
@@ -422,39 +450,42 @@ class ServerResponse extends OutgoingMessage {
         else if (k === "date") st |= 8;
       });
     }
+    let s = this._hflags & ~F_RENDER;
     let f = 0;
     if (this.sendDate && (st & 8) === 0) f |= F_DATE;
-    if (this._server._closing) this._keepAlive = false;
+    if (this._server._closing) s &= ~S_KA;
+    const chunkedDefault = this.useChunkedEncodingByDefault;
     if ((st & 4) === 0) {
-      if (this._keepAlive && ((st & 1) !== 0 || this.useChunkedEncodingByDefault)) f |= F_KA;
-      else { f |= F_CLOSE; this._keepAlive = false; }
-    } else if (connClose) this._keepAlive = false;
+      if ((s & S_KA) !== 0 && ((st & 1) !== 0 || chunkedDefault)) f |= F_KA;
+      else { f |= F_CLOSE; s &= ~S_KA; }
+    } else if (connClose) s &= ~S_KA;
     const hasBody = !this._noBody;
     if ((st & 3) === 0) {
       if (!hasBody) {}
-      else if (!this.useChunkedEncodingByDefault) this._keepAlive = false;
+      else if (!chunkedDefault) s &= ~S_KA;
       else if (known) f |= F_CL;
       else { f |= F_TE; this._chunked = true; }
     } else if ((st & 2) !== 0 && hasBody) this._chunked = teChunked;
     if (!hasBody) f |= F_NOBODY;
     else if (this._chunked && (f & F_TE) === 0) f |= F_FRAME;
-    this._hflags = f;
     this._hlines = lines;
-    this._headerSent = true;
+    this._hflags = s | f | S_SENT;
   }
   _kaSecs() { const t = this._server.keepAliveTimeout; return t ? Math.floor(t / 1000) : -1; }
   _sendHead() {
-    if (!this._headerSent) this._storeHeader(false);
-    if (this._headFlushed) return;
-    this._headFlushed = true;
-    this._writeRaw(httpEndOp(-1, this.statusCode, this.statusMessage, this._hlines, null, this._hflags & ~(F_LAST | F_CL), this._kaSecs()));
+    if ((this._hflags & S_SENT) === 0) this._storeHeader(false);
+    const hf = this._hflags;
+    if ((hf & S_FLUSHED) !== 0) return;
+    this._hflags = hf | S_FLUSHED;
+    this._writeRaw(httpEndOp(-1, this.statusCode, this.statusMessage, this._hlines, null, hf & F_RENDER & ~(F_LAST | F_CL), this._kaSecs()));
   }
   _write(chunk, enc, cb) {
-    if (this._headFlushed) { super._write(chunk, enc, cb); return; }
-    if (!this._headerSent) this._storeHeader(false);
-    this._headFlushed = true;
+    if ((this._hflags & S_FLUSHED) !== 0) { super._write(chunk, enc, cb); return; }
+    if ((this._hflags & S_SENT) === 0) this._storeHeader(false);
+    const hf = this._hflags;
+    this._hflags = hf | S_FLUSHED;
     const b = this._noBody ? null : typeof chunk === "string" ? Buffer.from(chunk, enc) : chunk;
-    this._writeRaw(httpEndOp(-1, this.statusCode, this.statusMessage, this._hlines, b, this._hflags & ~(F_LAST | F_CL), this._kaSecs()), cb);
+    this._writeRaw(httpEndOp(-1, this.statusCode, this.statusMessage, this._hlines, b, hf & F_RENDER & ~(F_LAST | F_CL), this._kaSecs()), cb);
   }
   _writeRaw(data, cb) {
     if (this._held !== null) { this._held.push(data, cb); return; }
@@ -469,30 +500,37 @@ class ServerResponse extends OutgoingMessage {
   _afterFinish() {
     const st = this._conn;
     if (st !== null && st.cur === this) advance(st, this);
-    if (!this._closed) this.once("finish", () => tick1(emitCloseNT, this));
+    if ((this._hflags & S_CLOSED) === 0) this.once("finish", () => tick1(emitCloseNT, this));
   }
   end(chunk, enc, cb) {
-    if (typeof chunk === "function") { cb = chunk; chunk = null; enc = null; }
-    else if (typeof enc === "function") { cb = enc; enc = null; }
+    let str = false;
+    if (chunk != null) {
+      const t = typeof chunk;
+      if (t === "string") str = true;
+      else if (t === "function") { cb = chunk; chunk = null; enc = null; }
+    }
+    if (enc != null && typeof enc === "function") { cb = enc; enc = null; }
     if (this.finished) {
       if (typeof cb === "function") this.once("finish", cb);
       return this;
     }
     const lazy = this._lw === 1;
     const s = lazy ? null : this._writableState;
-    if (this._headFlushed || (!lazy && (s.ending || s.writing || s.corked || s.destroyed || s.queue.length !== 0))) return super.end(chunk, enc, cb);
-    if (chunk != null) {
-      if (typeof chunk === "string") { if (enc && enc !== "utf8" && enc !== "utf-8") chunk = Buffer.from(chunk, enc); }
-      else if (!(chunk instanceof Uint8Array)) return super.end(chunk, enc, cb);
-    }
-    if (!this._headerSent) this._storeHeader(true);
-    this._headFlushed = true;
-    const flags = this._hflags | F_LAST;
-    const ka = this._kaSecs();
+    if ((this._hflags & S_FLUSHED) !== 0 || (!lazy && (s.ending || s.writing || s.corked || s.destroyed || s.queue.length !== 0))) return super.end(chunk, enc, cb);
+    if (str) { if (enc && enc !== "utf8" && enc !== "utf-8") chunk = Buffer.from(chunk, enc); }
+    else if (chunk != null && !(chunk instanceof Uint8Array)) return super.end(chunk, enc, cb);
+    if ((this._hflags & S_SENT) === 0) this._storeHeader(true);
+    const hf = this._hflags;
+    this._hflags = hf | S_FLUSHED;
+    const flags = (hf & F_RENDER) | F_LAST;
+    const st = this._conn;
+    const server = st !== null ? st.server : this._srv;
+    const kt = server.keepAliveTimeout;
+    const ka = kt ? Math.floor(kt / 1000) : -1;
     this.finished = true;
     this.writable = false;
     if (lazy) this._lw = 2; else { s.ending = true; s.finalCalled = true; s.finished = true; }
-    if (typeof cb === "function") this.once("finish", cb);
+    if (cb !== undefined && typeof cb === "function") this.once("finish", cb);
     const ev = this._events;
     if (ev !== undefined && ev.prefinish !== undefined) this.emit("prefinish");
     if (this._held !== null) {
@@ -501,15 +539,22 @@ class ServerResponse extends OutgoingMessage {
       return this;
     }
     const sock = this.socket;
-    if (sock !== null && !sock.destroyed && !sock.writableEnded) {
-      const st = this._conn;
-      if (st !== null && st.native && sock._wk >= 0 && sock._wb === null && sock.writableLength === 0) {
-        let r;
-        try { r = httpEndOp(sock._wk, this.statusCode, this.statusMessage, this._hlines, chunk, flags, ka); }
-        catch (e) { sock.destroy(e); r = 0; }
-        if (typeof r === "number") sock._bytesWritten += r;
-        else { sock._bytesWritten += r[0]; sock.write(r[1]); }
-      } else sock.write(httpEndOp(-1, this.statusCode, this.statusMessage, this._hlines, chunk, flags, ka));
+    if (sock !== null) {
+      if (st !== null && st.native) {
+        const wk = sock._wk;
+        if (wk >= 0) {
+          const ws = sock._writableState;
+          if (!ws.ending) {
+            if (sock._wb === null && ws.length === 0) {
+              let r;
+              try { r = httpEndOp(wk, this.statusCode, this.statusMessage, this._hlines, chunk, flags, ka); }
+              catch (e) { sock.destroy(e); r = 0; }
+              if (typeof r === "number") sock._bytesWritten += r;
+              else { sock._bytesWritten += r[0]; sock.write(r[1]); }
+            } else sock.write(httpEndOp(-1, this.statusCode, this.statusMessage, this._hlines, chunk, flags, ka));
+          }
+        }
+      } else if (!sock.destroyed && !sock.writableEnded) sock.write(httpEndOp(-1, this.statusCode, this.statusMessage, this._hlines, chunk, flags, ka));
     }
     tick1(finishNT1, this);
     return this;
@@ -517,11 +562,20 @@ class ServerResponse extends OutgoingMessage {
 }
 ServerResponse.prototype._hflags = 0;
 ServerResponse.prototype._hlines = null;
-ServerResponse.prototype._headFlushed = false;
 ServerResponse.prototype._held = null;
 ServerResponse.prototype._heldEnd = false;
 ServerResponse.prototype._conn = null;
-ServerResponse.prototype._closed = false;
+ServerResponse.prototype._srv = null;
+ServerResponse.prototype._headers = EMPTY_MAP;
+ServerResponse.prototype._fastLen = -1;
+ServerResponse.prototype._chunked = false;
+ServerResponse.prototype.finished = false;
+ServerResponse.prototype._ended = false;
+ServerResponse.prototype.sendDate = true;
+ServerResponse.prototype.useChunkedEncodingByDefault = true;
+ServerResponse.prototype.statusMessage = undefined;
+ServerResponse.prototype._noBody = false;
+ServerResponse.prototype._lw = 1;
 
 const eeInit = EventEmitter.init;
 const IM_PROTO = IncomingMessage.prototype;
@@ -541,12 +595,20 @@ function newIncoming(sock, method, url, bits, cap) {
     r.httpVersion = ver; r.httpVersionMajor = major; r.httpVersionMinor = minor;
     return r;
   }
-  return {
-    __proto__: IM_PROTO, _events: { __proto__: null }, _eventsCount: 0, _maxListeners: undefined, readable: true,
-    socket: sock, httpVersion: ver, httpVersionMajor: major, httpVersionMinor: minor, complete: false, _hcap: cap,
-    url, method, _deferEnd: false, _bodied: false, _rsDone: false, _deadEnd: false, _res: undefined,
-  };
+  if (major === 1 && minor === 1) return { __proto__: IM_PROTO, _events: { __proto__: null }, readable: true, socket: sock, complete: false, _hcap: cap, url, method, _res: undefined };
+  return { __proto__: IM_PROTO, _events: { __proto__: null }, readable: true, socket: sock, complete: false, _hcap: cap, url, method, _res: undefined, httpVersion: ver, httpVersionMajor: major, httpVersionMinor: minor };
 }
+IM_PROTO.httpVersion = "1.1";
+IM_PROTO.httpVersionMajor = 1;
+IM_PROTO.httpVersionMinor = 1;
+IM_PROTO.complete = false;
+IM_PROTO._eventsCount = 0;
+IM_PROTO._maxListeners = undefined;
+IM_PROTO._deferEnd = false;
+IM_PROTO._bodied = false;
+IM_PROTO._rsDone = false;
+IM_PROTO._deadEnd = false;
+IM_PROTO._res = undefined;
 function newServerResponse(req, server, bits, st) {
   const v10 = (bits & B_LEGACY) !== 0;
   const ka = v10 ? (bits & B_KEEPALIVE) !== 0 : (bits & B_CLOSE) === 0;
@@ -555,13 +617,13 @@ function newServerResponse(req, server, bits, st) {
     r._keepAlive = ka; r._conn = st; r.useChunkedEncodingByDefault = !v10;
     return r;
   }
-  return {
-    __proto__: SR_PROTO, _events: { __proto__: null }, _eventsCount: 0, _maxListeners: undefined, writable: true,
-    _lw: 1, _headers: EMPTY_MAP, _fastLen: -1, _headerSent: false, _chunked: false, finished: false, socket: null,
-    _ended: false, sendDate: true, useChunkedEncodingByDefault: !v10, req, _server: server, statusCode: 200, statusMessage: undefined,
-    _noBody: req.method === "HEAD", _http10: v10, _keepAlive: ka, _hflags: 0, _hlines: null, _headFlushed: false, _held: null, _heldEnd: false, _conn: st, _closed: false,
-  };
+  const r = { __proto__: SR_PROTO, _events: { __proto__: null }, writable: true, socket: null, req, statusCode: 200, _conn: st, _lw: 1, _hflags: ka ? S_KA : 0, _hlines: null, finished: false, _held: null };
+  if (v10) r.useChunkedEncodingByDefault = false;
+  if (req.method === "HEAD") r._noBody = true;
+  return r;
 }
+SR_PROTO._eventsCount = 0;
+SR_PROTO._maxListeners = undefined;
 
 function connBits(info) {
   let bits = info.major === 1 && info.minor === 0 ? B_HTTP10 : info.major === 2 ? B_HTTP20 : info.major === 0 ? B_HTTP09 : 0;
@@ -587,16 +649,22 @@ function advance(st, res) {
   st.cur = null;
   st.inflight--;
   const rq = res.req;
-  if (rq._deferEnd) rq._dumpDeferred();
+  if (rq._deferEnd) {
+    rq._deferEnd = false;
+    rq.readable = false;
+    if (!rq._rsDone) rq._deadEnd = true;
+    else { const s = rq._readableState; s.ended = true; s.endEmitted = true; s.destroyed = true; s.closed = true; }
+  }
   res.socket = null;
   const sock = st.sock;
-  if (!res._keepAlive) { st.dead = true; destroySoon(sock); return; }
+  if ((res._hflags & S_KA) === 0) { st.dead = true; destroySoon(sock); return; }
   const next = st.queue.length !== 0 ? st.queue.shift() : undefined;
   if (next !== undefined) { assign(st, next); return; }
   sock._idle = true;
   const server = st.server;
   if (server._closing) { sock.destroy(); return; }
-  if (server.keepAliveTimeout && !sock.destroyed) sock.setTimeout(server.keepAliveTimeout);
+  const kt = server.keepAliveTimeout;
+  if (kt && (st.native ? sock._wk >= 0 : !sock.destroyed)) sock.setTimeout(kt);
 }
 
 function assign(st, res) {
@@ -1020,8 +1088,12 @@ function onUpgradeHead(st, req, bits, rest) {
   onBodyEnd(st);
 }
 
-function onNativeHttp(st, f, a, b, c, d, e) {
+function onNativeHttp(f, a, b, c, d, e) {
+  const st = this;
   if (st.dead) return;
+  const sock = st.sock;
+  if (sock._wk < 0) return;
+  if (sock._timeout > 0) sock._touch();
   if (f === EV_HEAD) {
     const req = newIncoming(st.sock, a, b, c, d);
     headCommon(st, req, c);
@@ -1110,13 +1182,14 @@ class Server extends net.Server {
     sock.on("close", st.onClose);
     sock.on("timeout", st.onTimeout);
     sock.setTimeout(this.timeout || this.headersTimeout || 60000);
-    if (typeof sock._setHttp === "function" && sock._setHttp((f, a, b, c, d, e) => onNativeHttp(st, f, a, b, c, d, e))) { st.native = true; return; }
+    if (typeof sock._setHttp === "function" && sock._setHttp(onNativeHttp, st)) { st.native = true; return; }
     const parser = makeParser(st);
     if (typeof sock._setRaw === "function") sock._setRaw((d) => parser.feed(d));
     else sock.on("data", (d) => parser.feed(d));
   }
 }
 
+Server.prototype._closing = false;
 function createServer(options, listener) { return new Server(options, listener); }
 
 function urlToOptions(u) {

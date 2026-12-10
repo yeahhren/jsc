@@ -35,9 +35,9 @@ pub enum Fed {
 }
 
 impl Vm {
-    fn http_emit(&mut self, cb: &Value, ctx: &Value, args: &[Value]) -> JsResult<()> {
+    fn http_emit(&mut self, cb: &Value, this: &Value, ctx: &Value, args: &[Value]) -> JsResult<()> {
         let prev = std::mem::replace(&mut self.async_ctx, ctx.clone());
-        let r = self.call(cb, &Value::Undefined, args);
+        let r = self.call(cb, this, args);
         self.async_ctx = prev;
         r?;
         Ok(())
@@ -47,7 +47,7 @@ impl Vm {
         crate::builtins::stdnative::buffer::new_buffer(self, b.to_vec())
     }
 
-    pub(super) fn http_feed(&mut self, st: &mut HttpState, cb: &Value, ctx: &Value, input: &[u8], still: &mut dyn FnMut(&Vm) -> Option<bool>) -> JsResult<Fed> {
+    pub(super) fn http_feed(&mut self, st: &mut HttpState, cb: &Value, this: &Value, ctx: &Value, input: &[u8], still: &mut dyn FnMut(&Vm) -> Option<bool>) -> JsResult<Fed> {
         let mut pos = 0;
         if st.failed {
             return Ok(Fed::Consumed(input.len()));
@@ -72,7 +72,7 @@ impl Vm {
                     let b = self.http_buf(&input[pos..pos + k]);
                     pos += k;
                     let ev = if last { EV_BODY | EV_END } else { EV_BODY };
-                    self.http_emit(cb, ctx, &[Value::Num(ev as f64), b])?;
+                    self.http_emit(cb, this, ctx, &[Value::Num(ev as f64), b])?;
                 }
                 Body::Chunked(c) => {
                     if pos == input.len() {
@@ -83,19 +83,19 @@ impl Vm {
                             pos = e;
                             if e > a {
                                 let b = self.http_buf(&input[a..e]);
-                                self.http_emit(cb, ctx, &[Value::Num(EV_BODY as f64), b])?;
+                                self.http_emit(cb, this, ctx, &[Value::Num(EV_BODY as f64), b])?;
                             }
                         }
                         Step::Need => return Ok(Fed::Consumed(input.len())),
                         Step::Done(p) => {
                             pos = p;
                             st.body = Body::None;
-                            self.http_emit(cb, ctx, &[Value::Num(EV_END as f64)])?;
+                            self.http_emit(cb, this, ctx, &[Value::Num(EV_END as f64)])?;
                         }
                         Step::Error(code) => {
                             st.failed = true;
                             st.body = Body::None;
-                            self.http_emit(cb, ctx, &[Value::Num(EV_ERROR as f64), Value::str(code)])?;
+                            self.http_emit(cb, this, ctx, &[Value::Num(EV_ERROR as f64), Value::str(code)])?;
                             return Ok(Fed::Consumed(input.len()));
                         }
                     }
@@ -110,7 +110,7 @@ impl Vm {
                         Parsed::Partial => return Ok(Fed::Consumed(pos)),
                         Parsed::Error(code) => {
                             st.failed = true;
-                            self.http_emit(cb, ctx, &[Value::Num(EV_ERROR as f64), Value::str(code)])?;
+                            self.http_emit(cb, this, ctx, &[Value::Num(EV_ERROR as f64), Value::str(code)])?;
                             return Ok(Fed::Consumed(input.len()));
                         }
                         Parsed::Done(h) => h,
@@ -122,13 +122,13 @@ impl Vm {
                     pos += h.used;
                     if bits & B_UPGRADE != 0 {
                         let rest = self.http_buf(&input[pos..]);
-                        self.http_emit(cb, ctx, &[Value::Num(EV_UPGRADE as f64), method, url, Value::Num(bits as f64), Value::Obj(cap), rest])?;
+                        self.http_emit(cb, this, ctx, &[Value::Num(EV_UPGRADE as f64), method, url, Value::Num(bits as f64), Value::Obj(cap), rest])?;
                         return Ok(Fed::Upgraded);
                     }
                     if bits & B_BODY != 0 {
                         st.body = if h.chunked { Body::Chunked(Chunked::default()) } else { Body::Length(h.content_length.unwrap_or(0)) };
                     }
-                    self.http_emit(cb, ctx, &[Value::Num(EV_HEAD as f64), method, url, Value::Num(bits as f64), Value::Obj(cap)])?;
+                    self.http_emit(cb, this, ctx, &[Value::Num(EV_HEAD as f64), method, url, Value::Num(bits as f64), Value::Obj(cap)])?;
                 }
             }
         }

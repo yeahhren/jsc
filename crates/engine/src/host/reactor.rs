@@ -24,6 +24,8 @@ struct Watch {
     gen: u32,
     http_on: bool,
     http: Option<Box<HttpState>>,
+    hcb: Value,
+    hthis: Value,
 }
 
 impl Watch {
@@ -71,6 +73,8 @@ impl Io {
         for w in &self.watches {
             w.cb.trace(t);
             w.ctx.trace(t);
+            w.hcb.trace(t);
+            w.hthis.trace(t);
         }
     }
 
@@ -95,7 +99,7 @@ impl Io {
         let key = match self.free.pop() {
             Some(k) => k,
             None => {
-                self.watches.push(Watch { src: None, cb: Value::Undefined, ctx: Value::Undefined, mask: 0, refed: true, stream: false, gen: 0, http_on: false, http: None });
+                self.watches.push(Watch { src: None, cb: Value::Undefined, ctx: Value::Undefined, mask: 0, refed: true, stream: false, gen: 0, http_on: false, http: None, hcb: Value::Undefined, hthis: Value::Undefined });
                 (self.watches.len() - 1) as u32
             }
         };
@@ -105,7 +109,7 @@ impl Io {
         }
         let stream = stream && matches!(src, Source::Stream(_));
         self.gen = self.gen.wrapping_add(1);
-        self.watches[key as usize] = Watch { src: Some(src), cb, ctx, mask: 0, refed: true, stream, gen: self.gen, http_on: false, http: None };
+        self.watches[key as usize] = Watch { src: Some(src), cb, ctx, mask: 0, refed: true, stream, gen: self.gen, http_on: false, http: None, hcb: Value::Undefined, hthis: Value::Undefined };
         Ok(key)
     }
 
@@ -137,11 +141,20 @@ impl Io {
         }
     }
 
-    pub fn set_http(&mut self, key: u32, on: bool) {
+    pub fn set_http(&mut self, key: u32, on: bool, cb: Value, this: Value) {
         if let Some(w) = self.watches.get_mut(key as usize) {
-            if w.src.is_some() && w.stream && w.http_on != on {
-                w.http_on = on;
-                w.http = if on { Some(Box::default()) } else { None };
+            if w.src.is_some() && w.stream {
+                if w.http_on != on {
+                    w.http_on = on;
+                    w.http = if on { Some(Box::default()) } else { None };
+                }
+                if on {
+                    w.hcb = cb;
+                    w.hthis = this;
+                } else {
+                    w.hcb = Value::Undefined;
+                    w.hthis = Value::Undefined;
+                }
             }
         }
     }
@@ -165,6 +178,8 @@ impl Io {
         w.ctx = Value::Undefined;
         w.http_on = false;
         w.http = None;
+        w.hcb = Value::Undefined;
+        w.hthis = Value::Undefined;
         if let Some(s) = src {
             let _ = s.delete(&poller);
         }
@@ -287,7 +302,7 @@ impl Vm {
             return Ok(());
         }
         if kick {
-            return self.http_dispatch(key, gen, &cb, &ctx, 0);
+            return self.http_dispatch(key, gen, 0);
         }
         for _ in 0..REPEAT {
             match self.host.io.watches.get(key as usize) {
@@ -302,7 +317,7 @@ impl Vm {
                 Ok(0) => return self.io_call(&cb, ctx, &[Value::Num(EOF as f64)]),
                 Ok(n) => {
                     if self.host.io.watches[key as usize].http_on {
-                        self.http_dispatch(key, gen, &cb, &ctx, n)?;
+                        self.http_dispatch(key, gen, n)?;
                     } else {
                         let chunk = self.host.io.rbuf[..n].to_vec();
                         let b = crate::builtins::stdnative::buffer::new_buffer(self, chunk);
@@ -322,13 +337,17 @@ impl Vm {
         Ok(())
     }
 
-    fn http_dispatch(&mut self, key: u32, gen: u32, cb: &Value, ctx: &Value, n: usize) -> JsResult<()> {
-        self.http_dispatch_inner(key, gen, cb, ctx, n)?;
+    fn http_dispatch(&mut self, key: u32, gen: u32, n: usize) -> JsResult<()> {
+        let Some(w) = self.host.io.watches.get(key as usize) else {
+            return Ok(());
+        };
+        let (cb, this, ctx) = (w.hcb.clone(), w.hthis.clone(), w.ctx.clone());
+        self.http_dispatch_inner(key, gen, &cb, &this, &ctx, n)?;
         self.run_jobs();
         self.take_stashed_error()
     }
 
-    fn http_dispatch_inner(&mut self, key: u32, gen: u32, cb: &Value, ctx: &Value, n: usize) -> JsResult<()> {
+    fn http_dispatch_inner(&mut self, key: u32, gen: u32, cb: &Value, this: &Value, ctx: &Value, n: usize) -> JsResult<()> {
         let Some(mut st) = self.host.io.watches.get_mut(key as usize).and_then(|w| w.http.take()) else {
             return Ok(());
         };
@@ -344,7 +363,7 @@ impl Vm {
         };
         let r = {
             let data: &[u8] = if joined { &input } else { &rbuf[..n] };
-            self.http_feed(&mut st, cb, ctx, data, &mut still)
+            self.http_feed(&mut st, cb, this, ctx, data, &mut still)
         };
         self.host.io.rbuf = rbuf;
         let fed = r?;

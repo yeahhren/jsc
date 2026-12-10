@@ -81,7 +81,7 @@ class Socket extends Duplex {
   _attach(h, local, peer) {
     this._h = h;
     if (!this._blocking) {
-      this._wk = ioWatch(h, (f, a, b, c, d, e) => this._onIo(f, a, b, c, d, e), true);
+      this._wk = ioWatch(h, (f, a) => this._onIo(f, a), true);
       if (this._refed === false) ioRef(this._wk, false);
     }
     if (local) { this.localAddress = local[0]; this.localPort = local[1]; this.localFamily = local[2]; }
@@ -127,13 +127,7 @@ class Socket extends Duplex {
     this._reading = false;
     this._setIo(this._io & ~IO_READ);
   }
-  _onIo(f, x, b, c, d, e) {
-    if (f >= 16) {
-      if (this.destroyed) { this._stopRead(); return; }
-      if (this._timeout > 0) this._touch();
-      this._http(f, x, b, c, d, e);
-      return;
-    }
+  _onIo(f, x) {
     if (f === IO_READ) {
       if (this.destroyed) { this._stopRead(); return; }
       this._touch();
@@ -150,10 +144,10 @@ class Socket extends Duplex {
   _setRaw(fn) { this._raw = fn; this._rawPaused = false; this._read(); }
   _rawResume() { this._rawPaused = false; this._read(); }
   _rawPause() { this._rawPaused = true; this._stopRead(); }
-  _setHttp(fn) {
+  _setHttp(fn, ctx) {
     if (this._wk < 0 || this._blocking || this.constructor !== Socket) return false;
     this._http = fn;
-    httpMode(this._wk, true);
+    httpMode(this._wk, true, fn, ctx);
     this._rawPaused = false;
     this._read();
     return true;
