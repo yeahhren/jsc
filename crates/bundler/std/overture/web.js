@@ -121,7 +121,12 @@ class AbortController {
   abort(reason) { AbortSignal._abort(this.#signal, reason); }
 }
 
+const cloneFastOp = __host.fn("web.cloneFast");
 function structuredClone(value, options) {
+  if (value !== null && typeof value === "object") {
+    const r = cloneFastOp(value);
+    if (r !== undefined) return r;
+  }
   const seen = new Map();
   const clone = (v) => {
     if (typeof v === "function") throw new DOMException(String(v) + " could not be cloned.", "DataCloneError");

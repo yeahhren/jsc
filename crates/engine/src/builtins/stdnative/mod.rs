@@ -1,5 +1,6 @@
 pub mod als;
 pub mod buffer;
+pub mod clone;
 pub mod codec;
 pub mod crypto;
 pub mod deep;
@@ -29,7 +30,7 @@ pub fn make(vm: &mut Vm, name: &str) -> Option<Obj> {
 }
 
 fn plain(name: &str) -> Option<(Native, u32, &'static str)> {
-    buffer::plain(name).or_else(|| text::plain(name)).or_else(|| events::plain(name)).or_else(|| qs::plain(name)).or_else(|| url::plain(name)).or_else(|| deep::plain(name)).or_else(|| crypto::plain(name)).or_else(|| als::plain(name)).or_else(|| path::plain(name)).or_else(|| types::plain(name)).or_else(|| http::plain(name))
+    buffer::plain(name).or_else(|| text::plain(name)).or_else(|| events::plain(name)).or_else(|| qs::plain(name)).or_else(|| url::plain(name)).or_else(|| deep::plain(name)).or_else(|| crypto::plain(name)).or_else(|| als::plain(name)).or_else(|| path::plain(name)).or_else(|| types::plain(name)).or_else(|| http::plain(name)).or_else(|| clone::plain(name))
 }
 
 pub fn view_bytes<'a>(v: &ViewData) -> Option<&'a mut [u8]> {
