@@ -495,6 +495,9 @@ fn analyze(code: &FuncCode, p: &Plan, top: usize, pj: usize) -> Option<Cand> {
         }
     }
     let (arrays, scalars) = (ctx.arrays, ctx.scalars);
+    if arrays.is_empty() {
+        return None;
+    }
     if 2 + arrays.len() + scalars.len() + accs.len() > MAX_OPERANDS {
         return None;
     }
