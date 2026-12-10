@@ -7,7 +7,7 @@ function work(ms) {
 }
 const t0 = performance.now();
 const h = setTimeout(() => {
-  out.push("refreshed waited " + (performance.now() - t0 >= 135));
+  out.push("refreshed waited " + (performance.now() - t0 >= 480));
   let n = 0;
   const t1 = performance.now();
   const iv = setInterval(() => {
@@ -21,7 +21,7 @@ const h = setTimeout(() => {
       console.log(out.join("\n"));
     }
   }, 40);
-}, 100);
-work(40);
+}, 400);
+work(100);
 h.refresh();
 setTimeout(() => out.push("short 20"), 20);
