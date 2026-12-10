@@ -1,0 +1,271 @@
+use super::types::SpecType;
+
+#[derive(Copy, Clone, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
+pub struct NodeId(pub u32);
+
+#[derive(Copy, Clone, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
+pub struct BlockId(pub u32);
+
+#[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
+pub struct FsId(pub u32);
+
+impl NodeId {
+    pub fn idx(self) -> usize {
+        self.0 as usize
+    }
+}
+
+impl BlockId {
+    pub fn idx(self) -> usize {
+        self.0 as usize
+    }
+}
+
+#[derive(Copy, Clone, PartialEq, Eq, Hash, Debug)]
+#[repr(u8)]
+pub enum UseKind {
+    Untyped = 0,
+    Number = 1,
+    Int32 = 2,
+    Bool = 3,
+    Object = 4,
+    String = 5,
+    Other = 6,
+    NotEmpty = 7,
+    KnownNumber = 8,
+    KnownBool = 9,
+}
+
+impl UseKind {
+    fn from_u8(v: u8) -> UseKind {
+        match v {
+            1 => UseKind::Number,
+            2 => UseKind::Int32,
+            3 => UseKind::Bool,
+            4 => UseKind::Object,
+            5 => UseKind::String,
+            6 => UseKind::Other,
+            7 => UseKind::NotEmpty,
+            8 => UseKind::KnownNumber,
+            9 => UseKind::KnownBool,
+            _ => UseKind::Untyped,
+        }
+    }
+}
+
+#[derive(Copy, Clone, PartialEq, Eq, Hash)]
+pub struct Edge(u32);
+
+impl Edge {
+    pub fn new(n: NodeId, k: UseKind) -> Edge {
+        Edge((n.0 << 8) | k as u32)
+    }
+
+    pub fn of(n: NodeId) -> Edge {
+        Edge::new(n, UseKind::Untyped)
+    }
+
+    pub fn node(self) -> NodeId {
+        NodeId(self.0 >> 8)
+    }
+
+    pub fn kind(self) -> UseKind {
+        UseKind::from_u8((self.0 & 0xff) as u8)
+    }
+
+    pub fn with_node(self, n: NodeId) -> Edge {
+        Edge::new(n, self.kind())
+    }
+}
+
+impl std::fmt::Debug for Edge {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.kind() {
+            UseKind::Untyped => write!(f, "v{}", self.node().0),
+            k => write!(f, "v{}:{:?}", self.node().0, k),
+        }
+    }
+}
+
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum Repr {
+    None,
+    Boxed,
+    Bool,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum Kind {
+    Const(u64),
+    Param,
+    Arg(u32),
+    Special(u8),
+    LoadThis,
+    Str(u32),
+    Closure(u32),
+    NewObject(u32),
+    NewArray,
+    Binop(u8),
+    NumBinop(u8),
+    Cmp(u8),
+    NumCmp(u8),
+    Unop(u8),
+    Not,
+    Truthy,
+    IsNullish,
+    IsUndef,
+    GuardCode(u64),
+    GuardProp(u32),
+    GetGlobal { idx: u32, site: u64 },
+    SetGlobal(u32),
+    GetProp { idx: u32, site: u64 },
+    SetProp { idx: u32, site: u64 },
+    InitProp { idx: u32, site: u64 },
+    GetElem,
+    SetElem,
+    ArrayPush,
+    Call { argc: u32, site: u64 },
+    New(u32),
+    GetOuter(u32, u32),
+    SetOuter(u32, u32),
+    Generic { pc: u32, pops: u8, pushes: u8 },
+    Proj(u8),
+    CheckNum,
+    CheckNotEmpty,
+    ForcePoint,
+    Retain,
+    Release,
+    Tick,
+    ExcValue,
+}
+
+#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+pub enum Own {
+    Borrow,
+    Consume,
+    Structural,
+}
+
+impl Kind {
+    pub fn repr(&self) -> Repr {
+        match self {
+            Kind::Truthy | Kind::IsNullish | Kind::IsUndef | Kind::GuardCode(_) | Kind::GuardProp(_) => Repr::Bool,
+            Kind::SetGlobal(_)
+            | Kind::InitProp { .. }
+            | Kind::ArrayPush
+            | Kind::SetOuter(..)
+            | Kind::CheckNotEmpty
+            | Kind::ForcePoint
+            | Kind::Retain
+            | Kind::Release
+            | Kind::Tick => Repr::None,
+            Kind::Generic { pushes, .. } if *pushes != 1 => Repr::None,
+            _ => Repr::Boxed,
+        }
+    }
+
+    pub fn may_throw(&self) -> bool {
+        matches!(
+            self,
+            Kind::Binop(_)
+                | Kind::Cmp(_)
+                | Kind::Unop(_)
+                | Kind::Special(_)
+                | Kind::GetGlobal { .. }
+                | Kind::SetGlobal(_)
+                | Kind::GetProp { .. }
+                | Kind::SetProp { .. }
+                | Kind::InitProp { .. }
+                | Kind::GetElem
+                | Kind::SetElem
+                | Kind::Call { .. }
+                | Kind::New(_)
+                | Kind::GetOuter(..)
+                | Kind::SetOuter(..)
+                | Kind::Generic { .. }
+                | Kind::Tick
+        )
+    }
+
+    pub fn exits(&self) -> bool {
+        matches!(self, Kind::CheckNum | Kind::CheckNotEmpty | Kind::ForcePoint)
+    }
+
+    pub fn writes_heap(&self) -> bool {
+        self.may_throw() && !matches!(self, Kind::Binop(_) | Kind::Cmp(_) | Kind::Unop(_)) || matches!(self, Kind::ArrayPush | Kind::NewObject(_) | Kind::NewArray | Kind::Closure(_))
+    }
+
+    pub fn pure(&self) -> bool {
+        matches!(self, Kind::Const(_) | Kind::NumBinop(_) | Kind::NumCmp(_) | Kind::Not | Kind::Truthy | Kind::IsNullish | Kind::IsUndef | Kind::Arg(_))
+    }
+
+    pub fn own(&self, i: usize) -> Own {
+        match self {
+            Kind::Binop(_) | Kind::Cmp(_) | Kind::Unop(_) | Kind::SetGlobal(_) | Kind::GetProp { .. } | Kind::SetProp { .. } | Kind::GetElem | Kind::SetElem => Own::Consume,
+            Kind::Call { .. } | Kind::New(_) | Kind::SetOuter(..) | Kind::Generic { .. } => Own::Consume,
+            Kind::InitProp { .. } | Kind::ArrayPush => {
+                if i == 0 {
+                    Own::Borrow
+                } else {
+                    Own::Consume
+                }
+            }
+            Kind::Proj(_) => Own::Structural,
+            Kind::Retain | Kind::Release => Own::Structural,
+            _ => Own::Borrow,
+        }
+    }
+
+    pub fn owned_result(&self) -> bool {
+        !matches!(self, Kind::Arg(_) | Kind::Const(_) | Kind::ExcValue) && self.repr() == Repr::Boxed
+    }
+
+    pub fn result_type(&self) -> SpecType {
+        match self {
+            Kind::Const(b) => SpecType::of_bits(*b),
+            Kind::NumBinop(_) | Kind::CheckNum => SpecType::NUMBER,
+            Kind::NumCmp(_) | Kind::Cmp(_) | Kind::Not => SpecType::BOOL,
+            Kind::NewObject(_) => SpecType::OBJ_ORDINARY,
+            Kind::NewArray => SpecType::ARRAY,
+            Kind::Closure(_) => SpecType::FUNCTION,
+            Kind::LoadThis => SpecType::OBJECT,
+            Kind::Str(_) => SpecType::STRING,
+            Kind::Unop(4) => SpecType::STRING,
+            Kind::Unop(1) => SpecType::NUMBER,
+            _ => SpecType::TOP,
+        }
+    }
+
+    pub fn name(&self) -> String {
+        match self {
+            Kind::Const(b) => {
+                use overture_engine::value::*;
+                if *b < NUM_LIMIT {
+                    format!("Const({})", f64::from_bits(*b))
+                } else if *b == UNDEFINED_BITS {
+                    "Const(undefined)".into()
+                } else if *b == NULL_BITS {
+                    "Const(null)".into()
+                } else if *b == EMPTY_BITS {
+                    "Const(empty)".into()
+                } else {
+                    format!("Const({b:#x})")
+                }
+            }
+            k => format!("{k:?}"),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Node {
+    pub kind: Kind,
+    pub kids: Vec<Edge>,
+    pub block: BlockId,
+    pub pc: u32,
+    pub fs: Option<FsId>,
+    pub cfs: Option<FsId>,
+    pub ty: SpecType,
+    pub fail: Vec<NodeId>,
+    pub dead: bool,
+}

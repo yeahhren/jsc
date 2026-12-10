@@ -1,0 +1,159 @@
+use crate::ssa::ir::*;
+
+const NUM_OR_BIG: SpecType = SpecType(SpecType::NUMBER.0 | SpecType::BIGINT.0);
+
+fn transfer(g: &Graph, n: NodeId) -> SpecType {
+    let node = g.node(n);
+    let k = |i: usize| g.ty(node.kids[i].node());
+    match &node.kind {
+        Kind::Param => g.ty(n),
+        Kind::Binop(c) => {
+            let (a, b) = (k(0), k(1));
+            if a.is_none() || b.is_none() {
+                SpecType::NONE
+            } else if a.within(SpecType::NUMBER) && b.within(SpecType::NUMBER) {
+                if *c >= 6 {
+                    SpecType::INT32
+                } else {
+                    SpecType::NUMBER
+                }
+            } else if *c == 0 {
+                if a.within(SpecType::STRING) || b.within(SpecType::STRING) {
+                    SpecType::STRING
+                } else {
+                    SpecType::TOP
+                }
+            } else {
+                NUM_OR_BIG
+            }
+        }
+        Kind::Unop(c) => {
+            let a = k(0);
+            match c {
+                4 => SpecType::STRING,
+                2 => SpecType::BOOL,
+                1 => SpecType::NUMBER,
+                _ if a.is_none() => SpecType::NONE,
+                3 if a.within(SpecType::NUMBER) => SpecType::INT32,
+                _ if a.within(SpecType::NUMBER) => SpecType::NUMBER,
+                _ => NUM_OR_BIG,
+            }
+        }
+        Kind::NumBinop(c) if *c >= 6 => SpecType::INT32,
+        Kind::CheckNum => {
+            let a = k(0);
+            if a.is_none() {
+                SpecType::NONE
+            } else {
+                a.inter(SpecType::NUMBER).union(if a.overlaps(SpecType::NUMBER) { SpecType::NONE } else { SpecType::NUMBER })
+            }
+        }
+        kind => kind.result_type(),
+    }
+}
+
+pub fn infer(g: &mut Graph) {
+    g.compute_preds();
+    let order = g.rpo();
+    for b in &order {
+        for &p in &g.blocks[b.idx()].params.clone() {
+            g.nodes[p.idx()].ty = SpecType::NONE;
+        }
+        for &n in &g.blocks[b.idx()].insts.clone() {
+            g.nodes[n.idx()].ty = SpecType::NONE;
+        }
+    }
+    let mut changed = true;
+    let mut rounds = 0;
+    while changed && rounds < 50 {
+        changed = false;
+        rounds += 1;
+        for &b in &order {
+            let params = g.blocks[b.idx()].params.clone();
+            for (i, &p) in params.iter().enumerate() {
+                let mut t = SpecType::NONE;
+                for &pb in &g.blocks[b.idx()].preds {
+                    for tg in g.blocks[pb.idx()].term.targets() {
+                        if tg.block == b {
+                            t = t.union(g.ty(tg.args[i].node()));
+                        }
+                    }
+                }
+                if t != g.ty(p) {
+                    g.nodes[p.idx()].ty = t.union(g.ty(p));
+                    changed = true;
+                }
+            }
+            for &n in &g.blocks[b.idx()].insts.clone() {
+                let t = transfer(g, n).union(g.ty(n));
+                if t != g.ty(n) {
+                    g.nodes[n.idx()].ty = t;
+                    changed = true;
+                }
+            }
+        }
+    }
+    if changed {
+        for n in g.nodes.iter_mut() {
+            if n.kind.repr() == Repr::Boxed && !matches!(n.kind, Kind::Const(_)) {
+                n.ty = SpecType::TOP;
+            }
+        }
+    }
+}
+
+pub fn specialize(g: &mut Graph) {
+    let one = {
+        let bits = 1.0f64.to_bits();
+        let found = g.blocks[g.entry.idx()].insts.iter().copied().find(|n| g.konst(*n) == Some(bits));
+        match found {
+            Some(n) => n,
+            None => {
+                let e = g.entry;
+                let n = g.make_node(e, Kind::Const(bits), vec![], 0);
+                g.blocks[e.idx()].insts.insert(0, n);
+                n
+            }
+        }
+    };
+    for b in g.live_blocks() {
+        for n in g.blocks[b.idx()].insts.clone() {
+            let node = g.node(n);
+            let num = |i: usize| g.ty(node.kids[i].node()).within(SpecType::NUMBER) && !g.ty(node.kids[i].node()).is_none();
+            let new = match &node.kind {
+                Kind::Binop(c) if num(0) && num(1) => Some((Kind::NumBinop(*c), node.kids.clone())),
+                Kind::Cmp(c) if num(0) && num(1) => Some((Kind::NumCmp(*c), node.kids.clone())),
+                Kind::Unop(5) if num(0) => Some((Kind::NumBinop(0), vec![node.kids[0], Edge::of(one)])),
+                Kind::Unop(6) if num(0) => Some((Kind::NumBinop(1), vec![node.kids[0], Edge::of(one)])),
+                Kind::Unop(7) | Kind::Unop(1) if num(0) => Some((Kind::Unop(255), node.kids.clone())),
+                Kind::CheckNum if num(0) => Some((Kind::Unop(255), node.kids.clone())),
+                _ => None,
+            };
+            if let Some((k, kids)) = new {
+                let node = &mut g.nodes[n.idx()];
+                node.kind = k;
+                node.kids = kids;
+                node.cfs = None;
+                node.fs = None;
+            }
+        }
+    }
+    let mut map: Vec<NodeId> = (0..g.nodes.len()).map(|i| NodeId(i as u32)).collect();
+    let mut any = false;
+    for b in g.live_blocks() {
+        let mut keep = Vec::new();
+        for n in g.blocks[b.idx()].insts.clone() {
+            if matches!(g.kind(n), Kind::Unop(255)) {
+                map[n.idx()] = g.node(n).kids[0].node();
+                g.nodes[n.idx()].dead = true;
+                any = true;
+            } else {
+                keep.push(n);
+            }
+        }
+        g.blocks[b.idx()].insts = keep;
+    }
+    if any {
+        g.replace_uses(&map);
+    }
+}

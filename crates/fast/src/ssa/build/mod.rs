@@ -1,0 +1,698 @@
+use super::ir::*;
+use crate::plan::{local_of, Plan, FN_SID, HINT_NUM};
+use crate::SiteAddrs;
+use overture_engine::bytecode::{FuncCode, Op};
+use overture_engine::object::ClosureKind;
+use overture_engine::value::{EMPTY_BITS, NULL_BITS, T_BOOL, TAG_SHIFT, UNDEFINED_BITS};
+use std::collections::HashMap;
+
+pub struct Builder<'a> {
+    code: &'a FuncCode,
+    plan: &'a Plan,
+    sites: &'a SiteAddrs,
+    g: Graph,
+    blocks: HashMap<usize, BlockId>,
+    cur: BlockId,
+    locals: Vec<Edge>,
+    stack: Vec<Edge>,
+    nl: usize,
+    force: bool,
+    consts: HashMap<u64, NodeId>,
+    args: HashMap<u32, NodeId>,
+    rank: Vec<(usize, usize, usize)>,
+    pending: Vec<usize>,
+}
+
+type R<T> = Result<T, String>;
+
+fn unsupported<T>(what: impl std::fmt::Display) -> R<T> {
+    Err(format!("unsupported: {what}"))
+}
+
+pub fn literal_width(code: &FuncCode, plan: &Plan, pc: usize) -> usize {
+    let d = plan.depth[pc];
+    let mut n = 0;
+    for k in pc + 1..code.ops.len() {
+        if plan.depth[k] >= 0 && plan.depth[k] <= d {
+            break;
+        }
+        if matches!(code.ops[k], Op::InitProp(_)) && plan.depth[k] == d + 2 {
+            n += 1;
+        }
+    }
+    n.min(64)
+}
+
+pub fn build(code: &FuncCode, plan: &Plan, sites: &SiteAddrs) -> R<Graph> {
+    if plan.env_mode {
+        return unsupported("env mode");
+    }
+    if matches!(code.kind, ClosureKind::DerivedConstructor) || code.args_slot.is_some() || code.has_fields {
+        return unsupported("function kind");
+    }
+    if code.ops.len() > 20000 {
+        return unsupported("too large");
+    }
+    let mut rank = Vec::with_capacity(code.ops.len());
+    let (mut c, mut gl, mut p) = (0, 0, 0);
+    for op in &code.ops {
+        rank.push((c, gl, p));
+        match op {
+            Op::Call(_) => c += 1,
+            Op::GetGlobal(_) => gl += 1,
+            Op::GetProp(_) | Op::SetProp(_) | Op::InitProp(_) => p += 1,
+            _ => {}
+        }
+    }
+    let g = Graph::new();
+    let entry = g.entry;
+    let mut b = Builder {
+        code,
+        plan,
+        sites,
+        g,
+        blocks: HashMap::new(),
+        cur: entry,
+        locals: Vec::new(),
+        stack: Vec::new(),
+        nl: plan.locals.len(),
+        force: overture_base::options().ssa_force_exit > 0,
+        consts: HashMap::new(),
+        args: HashMap::new(),
+        rank,
+        pending: Vec::new(),
+    };
+    b.consts.insert(UNDEFINED_BITS, b.g.undef);
+    b.run()?;
+    Ok(b.g)
+}
+
+impl<'a> Builder<'a> {
+    fn konst(&mut self, bits: u64) -> Edge {
+        if let Some(n) = self.consts.get(&bits) {
+            return Edge::of(*n);
+        }
+        let n = self.g.add_node(self.g.entry, Kind::Const(bits), vec![], 0);
+        self.consts.insert(bits, n);
+        Edge::of(n)
+    }
+
+    fn arg(&mut self, i: u32) -> Edge {
+        if let Some(n) = self.args.get(&i) {
+            return Edge::of(*n);
+        }
+        let n = self.g.add_node(self.g.entry, Kind::Arg(i), vec![], 0);
+        self.args.insert(i, n);
+        Edge::of(n)
+    }
+
+    fn state(&mut self, pc: usize) -> FsId {
+        let mut slots = self.locals.clone();
+        slots.extend(self.stack.iter().copied());
+        self.g.add_state(pc as u32, self.nl, slots)
+    }
+
+    fn catch_state(&mut self, pc: usize) -> Option<FsId> {
+        let ts = self.plan.try_at.get(pc).copied().flatten()?;
+        let Op::TryStart(t) = self.code.ops[ts] else { return None };
+        let t = t as usize;
+        let d = self.plan.depth[ts].max(0) as usize;
+        let scopes = &self.plan.scopes[t];
+        let undef = Edge::of(self.g.undef);
+        let mut slots: Vec<Edge> = (0..self.nl).map(|l| if scopes.contains(&self.plan.locals[l].sid) { self.locals[l] } else { undef }).collect();
+        slots.extend(self.stack[..d.min(self.stack.len())].iter().copied());
+        slots.push(Edge::of(self.g.exc));
+        Some(self.g.add_state(t as u32, self.nl, slots))
+    }
+
+    fn emit(&mut self, pc: usize, kind: Kind, kids: Vec<Edge>) -> NodeId {
+        let throws = kind.may_throw() && kind != Kind::Tick;
+        let exits = kind.exits();
+        let n = self.g.add_node(self.cur, kind, kids, pc as u32);
+        if throws {
+            self.g.nodes[n.idx()].cfs = self.catch_state(pc);
+        }
+        if exits {
+            let f = self.state(pc);
+            self.g.nodes[n.idx()].fs = Some(f);
+        }
+        n
+    }
+
+    fn push(&mut self, n: NodeId) {
+        self.stack.push(Edge::of(n));
+    }
+
+    fn pop(&mut self) -> R<Edge> {
+        self.stack.pop().ok_or_else(|| "stack underflow".to_string())
+    }
+
+    fn popn(&mut self, k: usize) -> R<Vec<Edge>> {
+        if self.stack.len() < k {
+            return Err("stack underflow".into());
+        }
+        Ok(self.stack.split_off(self.stack.len() - k))
+    }
+
+    fn peek(&self, k: usize) -> Edge {
+        self.stack[self.stack.len() - 1 - k]
+    }
+
+    fn target_args(&self, t: usize) -> R<Vec<Edge>> {
+        let d = self.plan.depth.get(t).copied().unwrap_or(-1);
+        if d < 0 || d as usize != self.stack.len() {
+            return Err(format!("depth mismatch at jump to {t}: {} vs {d}", self.stack.len()));
+        }
+        let mut v = self.locals.clone();
+        v.extend(self.stack.iter().copied());
+        Ok(v)
+    }
+
+    fn target(&mut self, t: usize) -> R<Target> {
+        let block = *self.blocks.get(&t).ok_or_else(|| format!("no block at {t}"))?;
+        let args = self.target_args(t)?;
+        self.pending.push(t);
+        Ok(Target { block, args })
+    }
+
+    fn finish(&mut self, term: Term) {
+        self.g.blocks[self.cur.idx()].term = term;
+    }
+
+    fn known_nonempty(&self, e: Edge) -> bool {
+        match self.g.kind(e.node()) {
+            Kind::Param => false,
+            Kind::Const(b) => *b != EMPTY_BITS,
+            _ => true,
+        }
+    }
+
+    fn known_number(&self, e: Edge) -> bool {
+        self.g.ty(e.node()).within(SpecType::NUMBER)
+    }
+
+    fn run(&mut self) -> R<()> {
+        let code = self.code;
+        let plan = self.plan;
+        let n = code.ops.len();
+        for pc in 0..n {
+            if plan.leaders[pc] && plan.depth[pc] >= 0 {
+                let blk = self.g.add_block(Some(pc as u32));
+                for _ in 0..self.nl + plan.depth[pc] as usize {
+                    self.g.add_param(blk);
+                }
+                self.blocks.insert(pc, blk);
+            }
+        }
+        let entry = self.g.entry;
+        self.cur = entry;
+        let undef = Edge::of(self.g.undef);
+        self.locals = vec![undef; self.nl];
+        self.stack.clear();
+        for l in 0..self.nl {
+            if plan.locals[l].sid == FN_SID && plan.locals[l].tdz {
+                self.locals[l] = self.konst(EMPTY_BITS);
+            }
+        }
+        let specials: [(Option<u32>, u8); 5] = [(code.this_slot, 0), (code.new_target_slot, 1), (code.func_slot, 2), (code.self_slot, 2), (code.home_slot, 3)];
+        for (slot, kind) in specials {
+            if let Some(s) = slot {
+                let l = plan.base[&FN_SID] + s as usize;
+                let v = self.emit(0, Kind::Special(kind), vec![]);
+                self.locals[l] = Edge::of(v);
+            }
+        }
+        let t = self.target(0)?;
+        self.finish(Term::Jump(t));
+        let mut done = std::collections::HashSet::new();
+        while let Some(s) = self.pending.pop() {
+            if !done.insert(s) {
+                continue;
+            }
+            let blk = self.blocks[&s];
+            self.cur = blk;
+            let params = self.g.blocks[blk.idx()].params.clone();
+            self.locals = params[..self.nl].iter().map(|p| Edge::of(*p)).collect();
+            self.stack = params[self.nl..].iter().map(|p| Edge::of(*p)).collect();
+            let mut pc = s;
+            loop {
+                if pc >= n {
+                    return Err("fell off the end".into());
+                }
+                if pc != s && plan.leaders[pc] {
+                    let t = self.target(pc)?;
+                    self.finish(Term::Jump(t));
+                    break;
+                }
+                if self.op(pc)? {
+                    break;
+                }
+                pc += 1;
+            }
+        }
+        self.g.remove_unreachable();
+        for b in self.g.live_blocks() {
+            if let Term::Jump(t) = &self.g.blocks[b.idx()].term {
+                let tb = t.block;
+                if let (Some(a), Some(c)) = (self.g.blocks[b.idx()].pc, self.g.blocks[tb.idx()].pc) {
+                    if c <= a {
+                        self.g.blocks[tb.idx()].loop_head = true;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn fall(&mut self, pc: usize, cond: NodeId, slow: Target) -> R<bool> {
+        if self.plan.leaders.get(pc + 1).copied().unwrap_or(false) {
+            let ft = self.target(pc + 1)?;
+            self.finish(Term::Branch { cond: Edge::of(cond), t: ft, f: slow });
+            return Ok(true);
+        }
+        let cont = self.g.add_block(Some(pc as u32 + 1));
+        self.finish(Term::Branch { cond: Edge::of(cond), t: Target { block: cont, args: Vec::new() }, f: slow });
+        self.cur = cont;
+        Ok(false)
+    }
+
+    fn exit_here(&mut self, pc: usize) {
+        let f = self.state(pc);
+        self.finish(Term::Exit(f));
+    }
+
+    fn check_empty(&mut self, pc: usize, v: Edge) -> bool {
+        if self.known_nonempty(v) {
+            return false;
+        }
+        if self.g.konst(v.node()) == Some(EMPTY_BITS) {
+            self.exit_here(pc);
+            return true;
+        }
+        self.emit(pc, Kind::CheckNotEmpty, vec![v]);
+        false
+    }
+
+    fn check_num(&mut self, pc: usize, v: Edge) {
+        if self.known_number(v) {
+            return;
+        }
+        let r = Edge::of(self.emit(pc, Kind::CheckNum, vec![v]));
+        for e in self.locals.iter_mut().chain(self.stack.iter_mut()) {
+            if e.node() == v.node() {
+                *e = r;
+            }
+        }
+    }
+
+    fn hint_num(&self, pc: usize) -> bool {
+        self.sites.hints.get(pc).is_some_and(|h| *h & HINT_NUM != 0 && *h & crate::plan::HINT_OTHER == 0)
+    }
+
+    fn site(&self, v: &[usize], k: usize, what: &str) -> R<u64> {
+        v.get(k).map(|a| *a as u64).ok_or_else(|| format!("{what} site missing"))
+    }
+
+    fn force_point(&mut self, pc: usize, op: &Op) {
+        if !self.force {
+            return;
+        }
+        let interesting = matches!(
+            op,
+            Op::Call(_) | Op::New(_) | Op::GetProp(_) | Op::SetProp(_) | Op::GetElem | Op::SetElem | Op::GetGlobal(_) | Op::Return | Op::Add | Op::Sub | Op::Mul | Op::Lt | Op::Le | Op::Gt | Op::Ge | Op::StrictEq | Op::SetVar(..) | Op::InitVar(..) | Op::JumpIfFalse(_) | Op::JumpIfTrue(_)
+        ) || matches!(op, Op::Jump(t) if (*t as usize) <= pc);
+        if interesting {
+            self.emit(pc, Kind::ForcePoint, vec![]);
+        }
+    }
+
+    fn binop_code(op: &Op) -> Option<u8> {
+        Some(match op {
+            Op::Add => 0,
+            Op::Sub => 1,
+            Op::Mul => 2,
+            Op::Div => 3,
+            Op::Mod => 4,
+            Op::Exp => 5,
+            Op::BitAnd => 6,
+            Op::BitOr => 7,
+            Op::BitXor => 8,
+            Op::Shl => 9,
+            Op::Shr => 10,
+            Op::UShr => 11,
+            _ => return None,
+        })
+    }
+
+    fn cmp_code(op: &Op) -> Option<u8> {
+        Some(match op {
+            Op::Eq => 0,
+            Op::Ne => 1,
+            Op::StrictEq => 2,
+            Op::StrictNe => 3,
+            Op::Lt => 4,
+            Op::Le => 5,
+            Op::Gt => 6,
+            Op::Ge => 7,
+            _ => return None,
+        })
+    }
+
+    fn op(&mut self, pc: usize) -> R<bool> {
+        let code = self.code;
+        let plan = self.plan;
+        let op = &code.ops[pc];
+        self.force_point(pc, op);
+        match op {
+            Op::Nop | Op::CopyScope | Op::TryEnd => {}
+            Op::TryStart(_) => {
+                let t = self.target(pc + 1)?;
+                self.finish(Term::Jump(t));
+                return Ok(true);
+            }
+            Op::Undefined => {
+                let c = self.konst(UNDEFINED_BITS);
+                self.stack.push(c);
+            }
+            Op::Null => {
+                let c = self.konst(NULL_BITS);
+                self.stack.push(c);
+            }
+            Op::True | Op::False => {
+                let c = self.konst((T_BOOL << TAG_SHIFT) | matches!(op, Op::True) as u64);
+                self.stack.push(c);
+            }
+            Op::Num(x) => {
+                let c = self.konst(overture_engine::value::Value::Num(*x).to_bits());
+                self.stack.push(c);
+            }
+            Op::Str(i) => {
+                let v = self.emit(pc, Kind::Str(*i), vec![]);
+                self.push(v);
+            }
+            Op::Pop => {
+                self.pop()?;
+            }
+            Op::Dup => {
+                let v = self.peek(0);
+                self.stack.push(v);
+            }
+            Op::Dup2 => {
+                let (a, b) = (self.peek(1), self.peek(0));
+                self.stack.push(a);
+                self.stack.push(b);
+            }
+            Op::Swap => {
+                let n = self.stack.len();
+                self.stack.swap(n - 1, n - 2);
+            }
+            Op::Rot3 | Op::Rot4 | Op::Bury(_) => {
+                let k = match op {
+                    Op::Rot3 => 2,
+                    Op::Rot4 => 3,
+                    Op::Bury(n) => *n as usize,
+                    _ => 0,
+                };
+                let v = self.pop()?;
+                let at = self.stack.len().checked_sub(k).ok_or("stack underflow")?;
+                self.stack.insert(at, v);
+            }
+            Op::Pick(k) => {
+                let v = self.peek(*k as usize);
+                self.stack.push(v);
+            }
+            Op::GetArg(i) => {
+                let v = self.arg(*i);
+                self.stack.push(v);
+            }
+            Op::LoadThis => {
+                let v = self.emit(pc, Kind::LoadThis, vec![]);
+                self.push(v);
+            }
+            Op::GetVar(h, s) => match local_of(plan, pc, *h, *s) {
+                Some(l) => {
+                    let v = self.locals[l];
+                    if plan.locals[l].tdz && self.check_empty(pc, v) {
+                        return Ok(true);
+                    }
+                    self.stack.push(v);
+                }
+                None => {
+                    let hops = match crate::plan::resolve(&plan.scopes[pc], *h) {
+                        Err(x) => x,
+                        Ok(_) => return Err("bad outer".into()),
+                    };
+                    let v = self.emit(pc, Kind::GetOuter(hops, *s), vec![]);
+                    self.push(v);
+                }
+            },
+            Op::SetVar(h, s) | Op::InitVar(h, s) => {
+                let init = matches!(op, Op::InitVar(..));
+                match local_of(plan, pc, *h, *s) {
+                    Some(l) => {
+                        if !init && plan.locals[l].tdz {
+                            let old = self.locals[l];
+                            if self.check_empty(pc, old) {
+                                return Ok(true);
+                            }
+                        }
+                        let v = self.pop()?;
+                        self.locals[l] = v;
+                    }
+                    None => {
+                        if init {
+                            return unsupported("outer init");
+                        }
+                        let hops = match crate::plan::resolve(&plan.scopes[pc], *h) {
+                            Err(x) => x,
+                            Ok(_) => return Err("bad outer".into()),
+                        };
+                        let v = self.pop()?;
+                        self.emit(pc, Kind::SetOuter(hops, *s), vec![v]);
+                    }
+                }
+            }
+            Op::BindThis(h, s) => {
+                let v = self.peek(0);
+                match local_of(plan, pc, *h, *s) {
+                    Some(l) => self.locals[l] = v,
+                    None => return unsupported("outer bind"),
+                }
+            }
+            Op::PushScope(_) => {
+                for l in 0..self.nl {
+                    if plan.locals[l].sid == pc {
+                        self.locals[l] = if plan.locals[l].tdz { self.konst(EMPTY_BITS) } else { Edge::of(self.g.undef) };
+                    }
+                }
+            }
+            Op::PopScope => {
+                let sid = *plan.scopes[pc].last().ok_or("scope underflow")?;
+                for l in 0..self.nl {
+                    if plan.locals[l].sid == sid {
+                        self.locals[l] = Edge::of(self.g.undef);
+                    }
+                }
+            }
+            Op::Closure(i) => {
+                let v = self.emit(pc, Kind::Closure(*i), vec![]);
+                self.push(v);
+            }
+            Op::NewObject => {
+                let w = literal_width(code, plan, pc) as u32;
+                let v = self.emit(pc, Kind::NewObject(w), vec![]);
+                self.push(v);
+            }
+            Op::NewArray => {
+                let v = self.emit(pc, Kind::NewArray, vec![]);
+                self.push(v);
+            }
+            Op::ArrayPush | Op::ArrayPushPriv => {
+                let v = self.pop()?;
+                let a = self.peek(0);
+                self.emit(pc, Kind::ArrayPush, vec![a, v]);
+            }
+            Op::InitProp(idx) => {
+                let site = self.site(&self.sites.props, self.rank[pc].2, "prop")?;
+                let v = self.pop()?;
+                let o = self.peek(0);
+                self.emit(pc, Kind::InitProp { idx: *idx, site }, vec![o, v]);
+            }
+            Op::GetGlobal(idx) => {
+                let site = self.site(&self.sites.globals, self.rank[pc].1, "global")?;
+                let v = self.emit(pc, Kind::GetGlobal { idx: *idx, site }, vec![]);
+                self.push(v);
+            }
+            Op::SetGlobal(idx) => {
+                let v = self.pop()?;
+                self.emit(pc, Kind::SetGlobal(*idx), vec![v]);
+            }
+            Op::GetProp(idx) => {
+                let site = self.site(&self.sites.props, self.rank[pc].2, "prop")?;
+                let o = self.pop()?;
+                let v = self.emit(pc, Kind::GetProp { idx: *idx, site }, vec![o]);
+                self.push(v);
+            }
+            Op::SetProp(idx) => {
+                let site = self.site(&self.sites.props, self.rank[pc].2, "prop")?;
+                let kids = self.popn(2)?;
+                let r = self.emit(pc, Kind::SetProp { idx: *idx, site }, kids);
+                self.push(r);
+            }
+            Op::GetElem => {
+                let kids = self.popn(2)?;
+                let r = self.emit(pc, Kind::GetElem, kids);
+                self.push(r);
+            }
+            Op::SetElem => {
+                let kids = self.popn(3)?;
+                let r = self.emit(pc, Kind::SetElem, kids);
+                self.push(r);
+            }
+            Op::Add | Op::Sub | Op::Mul | Op::Div | Op::Mod | Op::Exp | Op::BitAnd | Op::BitOr | Op::BitXor | Op::Shl | Op::Shr | Op::UShr => {
+                let c = Self::binop_code(op).unwrap();
+                let (a, b) = (self.peek(1), self.peek(0));
+                let both = self.known_number(a) && self.known_number(b);
+                if c <= 3 && (both || self.hint_num(pc)) {
+                    self.check_num(pc, a);
+                    self.check_num(pc, b);
+                    let kids = self.popn(2)?;
+                    let r = self.emit(pc, Kind::NumBinop(c), kids);
+                    self.push(r);
+                } else {
+                    let kids = self.popn(2)?;
+                    let r = self.emit(pc, Kind::Binop(c), kids);
+                    self.push(r);
+                }
+            }
+            Op::Lt | Op::Le | Op::Gt | Op::Ge | Op::Eq | Op::Ne | Op::StrictEq | Op::StrictNe => {
+                let c = Self::cmp_code(op).unwrap();
+                let (a, b) = (self.peek(1), self.peek(0));
+                let both = self.known_number(a) && self.known_number(b);
+                if both || (self.hint_num(pc) && c >= 4) {
+                    self.check_num(pc, a);
+                    self.check_num(pc, b);
+                    let kids = self.popn(2)?;
+                    let r = self.emit(pc, Kind::NumCmp(c), kids);
+                    self.push(r);
+                } else {
+                    let kids = self.popn(2)?;
+                    let r = self.emit(pc, Kind::Cmp(c), kids);
+                    self.push(r);
+                }
+            }
+            Op::Neg | Op::Plus | Op::BitNot | Op::Typeof | Op::Inc | Op::Dec | Op::ToNumeric => {
+                let c = match op {
+                    Op::Neg => 0,
+                    Op::Plus => 1,
+                    Op::BitNot => 3,
+                    Op::Typeof => 4,
+                    Op::Inc => 5,
+                    Op::Dec => 6,
+                    _ => 7,
+                };
+                let a = self.pop()?;
+                let r = self.emit(pc, Kind::Unop(c), vec![a]);
+                self.push(r);
+            }
+            Op::Not => {
+                let a = self.pop()?;
+                let r = self.emit(pc, Kind::Not, vec![a]);
+                self.push(r);
+            }
+            Op::Jump(t) => {
+                let t = *t as usize;
+                if t <= pc {
+                    self.emit(pc, Kind::Tick, vec![]);
+                }
+                let tg = self.target(t)?;
+                self.finish(Term::Jump(tg));
+                return Ok(true);
+            }
+            Op::JumpIfFalse(t) | Op::JumpIfTrue(t) => {
+                let c = self.pop()?;
+                let cond = self.emit(pc, Kind::Truthy, vec![c]);
+                let jt = self.target(*t as usize)?;
+                let ft = self.target(pc + 1)?;
+                let (t1, f1) = if matches!(op, Op::JumpIfTrue(_)) { (jt, ft) } else { (ft, jt) };
+                self.finish(Term::Branch { cond: Edge::of(cond), t: t1, f: f1 });
+                return Ok(true);
+            }
+            Op::JumpIfFalseKeep(t) | Op::JumpIfTrueKeep(t) | Op::JumpIfNotNullishKeep(t) | Op::JumpIfNotUndefinedKeep(t) => {
+                let v = self.peek(0);
+                let kind = match op {
+                    Op::JumpIfFalseKeep(_) | Op::JumpIfTrueKeep(_) => Kind::Truthy,
+                    Op::JumpIfNotNullishKeep(_) => Kind::IsNullish,
+                    _ => Kind::IsUndef,
+                };
+                let cond = self.emit(pc, kind, vec![v]);
+                let keep = self.target(*t as usize)?;
+                self.pop()?;
+                let fall = self.target(pc + 1)?;
+                let (t1, f1) = if matches!(op, Op::JumpIfTrueKeep(_)) { (keep, fall) } else { (fall, keep) };
+                self.finish(Term::Branch { cond: Edge::of(cond), t: t1, f: f1 });
+                return Ok(true);
+            }
+            Op::Call(argc) => {
+                let site = self.site(&self.sites.calls, self.rank[pc].0, "call")?;
+                let kids = self.popn(*argc as usize + 2)?;
+                let r = self.emit(pc, Kind::Call { argc: *argc, site }, kids);
+                self.push(r);
+            }
+            Op::New(argc) => {
+                let kids = self.popn(*argc as usize + 1)?;
+                let r = self.emit(pc, Kind::New(*argc), kids);
+                self.push(r);
+            }
+            Op::Return => {
+                let v = self.pop()?;
+                self.finish(Term::Return(v));
+                return Ok(true);
+            }
+            Op::Throw => {
+                let cfs = self.catch_state(pc);
+                let v = self.pop()?;
+                self.finish(Term::Throw { v, cfs });
+                return Ok(true);
+            }
+            Op::GuardCall(tidx, argc, slow) => {
+                let want = *self.sites.codes.get(*tidx as usize).ok_or("guard target missing")? as u64;
+                let callee = self.peek(*argc as usize + 1);
+                let cond = self.emit(pc, Kind::GuardCode(want), vec![callee]);
+                let st = self.target(*slow as usize)?;
+                return self.fall(pc, cond, st);
+            }
+            Op::GuardFn(tidx, slow) | Op::GuardProp(tidx, slow) => {
+                let v = self.peek(0);
+                let kind = if matches!(op, Op::GuardFn(..)) {
+                    Kind::GuardCode(*self.sites.codes.get(*tidx as usize).ok_or("guard target missing")? as u64)
+                } else {
+                    Kind::GuardProp(*tidx)
+                };
+                let cond = self.emit(pc, kind, vec![v]);
+                self.pop()?;
+                let st = self.target(*slow as usize)?;
+                return self.fall(pc, cond, st);
+            }
+            _ => match crate::plan::generic_effect(op) {
+                Some((pops, pushes)) => {
+                    if pops > 255 || pushes > 255 {
+                        return unsupported("wide generic op");
+                    }
+                    let kids = self.popn(pops)?;
+                    let gnode = self.emit(pc, Kind::Generic { pc: pc as u32, pops: pops as u8, pushes: pushes as u8 }, kids);
+                    if pushes == 1 {
+                        self.push(gnode);
+                    } else {
+                        for i in 0..pushes {
+                            let p = self.g.add_node(self.cur, Kind::Proj(i as u8), vec![Edge::of(gnode)], pc as u32);
+                            self.push(p);
+                        }
+                    }
+                }
+                None => return unsupported(format!("{op:?}")),
+            },
+        }
+        Ok(false)
+    }
+}

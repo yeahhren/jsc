@@ -19,12 +19,113 @@ pub struct Jit<'a> {
     pub counter: &'a mut usize,
 }
 
+pub mod build;
+pub mod ir;
+pub mod lower;
+pub mod passes;
+
 pub fn wanted(code: &FuncCode) -> bool {
     let o = overture_base::options();
     if !(o.ssa_enabled || o.ssa_landing_test) {
         return false;
     }
-    o.ssa_only.is_empty() || o.ssa_only.iter().any(|n| *n == code.name.to_string())
+    let name = code.name.to_string();
+    if o.ssa_off.iter().any(|n| *n == name) {
+        return false;
+    }
+    o.ssa_only.is_empty() || o.ssa_only.iter().any(|n| *n == name)
+}
+
+fn dump_on(what: &str, name: &str) -> bool {
+    let o = overture_base::options();
+    o.ssa_dump.iter().any(|d| d == what || d == "all" || d == name)
+}
+
+fn state_pcs(g: &ir::Graph) -> Vec<usize> {
+    let mut pcs = Vec::new();
+    for b in g.live_blocks() {
+        let blk = g.block(b);
+        for &n in &blk.insts {
+            let node = g.node(n);
+            for f in [node.fs, node.cfs].into_iter().flatten() {
+                pcs.push(g.states[f.0 as usize].pc as usize);
+            }
+        }
+        if let Some(f) = blk.term.fs() {
+            pcs.push(g.states[f.0 as usize].pc as usize);
+        }
+    }
+    pcs.sort_unstable();
+    pcs.dedup();
+    pcs
+}
+
+pub fn build_graph(fc: &FuncCode, plan: &crate::plan::Plan, sites: &SiteAddrs) -> Result<ir::Graph> {
+    let name = fc.name.to_string();
+    let verify = overture_base::options().ssa_verify;
+    let mut g = build::build(fc, plan, sites).map_err(|e| anyhow!(e))?;
+    if dump_on("build", &name) {
+        eprintln!("{}", ir::print::print(&g, &format!("{name} after build")));
+    }
+    if verify {
+        ir::verify::verify(&g).map_err(|e| anyhow!("verify after build: {e}"))?;
+    }
+    passes::simplify::prune_params(&mut g);
+    if verify {
+        ir::verify::verify(&g).map_err(|e| anyhow!("verify after prune: {e}"))?;
+    }
+    passes::types::infer(&mut g);
+    passes::types::specialize(&mut g);
+    passes::types::infer(&mut g);
+    if dump_on("types", &name) {
+        eprintln!("{}", ir::print::print(&g, &format!("{name} after types")));
+    }
+    if verify {
+        ir::verify::verify(&g).map_err(|e| anyhow!("verify after types: {e}"))?;
+    }
+    passes::rc::run(&mut g);
+    if dump_on("rc", &name) {
+        eprintln!("{}", ir::print::print(&g, &format!("{name} after rc")));
+    }
+    if verify {
+        ir::verify::verify(&g).map_err(|e| anyhow!("verify after rc: {e}"))?;
+    }
+    Ok(g)
+}
+
+fn define_ssa(j: &mut Jit, g: &ir::Graph, plan: &crate::plan::Plan, land: FuncId, ctx_code: Option<usize>) -> Result<FuncId> {
+    *j.counter += 1;
+    let id = j.module.declare_function(&format!("ov_ssa_{}", j.counter), Linkage::Local, &emit::fast_sig(j.cc))?;
+    j.ctx.clear();
+    if crate::pcmap::enabled() {
+        crate::pcmap::start(j.ctx);
+    }
+    j.ctx.func.signature = emit::fast_sig(j.cc);
+    let frontend = j.frontend;
+    let lay = lower::Layout::new(plan);
+    {
+        let mut b = FunctionBuilder::new(&mut j.ctx.func, j.fbc);
+        let mut hrefs = HashMap::new();
+        for (name, fid) in j.helpers.iter() {
+            hrefs.insert(*name, j.module.declare_func_in_func(*fid, b.func));
+        }
+        let lref = j.module.declare_func_in_func(land, b.func);
+        let mut lw = lower::Lower::new(b, g, &lay, hrefs, lref, ctx_code);
+        lw.run();
+        lw.b.finalize(frontend);
+    }
+    if overture_base::options().dumps("ir") {
+        eprintln!("{}", j.ctx.func.display());
+    }
+    crate::absolute_symbols(j.module.isa(), &mut j.ctx.func);
+    j.module.define_function(id, j.ctx).map_err(|e| anyhow!("ssa codegen failed: {e:?}"))?;
+    if crate::pcmap::enabled() {
+        if let Some(c) = j.ctx.compiled_code() {
+            crate::pcmap::record(id, crate::pcmap::unit_of(&j.ctx.func, c));
+        }
+    }
+    j.module.clear_context(j.ctx);
+    Ok(id)
 }
 
 fn loop_heads(code: &FuncCode) -> Vec<usize> {
@@ -99,5 +200,16 @@ pub fn compile_jit(j: &mut Jit, fc: &FuncCode, sites: &SiteAddrs, owner: usize, 
         register(j, land, owner, true, outer);
         return Ok(register(j, tr, owner, false, outer));
     }
-    Err(anyhow!("ssa tier not available"))
+    let plan = crate::plan::build_with(fc, &sites.hints).ok_or_else(|| anyhow!("no plan"))?;
+    let g = build_graph(fc, &plan, sites)?;
+    let pcs = state_pcs(&g);
+    let land = define_landing(j, fc, sites, pcs.clone())?;
+    let id = define_ssa(j, &g, &plan, land, sites.code_ptr)?;
+    if overture_base::log::enabled(overture_base::log::Level::Debug, "ssa") {
+        let live = g.nodes.iter().filter(|n| !n.dead).count();
+        overture_base::log::debug("ssa", format_args!("compiled {} nodes={} blocks={} exits={}", fc.name.to_string(), live, g.live_blocks().len(), pcs.len()));
+    }
+    j.module.finalize_definitions()?;
+    register(j, land, owner, true, outer);
+    Ok(register(j, id, owner, false, outer))
 }
