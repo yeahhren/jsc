@@ -645,6 +645,26 @@ pub unsafe extern "C" fn ov_f_env_enter(vm: *mut Vm, ctx: *const FastCtx, out: *
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn ov_f_derived_ret_env(vm: *mut Vm, ctx: *const FastCtx, out: *mut Value, cur: usize, exc: *mut Value) -> u32 {
+    let c = code(ctx);
+    let mut e = (*env_borrowed(cur)).clone();
+    loop {
+        if Rc::ptr_eq(&e.borrow().layout, &c.fn_layout) {
+            break;
+        }
+        match e.parent() {
+            Some(p) => e = p,
+            None => break,
+        }
+    }
+    let this = match c.this_slot {
+        Some(s) => e.get(s as usize),
+        None => Value::Empty,
+    };
+    ov_f_derived_ret(vm, out, &this, exc)
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn ov_f_derived_ret(vm: *mut Vm, out: *mut Value, this: *const Value, exc: *mut Value) -> u32 {
     let v = std::ptr::read(out);
     let r: JsResult<Value> = if v.is_object() {
@@ -925,6 +945,7 @@ fn symbols_core() -> Vec<(&'static str, usize)> {
         ("ov_f_op", ov_f_op as *const () as usize),
         ("ov_f_restargs", ov_f_restargs as *const () as usize),
         ("ov_f_derived_ret", ov_f_derived_ret as *const () as usize),
+        ("ov_f_derived_ret_env", ov_f_derived_ret_env as *const () as usize),
         ("ov_f_gen_drop", ov_f_gen_drop as *const () as usize),
         ("ov_f_clone", ov_f_clone as usize),
         ("ov_f_drop", ov_f_drop as usize),

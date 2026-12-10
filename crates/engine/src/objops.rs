@@ -94,6 +94,16 @@ impl Vm {
             let mut seen: rustc_hash::FxHashSet<PropKey> = rustc_hash::FxHashSet::default();
             let mut cur = Some(obj.clone());
             while let Some(o) = cur {
+                let barren = {
+                    let d = o.borrow();
+                    d.proto.is_none()
+                        && matches!(d.class, Class::Ordinary)
+                        && d.props.no_indexed()
+                        && (0..d.props.named_count()).all(|i| d.props.get_index(i).map_or(true, |(k, p)| k.is_symbol() || !p.enumerable()))
+                };
+                if barren {
+                    break;
+                }
                 for k in self.own_keys(&o)? {
                     if k.is_symbol() || !seen.insert(k.clone()) {
                         continue;

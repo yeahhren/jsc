@@ -52,6 +52,27 @@ pub fn native_object(root: &Rc<FuncCode>, image: &[u8], inline_targets: &[Vec<us
     for (i, ok) in definable.iter().enumerate() {
         if !*ok {
             overture_base::log::debug("aot", format_args!("fn#{i} {} is not natively definable (interpreted)", all[i].name.to_string()));
+            let mut why: Vec<String> = Vec::new();
+            let c = &all[i];
+            if c.args_slot.is_some() {
+                why.push("args_slot".into());
+            }
+            if c.has_fields && c.kind != overture_engine::object::ClosureKind::ClassConstructor {
+                why.push("has_fields".into());
+            }
+            if !matches!(c.kind, overture_engine::object::ClosureKind::Normal | overture_engine::object::ClosureKind::Arrow | overture_engine::object::ClosureKind::Method | overture_engine::object::ClosureKind::ClassConstructor | overture_engine::object::ClosureKind::DerivedConstructor) {
+                why.push(format!("kind={:?}", c.kind));
+            }
+            for o in c.ops.iter() {
+                if crate::fast::plan::effect(o).is_none() {
+                    let n = format!("{o:?}");
+                    let n = n.split('(').next().unwrap_or("").to_string();
+                    if !why.contains(&n) {
+                        why.push(n);
+                    }
+                }
+            }
+            overture_base::log::debug("aot", format_args!("  blockers: {why:?}"));
             for (pc, o) in all[i].ops.iter().enumerate() {
                 overture_base::log::debug("aot", format_args!("  {pc}: {o:?}"));
             }

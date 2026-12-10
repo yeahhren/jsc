@@ -53,10 +53,12 @@ pub fn generic_effect(op: &Op) -> Option<(usize, usize)> {
         Rot4 => (4, 4),
         Bury(n) => (*n as usize + 1, *n as usize + 1),
         Pick(n) => (*n as usize + 1, *n as usize + 2),
+        SetHome(d) => (*d as usize + 1, *d as usize + 1),
         NewObject | NewArray | RegExp(..) | BigInt(_) | TemplateObject(_) | TypeofGlobal(_) => (0, 1),
         ArrayPush | ArrayPushPriv | ArraySpread | InitProp(_) | InitGetter(_) | InitSetter(_) | InitProto | ObjectSpread => (2, 1),
         NewArrayCap | ArrayHole | DeleteProp(_) | ToPropertyKey | ToStr | CheckObjectCoercible => (1, 1),
-        InitElem | InitGetterElem | InitSetterElem | DeleteElem => (3, 1),
+        InitElem | InitGetterElem | InitSetterElem => (3, 1),
+        DeleteElem => (2, 1),
         ToPropertyKeyOf | SetFunctionNameElem => (2, 2),
         CopyRest(n) => (*n as usize + 1, 1),
         DeclareGlobalLex(..) | CheckGlobalLex(_) | CheckGlobalVar(_) | CheckGlobalFunc(_) | DeclareGlobalVar(_) => (0, 0),
@@ -276,17 +278,24 @@ pub fn build(code: &FuncCode) -> Option<Plan> {
     build_with(code, &[])
 }
 
+fn fail(line: u32, name: &str) -> Option<Plan> {
+    if std::env::var_os("OV_PLAN_FAIL").is_some() {
+        eprintln!("plan-fail line {line} {name}");
+    }
+    None
+}
+
 pub fn build_with(code: &FuncCode, hints: &[u8]) -> Option<Plan> {
     match code.kind {
         ClosureKind::Normal | ClosureKind::Arrow | ClosureKind::Method | ClosureKind::ClassConstructor | ClosureKind::DerivedConstructor => {}
-        _ => return None,
+        _ => return fail(line!(), &code.name.to_string()),
     }
     if code.args_slot.is_some() || (code.has_fields && code.kind != ClosureKind::ClassConstructor) {
-        return None;
+        return fail(line!(), &code.name.to_string());
     }
     let n = code.ops.len();
     if n == 0 {
-        return None;
+        return fail(line!(), &code.name.to_string());
     }
     let mut depth = vec![-1i32; n];
     let mut scopes: Vec<Vec<usize>> = vec![Vec::new(); n];
@@ -309,10 +318,10 @@ pub fn build_with(code: &FuncCode, hints: &[u8]) -> Option<Plan> {
     let mut max_depth = 0usize;
     while let Some(pc) = work.pop() {
         let op = &code.ops[pc];
-        let (pops, pushes) = effect(op)?;
+        let Some((pops, pushes)) = effect(op) else { return fail(line!(), &code.name.to_string()) };
         let d = depth[pc] as usize;
         if d < pops {
-            return None;
+            return fail(line!(), &code.name.to_string());
         }
         let nd = d - pops + pushes;
         max_depth = max_depth.max(nd).max(d);
@@ -322,7 +331,7 @@ pub fn build_with(code: &FuncCode, hints: &[u8]) -> Option<Plan> {
             Op::TryStart(_) => hc.push(pc),
             Op::TryEnd => {
                 if hc.pop().is_none() {
-                    return None;
+                    return fail(line!(), &code.name.to_string());
                 }
             }
             Op::PushScope(l) => {
@@ -337,23 +346,23 @@ pub fn build_with(code: &FuncCode, hints: &[u8]) -> Option<Plan> {
             }
             Op::PopScope => {
                 if sc.len() <= 1 {
-                    return None;
+                    return fail(line!(), &code.name.to_string());
                 }
                 sc.pop();
             }
             Op::GetVar(h, s) | Op::SetVar(h, s) | Op::InitVar(h, s) => {
                 if let Ok(sid) = resolve(&sc, *h) {
                     let b = *base.get(&sid)?;
-                    let total = if sid == FN_SID { fn_slots } else { code.layouts[match &code.ops[sid] { Op::PushScope(l) => *l as usize, _ => return None }].names.len() };
+                    let total = if sid == FN_SID { fn_slots } else { code.layouts[match &code.ops[sid] { Op::PushScope(l) => *l as usize, _ => return fail(line!(), &code.name.to_string()) }].names.len() };
                     let _ = b;
                     if *s as usize >= total {
-                        return None;
+                        return fail(line!(), &code.name.to_string());
                     }
                 }
             }
             Op::Str(i) | Op::GetGlobal(i) | Op::SetGlobal(i) | Op::GetProp(i) | Op::SetProp(i) => {
                 if *i as usize >= code.strs.len() {
-                    return None;
+                    return fail(line!(), &code.name.to_string());
                 }
             }
             _ => {}
@@ -387,7 +396,7 @@ pub fn build_with(code: &FuncCode, hints: &[u8]) -> Option<Plan> {
         }
         if let Some(t) = target_of(op) {
             if t as usize >= n {
-                return None;
+                return fail(line!(), &code.name.to_string());
             }
             leaders[t as usize] = true;
         }
@@ -396,7 +405,7 @@ pub fn build_with(code: &FuncCode, hints: &[u8]) -> Option<Plan> {
         }
         for (s, sd) in succs {
             if s >= n {
-                return None;
+                return fail(line!(), &code.name.to_string());
             }
             if depth[s] == -1 {
                 depth[s] = sd;
@@ -404,7 +413,7 @@ pub fn build_with(code: &FuncCode, hints: &[u8]) -> Option<Plan> {
                 hs[s] = hc.clone();
                 work.push(s);
             } else if depth[s] != sd || scopes[s] != sc || hs[s] != hc {
-                return None;
+                return fail(line!(), &code.name.to_string());
             }
         }
         if let Op::TryStart(t) = op {
@@ -418,7 +427,7 @@ pub fn build_with(code: &FuncCode, hints: &[u8]) -> Option<Plan> {
                 hs[s] = outer;
                 work.push(s);
             } else if depth[s] != sd || scopes[s] != sc || hs[s] != outer {
-                return None;
+                return fail(line!(), &code.name.to_string());
             }
         }
     }
@@ -435,8 +444,8 @@ pub fn build_with(code: &FuncCode, hints: &[u8]) -> Option<Plan> {
         let binds = code.ops.iter().enumerate().filter(|(pc, o)| depth[*pc] >= 0 && matches!(o, Op::BindThis(..))).count();
         let outer = code.ops.iter().enumerate().any(|(pc, o)| depth[pc] >= 0 && matches!(o, Op::BindThis(h, _) if *h != 0));
         let looped = code.ops.iter().enumerate().any(|(pc, o)| depth[pc] >= 0 && matches!(o, Op::Jump(t) | Op::JumpIfFalse(t) | Op::JumpIfTrue(t) | Op::JumpIfFalseKeep(t) | Op::JumpIfTrueKeep(t) | Op::JumpIfNotNullishKeep(t) | Op::JumpIfNotUndefinedKeep(t) if (*t as usize) <= pc));
-        if env_mode || binds != 1 || outer || looped || code.this_slot.is_none() || code.has_fields {
-            return None;
+        if binds != 1 || outer || looped || code.this_slot.is_none() || code.has_fields {
+            return fail(line!(), &code.name.to_string());
         }
     }
     let mut plan = Plan { depth, scopes, max_depth, locals, base, leaders, num_class, env_mode, spec_class: Vec::new(), int_class: Vec::new(), idx_class: Vec::new(), unread: Vec::new(), entry_da: HashMap::new(), spec: false, try_at, da_ok: Vec::new() };

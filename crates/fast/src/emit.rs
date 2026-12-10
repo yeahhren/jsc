@@ -5129,11 +5129,18 @@ impl<'a, 'b> Emitter<'a, 'b> {
                     }
                 }
                 if self.code.kind == overture_engine::object::ClosureKind::DerivedConstructor && self.pure_self.is_none() {
-                    let l = self.plan.base[&FN_SID] + self.code.this_slot.unwrap() as usize;
-                    let ta = self.mem_local(l);
-                    let (vm, exc) = (self.vm, self.exc());
-                    let st = self.call("ov_f_derived_ret", &[vm, out, ta, exc]).unwrap();
-                    self.check(st);
+                    if self.env_mode {
+                        let cur = self.b.use_var(self.cur_env);
+                        let (vm, ctx, exc) = (self.vm, self.ctx, self.exc());
+                        let st = self.call("ov_f_derived_ret_env", &[vm, ctx, out, cur, exc]).unwrap();
+                        self.check(st);
+                    } else {
+                        let l = self.plan.base[&FN_SID] + self.code.this_slot.unwrap() as usize;
+                        let ta = self.mem_local(l);
+                        let (vm, exc) = (self.vm, self.exc());
+                        let st = self.call("ov_f_derived_ret", &[vm, out, ta, exc]).unwrap();
+                        self.check(st);
+                    }
                 }
                 for j in 0..i {
                     if let Opd::Mem = self.stack[j] {
