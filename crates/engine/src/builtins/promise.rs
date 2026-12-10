@@ -171,13 +171,20 @@ fn finish_one(vm: &mut Vm, c: &Combine) -> JsResult<()> {
     if n != 0 {
         return Ok(());
     }
-    let values = c.values.borrow_mut().props.elems_mut().take_values();
     if c.mode == Mode::Any {
+        let values: Vec<Value> = {
+            let b = c.values.borrow();
+            let e = b.props.elems();
+            (0..e.len()).map(|i| e.get(i).unwrap_or(Value::Undefined)).collect()
+        };
         let e = aggregate_error(vm, values);
         out_settle(vm, c, e, true)
     } else {
-        let a = Value::Obj(vm.new_array(values));
-        out_settle(vm, c, a, false)
+        let arr = Obj::new(Some(vm.intr.array_proto), crate::object::Class::Array);
+        let values = c.values.borrow_mut().props.elems_mut().take_values();
+        let len = values.len() as f64;
+        arr.borrow_mut().props.init_array(values, len);
+        out_settle(vm, c, Value::Obj(arr), false)
     }
 }
 
