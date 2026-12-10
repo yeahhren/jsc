@@ -75,6 +75,7 @@ pub const HELPERS: &[(&str, &str, bool)] = &[
     ("ov_f_call", "pipp", true),
     ("ov_f_call_cached", "pippp", true),
     ("ov_f_new", "pipp", true),
+    ("ov_f_supercall", "pipp", true),
     ("ov_f_tdz", "ppiip", true),
     ("ov_f_env_enter", "pppp", true),
     ("ov_f_env_push", "pipp", false),

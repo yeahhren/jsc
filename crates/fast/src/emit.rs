@@ -5827,6 +5827,17 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 self.stack.truncate(base);
                 self.stack.push(Opd::Mem);
             }
+            Op::SuperCall(argc) => {
+                let n = self.stack.len();
+                let base = n - (*argc as usize + 2);
+                for i in base..n {
+                    self.materialize(i);
+                }
+                let a = self.pos(base);
+                self.helper_stmt("ov_f_supercall", &[*argc as i64], a, false);
+                self.stack.truncate(base);
+                self.stack.push(Opd::Mem);
+            }
             Op::Add | Op::Sub | Op::Mul | Op::Div | Op::Mod | Op::Exp | Op::BitAnd | Op::BitOr | Op::BitXor | Op::Shl
             | Op::Shr | Op::UShr => {
                 let k = Self::arith_kind(op).unwrap();

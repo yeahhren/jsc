@@ -633,6 +633,30 @@ pub(crate) unsafe fn construct_fast(vm: &mut Vm, f: &Obj, args: &[Value], nt: &O
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn ov_f_supercall(vm: *mut Vm, argc: u32, base: *mut Value, exc: *mut Value) -> u32 {
+    let vm = &mut *vm;
+    let func = take(base);
+    let nt = take(base.add(1));
+    let n = argc as usize;
+    let args = std::slice::from_raw_parts(base.add(2), n);
+    let r = match (&func).view() {
+        View::Obj(fo) => match vm.get_prototype_of(fo) {
+            Ok(Some(p)) if p.is_constructor() => {
+                let nto = nt.as_object().cloned();
+                vm.construct(&Value::Obj(p), args, nto.as_ref())
+            }
+            Ok(_) => vm.type_error("Super constructor is not a constructor"),
+            Err(e) => Err(e),
+        },
+        _ => vm.syntax_error("'super' keyword unexpected here"),
+    };
+    for i in 0..n {
+        take(base.add(2 + i));
+    }
+    done(r, base, exc)
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn ov_f_new(vm: *mut Vm, argc: u32, base: *mut Value, exc: *mut Value) -> u32 {
     let vm = &mut *vm;
     let ctor = take(base);
@@ -1143,6 +1167,7 @@ fn symbols_core() -> Vec<(&'static str, usize)> {
         ("ov_f_call", ov_f_call as usize),
         ("ov_f_call_cached", ov_f_call_cached as usize),
         ("ov_f_new", ov_f_new as usize),
+        ("ov_f_supercall", ov_f_supercall as usize),
         ("ov_f_tdz", ov_f_tdz as usize),
         ("ov_f_env_enter", ov_f_env_enter as usize),
         ("ov_f_env_push", ov_f_env_push as usize),
