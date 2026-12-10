@@ -109,6 +109,16 @@ pub fn infer(g: &mut Graph) {
 }
 
 pub fn specialize(g: &mut Graph) {
+    for i in 0..g.nodes.len() {
+        let node = &g.nodes[i];
+        if node.dead || node.kind != Kind::GetElem || node.fs.is_none() {
+            continue;
+        }
+        if g.ty(node.kids[1].node()).within(SpecType::NUMBER) && !g.ty(node.kids[1].node()).is_none() {
+            g.nodes[i].kind = Kind::LoadElem;
+            g.nodes[i].cfs = None;
+        }
+    }
     let one = {
         let bits = 1.0f64.to_bits();
         let found = g.blocks[g.entry.idx()].insts.iter().copied().find(|n| g.konst(*n) == Some(bits));

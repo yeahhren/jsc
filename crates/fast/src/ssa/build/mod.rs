@@ -243,9 +243,12 @@ impl<'a> Builder<'a> {
         for pc in 0..n {
             if plan.leaders[pc] && plan.depth[pc] >= 0 {
                 let blk = self.g.add_block(Some(pc as u32));
+                let mut slots = Vec::new();
                 for _ in 0..self.nl + plan.depth[pc] as usize {
-                    self.g.add_param(blk);
+                    slots.push(Edge::of(self.g.add_param(blk)));
                 }
+                let f = self.g.add_state(pc as u32, self.nl, slots);
+                self.g.entry_states.insert(blk, f);
                 self.blocks.insert(pc, blk);
             }
         }
@@ -373,8 +376,23 @@ impl<'a> Builder<'a> {
     }
 
     fn prop_read(&mut self, pc: usize, idx: u32, site: u64) -> bool {
-        if !self.inline_props || self.g.length_idx == Some(idx) {
+        if !self.inline_props {
             return false;
+        }
+        if self.g.length_idx == Some(idx) {
+            let o = self.peek(0);
+            let key = (o.node(), u32::MAX);
+            let v = match self.fields.get(&key).copied() {
+                Some(v) => v,
+                None => {
+                    let v = self.emit(pc, Kind::GetLength, vec![o]);
+                    self.fields.insert(key, v);
+                    v
+                }
+            };
+            self.stack.pop();
+            self.push(v);
+            return true;
         }
         if overture_base::options().ssa_dump.iter().any(|d| d == "snap") {
             let p = site as *const overture_engine::fast_ic::PropCache;
@@ -398,7 +416,7 @@ impl<'a> Builder<'a> {
             Some(v) => v,
             None => {
                 let (holder, hshape) = if own { (0, 0) } else { (s.holder, s.hshape) };
-                let v = self.emit(pc, Kind::GetByOffset { idx: s.idx, holder, hshape }, vec![o2]);
+                let v = self.emit(pc, Kind::GetByOffset { idx: s.idx, holder, hshape, num: false }, vec![o2]);
                 if own {
                     self.fields.insert(key, v);
                 }
@@ -425,7 +443,12 @@ impl<'a> Builder<'a> {
             .g
             .ty(v.node())
             .within(SpecType(SpecType::NUMBER.0 | SpecType::BOOL.0 | SpecType::UNDEFINED.0 | SpecType::NULL.0));
-        self.emit(pc, Kind::PutByOffset { idx: s.idx, boxed }, vec![o2, v]);
+        let r2 = self.obj_root(o2.node());
+        let old_num = self
+            .fields
+            .iter()
+            .any(|(k, f)| k.1 == s.idx && self.obj_root(k.0) == r2 && self.g.ty(*f).within(SpecType::NUMBER));
+        self.emit(pc, Kind::PutByOffset { idx: s.idx, boxed, old_num }, vec![o2, v]);
         self.fields.retain(|k, _| k.1 != s.idx);
         self.fields.insert((o2.node(), s.idx), v.node());
         self.stack.pop();
@@ -434,9 +457,24 @@ impl<'a> Builder<'a> {
         true
     }
 
+    fn obj_root(&self, mut n: NodeId) -> NodeId {
+        while matches!(self.g.kind(n), Kind::CheckShape { .. }) {
+            n = self.g.nodes[n.idx()].kids[0].node();
+        }
+        n
+    }
+
     fn check_num(&mut self, pc: usize, v: Edge) {
         if self.known_number(v) {
             return;
+        }
+        let vn = v.node();
+        if self.g.nodes[vn.idx()].block == self.cur {
+            if let Kind::GetByOffset { num, .. } = &mut self.g.nodes[vn.idx()].kind {
+                *num = true;
+                self.g.nodes[vn.idx()].ty = SpecType::NUMBER;
+                return;
+            }
         }
         let r = Edge::of(self.emit(pc, Kind::CheckNum, vec![v]));
         for e in self.locals.iter_mut().chain(self.stack.iter_mut()) {
@@ -685,6 +723,11 @@ impl<'a> Builder<'a> {
                 let o = self.peek(0);
                 self.emit(pc, Kind::InitProp { idx: *idx, site }, vec![o, v]);
             }
+            Op::GetGlobal(idx) if self.inline_props => {
+                let site = self.site(&self.sites.globals, self.rank[pc].1, "global")?;
+                let v = self.emit(pc, Kind::LoadGlobal { idx: *idx, site }, vec![]);
+                self.push(v);
+            }
             Op::GetGlobal(idx) => {
                 let site = self.site(&self.sites.globals, self.rank[pc].1, "global")?;
                 let v = self.emit(pc, Kind::GetGlobal { idx: *idx, site }, vec![]);
@@ -710,6 +753,13 @@ impl<'a> Builder<'a> {
                 }
                 let kids = self.popn(2)?;
                 let r = self.emit(pc, Kind::SetProp { idx: *idx, site }, kids);
+                self.push(r);
+            }
+            Op::GetElem if self.inline_props => {
+                let st = self.state(pc);
+                let kids = self.popn(2)?;
+                let r = self.emit(pc, Kind::GetElem, kids);
+                self.g.nodes[r.idx()].fs = Some(st);
                 self.push(r);
             }
             Op::GetElem => {
@@ -824,6 +874,25 @@ impl<'a> Builder<'a> {
             }
             Op::Call(argc) => {
                 let site = self.site(&self.sites.calls, self.rank[pc].0, "call")?;
+                if self.inline_props {
+                    if let Some(id) = crate::ssa::lower::intr_known(*argc, site) {
+                        let nobj = unsafe { std::ptr::read_volatile((site as usize + overture_engine::fast::CC_NOBJ as usize) as *const u64) };
+                        if nobj != 0 {
+                            let f = self.peek(*argc as usize + 1);
+                            self.emit(pc, Kind::CheckCallee(nobj), vec![f]);
+                            let mut xs = Vec::new();
+                            for k in (0..*argc as usize).rev() {
+                                let a = self.peek(k);
+                                self.check_num(pc, a);
+                                xs.push(self.peek(k));
+                            }
+                            let r = self.emit(pc, Kind::Intrinsic(id as u8), xs);
+                            self.popn(*argc as usize + 2)?;
+                            self.push(r);
+                            return Ok(false);
+                        }
+                    }
+                }
                 let kids = self.popn(*argc as usize + 2)?;
                 let r = self.emit(pc, Kind::Call { argc: *argc, site }, kids);
                 self.push(r);

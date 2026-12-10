@@ -77,6 +77,10 @@ pub fn build_graph(fc: &FuncCode, plan: &crate::plan::Plan, sites: &SiteAddrs) -
     passes::types::infer(&mut g);
     passes::types::specialize(&mut g);
     passes::types::infer(&mut g);
+    if overture_base::options().ssa_licm {
+        passes::licm::run(&mut g);
+        passes::types::infer(&mut g);
+    }
     if dump_on("types", &name) {
         eprintln!("{}", ir::print::print(&g, &format!("{name} after types")));
     }

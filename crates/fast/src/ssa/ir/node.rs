@@ -132,8 +132,13 @@ pub enum Kind {
     Proj(u8),
     CheckNum,
     CheckShape { shape: u64, named: bool },
-    GetByOffset { idx: u32, holder: u64, hshape: u64 },
-    PutByOffset { idx: u32, boxed: bool },
+    GetByOffset { idx: u32, holder: u64, hshape: u64, num: bool },
+    PutByOffset { idx: u32, boxed: bool, old_num: bool },
+    GetLength,
+    LoadElem,
+    LoadGlobal { idx: u32, site: u64 },
+    CheckCallee(u64),
+    Intrinsic(u8),
     CheckNotEmpty,
     ForcePoint,
     Retain,
@@ -159,6 +164,7 @@ impl Kind {
             | Kind::SetOuter(..)
             | Kind::CheckNotEmpty
             | Kind::PutByOffset { .. }
+            | Kind::CheckCallee(_)
             | Kind::ForcePoint
             | Kind::Retain
             | Kind::Release
@@ -200,6 +206,10 @@ impl Kind {
                 | Kind::CheckShape { .. }
                 | Kind::GetByOffset { .. }
                 | Kind::PutByOffset { .. }
+                | Kind::GetLength
+                | Kind::LoadElem
+                | Kind::LoadGlobal { .. }
+                | Kind::CheckCallee(_)
         )
     }
 
@@ -253,7 +263,8 @@ impl Kind {
     pub fn result_type(&self) -> SpecType {
         match self {
             Kind::Const(b) => SpecType::of_bits(*b),
-            Kind::NumBinop(_) | Kind::CheckNum => SpecType::NUMBER,
+            Kind::NumBinop(_) | Kind::CheckNum | Kind::GetLength | Kind::Intrinsic(_) => SpecType::NUMBER,
+            Kind::GetByOffset { num: true, .. } => SpecType::NUMBER,
             Kind::NumCmp(_) | Kind::Cmp(_) | Kind::Not => SpecType::BOOL,
             Kind::NewObject(_) => SpecType::OBJ_ORDINARY,
             Kind::NewArray => SpecType::ARRAY,
