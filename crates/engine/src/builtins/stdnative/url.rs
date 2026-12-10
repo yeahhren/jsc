@@ -74,13 +74,21 @@ fn parts(vm: &mut Vm, u: &Url, input: Option<&JsStr>) -> Value {
         let b = u[..p].len();
         Value::Num(if ascii { b } else { s[..b].encode_utf16().count() } as f64)
     };
+    let user = u[..P::BeforeUsername].len();
+    let pass = u[..P::BeforePassword].len();
+    let span = |b: usize, n: usize| -> (Value, Value) {
+        let (b, e) = if ascii { (b, b + n) } else { (s[..b].encode_utf16().count(), s[..b + n].encode_utf16().count()) };
+        (Value::Num(b as f64), Value::Num(e as f64))
+    };
+    let (ub, ue) = span(user, u.username().len());
+    let (pb, pe) = span(pass, u.password().map_or(0, |p| p.len()));
     let items = vec![
         href,
         at(P::AfterScheme),
-        at(P::BeforeUsername),
-        at(P::AfterUsername),
-        at(P::BeforePassword),
-        at(P::AfterPassword),
+        ub,
+        ue,
+        pb,
+        pe,
         at(P::BeforeHost),
         at(P::AfterHost),
         at(P::BeforePort),
