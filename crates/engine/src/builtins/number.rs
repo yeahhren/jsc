@@ -325,6 +325,24 @@ pub fn parse_int_units(units: &[u16], radix: i32) -> f64 {
         i += 2;
         radix = 16;
     }
+    if radix == 10 {
+        let start = i;
+        while i < t.len() && (b'0' as u16..=b'9' as u16).contains(&t[i]) {
+            i += 1;
+        }
+        if i == start {
+            return f64::NAN;
+        }
+        if i - start <= 15 {
+            let mut v = 0f64;
+            for &c in &t[start..i] {
+                v = v * 10.0 + (c - b'0' as u16) as f64;
+            }
+            return sign * v;
+        }
+        let s: String = t[start..i].iter().map(|&c| c as u8 as char).collect();
+        return sign * s.parse::<f64>().unwrap_or(f64::NAN);
+    }
     let mut value = 0f64;
     let mut any = false;
     while i < t.len() {
