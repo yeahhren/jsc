@@ -37,7 +37,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             return None;
         }
         let aligned = [l.proto, l.shape, l.vals_ptr, l.vals_len, l.vals_cap, l.obj_inline, l.obj_base].iter().all(|o| o % 8 == 0);
-        if !aligned || l.obj_base as usize / 8 > ia::TMPL_WORDS || l.prop_size as usize != PROP || l.prop_flags != 8 || l.obj_inline > l.obj_base {
+        if !aligned || (l.obj_base as usize + PROP) / 8 > ia::TMPL_WORDS || l.prop_size as usize != PROP || l.prop_flags != 8 || l.obj_inline > l.obj_base {
             return None;
         }
         Some(l)
@@ -336,6 +336,39 @@ impl<'a, 'b> Emitter<'a, 'b> {
             }
         }
         self.stack.pop();
+        true
+    }
+
+    pub(super) fn emit_new_array(&mut self) -> bool {
+        let Some(l) = self.alloc_layout() else { return false };
+        if l.vm_array_proto == 0 {
+            return false;
+        }
+        let p = self.stack.len();
+        self.stack.push(Opd::Mem);
+        let dst = self.pos(p);
+        let q = self.alloc_cell(overture_engine::gc::handle::K_OBJ, Self::obj_total(&l, 1));
+        let g = self.ia_base();
+        for w in 0..(l.obj_base as usize + PROP) / 8 {
+            let off = w * 8;
+            if off == l.proto as usize || off == l.vals_ptr as usize {
+                continue;
+            }
+            let at = if off < l.obj_base as usize { off } else { l.obj_inline as usize + off - l.obj_base as usize };
+            let v = self.b.ins().load(types::I64, RO, g, ia::IA_ARR_TMPL + at as i32);
+            self.b.ins().store(TRUSTED, v, q, at as i32);
+        }
+        let vm = self.vm;
+        let proto = self.b.ins().load(types::I64, TRUSTED, vm, l.vm_array_proto as i32);
+        self.b.ins().store(TRUSTED, proto, q, l.proto as i32);
+        let inl = self.b.ins().iadd_imm_s(q, l.obj_inline as i64);
+        self.b.ins().store(TRUSTED, inl, q, l.vals_ptr as i32);
+        let sh = self.b.ins().load(types::I64, TRUSTED, q, l.shape as i32);
+        let rc = self.b.ins().load(types::I64, TRUSTED, sh, 0);
+        let rc1 = self.b.ins().iadd_imm_s(rc, 1);
+        self.b.ins().store(TRUSTED, rc1, sh, 0);
+        let w = self.obj_word(q);
+        self.b.ins().store(TRUSTED, w, dst, 0);
         true
     }
 

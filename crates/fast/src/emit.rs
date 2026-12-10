@@ -5242,6 +5242,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 let cap = self.iconst32(self.literal_width(pc) as i64);
                 self.call("ov_f_newobject", &[vm, dst, cap]);
             }
+            Op::NewArray if self.emit_new_array() => {}
             Op::NewArray => {
                 let p = self.stack.len();
                 self.stack.push(Opd::Mem);

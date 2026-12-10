@@ -17,6 +17,7 @@ pub struct InlineAlloc {
     pub live: *mut usize,
     pub obj_words: usize,
     pub obj_tmpl: [u64; TMPL_WORDS],
+    pub arr_tmpl: [u64; TMPL_WORDS],
 }
 
 pub const IA_CURSOR: i32 = std::mem::offset_of!(InlineAlloc, cursor) as i32;
@@ -26,6 +27,7 @@ pub const IA_STARTS: i32 = std::mem::offset_of!(InlineAlloc, starts) as i32;
 pub const IA_SERIAL: i32 = std::mem::offset_of!(InlineAlloc, serial) as i32;
 pub const IA_LIVE: i32 = std::mem::offset_of!(InlineAlloc, live) as i32;
 pub const IA_OBJ_TMPL: i32 = std::mem::offset_of!(InlineAlloc, obj_tmpl) as i32;
+pub const IA_ARR_TMPL: i32 = std::mem::offset_of!(InlineAlloc, arr_tmpl) as i32;
 
 pub const SYMBOL: &str = "ov_inline_alloc";
 
@@ -40,6 +42,7 @@ pub static mut ov_inline_alloc: InlineAlloc = InlineAlloc {
     live: std::ptr::null_mut(),
     obj_words: 0,
     obj_tmpl: [0; TMPL_WORDS],
+    arr_tmpl: [0; TMPL_WORDS],
 };
 
 pub fn obj_payload_words() -> usize {
@@ -57,13 +60,30 @@ pub fn init() {
         a.serial = std::ptr::addr_of_mut!(crate::gc::handle::SERIAL);
         a.live = std::ptr::addr_of_mut!(crate::gc::handle::LIVE);
         let words = obj_payload_words();
-        if words > TMPL_WORDS {
+        let prop_words = std::mem::size_of::<Prop>() / 8;
+        if words + prop_words > TMPL_WORDS {
             return;
         }
         let o = Obj::with_inline(None, Class::Ordinary, 1);
         let p = o.0.addr() as *const u64;
         for i in 0..words {
             a.obj_tmpl[i] = *p.add(i);
+        }
+        let arr = Obj::with_inline(None, Class::Array, 1);
+        {
+            let d = &mut *arr.0.data.as_ptr();
+            d.props.init_array(Vec::new(), 0.0);
+            let sh = d.props.shape_addr();
+            let Some(l) = crate::layout::measure() else { return };
+            let vp = *((arr.0.addr() + l.vals_ptr as usize) as *const usize);
+            if sh <= 1 || vp != arr.0.addr() + crate::objref::OBJ_INLINE - crate::objref::HEADER {
+                return;
+            }
+            std::rc::Rc::increment_strong_count((sh + crate::property::RC_HDR) as *const crate::shape::Shape);
+        }
+        let p = arr.0.addr() as *const u64;
+        for i in 0..words + prop_words {
+            a.arr_tmpl[i] = *p.add(i);
         }
         a.obj_words = words;
     }
