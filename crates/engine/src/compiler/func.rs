@@ -38,6 +38,31 @@ fn declared_kind(generator: bool, is_async: bool) -> ClosureKind {
     }
 }
 
+fn may_call_eval(t: &str) -> bool {
+    if t.contains("\\u") {
+        return true;
+    }
+    let b = t.as_bytes();
+    let ident = |c: u8| c.is_ascii_alphanumeric() || c == b'_' || c == b'$' || c >= 0x80;
+    let mut from = 0;
+    while let Some(off) = t[from..].find("eval") {
+        let i = from + off;
+        from = i + 4;
+        if b.get(i + 4).is_some_and(|&c| ident(c)) || (i > 0 && ident(b[i - 1])) {
+            continue;
+        }
+        let head = t[..i].trim_end();
+        if head.ends_with('#') || (head.ends_with('.') && !head.ends_with("...")) {
+            continue;
+        }
+        if head.split(|c: char| c.is_whitespace() || c == '*').filter(|w| !w.is_empty()).all(|w| matches!(w, "async" | "get" | "set" | "static")) {
+            continue;
+        }
+        return true;
+    }
+    false
+}
+
 pub fn has_use_strict(directives: &[Directive<'_>]) -> bool {
     directives.iter().any(|d| d.directive.as_str() == "use strict")
 }
@@ -174,8 +199,11 @@ impl<'s> Compiler<'s> {
         self.f().scopes.push(Scope::new(ScopeKind::Function));
         let placeholder = self.emit(Op::Nop);
         self.f().args_placeholder = Some(placeholder);
-        let mentions_eval = spec.span.1 == 0
-            || self.src.get(spec.span.0 as usize..spec.span.1 as usize).is_none_or(|t| t.contains("eval"));
+        let scan = match (spec.kind, spec.params, &spec.body) {
+            (ClosureKind::ClassConstructor | ClosureKind::DerivedConstructor, Some(p), FnBody::Block(b)) => (p.span.start, b.span.end),
+            _ => spec.span,
+        };
+        let mentions_eval = scan.1 == 0 || self.src.get(scan.0 as usize..scan.1 as usize).is_none_or(may_call_eval);
         if mentions_eval {
             self.f().sloppy_eval = !strict && !is_module;
             if !matches!(spec.kind, ClosureKind::Arrow | ClosureKind::AsyncArrow) && !is_module {
