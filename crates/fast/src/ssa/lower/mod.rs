@@ -2266,8 +2266,17 @@ impl<'a, 'b> Lower<'a, 'b> {
                 Some(self.ld(d, 0))
             }
             Kind::EnvCell(site) => {
-                let s = self.i64c(*site as i64);
-                Some(self.b.ins().load(types::I64, T, s, overture_engine::fast::CC_ENV))
+                let fb = self.layout.map_or(0, |l| l.fn_box);
+                if fb == 0 || node.kids.is_empty() {
+                    let s = self.i64c(*site as i64);
+                    Some(self.b.ins().load(types::I64, T, s, overture_engine::fast::CC_ENV))
+                } else {
+                    let l = self.layout.unwrap();
+                    let c = self.val(node.kids[0]);
+                    let o = self.obj_ptr(c);
+                    let k = self.b.ins().load(types::I64, self.meta, o, l.fn_box as i32);
+                    Some(self.b.ins().iadd_imm(k, overture_engine::fast::FK_ENV as i64))
+                }
             }
             Kind::GetEnvVar(_, _, true) => {
                 let a = self.val(node.kids[0]);

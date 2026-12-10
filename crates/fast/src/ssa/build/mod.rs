@@ -1162,8 +1162,7 @@ impl<'a> Builder<'a> {
                     0
                 };
                 if site != 0 {
-                    let cell = self.emit(pc, Kind::EnvCell(site), vec![]);
-                    self.env_cells.insert(*tidx, (Edge::of(cell), pc, s));
+                    self.env_cells.insert(*tidx, (callee, pc, s));
                     if self.spec {
                         self.emit(pc, Kind::CheckGuard(want, site), vec![callee]);
                         return Ok(false);
@@ -1177,7 +1176,7 @@ impl<'a> Builder<'a> {
             }
             Op::GetVarEnv(t, h, sl) | Op::SetVarEnv(t, h, sl) => {
                 let cell = match self.env_cells.get(t) {
-                    Some(&(c, g, s)) if g < pc && pc < s => c,
+                    Some(&(c, g, s)) if g < pc && pc < s => Edge::of(self.emit(pc, Kind::EnvCell(self.sites.calls.get(self.rank[s].0).copied().unwrap_or(0) as u64), vec![c])),
                     _ => return unsupported("env var outside guard"),
                 };
                 let addr = Edge::of(self.emit(pc, Kind::EnvSlot(*h, *sl), vec![cell]));

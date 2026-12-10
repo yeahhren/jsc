@@ -27,7 +27,6 @@ fn class(k: &Kind) -> Class {
         | Kind::LoadElem
         | Kind::LoadElemObj
         | Kind::LoadGlobal { .. }
-        | Kind::EnvCell(_)
         | Kind::EnvSlot(..)
         | Kind::CheckGuard(..)
         | Kind::GetEnvVar(..) => Class::Heap,
