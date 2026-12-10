@@ -43,10 +43,12 @@ struct Attempt {
 
 enum Work {
     Quick(Vec<Attempt>),
+    Ssa(Vec<Attempt>),
 }
 
 enum Output {
     Quick(usize),
+    Ssa(usize),
 }
 
 struct Job {
@@ -69,6 +71,7 @@ struct Done {
     fb: Option<Arc<Feedback>>,
     result: std::result::Result<Output, String>,
     born: Instant,
+    ssa: bool,
 }
 
 struct Flight {
@@ -227,26 +230,12 @@ impl Worker {
     }
 
     fn attempt(&mut self, a: Attempt, owner: usize) -> Result<usize> {
-        let is_osr = a.osr.is_some();
         let mode = match a.osr {
             Some((pc, map)) => crate::Mode::Osr { pc, map },
             None => crate::Mode::Fast,
         };
         let fc = unsafe { &*(a.fc as *const FuncCode) };
-        let r = overture_base::crash::guarded(AssertUnwindSafe(|| {
-            if !is_osr && crate::ssa::wanted(fc) {
-                let mut j = crate::ssa::Jit { module: &mut self.module, ctx: &mut self.ctx, fbc: &mut self.fbc, helpers: &self.helpers, cc: self.cc, frontend: self.frontend, counter: &mut self.counter };
-                match crate::ssa::compile_jit(&mut j, fc, &a.sites, owner, a.outer.as_deref(), None) {
-                    Ok(f) => return Ok(f),
-                    Err(e) => {
-                        if verbose() {
-                            overture_base::log::debug("tier", format_args!("ssa: {} stays on quick code: {e}", fc.name.to_string()));
-                        }
-                    }
-                }
-            }
-            self.build(fc, &a.sites, mode, owner, a.outer.as_deref())
-        }));
+        let r = overture_base::crash::guarded(AssertUnwindSafe(|| self.build(fc, &a.sites, mode, owner, a.outer.as_deref())));
         match r {
             Ok(r) => r,
             Err(_) => {
@@ -255,6 +244,30 @@ impl Worker {
                 Err(anyhow!("codegen panicked"))
             }
         }
+    }
+
+    fn run_ssa(&mut self, attempts: Vec<Attempt>, owner: usize, cancel: &AtomicBool) -> (std::result::Result<Output, String>, Option<Arc<Feedback>>) {
+        let mut last = String::from("no attempt");
+        for a in attempts {
+            if cancel.load(Ordering::Acquire) {
+                return (Err("cancelled".to_string()), None);
+            }
+            let fc = unsafe { &*(a.fc as *const FuncCode) };
+            let r = overture_base::crash::guarded(AssertUnwindSafe(|| {
+                let mut j = crate::ssa::Jit { module: &mut self.module, ctx: &mut self.ctx, fbc: &mut self.fbc, helpers: &self.helpers, cc: self.cc, frontend: self.frontend, counter: &mut self.counter };
+                crate::ssa::compile_jit(&mut j, fc, &a.sites, owner, a.outer.as_deref(), None)
+            }));
+            match r {
+                Ok(Ok(f)) => return (Ok(Output::Ssa(f)), Some(a.sites.fb.clone())),
+                Ok(Err(e)) => last = e.to_string(),
+                Err(_) => {
+                    self.ctx = self.module.make_context();
+                    self.fbc = FunctionBuilderContext::new();
+                    last = "ssa codegen panicked".to_string();
+                }
+            }
+        }
+        (Err(last), None)
     }
 
     fn ssa_osr(&mut self, a: &Attempt, owner: usize) -> Option<usize> {
@@ -312,8 +325,10 @@ fn worker_loop(q: Arc<Queue>, tx: Sender<Done>) {
     while let Some(job) = q.pop() {
         let t0 = Instant::now();
         let Job { id, code, osr_pc, gen, cancel, born, name, work, .. } = job;
+        let ssa = matches!(work, Work::Ssa(_));
         let (result, fb) = match (&mut w, work) {
             (Some(w), Work::Quick(attempts)) => w.run(attempts, code, &cancel),
+            (Some(w), Work::Ssa(attempts)) => w.run_ssa(attempts, code, &cancel),
             (None, _) => (Err("tier init failed".to_string()), None),
         };
         if verbose() {
@@ -324,7 +339,7 @@ fn worker_loop(q: Arc<Queue>, tx: Sender<Done>) {
                 (Err(e), _) => overture_base::log::debug("tier", format_args!("tier: compile of {name} failed: {e}")),
             }
         }
-        if tx.send(Done { id, code, osr_pc, gen, fb, result, born }).is_err() {
+        if tx.send(Done { id, code, osr_pc, gen, fb, result, born, ssa }).is_err() {
             return;
         }
         overture_engine::tier::signal_ready();
@@ -604,6 +619,10 @@ impl Main {
     }
 
     fn submit(&mut self, code: *const FuncCode, osr_pc: Option<usize>) -> bool {
+        self.submit_as(code, osr_pc, false)
+    }
+
+    fn submit_as(&mut self, code: *const FuncCode, osr_pc: Option<usize>, ssa: bool) -> bool {
         let Some(&i) = self.index.get(&(code as usize)) else { return false };
         let Some(q) = self.queue.clone() else { return false };
         let mut attempts = Vec::new();
@@ -623,7 +642,7 @@ impl Main {
         flight.jobs.push((id, cancel.clone()));
         let heat = flight.heat.clone();
         let name = if verbose() { self.pending.codes[i].name.to_string() } else { String::new() };
-        let ok = q.push(Job { id, code: code as usize, osr_pc, gen, cancel, heat, born: Instant::now(), name, work: Work::Quick(attempts) });
+        let ok = q.push(Job { id, code: code as usize, osr_pc, gen, cancel, heat, born: Instant::now(), name, work: if ssa { Work::Ssa(attempts) } else { Work::Quick(attempts) } });
         if !ok {
             self.retire(code as usize, id);
         }
@@ -683,12 +702,24 @@ impl Main {
             overture_base::log::debug("tier", format_args!("tier: installed {:#x}{} {:?} after submit", d.code, if d.osr_pc.is_some() { " osr" } else { "" }, d.born.elapsed()));
         }
         match (d.result, d.osr_pc) {
-            (Ok(Output::Quick(f)), Some(pc)) => unsafe { overture_engine::tier::install_osr(code, f, pc as u32) },
+            (Ok(Output::Quick(f) | Output::Ssa(f)), Some(pc)) => unsafe { overture_engine::tier::install_osr(code, f, pc as u32) },
             (Ok(Output::Quick(f)), None) => {
+                let calls = self.all_call_caches();
+                unsafe { overture_engine::tier::install(code, std::mem::transmute::<usize, FastFn>(f), &calls) };
+                if crate::ssa::wanted(unsafe { &*code }) {
+                    self.submit_as(code, None, true);
+                }
+            }
+            (Ok(Output::Ssa(f)), None) => {
                 let calls = self.all_call_caches();
                 unsafe { overture_engine::tier::install(code, std::mem::transmute::<usize, FastFn>(f), &calls) };
             }
             (Err(_), Some(_)) => {}
+            (Err(e), None) if d.ssa => {
+                if verbose() {
+                    overture_base::log::debug("tier", format_args!("ssa: {:#x} stays on quick code: {e}", d.code));
+                }
+            }
             (Err(_), None) => overture_engine::tier::mark_failed(code),
         }
     }
