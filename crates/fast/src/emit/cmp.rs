@@ -509,4 +509,60 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.stack.push(Opd::Bool(r));
         true
     }
+
+    pub(super) fn strict_eq_inline(&mut self, a: Value, b: Value, neg: bool, join: ir::Block, call: ir::Block) {
+        let wa = self.b.ins().load(types::I64, TRUSTED, a, 0);
+        let wb = self.b.ins().load(types::I64, TRUSTED, b, 0);
+        let yes = self.blk();
+        let no = self.blk();
+        let diff = self.blk();
+        let na = self.b.ins().icmp_imm(IntCC::UnsignedLessThan, wa, NUM_LIMIT as i64);
+        let nb = self.b.ins().icmp_imm(IntCC::UnsignedLessThan, wb, NUM_LIMIT as i64);
+        let same = self.b.ins().icmp(IntCC::Equal, wa, wb);
+        let sameb = self.blk();
+        self.b.ins().brif(same, sameb, &[], diff, &[]);
+        self.b.switch_to_block(sameb);
+        self.b.ins().brif(na, call, &[], yes, &[]);
+        self.b.switch_to_block(diff);
+        let anynum = self.b.ins().bor(na, nb);
+        let numb = self.blk();
+        let rest = self.blk();
+        self.b.ins().brif(anynum, numb, &[], rest, &[]);
+        self.b.switch_to_block(numb);
+        let both = self.b.ins().band(na, nb);
+        self.b.ins().brif(both, call, &[], no, &[]);
+        self.b.switch_to_block(rest);
+        let ba = self.tag_is(wa, T_BIG);
+        let bb = self.tag_is(wb, T_BIG);
+        let anybig = self.b.ins().bor(ba, bb);
+        let r2 = self.blk();
+        self.b.ins().brif(anybig, call, &[], r2, &[]);
+        self.b.switch_to_block(r2);
+        let sa = self.tag_is(wa, T_STR);
+        let sb = self.tag_is(wb, T_STR);
+        let bothstr = self.b.ins().band(sa, sb);
+        let strb = self.blk();
+        self.b.ins().brif(bothstr, strb, &[], no, &[]);
+        self.b.switch_to_block(strb);
+        let pa = self.mask_ptr(wa);
+        let pb = self.mask_ptr(wb);
+        let la = self.b.ins().load(types::I32, TRUSTED, pa, 8);
+        let lb = self.b.ins().load(types::I32, TRUSTED, pb, 8);
+        let leq = self.b.ins().icmp(IntCC::Equal, la, lb);
+        let s2 = self.blk();
+        self.b.ins().brif(leq, s2, &[], no, &[]);
+        self.b.switch_to_block(s2);
+        let ma = self.b.ins().load(types::I32, TRUSTED, pa, 12);
+        let mb = self.b.ins().load(types::I32, TRUSTED, pb, 12);
+        let m = self.b.ins().band(ma, mb);
+        let atoms = self.b.ins().band_imm(m, 1);
+        self.b.ins().brif(atoms, no, &[], call, &[]);
+        for (blk, v) in [(yes, 1i64), (no, 0i64)] {
+            self.b.switch_to_block(blk);
+            self.drop_at(a);
+            self.drop_at(b);
+            let r = self.b.ins().iconst(types::I8, if neg { 1 - v } else { v });
+            self.b.ins().jump(join, &[r.into()]);
+        }
+    }
 }

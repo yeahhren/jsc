@@ -2664,6 +2664,11 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let (a, bb) = (self.pos(ia), self.pos(ib));
         self.prof_slow(a, bb);
         let (vm, exc) = (self.vm, self.exc());
+        if is_cmp && (helper_code == 2 || helper_code == 3) {
+            let callb = self.blk();
+            self.strict_eq_inline(a, bb, helper_code == 3, join, callb);
+            self.b.switch_to_block(callb);
+        }
         let op = self.iconst32(helper_code);
         if is_cmp {
             let r = self.call("ov_f_cmp", &[vm, op, a, bb, exc]).unwrap();
