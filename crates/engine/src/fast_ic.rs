@@ -730,7 +730,7 @@ pub unsafe extern "C" fn ov_f_hofelem(vm: *mut Vm, base: *mut Value) -> u32 {
 #[no_mangle]
 pub unsafe extern "C" fn ov_f_forof_next(vm: *mut Vm, base: *mut Value, exc: *mut Value) -> u32 {
     let vm = &mut *vm;
-    let stepped = match crate::builtins::array::step_fast(vm, &*base, &*base.add(1)) {
+    let stepped = match crate::generator::step_fast(vm, &*base, &*base.add(1)).or_else(|| crate::builtins::array::step_fast(vm, &*base, &*base.add(1))) {
         Some(r) => r,
         None => {
             let rec = crate::iter::IterRecord { iter: (*base).clone(), next: (*base.add(1)).clone() };

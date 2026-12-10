@@ -30,10 +30,10 @@ impl Vm {
     }
 
     pub fn iterator_step(&mut self, rec: &IterRecord) -> JsResult<Option<Value>> {
-        if let Some(r) = crate::builtins::array::step_fast(self, &rec.iter, &rec.next) {
+        if let Some(r) = crate::generator::step_fast(self, &rec.iter, &rec.next) {
             return r;
         }
-        if let Some(r) = crate::generator::step_fast(self, &rec.iter, &rec.next) {
+        if let Some(r) = crate::builtins::array::step_fast(self, &rec.iter, &rec.next) {
             return r;
         }
         let r = self.call(&rec.next, &rec.iter, &[])?;

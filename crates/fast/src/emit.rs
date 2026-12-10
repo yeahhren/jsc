@@ -2916,22 +2916,24 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.co = Some(cv);
         let n = self.code.ops.len();
         self.susp = (0..n).filter(|pc| self.plan.depth[*pc] >= 0 && matches!(self.code.ops[*pc], Op::Yield | Op::Await | Op::GeneratorStart)).collect();
-        self.tries = (0..n).filter(|pc| self.plan.depth[*pc] >= 0 && matches!(self.code.ops[*pc], Op::TryStart(_))).collect();
+        self.tries = if self.env_mode { (0..n).filter(|pc| self.plan.depth[*pc] >= 0 && matches!(self.code.ops[*pc], Op::TryStart(_))).collect() } else { Vec::new() };
         let zero = self.b.ins().iconst(types::I64, 0);
         for t in self.tries.clone() {
             let v = self.b.declare_var(types::I64);
             self.b.def_var(v, zero);
             self.try_env.insert(t, v);
         }
-        let st = self.call("ov_r_state", &[rec]).unwrap();
+        let base = self.addr(0);
+        let ra = self.addr(self.ret_idx.unwrap());
+        let envp = self.b.ins().stack_addr(types::I64, self.env_ss, 0);
+        let packed = self.call("ov_r_restore", &[rec, base, ra, envp]).unwrap();
+        let st = self.b.ins().band_imm(packed, 0xff_ffff);
+        let mode = self.b.ins().ushr_imm(packed, 24);
         let fresh = self.blk();
         let res = self.blk();
         self.b.ins().brif(st, res, &[], fresh, &[]);
         self.b.switch_to_block(res);
-        let base = self.addr(0);
-        let tot = self.iconst32(self.total as i64);
-        let mode = self.call("ov_r_restore", &[rec, base, tot]).unwrap();
-        let e = self.call("ov_r_env", &[rec]).unwrap();
+        let e = self.b.ins().load(types::I64, TRUSTED, envp, 0);
         self.b.def_var(self.cur_env, e);
         for (k, t) in self.tries.clone().into_iter().enumerate() {
             let kv = self.iconst32(k as i64);
@@ -3010,10 +3012,12 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.call("ov_r_save_try", &[rec, jv, w]);
         }
         let base = self.addr(0);
-        let tot = self.iconst32(self.total as i64);
+        let live = self.stack_base + self.stack.len() - if matches!(self.code.ops[pc], Op::GeneratorStart) { 0 } else { 1 };
+        let lv = self.iconst32(live as i64);
+        let ra = self.addr(self.ret_idx.unwrap());
         let env = self.b.use_var(self.cur_env);
         let kv = self.iconst32(k as i64);
-        self.call("ov_r_save", &[rec, base, tot, env, kv]);
+        self.call("ov_r_save", &[rec, base, lv, ra, env, kv]);
         let two = self.iconst32(2);
         self.b.ins().return_(&[two]);
         self.terminated = true;

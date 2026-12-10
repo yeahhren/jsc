@@ -108,32 +108,24 @@ pub unsafe extern "C" fn ov_r_enter(_vm: *mut Vm) -> *mut CoRec {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn ov_r_state(rec: *mut CoRec) -> u32 {
-    (*rec).state
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn ov_r_restore(rec: *mut CoRec, base: *mut Value, total: u32) -> u32 {
+pub unsafe extern "C" fn ov_r_restore(rec: *mut CoRec, base: *mut Value, ret: *mut Value, envp: *mut usize) -> u32 {
     let r = &mut *rec;
-    let n = (total as usize).min(r.slots.len());
-    let src = r.slots.as_ptr();
-    for i in 0..n {
-        std::ptr::drop_in_place(base.add(i));
-        std::ptr::write(base.add(i), std::ptr::read(src.add(i)));
+    if r.state == 0 {
+        return 0;
     }
-    let rest = r.slots.len() - n;
-    if rest > 0 {
-        for i in n..r.slots.len() {
-            drop(std::ptr::read(src.add(i)));
+    let n = r.slots.len();
+    let src = r.slots.as_ptr();
+    if n > 0 {
+        for i in 0..n - 1 {
+            std::ptr::drop_in_place(base.add(i));
+            std::ptr::write(base.add(i), std::ptr::read(src.add(i)));
         }
+        std::ptr::drop_in_place(ret);
+        std::ptr::write(ret, std::ptr::read(src.add(n - 1)));
     }
     r.slots.set_len(0);
-    r.mode
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn ov_r_env(rec: *mut CoRec) -> usize {
-    std::mem::replace(&mut (*rec).env, 0)
+    std::ptr::write(envp, std::mem::replace(&mut r.env, 0));
+    r.state | (r.mode << 24)
 }
 
 #[no_mangle]
@@ -154,13 +146,14 @@ pub unsafe extern "C" fn ov_r_val(rec: *mut CoRec, dst: *mut Value) {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn ov_r_save(rec: *mut CoRec, base: *mut Value, total: u32, env: usize, state: u32) {
+pub unsafe extern "C" fn ov_r_save(rec: *mut CoRec, base: *mut Value, live: u32, ret: *mut Value, env: usize, state: u32) {
     let r = &mut *rec;
     r.slots.clear();
-    r.slots.reserve(total as usize);
-    for i in 0..total as usize {
+    r.slots.reserve(live as usize + 1);
+    for i in 0..live as usize {
         r.slots.push(std::mem::replace(&mut *base.add(i), Value::Undefined));
     }
+    r.slots.push(std::mem::replace(&mut *ret, Value::Undefined));
     if r.env != 0 {
         drop(std::mem::transmute::<usize, Env>(r.env));
     }
@@ -198,9 +191,7 @@ pub unsafe extern "C" fn ov_r_unwind(base: *mut Value, total: u32, exc: *mut Val
 pub fn symbols() -> Vec<(&'static str, usize)> {
     vec![
         ("ov_r_enter", ov_r_enter as usize),
-        ("ov_r_state", ov_r_state as usize),
         ("ov_r_restore", ov_r_restore as usize),
-        ("ov_r_env", ov_r_env as usize),
         ("ov_r_try", ov_r_try as usize),
         ("ov_r_val", ov_r_val as usize),
         ("ov_r_save", ov_r_save as usize),

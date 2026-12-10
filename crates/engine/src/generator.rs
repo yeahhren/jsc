@@ -76,12 +76,26 @@ pub fn is_generator(v: &Value) -> bool {
     }
 }
 
+thread_local! {
+    static GEN_NEXT: std::cell::Cell<Option<Obj>> = const { std::cell::Cell::new(None) };
+}
+
+pub fn set_next(f: Obj) {
+    GEN_NEXT.with(|c| c.set(Some(f)));
+}
+
 pub fn step_fast(vm: &mut Vm, iter: &Value, next_fn: &Value) -> Option<JsResult<Option<Value>>> {
     let (View::Obj(o), View::Obj(nf)) = (iter.view(), next_fn.view()) else { return None };
-    if !vm.intr.protos.get("Generator.next")?.ptr_eq(nf) {
+    if !GEN_NEXT.with(|c| c.get()).is_some_and(|g| g.ptr_eq(nf)) {
         return None;
     }
-    let (status, frame) = with_state(o, |s| (s.status, s.frame.take()))?;
+    let (status, frame, co) = with_state(o, |s| {
+        let st = s.status;
+        if matches!(st, GenStatus::Start | GenStatus::Suspended) {
+            s.status = GenStatus::Running;
+        }
+        (st, s.frame.take(), s.co.as_mut().map(|b| &mut **b as *mut CoRec))
+    })?;
     match status {
         GenStatus::Running => {
             with_state(o, |s| s.frame = frame);
@@ -90,8 +104,7 @@ pub fn step_fast(vm: &mut Vm, iter: &Value, next_fn: &Value) -> Option<JsResult<
         GenStatus::Done => return Some(Ok(None)),
         _ => {}
     }
-    with_state(o, |s| s.status = GenStatus::Running);
-    let (r, frame) = match co_ptr(o) {
+    let (r, frame) = match co {
         Some(p) => (unsafe { crate::coro::resume_flow(vm, p, Resume::Next(Value::Undefined)) }, None),
         None => {
             let mut frame = frame.expect("suspended generator frame");
