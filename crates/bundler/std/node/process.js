@@ -38,6 +38,31 @@ const env = new Proxy(envData, {
   },
 });
 
+const opCpu = op("proc.cpu");
+const cpuValid = (n) => typeof n === "number" && n <= Number.MAX_SAFE_INTEGER && n >= 0;
+function specificType(v) {
+  if (v === null) return "null";
+  if (v === undefined) return "undefined";
+  switch (typeof v) {
+    case "bigint": return "type bigint (" + v + "n)";
+    case "number": return "type number (" + (v === 0 && 1 / v < 0 ? "-0" : String(v)) + ")";
+    case "boolean": return "type boolean (" + v + ")";
+    case "symbol": return "type symbol (" + String(v) + ")";
+    case "function": return "function " + v.name;
+    case "object": return v.constructor && "name" in v.constructor ? "an instance of " + v.constructor.name : require("util").inspect(v, { depth: -1 });
+    default: {
+      let s = v;
+      if (s.length > 28) s = s.slice(0, 25) + "...";
+      return "type string (" + (s.indexOf("'") === -1 ? "'" + s + "'" : JSON.stringify(s)) + ")";
+    }
+  }
+}
+function argTypeError(prefix, v) { return Object.assign(new TypeError(prefix + ". Received " + specificType(v)), { code: "ERR_INVALID_ARG_TYPE" }); }
+function argValueError(name, v) {
+  let s = require("util").inspect(v);
+  if (s.length > 128) s = s.slice(0, 128) + "...";
+  return Object.assign(new RangeError("The property '" + name + "' is invalid. Received " + s), { code: "ERR_INVALID_ARG_VALUE" });
+}
 const hrNow = op("proc.hrtime");
 const startNs = hrNow();
 
@@ -170,8 +195,23 @@ Object.assign(process, {
     const [rss, heapUsed, heapTotal, external] = op("proc.memory")();
     return { rss, heapTotal: Math.max(heapTotal, heapUsed), heapUsed, external, arrayBuffers: 0 };
   }, { rss: () => op("proc.memory")()[0] }),
-  cpuUsage: () => ({ user: Math.floor(op("proc.uptime")() * 1e6), system: 0 }),
-  resourceUsage: () => ({ userCPUTime: 0, systemCPUTime: 0, maxRSS: op("proc.memory")()[0] / 1024 }),
+  cpuUsage(prevValue) {
+    const [user, system] = opCpu();
+    if (prevValue) {
+      if (!cpuValid(prevValue.user)) {
+        if (typeof prevValue !== "object" || Array.isArray(prevValue)) throw argTypeError('The "prevValue" argument must be of type object', prevValue);
+        if (typeof prevValue.user !== "number") throw argTypeError('The "prevValue.user" property must be of type number', prevValue.user);
+        throw argValueError("prevValue.user", prevValue.user);
+      }
+      if (!cpuValid(prevValue.system)) {
+        if (typeof prevValue.system !== "number") throw argTypeError('The "prevValue.system" property must be of type number', prevValue.system);
+        throw argValueError("prevValue.system", prevValue.system);
+      }
+      return { user: user - prevValue.user, system: system - prevValue.system };
+    }
+    return { user, system };
+  },
+  resourceUsage: () => { const [user, system] = opCpu(); return { userCPUTime: user, systemCPUTime: system, maxRSS: op("proc.memory")()[0] / 1024 }; },
   nextTick: H.nextTick,
   emitWarning(warning, type, code) {
     if (typeof type === "object" && type) { code = type.code; type = type.type; }

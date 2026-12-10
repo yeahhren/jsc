@@ -527,12 +527,45 @@ mod win {
         pub peak_pagefile: usize,
     }
 
+    #[repr(C)]
+    #[derive(Default)]
+    pub struct FileTime {
+        pub lo: u32,
+        pub hi: u32,
+    }
+
     extern "system" {
         pub fn GlobalMemoryStatusEx(s: *mut MemStatus) -> i32;
         pub fn GetCurrentProcess() -> isize;
         pub fn K32GetProcessMemoryInfo(p: isize, c: *mut ProcMem, cb: u32) -> i32;
         pub fn GetTickCount64() -> u64;
+        pub fn GetProcessTimes(p: isize, created: *mut FileTime, exited: *mut FileTime, kernel: *mut FileTime, user: *mut FileTime) -> i32;
     }
+}
+
+fn cpu_times() -> (f64, f64) {
+    #[cfg(windows)]
+    unsafe {
+        let (mut c, mut e, mut k, mut u) = (win::FileTime::default(), win::FileTime::default(), win::FileTime::default(), win::FileTime::default());
+        if win::GetProcessTimes(win::GetCurrentProcess(), &mut c, &mut e, &mut k, &mut u) != 0 {
+            let us = |t: &win::FileTime| ((((t.hi as u64) << 32) | t.lo as u64) / 10) as f64;
+            return (us(&u), us(&k));
+        }
+        (0.0, 0.0)
+    }
+    #[cfg(not(windows))]
+    {
+        let text = fs::read_to_string("/proc/self/stat").unwrap_or_default();
+        let rest = text.rsplit_once(')').map(|(_, r)| r).unwrap_or("");
+        let f: Vec<&str> = rest.split_whitespace().collect();
+        let tick = |i: usize| f.get(i).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0) * 10000.0;
+        (tick(11), tick(12))
+    }
+}
+
+fn proc_cpu(_: &[Data]) -> OpResult {
+    let (user, system) = cpu_times();
+    Ok(Data::List(vec![Data::Num(user), Data::Num(system)]))
 }
 
 fn mem_totals() -> (f64, f64) {
@@ -759,6 +792,7 @@ pub fn lookup(name: &str) -> Option<OpFn> {
         "proc.exit" => proc_exit,
         "proc.hrtime" => proc_hrtime,
         "proc.uptime" => proc_uptime,
+        "proc.cpu" => proc_cpu,
         "proc.pid" => proc_pid,
         "proc.execPath" => proc_exec_path,
         "proc.memory" => proc_memory,
