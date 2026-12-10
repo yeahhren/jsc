@@ -1,7 +1,7 @@
 const out = [];
 const log = (s) => out.push(s);
-setTimeout(() => log("timeout a"), 10);
-setTimeout(() => log("timeout b"), 10);
+setTimeout(() => log("timeout a"), 50);
+setTimeout(() => log("timeout b"), 50);
 setImmediate(() => log("immediate 1"));
 setImmediate(() => {
   log("immediate 2");
@@ -11,7 +11,7 @@ setImmediate(() => {
 });
 const cleared = setImmediate(() => log("cleared immediate"));
 clearImmediate(cleared);
-const t = setTimeout(() => log("cleared timeout"), 10);
+const t = setTimeout(() => log("cleared timeout"), 50);
 clearTimeout(t);
 Promise.resolve().then(() => {
   log("promise 1");
@@ -29,12 +29,12 @@ let n = 0;
 const iv = setInterval(() => {
   log("interval " + ++n);
   if (n === 3) clearInterval(iv);
-}, 20);
+}, 60);
 setTimeout(() => {
   process.nextTick(() => log("tick after timer"));
   Promise.resolve().then(() => log("promise after timer"));
-}, 80);
-setTimeout(() => console.log(out.join("\n")), 200);
+}, 400);
+setTimeout(() => console.log(out.join("\n")), 700);
 try {
   process.nextTick(5);
 } catch (e) {

@@ -1,11 +1,9 @@
 use super::ops::io_fault;
-use super::reactor::{self, Waiter};
-use super::{Data, Fault, Msg, OpResult};
+use super::{Data, Fault, OpResult};
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -136,21 +134,23 @@ pub enum Source {
 }
 
 impl Source {
-    pub fn add(&self, p: &polling::Poller, ev: polling::Event) -> std::io::Result<()> {
+    pub fn add_level(&self, p: &polling::Poller, ev: polling::Event) -> std::io::Result<()> {
+        let m = polling::PollMode::Level;
         unsafe {
             match self {
-                Source::Stream(c) => p.add(&c.sock, ev),
-                Source::Listener(l) => p.add(&l.inner, ev),
-                Source::Udp(u) => p.add(&**u, ev),
+                Source::Stream(c) => p.add_with_mode(&c.sock, ev, m),
+                Source::Listener(l) => p.add_with_mode(&l.inner, ev, m),
+                Source::Udp(u) => p.add_with_mode(&**u, ev, m),
             }
         }
     }
 
-    pub fn modify(&self, p: &polling::Poller, ev: polling::Event) -> std::io::Result<()> {
+    pub fn modify_level(&self, p: &polling::Poller, ev: polling::Event) -> std::io::Result<()> {
+        let m = polling::PollMode::Level;
         match self {
-            Source::Stream(c) => p.modify(&c.sock, ev),
-            Source::Listener(l) => p.modify(&l.inner, ev),
-            Source::Udp(u) => p.modify(&**u, ev),
+            Source::Stream(c) => p.modify_with_mode(&c.sock, ev, m),
+            Source::Listener(l) => p.modify_with_mode(&l.inner, ev, m),
+            Source::Udp(u) => p.modify_with_mode(&**u, ev, m),
         }
     }
 
@@ -464,7 +464,7 @@ fn listener(id: u32, syscall: &str) -> Result<Arc<Listener>, Fault> {
     .ok_or_else(|| bad(syscall))
 }
 
-fn source(id: u32, syscall: &str) -> Result<Source, Fault> {
+pub fn source(id: u32, syscall: &str) -> Result<Source, Fault> {
     table(|t| match t.get(&id) {
         Some(Handle::Stream(c)) => Some(Source::Stream(c.clone())),
         Some(Handle::Listener(l)) => Some(Source::Listener(l.clone())),
@@ -472,30 +472,6 @@ fn source(id: u32, syscall: &str) -> Result<Source, Fault> {
         None => None,
     })
     .ok_or_else(|| bad(syscall))
-}
-
-fn wait_on(a: &[Data], tx: Sender<Msg>, mid: u32, write: bool) -> Result<(), Fault> {
-    let id = arg(a, 0).num()? as u32;
-    let src = source(id, "poll")?;
-    reactor::wait(id, src, write, Waiter::new(tx, mid))
-}
-
-pub fn wait_readable(a: &[Data], tx: Sender<Msg>, mid: u32) -> Result<(), Fault> {
-    wait_on(a, tx, mid, false)
-}
-
-pub fn wait_writable(a: &[Data], tx: Sender<Msg>, mid: u32) -> Result<(), Fault> {
-    wait_on(a, tx, mid, true)
-}
-
-pub type WaitFn = fn(&[Data], Sender<Msg>, u32) -> Result<(), Fault>;
-
-pub fn wait_op(name: &str) -> Option<WaitFn> {
-    Some(match name {
-        "net.waitReadable" | "net.waitAcceptable" => wait_readable,
-        "net.waitWritable" => wait_writable,
-        _ => return None,
-    })
 }
 
 pub fn shutdown(a: &[Data]) -> OpResult {
@@ -507,7 +483,6 @@ pub fn shutdown(a: &[Data]) -> OpResult {
 
 pub fn close(a: &[Data]) -> OpResult {
     let id = arg(a, 0).num()? as u32;
-    reactor::forget(id);
     match table(|t| t.remove(&id)) {
         Some(Handle::Stream(s)) => s.close(),
         Some(Handle::Listener(l)) => {
@@ -579,7 +554,6 @@ pub fn udp_recv(a: &[Data]) -> OpResult {
 
 pub fn udp_close(a: &[Data]) -> OpResult {
     let id = arg(a, 0).num()? as u32;
-    reactor::forget(id);
     table(|t| t.remove(&id));
     Ok(Data::Undef)
 }

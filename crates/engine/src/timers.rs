@@ -323,28 +323,21 @@ impl Vm {
             self.check_rejections()?;
             self.timers.now = Instant::now();
             self.run_due_timers()?;
-            self.drain_host()?;
-            self.run_immediates()?;
-            let host_alive = self.host.keeps_alive();
-            if !self.timers.keeps_alive() && !host_alive {
-                return Ok(());
-            }
-            if !self.timers.immediates.is_empty() {
+            if !self.timers.keeps_alive() && !self.host.keeps_alive() {
+                self.drain_host()?;
+                self.run_immediates()?;
+                if !self.timers.keeps_alive() && !self.host.keeps_alive() {
+                    return Ok(());
+                }
                 continue;
             }
-            let next = self.timers.peek_due();
-            if host_alive {
-                let wait = next.map(|d| d.saturating_duration_since(Instant::now()));
-                self.wait_host(wait)?;
-                continue;
-            }
-            let Some(due) = next else {
-                return Ok(());
+            let timeout = if !self.timers.immediates.is_empty() {
+                Some(Duration::ZERO)
+            } else {
+                self.timers.peek_due().map(|d| d.saturating_duration_since(Instant::now()))
             };
-            let now = Instant::now();
-            if due > now {
-                std::thread::sleep(due - now);
-            }
+            self.wait_host(timeout)?;
+            self.run_immediates()?;
         }
     }
 }

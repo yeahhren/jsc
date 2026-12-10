@@ -130,12 +130,13 @@ pub struct HostLoop {
     uncaught_hook: Value,
     rejections: Vec<Obj>,
     weak: std::collections::HashSet<u32>,
+    pub io: reactor::Io,
 }
 
 impl Default for HostLoop {
     fn default() -> Self {
         let (tx, rx) = channel();
-        HostLoop { tx, rx, slots: FxHashMap::default(), next: 0, exit_hook: Value::Undefined, rejection_hook: Value::Undefined, uncaught_hook: Value::Undefined, rejections: Vec::new(), weak: Default::default() }
+        HostLoop { tx, rx, slots: FxHashMap::default(), next: 0, exit_hook: Value::Undefined, rejection_hook: Value::Undefined, uncaught_hook: Value::Undefined, rejections: Vec::new(), weak: Default::default(), io: reactor::Io::default() }
     }
 }
 
@@ -145,7 +146,8 @@ impl HostLoop {
     }
 
     pub fn keeps_alive(&self) -> bool {
-        self.slots.iter().any(|(id, s)| match s {
+        self.io.active()
+            || self.slots.iter().any(|(id, s)| match s {
             Slot::Promise(..) => !self.weak.contains(id),
             Slot::Callback { refed, .. } => *refed,
         })
@@ -159,6 +161,7 @@ impl HostLoop {
         for p in &self.rejections {
             p.trace(t);
         }
+        self.io.trace(t);
         for s in self.slots.values() {
             match s {
                 Slot::Promise(p, c) => {
@@ -293,9 +296,11 @@ impl Vm {
         let id = self.host.next;
         self.host.slots.insert(id, Slot::Promise(promise.clone(), self.async_ctx.clone()));
         let tx = self.host.tx.clone();
+        let waker = self.host.io.poller();
         let job = move || {
             let result = work();
             let _ = tx.send(Msg { id, result, last: true });
+            let _ = waker.notify();
         };
         if dedicated {
             let _ = std::thread::Builder::new().name("overture-net".into()).spawn(job);
@@ -303,14 +308,6 @@ impl Vm {
             run_blocking(job);
         }
         Value::Obj(promise)
-    }
-
-    pub fn host_pending(&mut self) -> (Value, u32, Sender<Msg>) {
-        let promise = self.new_promise();
-        self.host.next += 1;
-        let id = self.host.next;
-        self.host.slots.insert(id, Slot::Promise(promise.clone(), self.async_ctx.clone()));
-        (Value::Obj(promise), id, self.host.tx.clone())
     }
 
     pub fn host_channel(&mut self, callback: Value, refed: bool) -> (u32, Sender<Msg>) {
@@ -447,14 +444,31 @@ impl Vm {
         }
     }
 
-    pub fn drain_host(&mut self) -> JsResult<()> {
+    pub fn drain_host(&mut self) -> JsResult<bool> {
+        let mut any = false;
         while let Ok(m) = self.host.rx.try_recv() {
+            any = true;
             self.deliver(m)?;
         }
-        Ok(())
+        Ok(any)
     }
 
-    pub fn wait_host(&mut self, timeout: Option<Duration>) -> JsResult<bool> {
+    pub fn wait_host(&mut self, timeout: Option<Duration>) -> JsResult<()> {
+        if self.host.io.has_poller() {
+            return self.poll_io(timeout);
+        }
+        if self.drain_host()? {
+            return Ok(());
+        }
+        if timeout == Some(Duration::ZERO) {
+            return Ok(());
+        }
+        if self.host.slots.is_empty() {
+            if let Some(t) = timeout {
+                std::thread::sleep(t);
+            }
+            return Ok(());
+        }
         let got = match timeout {
             Some(t) => match self.host.rx.recv_timeout(t) {
                 Ok(m) => Some(m),
@@ -463,14 +477,51 @@ impl Vm {
             },
             None => self.host.rx.recv().ok(),
         };
-        match got {
-            Some(m) => {
-                self.deliver(m)?;
-                Ok(true)
-            }
-            None => Ok(false),
+        if let Some(m) = got {
+            self.deliver(m)?;
+            self.drain_host()?;
         }
+        Ok(())
     }
+}
+
+fn io_key(vm: &mut Vm, v: &Value) -> JsResult<u32> {
+    let n = vm.to_number(v)?;
+    Ok(if n >= 0.0 { n as u32 } else { u32::MAX })
+}
+
+fn install_io(vm: &mut Vm, host: &Obj) {
+    vm.def_fn(host, "watch", 2, |vm, _, args, _| {
+        let id = vm.to_number(&arg(args, 0))? as u32;
+        let cb = arg(args, 1);
+        let src = match net::source(id, "poll") {
+            Ok(s) => s,
+            Err(f) => return Err(vm.fault_value(f)),
+        };
+        match vm.io_watch(src, cb) {
+            Ok(k) => Ok(Value::Num(k as f64)),
+            Err(e) => Err(vm.fault_value(ops::io_fault(&e, "poll", None))),
+        }
+    });
+    vm.def_fn(host, "interest", 2, |vm, _, args, _| {
+        let k = io_key(vm, &arg(args, 0))?;
+        let m = vm.to_number(&arg(args, 1))? as u8 & (reactor::READ | reactor::WRITE);
+        if let Err(e) = vm.host.io.set_interest(k, m) {
+            return Err(vm.fault_value(ops::io_fault(&e, "poll", None)));
+        }
+        Ok(Value::Undefined)
+    });
+    vm.def_fn(host, "unwatch", 1, |vm, _, args, _| {
+        let k = io_key(vm, &arg(args, 0))?;
+        vm.host.io.unwatch(k);
+        Ok(Value::Undefined)
+    });
+    vm.def_fn(host, "watchRef", 2, |vm, _, args, _| {
+        let k = io_key(vm, &arg(args, 0))?;
+        let refed = matches!(arg(args, 1).view(), View::Bool(true));
+        vm.host.io.set_ref(k, refed);
+        Ok(Value::Undefined)
+    });
 }
 
 pub fn install(vm: &mut Vm) {
@@ -514,24 +565,6 @@ pub fn install(vm: &mut Vm) {
         });
         Ok(Value::Obj(func))
     });
-    vm.def_fn(&host, "opWait", 1, |vm, _, args, _| {
-        let name = vm.to_string(&arg(args, 0))?.to_rust();
-        let Some(f) = net::wait_op(&name) else {
-            return vm.type_error(&missing_op(&name));
-        };
-        let func = vm.native_fn(&name, 0, move |vm, _, args, _| {
-            let mut a = Vec::with_capacity(args.len());
-            for x in args {
-                a.push(vm.value_data(x)?);
-            }
-            let (promise, id, tx) = vm.host_pending();
-            if let Err(e) = f(&a, tx.clone(), id) {
-                let _ = tx.send(Msg { id, result: Err(e), last: true });
-            }
-            Ok(promise)
-        });
-        Ok(Value::Obj(func))
-    });
     vm.def_fn(&host, "setRef", 2, |vm, _, args, _| {
         if let Some(p) = arg(args, 0).as_object().cloned() {
             let refed = matches!(arg(args, 1).view(), View::Bool(true));
@@ -572,6 +605,7 @@ pub fn install(vm: &mut Vm) {
     });
     vm.def_fn(&host, "format", 0, |vm, _, args, _| Ok(Value::str(&crate::builtins::format_log(vm, args))));
     crate::builtins::timers::host_init(vm, &host);
+    install_io(vm, &host);
     crate::features::run_host_inits(vm, &host);
     install_global(vm, "__host", Value::Obj(host));
 }

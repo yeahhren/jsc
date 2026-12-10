@@ -1,139 +1,192 @@
 use super::net::Source;
-use super::{Data, Fault, Msg};
+use crate::value::{JsResult, Value};
+use crate::vm::Vm;
 use polling::{Event, Events, Poller};
-use std::collections::HashMap;
 use std::num::NonZeroUsize;
-use std::sync::mpsc::Sender;
-use std::sync::{Mutex, OnceLock};
+use std::sync::Arc;
+use std::time::Duration;
 
-pub struct Waiter {
-    tx: Sender<Msg>,
-    id: u32,
+pub const READ: u8 = 1;
+pub const WRITE: u8 = 2;
+
+struct Watch {
+    src: Option<Source>,
+    cb: Value,
+    ctx: Value,
+    mask: u8,
+    refed: bool,
 }
 
-impl Waiter {
-    pub fn new(tx: Sender<Msg>, id: u32) -> Waiter {
-        Waiter { tx, id }
-    }
-
-    fn fail(self, f: Fault) {
-        let _ = self.tx.send(Msg { id: self.id, result: Err(f), last: true });
-    }
-
-    fn fire(self, ready: bool) {
-        let _ = self.tx.send(Msg { id: self.id, result: Ok(Data::Bool(ready)), last: true });
+impl Watch {
+    fn alive(&self) -> bool {
+        self.src.is_some() && self.refed && self.mask != 0
     }
 }
 
-struct Entry {
-    src: Source,
-    read: Option<Waiter>,
-    write: Option<Waiter>,
-    added: bool,
+#[derive(Default)]
+pub struct Io {
+    poller: Option<Arc<Poller>>,
+    watches: Vec<Watch>,
+    free: Vec<u32>,
+    retired: Vec<u32>,
+    events: Option<Events>,
+    ready: Vec<(u32, u8)>,
+    active: usize,
 }
 
-struct Reactor {
-    poller: Poller,
-    table: Mutex<HashMap<u32, Entry>>,
+fn event(key: u32, mask: u8) -> Event {
+    Event::new(key as usize, mask & READ != 0, mask & WRITE != 0)
 }
 
-static R: OnceLock<Reactor> = OnceLock::new();
+impl Io {
+    pub fn poller(&mut self) -> Arc<Poller> {
+        self.poller.get_or_insert_with(|| Arc::new(Poller::new().expect("poller"))).clone()
+    }
 
-fn reactor() -> &'static Reactor {
-    static STARTED: OnceLock<()> = OnceLock::new();
-    let r = R.get_or_init(|| Reactor { poller: Poller::new().expect("poller"), table: Mutex::new(HashMap::new()) });
-    STARTED.get_or_init(|| {
-        let _ = std::thread::Builder::new().name("overture-reactor".into()).spawn(move || run(r));
-    });
-    r
-}
+    pub fn has_poller(&self) -> bool {
+        self.poller.is_some()
+    }
 
-fn run(r: &'static Reactor) {
-    let mut events = Events::with_capacity(NonZeroUsize::new(1024).unwrap());
-    let mut fire: Vec<Waiter> = Vec::new();
-    loop {
-        events.clear();
-        if r.poller.wait(&mut events, None).is_err() {
-            std::thread::sleep(std::time::Duration::from_millis(1));
-            continue;
+    pub fn active(&self) -> bool {
+        self.active > 0
+    }
+
+    pub fn trace(&self, t: &mut dyn crate::gc::trace::Tracer) {
+        use crate::gc::trace::Trace;
+        for w in &self.watches {
+            w.cb.trace(t);
+            w.ctx.trace(t);
         }
-        {
-            let mut t = r.table.lock().unwrap_or_else(|e| e.into_inner());
-            for ev in events.iter() {
-                let key = ev.key as u32;
-                let Some(e) = t.get_mut(&key) else {
-                    continue;
-                };
-                if ev.readable {
-                    if let Some(w) = e.read.take() {
-                        fire.push(w);
-                    }
-                }
-                if ev.writable {
-                    if let Some(w) = e.write.take() {
-                        fire.push(w);
-                    }
-                }
-                e.rearm(&r.poller, key);
+    }
+
+    fn update<R>(&mut self, key: u32, f: impl FnOnce(&mut Watch) -> R) -> Option<R> {
+        let w = self.watches.get_mut(key as usize)?;
+        w.src.as_ref()?;
+        let before = w.alive();
+        let r = f(w);
+        let after = w.alive();
+        if before != after {
+            if after {
+                self.active += 1;
+            } else {
+                self.active -= 1;
             }
         }
-        for w in fire.drain(..) {
-            w.fire(true);
+        Some(r)
+    }
+
+    pub fn watch(&mut self, src: Source, cb: Value, ctx: Value) -> std::io::Result<u32> {
+        let poller = self.poller();
+        let key = match self.free.pop() {
+            Some(k) => k,
+            None => {
+                self.watches.push(Watch { src: None, cb: Value::Undefined, ctx: Value::Undefined, mask: 0, refed: true });
+                (self.watches.len() - 1) as u32
+            }
+        };
+        if let Err(e) = src.add_level(&poller, event(key, 0)) {
+            self.free.push(key);
+            return Err(e);
         }
+        self.watches[key as usize] = Watch { src: Some(src), cb, ctx, mask: 0, refed: true };
+        Ok(key)
+    }
+
+    pub fn set_interest(&mut self, key: u32, mask: u8) -> std::io::Result<()> {
+        let Some(poller) = self.poller.clone() else {
+            return Ok(());
+        };
+        let r = self.update(key, |w| {
+            if w.mask == mask {
+                return Ok(());
+            }
+            w.mask = mask;
+            w.src.as_ref().map(|s| s.modify_level(&poller, event(key, mask))).unwrap_or(Ok(()))
+        });
+        r.unwrap_or(Ok(()))
+    }
+
+    pub fn set_ref(&mut self, key: u32, refed: bool) {
+        self.update(key, |w| w.refed = refed);
+    }
+
+    pub fn unwatch(&mut self, key: u32) {
+        let Some(poller) = self.poller.clone() else {
+            return;
+        };
+        let Some(src) = self.update(key, |w| {
+            w.mask = 0;
+            w.src.take()
+        }) else {
+            return;
+        };
+        let w = &mut self.watches[key as usize];
+        w.cb = Value::Undefined;
+        w.ctx = Value::Undefined;
+        if let Some(s) = src {
+            let _ = s.delete(&poller);
+        }
+        self.retired.push(key);
     }
 }
 
-impl Entry {
-    fn rearm(&mut self, p: &Poller, key: u32) {
-        let ev = Event::new(key as usize, self.read.is_some(), self.write.is_some());
-        let _ = self.src.modify(p, ev);
+impl Vm {
+    pub fn io_watch(&mut self, src: Source, cb: Value) -> std::io::Result<u32> {
+        let ctx = self.async_ctx.clone();
+        self.host.io.watch(src, cb, ctx)
     }
-}
 
-pub fn wait(id: u32, src: Source, write: bool, waiter: Waiter) -> Result<(), Fault> {
-    let r = reactor();
-    let mut t = r.table.lock().unwrap_or_else(|e| e.into_inner());
-    let e = t.entry(id).or_insert_with(|| Entry { src, read: None, write: None, added: false });
-    let stale = if write { e.write.replace(waiter) } else { e.read.replace(waiter) };
-    let ev = Event::new(id as usize, e.read.is_some(), e.write.is_some());
-    let res = if e.added {
-        e.src.modify(&r.poller, ev)
-    } else {
-        e.added = true;
-        e.src.add(&r.poller, ev)
-    };
-    if let Err(err) = res {
-        let w = if write { e.write.take() } else { e.read.take() };
-        drop(t);
-        if let Some(w) = stale {
-            w.fire(false);
+    pub fn poll_io(&mut self, timeout: Option<Duration>) -> JsResult<()> {
+        let Some(poller) = self.host.io.poller.clone() else {
+            return Ok(());
+        };
+        let delivered = self.drain_host()?;
+        let timeout = if delivered { Some(Duration::ZERO) } else { timeout };
+        let mut events = self.host.io.events.take().unwrap_or_else(|| Events::with_capacity(NonZeroUsize::new(1024).unwrap()));
+        events.clear();
+        let _ = poller.wait(&mut events, timeout);
+        let mut ready = std::mem::take(&mut self.host.io.ready);
+        ready.clear();
+        for ev in events.iter() {
+            let f = (ev.readable as u8) | ((ev.writable as u8) << 1);
+            if f != 0 {
+                ready.push((ev.key as u32, f));
+            }
         }
-        if let Some(w) = w {
-            w.fail(super::ops::io_fault(&err, "poll", None));
+        self.host.io.events = Some(events);
+        let mut out = Ok(());
+        for &(key, f) in ready.iter() {
+            if let Err(e) = self.dispatch_io(key, f) {
+                out = Err(e);
+                break;
+            }
         }
-        return Ok(());
+        self.host.io.ready = ready;
+        let io = &mut self.host.io;
+        io.free.append(&mut io.retired);
+        out?;
+        self.drain_host()?;
+        Ok(())
     }
-    drop(t);
-    if let Some(w) = stale {
-        w.fire(false);
-    }
-    Ok(())
-}
 
-pub fn forget(id: u32) {
-    let Some(r) = R.get() else {
-        return;
-    };
-    let removed = r.table.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
-    if let Some(mut e) = removed {
-        if e.added {
-            let _ = e.src.delete(&r.poller);
+    fn dispatch_io(&mut self, key: u32, f: u8) -> JsResult<()> {
+        let Some(w) = self.host.io.watches.get(key as usize) else {
+            return Ok(());
+        };
+        if w.src.is_none() {
+            return Ok(());
         }
-        if let Some(w) = e.read.take() {
-            w.fire(false);
+        let f = f & w.mask;
+        if f == 0 {
+            return Ok(());
         }
-        if let Some(w) = e.write.take() {
-            w.fire(false);
-        }
+        let cb = w.cb.clone();
+        let ctx = w.ctx.clone();
+        let prev = std::mem::replace(&mut self.async_ctx, ctx);
+        let r = self.call(&cb, &Value::Undefined, &[Value::Num(f as f64)]);
+        self.async_ctx = prev;
+        r?;
+        self.run_jobs();
+        self.take_stashed_error()
     }
 }
