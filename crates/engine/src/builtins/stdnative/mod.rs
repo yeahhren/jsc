@@ -109,7 +109,7 @@ pub fn describe(vm: &mut Vm, v: &Value) -> String {
         View::Bool(b) => format!("type boolean ({b})"),
         View::Num(n) => format!("type number ({})", crate::convert::number_to_jsstr(*n)),
         View::BigInt(b) => format!("type bigint ({b}n)"),
-        View::Sym(_) => "type symbol".into(),
+        View::Sym(y) => format!("type symbol (Symbol({}))", y.description.as_ref().map(|d| d.to_rust()).unwrap_or_default()),
         View::Str(s) => {
             let t = s.to_rust();
             if t.chars().count() > 28 {

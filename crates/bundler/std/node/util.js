@@ -1,8 +1,6 @@
 "use strict";
 const H = __host;
 const { isDeepEqual } = require("overture:deep");
-const utf8encode = H.op("text.utf8encode");
-const utf8decode = H.op("text.utf8decode");
 
 const customInspect = Symbol.for("nodejs.util.inspect.custom");
 const customPromisify = Symbol.for("nodejs.util.promisify.custom");
@@ -125,56 +123,57 @@ const types = {
   isWeakRef: (v) => typeof WeakRef !== "undefined" && v instanceof WeakRef,
 };
 
+const nEncode = H.fn("text.encode");
+const nEncodeInto = H.fn("text.encodeInto");
+const nDecode = H.fn("text.decode");
+const nDecodeStream = H.fn("text.decodeStream");
+
 class TextEncoder {
   get encoding() { return "utf-8"; }
-  encode(input = "") { return utf8encode(String(input)); }
-  encodeInto(src, dest) {
-    const bytes = utf8encode(String(src));
-    let n = Math.min(bytes.length, dest.length);
-    while (n > 0 && n < bytes.length && (bytes[n] & 0xc0) === 0x80) n--;
-    dest.set(bytes.subarray(0, n));
-    return { read: utf8decode(bytes.subarray(0, n)).length, written: n };
-  }
 }
+Object.defineProperty(TextEncoder.prototype, "encoding", { enumerable: true });
+Object.defineProperty(TextEncoder.prototype, "encode", { value: nEncode, writable: true, configurable: true, enumerable: true });
+Object.defineProperty(TextEncoder.prototype, "encodeInto", { value: nEncodeInto, writable: true, configurable: true, enumerable: true });
 Object.defineProperty(TextEncoder.prototype, Symbol.toStringTag, { value: "TextEncoder", configurable: true });
 
+const decoderLabels = { __proto__: null, "utf-8": 0, utf8: 0, "unicode-1-1-utf-8": 0, "utf-16le": 1, "utf-16": 1, ucs2: 1, "ucs-2": 1, latin1: 2, "iso-8859-1": 2, ascii: 2, "us-ascii": 2, "windows-1252": 2 };
+const decoderNames = ["utf-8", "utf-16le", "windows-1252"];
+
 class TextDecoder {
-  #enc;
-  #fatal;
-  #ignoreBOM;
-  constructor(label = "utf-8", options = {}) {
-    const l = String(label).trim().toLowerCase();
-    const map = { "utf-8": "utf-8", utf8: "utf-8", "unicode-1-1-utf-8": "utf-8", "utf-16le": "utf-16le", "utf-16": "utf-16le", ucs2: "utf-16le", "ucs-2": "utf-16le", latin1: "windows-1252", "iso-8859-1": "windows-1252", ascii: "windows-1252", "us-ascii": "windows-1252", "windows-1252": "windows-1252" };
-    const enc = map[l];
-    if (!enc) throw Object.assign(new RangeError('The "' + label + '" encoding is not supported'), { code: "ERR_ENCODING_NOT_SUPPORTED" });
-    this.#enc = enc;
-    this.#fatal = !!options.fatal;
-    this.#ignoreBOM = !!options.ignoreBOM;
+  #mode;
+  #pending;
+  constructor(label = "utf-8", options = undefined) {
+    let k = label === "utf-8" ? 0 : decoderLabels[String(label).trim().toLowerCase()];
+    if (k === undefined) throw Object.assign(new RangeError('The "' + label + '" encoding is not supported'), { code: "ERR_ENCODING_NOT_SUPPORTED" });
+    if (options != null) k |= (options.fatal ? 4 : 0) | (options.ignoreBOM ? 8 : 0);
+    this.#mode = k;
   }
-  get encoding() { return this.#enc; }
-  get fatal() { return this.#fatal; }
-  get ignoreBOM() { return this.#ignoreBOM; }
   decode(input, options) {
-    if (input === undefined) return "";
-    let bytes = input instanceof ArrayBuffer ? new Uint8Array(input) : new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
-    if (this.#enc === "utf-8") {
-      if (this.#fatal) {
-        const s = utf8decode(bytes, this.#ignoreBOM);
-        if (s.indexOf("�") !== -1 && !utf8encode(s).every((b, i) => b === bytes[i + (!this.#ignoreBOM && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf ? 3 : 0)])) throw Object.assign(new TypeError("The encoded data was not valid for encoding utf-8"), { code: "ERR_ENCODING_INVALID_ENCODED_DATA" });
-        return s;
-      }
-      return utf8decode(bytes, this.#ignoreBOM);
+    const m = this.#mode;
+    const stream = options != null && !!options.stream;
+    if (m < 16 && !stream) return nDecode(input, m);
+    let r;
+    try {
+      r = nDecodeStream(input, (m & 7) | (m & 40 ? 8 : 0), stream, this.#pending);
+    } catch (e) {
+      this.#pending = undefined;
+      this.#mode = m & 15;
+      throw e;
     }
-    let out = "";
-    if (this.#enc === "utf-16le") {
-      if (!this.#ignoreBOM && bytes[0] === 0xff && bytes[1] === 0xfe) bytes = bytes.subarray(2);
-      for (let i = 0; i + 1 < bytes.length; i += 2) out += String.fromCharCode(bytes[i] | (bytes[i + 1] << 8));
-      return out;
+    if (stream) {
+      this.#pending = r[1];
+      this.#mode = m | 16 | (r[2] ? 32 : 0);
+    } else {
+      this.#pending = undefined;
+      this.#mode = m & 15;
     }
-    for (let i = 0; i < bytes.length; i++) out += String.fromCharCode(bytes[i]);
-    return out;
+    return r[0];
   }
+  get encoding() { return decoderNames[this.#mode & 3]; }
+  get fatal() { return (this.#mode & 4) !== 0; }
+  get ignoreBOM() { return (this.#mode & 8) !== 0; }
 }
+Object.defineProperty(TextDecoder.prototype.decode, "length", { value: 0 });
 Object.defineProperty(TextDecoder.prototype, Symbol.toStringTag, { value: "TextDecoder", configurable: true });
 
 function stripVTControlCharacters(s) { return String(s).replace(/[\u001B\u009B][[\]()#;?]*(?:(?:(?:[a-zA-Z\d]*(?:;[-a-zA-Z\d\/#&.:=?%@~_]*)*)?\u0007)|(?:(?:\d{1,4}(?:;\d{0,4})*)?[\dA-PR-TZcf-ntqry=><~]))/g, ""); }
