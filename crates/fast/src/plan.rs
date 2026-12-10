@@ -299,6 +299,15 @@ pub fn generic_effect(op: &Op) -> Option<(usize, usize)> {
         DefineMethodElem(_) | AddField(_) | DefinePrivateMethod(_) | DefineStaticField(_) => (4, 2),
         IterClose => (2, 0),
         IterCloseSilent => (3, 1),
+        Empty | ImportMeta => (0, 1),
+        ThrowConstAssign(_) | ThrowSuperReference | SetFunctionName(_) | Debugger | CheckThisInit => (0, 0),
+        HolderThis | GetImport(_) => (1, 1),
+        DefinePrivate => (3, 1),
+        SetSuperElem => (4, 1),
+        NewSpread | DynamicImport | DynamicImportDefer | DynamicImportSource => (2, 1),
+        AddDisposable(_) => (2, 0),
+        Dispose(_, true) => (2, 2),
+        Dispose(_, false) => (1, 1),
         _ => return None,
     })
 }
@@ -577,11 +586,8 @@ pub fn build_with(code: &FuncCode, hints: &[u8]) -> Option<Plan> {
         }
     }
     let args_ok = code.args_slot.is_none() || code.param_slots.is_empty() || code.strict || !code.simple_params;
-    if !args_ok {
-        return fail("mapped arguments object", 0);
-    }
-    if code.has_fields && code.kind != ClosureKind::ClassConstructor {
-        return fail("derived constructor with fields", 0);
+    if code.has_fields && !matches!(code.kind, ClosureKind::ClassConstructor | ClosureKind::DerivedConstructor) {
+        return fail("fields outside a class constructor", 0);
     }
     let n = code.ops.len();
     if n == 0 {
@@ -758,25 +764,11 @@ pub fn build_with(code: &FuncCode, hints: &[u8]) -> Option<Plan> {
     if env_mode && code.args_slot.is_some() {
         return fail("captured env with arguments object", 0);
     }
-    if code.kind == ClosureKind::DerivedConstructor {
-        let binds = code.ops.iter().enumerate().filter(|(pc, o)| depth[*pc] >= 0 && matches!(o, Op::BindThis(..))).count();
-        let outer = code.ops.iter().enumerate().any(|(pc, o)| depth[pc] >= 0 && matches!(o, Op::BindThis(h, _) if *h != 0));
-        let looped = code.ops.iter().enumerate().any(|(pc, o)| depth[pc] >= 0 && matches!(o, Op::Jump(t) | Op::JumpIfFalse(t) | Op::JumpIfTrue(t) | Op::JumpIfFalseKeep(t) | Op::JumpIfTrueKeep(t) | Op::JumpIfNotNullishKeep(t) | Op::JumpIfNotUndefinedKeep(t) if (*t as usize) <= pc));
-        if binds != 1 {
-            return fail("derived constructor super() count", 0);
-        }
-        if outer {
-            return fail("derived constructor super() in arrow", 0);
-        }
-        if looped {
-            return fail("derived constructor with loop", 0);
-        }
-        if code.this_slot.is_none() {
-            return fail("derived constructor without this slot", 0);
-        }
-        if code.has_fields {
-            return fail("derived constructor with fields", 0);
-        }
+    if !args_ok && !arguments_unmappable(code, &depth, &scopes) {
+        return fail("mapped arguments object", 0);
+    }
+    if code.kind == ClosureKind::DerivedConstructor && code.this_slot.is_none() {
+        return fail("derived constructor without this slot", 0);
     }
     let reg_sids = if env_mode { reg_scopes(code, &depth, &scopes) } else { Vec::new() };
     let reg_local = if env_mode { reg_locals(code, &depth, &scopes, &base, &locals, &reg_sids) } else { Vec::new() };
@@ -922,7 +914,11 @@ fn refine_tdz(code: &FuncCode, plan: &mut Plan) {
             }
         }
     }
+    let keep = if code.kind == ClosureKind::DerivedConstructor { code.this_slot } else { None };
     for l in 0..nl {
+        if keep.is_some_and(|s| plan.locals[l].sid == FN_SID && plan.locals[l].slot == s) {
+            continue;
+        }
         if plan.locals[l].tdz && !needed[l] {
             plan.locals[l].tdz = false;
         }
@@ -936,16 +932,44 @@ fn class_op(op: &Op) -> bool {
     )
 }
 
+fn arguments_unmappable(code: &FuncCode, depth: &[i32], scopes: &[Vec<usize>]) -> bool {
+    let Some(args) = code.args_slot else { return true };
+    let params: Vec<u32> = code.param_slots.iter().copied().filter(|s| *s != u32::MAX).collect();
+    let fn_slot = |pc: usize, h: u32, s: u32| matches!(resolve(&scopes[pc], h), Ok(FN_SID)).then_some(s);
+    for (pc, op) in code.ops.iter().enumerate() {
+        if depth[pc] < 0 {
+            continue;
+        }
+        match op {
+            Op::SetVar(h, s) | Op::InitVar(h, s) => {
+                if let Some(s) = fn_slot(pc, *h, *s) {
+                    if params.contains(&s) && !(matches!(op, Op::InitVar(..)) && pc > 0 && matches!(code.ops[pc - 1], Op::GetArg(_))) {
+                        return false;
+                    }
+                }
+            }
+            Op::GetVar(h, s) if fn_slot(pc, *h, *s) == Some(args) => match consumer(code, pc) {
+                Some((c, 0)) if matches!(code.ops[c], Op::GetElem | Op::GetProp(_)) => {}
+                _ => return false,
+            },
+            Op::BindThis(..) | Op::DirectEval(..) | Op::TailDirectEval(..) | Op::DirectEvalSpread(_) | Op::CheckEvalVar(_) | Op::DeclareEvalVar(_) | Op::SetEvalVar(_) => return false,
+            _ => {}
+        }
+    }
+    true
+}
+
 fn captures(code: &FuncCode) -> bool {
     let Some(p) = build(code) else { return true };
-    code.ops.iter().enumerate().any(|(pc, op)| {
+    let direct = code.ops.iter().enumerate().any(|(pc, op)| {
         p.depth[pc] >= 0
             && match op {
-                Op::GetVar(h, _) | Op::SetVar(h, _) | Op::InitVar(h, _) => resolve(&p.scopes[pc], *h).is_err(),
+                Op::GetVar(h, _) | Op::SetVar(h, _) | Op::InitVar(h, _) | Op::BindThis(h, _) => resolve(&p.scopes[pc], *h).is_err(),
                 Op::Closure(i) => captures(&code.funcs[*i as usize]),
                 _ => false,
             }
-    })
+    });
+    direct || (code.ops.iter().enumerate().any(|(pc, o)| p.depth[pc] >= 0 && class_op(o)) && code.funcs.iter().any(|f| captures(f)))
 }
 
 fn outer_refs(code: &FuncCode, out: &mut Vec<(u32, u32, bool)>) -> bool {

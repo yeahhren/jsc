@@ -101,6 +101,7 @@ pub const HELPERS: &[(&str, &str, bool)] = &[
     ("ov_f_unwind", "pipp", false),
     ("ov_f_op", "ppppiiip", true),
     ("ov_f_op_env", "ppppiiipp", true),
+    ("ov_f_bind_twice", "pp", false),
     ("ov_f_gen_drop", "p", false),
     ("ov_f_numop", "iff:", false),
     ("ov_f_overflow", "p", false),

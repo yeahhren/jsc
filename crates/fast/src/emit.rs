@@ -3615,6 +3615,33 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.switch_to_block(cont);
     }
 
+    fn emit_bind_check(&mut self, pc: usize, h: u32, sl: u32) {
+        let addr = match self.local_index(pc, h, sl) {
+            Ok(l) => {
+                if self.var_of[l].is_some() || self.mem_of[l].is_none() {
+                    return;
+                }
+                self.mem_local(l)
+            }
+            Err(hops) => {
+                let Some(lay) = self.layout else { return };
+                let vars = self.env_at(&lay, hops);
+                self.b.ins().iadd_imm_s(vars, sl as i64 * VSZ as i64)
+            }
+        };
+        let empty = self.tag_eq(addr, 8);
+        let ok = self.blk();
+        self.cold_on();
+        let bad = self.blk();
+        self.cold_off();
+        self.b.ins().brif(empty, ok, &[], bad, &[]);
+        self.b.switch_to_block(bad);
+        let (vm, exc) = (self.vm, self.exc());
+        self.call("ov_f_bind_twice", &[vm, exc]);
+        self.b.ins().jump(self.unwind, &[]);
+        self.b.switch_to_block(ok);
+    }
+
     fn emit_generic(&mut self, pc: usize, pops: usize, pushes: usize) {
         self.materialize_all();
         let depth = self.stack.len();
@@ -5640,6 +5667,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             }
             Op::BindThis(h, sl) => {
                 let (h, sl) = (*h, *sl);
+                self.emit_bind_check(pc, h, sl);
                 self.synth = Some(Op::Dup);
                 self.op(pc);
                 self.synth = Some(Op::InitVar(h, sl));

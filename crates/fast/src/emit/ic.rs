@@ -925,7 +925,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         }
     }
 
-    fn env_at(&mut self, l: &Layout, hops: u32) -> Value {
+    pub(super) fn env_at(&mut self, l: &Layout, hops: u32) -> Value {
         self.env_cell_at(l, hops).1
     }
 

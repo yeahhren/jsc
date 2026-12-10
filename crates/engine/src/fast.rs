@@ -565,13 +565,15 @@ pub(crate) unsafe fn construct_fast(vm: &mut Vm, f: &Obj, args: &[Value], nt: &O
     match c.kind {
         ClosureKind::Normal | ClosureKind::ClassConstructor => {
             let ff = code.fast.get()?;
-            if code.has_fields {
-                return None;
-            }
             let proto = proto_of_target(nt)?;
             let hint = CTOR_HINT.with(|h| h.replace(0));
             let cap = (code.ctor_cap.get() as usize).max(hint);
             let obj = Obj::with_inline(Some(proto), Class::Ordinary, if cap > 0 { cap } else { 4 });
+            if code.has_fields {
+                if let Err(e) = vm.initialize_fields(&obj, f) {
+                    return Some(Err(e));
+                }
+            }
             let this = Value::Obj(obj);
             let ctx = FastCtx { code: code as *const FuncCode, env: &c.env, this: &this, func: f, nt };
             let mut out = std::mem::MaybeUninit::<Value>::uninit();
@@ -605,9 +607,6 @@ pub(crate) unsafe fn construct_fast(vm: &mut Vm, f: &Obj, args: &[Value], nt: &O
         }
         ClosureKind::DerivedConstructor => {
             let ff = code.fast.get()?;
-            if code.has_fields {
-                return None;
-            }
             let empty = Value::Empty;
             let ctx = FastCtx { code: code as *const FuncCode, env: &c.env, this: &empty, func: f, nt };
             let mut out = std::mem::MaybeUninit::<Value>::uninit();
@@ -1119,6 +1118,14 @@ unsafe fn generic_op(
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn ov_f_bind_twice(vm: *mut Vm, exc: *mut Value) {
+    let r: JsResult<()> = (*vm).reference_error("Super constructor may only be called once");
+    if let Err(e) = r {
+        std::ptr::write(exc, e);
+    }
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn ov_f_gen_drop(gf: *mut GenFrame) {
     let gf = &mut *gf;
     if gf.live != 0 {
@@ -1142,6 +1149,7 @@ fn symbols_core() -> Vec<(&'static str, usize)> {
     vec![
         ("ov_f_op", ov_f_op as *const () as usize),
         ("ov_f_op_env", ov_f_op_env as *const () as usize),
+        ("ov_f_bind_twice", ov_f_bind_twice as *const () as usize),
         ("ov_f_restargs", ov_f_restargs as *const () as usize),
         ("ov_f_createargs", ov_f_createargs as *const () as usize),
         ("ov_f_derived_ret", ov_f_derived_ret as *const () as usize),
