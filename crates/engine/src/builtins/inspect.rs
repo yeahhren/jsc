@@ -769,7 +769,7 @@ fn push_prim(out: &mut Vec<u16>, v: &Value) {
         View::Undefined | View::Empty => push_ascii(out, "undefined"),
         View::Null => push_ascii(out, "null"),
         View::Bool(b) => push_ascii(out, if *b { "true" } else { "false" }),
-        View::Num(n) => push_num(out, *n),
+        View::Num(n) => push_num(out, n),
         View::BigInt(b) => push_bigint(out, b),
         View::Str(s) => out.extend_from_slice(s.units()),
         View::Sym(s) => push_ascii(out, &symbol_text(s)),
@@ -810,7 +810,7 @@ fn format_spec(vm: &mut Vm, out: &mut Vec<u16>, spec: u16, arg: &Value) -> crate
         0x64 => match arg.view() {
             View::BigInt(b) => push_bigint(out, b),
             View::Sym(_) => push_ascii(out, "NaN"),
-            View::Num(n) => push_num(out, *n),
+            View::Num(n) => push_num(out, n),
             _ => {
                 let n = vm.to_number(arg)?;
                 push_num(out, n);
@@ -819,7 +819,7 @@ fn format_spec(vm: &mut Vm, out: &mut Vec<u16>, spec: u16, arg: &Value) -> crate
         0x69 => match arg.view() {
             View::BigInt(b) => push_bigint(out, b),
             View::Sym(_) => push_ascii(out, "NaN"),
-            View::Num(n) if n.is_finite() && n.abs() < 1e21 && (n.abs() >= 1e-6 || *n == 0.0) => push_num(out, if *n == 0.0 { 0.0 } else { n.trunc() }),
+            View::Num(n) if n.is_finite() && n.abs() < 1e21 && (n.abs() >= 1e-6 || n == 0.0) => push_num(out, if n == 0.0 { 0.0 } else { n.trunc() }),
             _ => {
                 let s = vm.to_string(arg)?;
                 push_num(out, super::number::parse_int_units(s.units(), 0));
@@ -827,7 +827,7 @@ fn format_spec(vm: &mut Vm, out: &mut Vec<u16>, spec: u16, arg: &Value) -> crate
         },
         0x66 => match arg.view() {
             View::Sym(_) => push_ascii(out, "NaN"),
-            View::Num(n) => push_num(out, *n),
+            View::Num(n) => push_num(out, n),
             _ => {
                 let s = vm.to_string(arg)?;
                 push_num(out, super::number::parse_float_units(s.units()));
