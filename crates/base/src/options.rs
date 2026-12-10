@@ -126,6 +126,7 @@ define_options! {
     regex_jit: bool = true, "regex.jit", "Compile hot regular expressions to native code";
     regex_jit_hot: usize = 8, "regex.jit-hot", "Executions of a regular expression before it is compiled to native code";
     tier_fb_inline: bool = true, "tier.fallback-inline", "Inline calls to fallback functions in hot code";
+    tier_max_insts: usize = 20000, "tier.max-insts", "Largest hot-code unit in IR instructions; bigger units are retried without fallback inlining, then left on quick code";
 
     ssa_enabled: bool = false, "ssa.enabled", "Compile hot functions with the SSA optimising tier";
     ssa_hot: usize = 0, "ssa.hot", "Extra calls before the SSA tier replaces quick hot code (0 compiles SSA at the first hot-code compile)";

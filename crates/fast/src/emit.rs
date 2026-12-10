@@ -5064,6 +5064,15 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let a = self.pos(base);
         let cache = self.site(true);
         let vm = self.vm;
+        let csnap = self.t2_call_snap();
+        let natives = csnap.is_none_or(|s| s.nobj != 0);
+        if csnap.is_some_and(|s| s.obj == 0 && s.nobj == 0) {
+            let exc = self.exc();
+            let argc_v = self.iconst32(argc as i64);
+            let st = self.call("ov_f_call_cached", &[vm, argc_v, a, exc, cache]).unwrap();
+            self.check(st);
+            return;
+        }
         let tag = self.load_tag(a);
         let isobj = self.tag_cmp(tag, 7);
         let payload = self.b.ins().load(types::I64, TRUSTED, a, 0);
@@ -5206,7 +5215,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.ins().jump(self.unwind, &[]);
 
         self.b.switch_to_block(slow);
-        self.emit_intrinsic(base, argc, a, cache, payload, isobj, join);
+        if natives {
+            self.emit_intrinsic(base, argc, a, cache, payload, isobj, join);
+        }
         let exc = self.exc();
         let argc_v = self.iconst32(argc as i64);
         let st = self.call("ov_f_call_cached", &[vm, argc_v, a, exc, cache]).unwrap();

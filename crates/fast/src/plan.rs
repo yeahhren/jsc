@@ -1427,6 +1427,28 @@ fn int_classify(code: &FuncCode, plan: &Plan, strict: bool) -> Vec<bool> {
     cand
 }
 
+fn is_arith(o: &Op) -> bool {
+    matches!(o, Op::Sub | Op::Mul | Op::Div | Op::Mod | Op::BitAnd | Op::BitOr | Op::BitXor | Op::Shl | Op::Shr | Op::UShr | Op::Lt | Op::Le | Op::Gt | Op::Ge | Op::Add | Op::Neg | Op::Inc | Op::Dec)
+}
+
+pub fn spec_sparse(code: &FuncCode, plan: &Plan) -> bool {
+    if (0..plan.locals.len()).any(|l| plan.spec_class[l] && !plan.num_class[l]) {
+        return false;
+    }
+    let live: Vec<usize> = (0..code.ops.len()).filter(|pc| plan.depth[*pc] >= 0).collect();
+    let loops: Vec<(usize, usize)> = live.iter().filter_map(|pc| target_of(&code.ops[*pc]).map(|t| t as usize).filter(|t| *t <= *pc).map(|t| (t, *pc))).collect();
+    let mut n = 0;
+    for pc in &live {
+        if is_arith(&code.ops[*pc]) {
+            if loops.iter().any(|(h, e)| h <= pc && pc <= e) {
+                return false;
+            }
+            n += 1;
+        }
+    }
+    n * 16 < live.len()
+}
+
 fn spec_useful(code: &FuncCode, plan: &Plan) -> bool {
     let extra = (0..plan.locals.len()).any(|l| plan.spec_class[l] && !plan.num_class[l]);
     let arith = code.ops.iter().enumerate().any(|(pc, o)| {

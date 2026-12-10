@@ -327,6 +327,7 @@ pub struct IcSnap {
     pub kind: u32,
     pub h2: usize,
     pub chain: usize,
+    pub poly: usize,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
@@ -353,7 +354,7 @@ pub struct GlobalSnap {
 impl IcSnap {
     pub unsafe fn read(a: usize) -> Self {
         let c = &overture_engine::poly_ic::mono_view(&*(a as *const overture_engine::fast_ic::PropCache));
-        IcSnap { shape: c.shape, to: c.to, holder: c.holder, hshape: c.hshape, h2shape: c.h2shape, idx: c.idx, kind: c.kind, h2: c.h2, chain: c.chain }
+        IcSnap { shape: c.shape, to: c.to, holder: c.holder, hshape: c.hshape, h2shape: c.h2shape, idx: c.idx, kind: c.kind, h2: c.h2, chain: c.chain, poly: c.poly }
     }
 
     pub fn same(&self, live: &IcSnap) -> bool {
@@ -415,6 +416,14 @@ impl Feedback {
     pub fn prop(&self, a: usize) -> IcSnap {
         self.mark(2, a);
         self.props.get(&a).copied().unwrap_or_default()
+    }
+
+    pub fn peek_prop(&self, a: usize) -> Option<IcSnap> {
+        self.props.get(&a).copied()
+    }
+
+    pub fn peek_call(&self, a: usize) -> Option<CallSnap> {
+        self.calls.get(&a).copied()
     }
 
     pub fn call(&self, a: usize) -> CallSnap {
@@ -479,7 +488,10 @@ pub fn define<M: Module>(
         _ => &[],
     };
     let lazy = matches!(mode, Mode::Fast) && overture_base::options().opt_lazy_env;
-    let Some(plan) = (if lazy { plan::build_lazy(code, hints) } else { plan::build_with(code, hints) }) else { return Ok(false) };
+    let Some(mut plan) = (if lazy { plan::build_lazy(code, hints) } else { plan::build_with(code, hints) }) else { return Ok(false) };
+    if plan.spec && matches!(sites, Some(Sites::Addrs(_))) && matches!(mode, Mode::Fast | Mode::Osr { .. }) && !overture_engine::coro::resumable(code) && plan::spec_sparse(code, &plan) {
+        plan.spec = false;
+    }
     if overture_base::options().dumps("ops") {
         eprintln!("== {} kind={:?} this={:?}", code.name.to_string(), code.kind, code.this_slot);
         eprintln!("num={:?} spec={:?} int={:?} spec_on={} hints={:?}", plan.num_class, plan.spec_class, plan.int_class, plan.spec, hints);
@@ -595,6 +607,13 @@ pub fn define<M: Module>(
             module.define_function(id, ctx).map_err(|e| anyhow!("fast codegen failed: {e:?}"))?;
             module.clear_context(ctx);
         }
+        return Ok(false);
+    }
+    if matches!(sites, Some(Sites::Addrs(_))) && ctx.func.dfg.num_insts() > overture_base::options().tier_max_insts {
+        if overture_base::log::enabled(overture_base::log::Level::Debug, "tier") {
+            overture_base::log::debug("tier", format_args!("define {}: {} insts over budget", code.name.to_string(), ctx.func.dfg.num_insts()));
+        }
+        ctx.clear();
         return Ok(false);
     }
     if overture_base::options().dumps("ir") {

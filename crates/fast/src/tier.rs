@@ -480,6 +480,7 @@ impl Main {
         let code = Rc::new(ex.code);
         let mut pre: HashMap<usize, (Vec<usize>, Vec<usize>, Vec<usize>)> = HashMap::new();
         let (mut calls, mut globals, mut props) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut kc, mut kg, mut kp) = (Vec::new(), Vec::new(), Vec::new());
         for (n, op) in code.ops.iter().enumerate() {
             let kind = match op {
                 Op::Call(_) => 0,
@@ -506,9 +507,12 @@ impl Main {
                 1 => overture_engine::fast::new_global_cache(),
                 _ => overture_engine::fast_ic::new_prop_cache() as usize,
             });
+            if addr.is_some() {
+                [&mut kc, &mut kg, &mut kp][kind].push(a);
+            }
             [&mut calls, &mut globals, &mut props][kind].push(a);
         }
-        let fb = self.snapshot(&calls, &globals, &props, i);
+        let fb = self.snapshot(&kc, &kg, &kp, i);
         let sites = SiteAddrs {
             calls,
             globals,

@@ -85,6 +85,22 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.fb.as_ref().map(|f| f.prop(a as usize)).unwrap_or_default()
     }
 
+    pub(super) fn t2_prop_snap(&self) -> Option<crate::IcSnap> {
+        if !self.tier2 {
+            return None;
+        }
+        let Some(super::Site::Addr(a)) = self.memo.get(&(2u8, self.cur_pc)).copied() else { return None };
+        self.fb.as_ref().and_then(|f| f.peek_prop(a as usize))
+    }
+
+    pub(super) fn t2_call_snap(&self) -> Option<crate::CallSnap> {
+        if !self.tier2 {
+            return None;
+        }
+        let Some(super::Site::Addr(a)) = self.memo.get(&(1u8, self.cur_pc)).copied() else { return None };
+        self.fb.as_ref().and_then(|f| f.peek_call(a as usize))
+    }
+
     pub(super) fn call_fb(&self, a: i64) -> crate::CallSnap {
         self.fb.as_ref().map(|f| f.call(a as usize)).unwrap_or_default()
     }
@@ -310,12 +326,25 @@ impl<'a, 'b> Emitter<'a, 'b> {
             return;
         };
         let cache = self.prop_site();
+        let snap = self.t2_prop_snap();
+        let is_len = self.code.strs[idx as usize].units().iter().copied().eq("length".encode_utf16());
+        let cold_site = !is_len && snap.is_some_and(|s| s.shape == 0 && s.kind == 0 && s.poly == 0);
+        let str_ok = snap.is_none_or(|s| s.kind as i64 == KIND_STR_PROTO);
+        let poly_ok = snap.is_none_or(|s| s.poly != 0);
         let fb = self.fb_own(KIND_OWN_READ as u32);
         let (vm, ctx, exc) = (self.vm, self.ctx, self.exc());
         let slow = self.blk();
         let join = self.blk();
         if want_num {
             self.b.append_block_param(join, types::F64);
+        }
+        if cold_site {
+            self.b.ins().jump(slow, &[]);
+            self.emit_getprop_slow(idx, dst, a, borrowed, cache, slow, join, want_num, false);
+            if want_num {
+                self.stack[i] = Opd::Num(self.b.block_params(join)[0]);
+            }
+            return;
         }
         let hit = self.blk();
         self.b.append_block_param(hit, types::I64);
@@ -335,7 +364,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.b.ins().jump(join, &[fx.into()]);
             self.b.switch_to_block(fmiss);
         }
-        if self.code.strs[idx as usize].units().iter().copied().eq("length".encode_utf16()) {
+        if is_len {
             let strb = self.blk();
             let objb = self.blk();
             let isstr = self.tag_eq(a, 5);
@@ -380,7 +409,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 self.b.switch_to_block(nonarr);
             }
         }
-        else if !want_num {
+        else if !want_num && str_ok {
             self.emit_str_proto_read(&l, a, dst, borrowed, cache, slow, join);
         }
         let full = self.blk();
@@ -493,7 +522,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 self.drop_obj_in(a, o);
             }
             self.b.ins().jump(join, &[x.into()]);
-            self.emit_getprop_slow(idx, dst, a, borrowed, cache, slow, join, true);
+            self.emit_getprop_slow(idx, dst, a, borrowed, cache, slow, join, true, poly_ok);
             self.stack[i] = Opd::Num(self.b.block_params(join)[0]);
             return;
         }
@@ -510,7 +539,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.ins().store(TRUSTED, w0, dst, 0);
         self.b.ins().jump(join, &[]);
 
-        self.emit_getprop_slow(idx, dst, a, borrowed, cache, slow, join, false);
+        self.emit_getprop_slow(idx, dst, a, borrowed, cache, slow, join, false, poly_ok);
     }
 
     fn emit_str_proto_read(&mut self, l: &Layout, a: Value, dst: Value, borrowed: Option<Value>, cache: Value, slow: ir::Block, join: ir::Block) {
@@ -548,9 +577,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.switch_to_block(objb);
     }
 
-    fn emit_getprop_slow(&mut self, idx: u32, dst: Value, a: Value, borrowed: Option<Value>, cache: Value, slow: ir::Block, join: ir::Block, want_num: bool) {
+    fn emit_getprop_slow(&mut self, idx: u32, dst: Value, a: Value, borrowed: Option<Value>, cache: Value, slow: ir::Block, join: ir::Block, want_num: bool, poly_ok: bool) {
         self.b.switch_to_block(slow);
-        let poly = self.poly_on();
+        let poly = self.poly_on() && poly_ok;
         self.cold_on();
         let post = if poly && want_num { self.blk() } else { join };
         if poly {
@@ -642,13 +671,22 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.kill_memos();
         }
         let cache = self.prop_site();
+        let snap = self.t2_prop_snap();
+        let cold_site = snap.is_some_and(|s| s.shape == 0 && s.kind == 0 && s.poly == 0);
+        let add_ok = snap.is_none_or(|s| s.kind as i64 == KIND_ADD_CHECKED);
+        let poly_ok = snap.is_none_or(|s| s.poly != 0);
         let fb = self.fb_own(KIND_OWN_WRITE as u32);
         if let Some((shape, _)) = fb {
             self.kill_if_math_shape(shape);
         }
-        let (vm, ctx, exc) = (self.vm, self.ctx, self.exc());
         let slow = self.blk();
         let join = self.blk();
+        if cold_site {
+            self.kill_memos();
+            self.b.ins().jump(slow, &[]);
+            self.emit_setprop_slow(idx, n, stmt, borrowed, a, ab, cache, slow, join, false);
+            return;
+        }
         if let (Some(fm), Opd::Num(x)) = (memo_l.and_then(|rl| self.fc_key(rl, idx)), self.stack[n - 1]) {
             let fv = self.b.use_var(fm.valid);
             let sfast = self.blk();
@@ -767,6 +805,11 @@ impl<'a, 'b> Emitter<'a, 'b> {
 
         self.b.switch_to_block(addb);
         self.kill_memos();
+        if !add_ok {
+            self.b.ins().jump(slow, &[]);
+            self.emit_setprop_slow(idx, n, stmt, borrowed, a, ab, cache, slow, join, poly_ok);
+            return;
+        }
         let isadd = self.b.ins().icmp_imm(IntCC::Equal, kind, KIND_ADD_CHECKED);
         let a1 = self.blk();
         self.br(isadd, a1, slow);
@@ -842,9 +885,12 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.switch_to_block(cont);
         self.setprop_tail(a, o, slot, borrowed.is_none(), stmt);
         self.b.ins().jump(join, &[]);
+        self.emit_setprop_slow(idx, n, stmt, borrowed, a, ab, cache, slow, join, poly_ok);
+    }
 
+    fn emit_setprop_slow(&mut self, idx: u32, n: usize, stmt: bool, borrowed: Option<Value>, a: Value, ab: Value, cache: Value, slow: ir::Block, join: ir::Block, poly_ok: bool) {
         self.b.switch_to_block(slow);
-        if self.poly_on() {
+        if self.poly_on() && poly_ok {
             self.spill_key(n - 1);
             self.cold_on();
             let helper = self.blk();
