@@ -98,4 +98,30 @@ try { new [].map(x => x); } catch (e) { out.push('new ' + e.constructor.name); }
 out.push('map' in [].map ? 'has' : 'no prototype ' + ('prototype' in [].map));
 const userMap = { map(f) { return 'user ' + f(1); } };
 out.push(userMap.map(x => x + 1));
+function kinds(r) {
+  const ints = [1, 2, 3, 4];
+  const dbls = [1.5, -0, NaN, 2.25];
+  const bools = [true, false, true];
+  const mixed = [1, 'a', null, undefined, { v: 1 }, 2.5];
+  const holes = [1, , 3, , 5];
+  holes.length = 8;
+  const res = [];
+  for (const src of [ints, dbls, bools, mixed, holes]) {
+    res.push(show(src.map(x => x)), show(src.map((x, i) => i)), show(src.map(function (x) { return arguments.length; })));
+    res.push(show(src.filter(x => x)), show(src.filter((x, i, o) => o === src && i % 2 === 0)));
+    res.push(src.some(x => x === 3) + ' ' + src.every(x => x !== 'z') + ' ' + src.find(x => x === 5) + ' ' + src.findIndex(x => x === 5));
+    res.push(String(src.reduce((a, b) => a + '|' + b, '')) + ' ' + src.reduce(function (a, b) { return arguments.length; }, 0));
+    let seen = 0;
+    src.forEach(function (x, i) { seen += arguments.length + i; });
+    res.push(seen + ' ' + r);
+  }
+  return res.join(';');
+}
+let kres = '';
+for (let r = 0; r < 400; r++) kres = kinds(r % 2);
+out.push(kres);
+const grow2 = [1, 2, 3];
+out.push(show(grow2.map((x, i) => { if (i === 0) grow2.push(9); return x * 2; })));
+const sealed = Object.preventExtensions([1, 2]);
+out.push(show(sealed.map(x => x)) + show(sealed.filter(x => true)));
 console.log(out.join('\n'));
