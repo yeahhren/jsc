@@ -2307,18 +2307,34 @@ impl<'a, 'b> Lower<'a, 'b> {
         }
     }
 
+    fn num_phi(&self, p: NodeId) -> bool {
+        let t = self.g.ty(p);
+        !t.is_none() && t.within(SpecType::NUMBER)
+    }
+
+    fn jump_args(&mut self, t: &Target) -> Vec<ir::BlockArg> {
+        let params = self.g.block(t.block).params.clone();
+        let mut out = Vec::with_capacity(t.args.len());
+        for (k, e) in t.args.iter().enumerate() {
+            let v = self.val(*e);
+            let v = if params.get(k).is_some_and(|p| self.num_phi(*p)) { self.f(v) } else { v };
+            out.push(v.into());
+        }
+        out
+    }
+
     fn term(&mut self, b: BlockId) {
         let blk = self.g.block(b).clone();
         match &blk.term {
             Term::Jump(t) => {
-                let args: Vec<ir::BlockArg> = t.args.iter().map(|e| self.val(*e).into()).collect();
+                let args = self.jump_args(t);
                 let tb = self.block(t.block);
                 self.b.ins().jump(tb, &args);
             }
             Term::Branch { cond, t, f } => {
                 let c = self.val(*cond);
-                let ta: Vec<ir::BlockArg> = t.args.iter().map(|e| self.val(*e).into()).collect();
-                let fa: Vec<ir::BlockArg> = f.args.iter().map(|e| self.val(*e).into()).collect();
+                let ta = self.jump_args(t);
+                let fa = self.jump_args(f);
                 let tb = self.block(t.block);
                 let fb = self.block(f.block);
                 self.b.ins().brif(c, tb, &ta, fb, &fa);
@@ -2406,8 +2422,14 @@ impl<'a, 'b> Lower<'a, 'b> {
                 self.b.switch_to_block(cb);
                 let params = self.g.block(bid).params.clone();
                 for p in params {
-                    let v = self.b.append_block_param(cb, types::I64);
-                    self.vals[p.idx()] = Some(v);
+                    if self.num_phi(p) {
+                        let x = self.b.append_block_param(cb, types::F64);
+                        let v = self.i(x);
+                        self.vals[p.idx()] = Some(v);
+                    } else {
+                        let v = self.b.append_block_param(cb, types::I64);
+                        self.vals[p.idx()] = Some(v);
+                    }
                 }
             }
             let insts = self.g.block(bid).insts.clone();

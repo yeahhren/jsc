@@ -136,6 +136,7 @@ define_options! {
     ssa_only: Vec<String> = Vec::new(), "ssa.only", "Compile only these functions with the SSA tier (names separated by +)";
     ssa_licm: bool = true, "ssa.licm", "Hoist loop-invariant checks and loads in the ssa tier";
     ssa_osr: bool = true, "ssa.osr", "Enter the ssa tier at hot loop headers";
+    ssa_live: bool = true, "ssa.live", "Drop locals that are dead in bytecode from ssa phis and exit states";
     ssa_unreached: bool = true, "ssa.unreached", "Exit and reprofile at call sites that never ran when entering the ssa tier via osr";
     ssa_exit_limit: usize = 100, "ssa.exit-limit", "Exits of one ssa check before its function is recompiled without that speculation";
     ssa_max_jettisons: usize = 4, "ssa.max-jettisons", "Recompiles after failed speculation before a function stays on quick code";

@@ -28,6 +28,7 @@ pub struct Builder<'a> {
     spec: bool,
     deny: HashSet<u32>,
     nospec_locals: HashSet<usize>,
+    live: Vec<Vec<u64>>,
 }
 
 pub struct Snap {
@@ -70,6 +71,75 @@ pub fn literal_width(code: &FuncCode, plan: &Plan, pc: usize) -> usize {
 }
 
 pub const REACHED: u32 = 1 << 31;
+
+fn live_in(code: &FuncCode, plan: &Plan) -> Vec<Vec<u64>> {
+    let n = code.ops.len();
+    let nl = plan.locals.len();
+    let words = nl.div_ceil(64).max(1);
+    let mut uses = vec![Vec::new(); n];
+    let mut defs = vec![Vec::new(); n];
+    let mut succ = vec![Vec::new(); n];
+    for pc in 0..n {
+        let op = &code.ops[pc];
+        match op {
+            Op::GetVar(h, s) => {
+                if let Some(l) = local_of(plan, pc, *h, *s) {
+                    uses[pc].push(l);
+                }
+            }
+            Op::SetVar(h, s) | Op::InitVar(h, s) | Op::BindThis(h, s) => {
+                if let Some(l) = local_of(plan, pc, *h, *s) {
+                    defs[pc].push(l);
+                }
+            }
+            Op::PushScope(_) => {
+                for l in 0..nl {
+                    if plan.locals[l].sid == pc {
+                        defs[pc].push(l);
+                    }
+                }
+            }
+            _ => {}
+        }
+        if let Some(t) = crate::plan::target_of(op) {
+            succ[pc].push(t as usize);
+        }
+        if !matches!(op, Op::Return | Op::Throw | Op::Jump(_)) && pc + 1 < n {
+            succ[pc].push(pc + 1);
+        }
+        if let Some(ts) = plan.try_at.get(pc).copied().flatten() {
+            if let Op::TryStart(t) = code.ops[ts] {
+                succ[pc].push(t as usize);
+            }
+        }
+    }
+    let mut live = vec![vec![0u64; words]; n];
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for pc in (0..n).rev() {
+            let mut out = vec![0u64; words];
+            for &s in &succ[pc] {
+                if s < n {
+                    for w in 0..words {
+                        out[w] |= live[s][w];
+                    }
+                }
+            }
+            for &l in &defs[pc] {
+                out[l / 64] &= !(1u64 << (l % 64));
+            }
+            for &l in &uses[pc] {
+                out[l / 64] |= 1u64 << (l % 64);
+            }
+            if out != live[pc] {
+                live[pc] = out;
+                changed = true;
+            }
+        }
+    }
+    live
+}
 
 pub fn build(code: &FuncCode, plan: &Plan, sites: &SiteAddrs, osr: Option<usize>, deny: HashSet<u32>) -> R<Graph> {
     if plan.env_mode {
@@ -118,6 +188,7 @@ pub fn build(code: &FuncCode, plan: &Plan, sites: &SiteAddrs, osr: Option<usize>
         props_base: overture_base::options().ssa_spec && crate::layout().is_some(),
         spec: overture_base::options().ssa_spec,
         nospec_locals: HashSet::new(),
+        live: if overture_base::options().ssa_live { live_in(code, plan) } else { Vec::new() },
         deny,
     };
     for &dp in b.deny.iter() {
@@ -152,8 +223,20 @@ impl<'a> Builder<'a> {
         Edge::of(n)
     }
 
+    fn live_at(&self, pc: usize, l: usize) -> bool {
+        match self.live.get(pc) {
+            Some(w) => w[l / 64] >> (l % 64) & 1 == 1,
+            None => true,
+        }
+    }
+
+    fn live_locals(&self, pc: usize) -> Vec<Edge> {
+        let undef = Edge::of(self.g.undef);
+        (0..self.nl).map(|l| if self.live_at(pc, l) { self.locals[l] } else { undef }).collect()
+    }
+
     fn state(&mut self, pc: usize) -> FsId {
-        let mut slots = self.locals.clone();
+        let mut slots = self.live_locals(pc);
         slots.extend(self.stack.iter().copied());
         self.g.add_state(pc as u32, self.nl, slots)
     }
@@ -166,7 +249,7 @@ impl<'a> Builder<'a> {
         let scopes = &self.plan.scopes[t];
         let undef = Edge::of(self.g.undef);
         let mut slots: Vec<Edge> = (0..self.nl)
-            .map(|l| if scopes.contains(&self.plan.locals[l].sid) { self.locals[l] } else { undef })
+            .map(|l| if scopes.contains(&self.plan.locals[l].sid) && self.live_at(t, l) { self.locals[l] } else { undef })
             .collect();
         slots.extend(self.stack[..d.min(self.stack.len())].iter().copied());
         slots.push(Edge::of(self.g.exc));
@@ -215,7 +298,7 @@ impl<'a> Builder<'a> {
         if d < 0 || d as usize != self.stack.len() {
             return Err(format!("depth mismatch at jump to {t}: {} vs {d}", self.stack.len()));
         }
-        let mut v = self.locals.clone();
+        let mut v = self.live_locals(t);
         v.extend(self.stack.iter().copied());
         Ok(v)
     }
@@ -272,7 +355,7 @@ impl<'a> Builder<'a> {
             }
             for l in 0..self.nl {
                 let v = self.emit(opc, Kind::OsrLoad(l as u32), vec![]);
-                self.locals[l] = Edge::of(v);
+                self.locals[l] = if self.live_at(opc, l) { Edge::of(v) } else { Edge::of(self.g.undef) };
             }
             for s in 0..plan.depth[opc] as usize {
                 let v = self.emit(opc, Kind::OsrLoad((self.nl + s) as u32), vec![]);
@@ -280,7 +363,7 @@ impl<'a> Builder<'a> {
             }
             if let Some(da) = plan.entry_da.get(&opc).cloned() {
                 for l in 0..self.nl {
-                    if self.spec_local(l) && da.get(l / 64).is_some_and(|w| w >> (l % 64) & 1 == 1) {
+                    if self.spec_local(l) && self.live_at(opc, l) && da.get(l / 64).is_some_and(|w| w >> (l % 64) & 1 == 1) {
                         let v = self.locals[l];
                         self.check_num(opc, v);
                     }
