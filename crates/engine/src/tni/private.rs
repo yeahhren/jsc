@@ -91,6 +91,14 @@ fn dense_get(_: &mut Vm, a: &[Value]) -> JsResult<Value> {
     Ok(dense_at(&arg(a, 0), &arg(a, 1)).unwrap_or(Value::Undefined))
 }
 
+fn dense_read(_: &mut Vm, a: &[Value]) -> JsResult<Value> {
+    Ok(dense_at(&arg(a, 0), &arg(a, 1)).unwrap_or(Value::Empty))
+}
+
+fn is_empty(_: &mut Vm, a: &[Value]) -> JsResult<Value> {
+    Ok(Value::Bool(a.first().is_some_and(|v| v.is_empty())))
+}
+
 fn key_of(vm: &mut Vm, k: &Value) -> JsResult<PropKey> {
     match k.as_num() {
         Some(n) => Ok(index_key(n)),
@@ -402,6 +410,8 @@ wrappers! {
     ov_tni_p_throw_type_error = throw_type_error, [a];
     ov_tni_p_has_dense = has_dense, [a, b];
     ov_tni_p_dense_get = dense_get, [a, b];
+    ov_tni_p_dense_read = dense_read, [a, b];
+    ov_tni_p_is_empty = is_empty, [a];
     ov_tni_p_has_property = has_property, [a, b];
     ov_tni_p_get = get, [a, b];
     ov_tni_p_create_data_prop = create_data_prop, [a, b, c];
@@ -436,6 +446,8 @@ table! {
     ov_tni_p_throw_type_error, "__ov_throwTypeError", throw_type_error, [Any], Any, T, l::NONE;
     ov_tni_p_has_dense, "__ov_hasDense", has_dense, [Any, Any], Any, R, l::HAS_DENSE;
     ov_tni_p_dense_get, "__ov_denseGet", dense_get, [Any, Any], Any, R, l::DENSE_GET;
+    ov_tni_p_dense_read, "__ov_denseRead", dense_read, [Any, Any], Any, R, l::DENSE_READ;
+    ov_tni_p_is_empty, "__ov_isEmpty", is_empty, [Any], Any, P, l::IS_EMPTY;
     ov_tni_p_has_property, "__ov_hasProperty", has_property, [Any, Any], Any, J, l::NONE;
     ov_tni_p_get, "__ov_get", get, [Any, Any], Any, J, l::NONE;
     ov_tni_p_create_data_prop, "__ov_createDataProp", create_data_prop, [Any, Any, Any], Any, J, l::CREATE_DATA_PROP;

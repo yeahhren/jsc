@@ -574,7 +574,7 @@ pub fn expand_round(all: &[Rc<FuncCode>], ix: &Index, idx: usize, definable: &[b
         if ci == idx || !definable[ci] {
             continue;
         }
-        if all[ci].selfhost && pc > 0 && matches!(caller.ops[pc - 1], Op::Closure(_)) && crate::hof::NAMES.iter().any(|h| name_is(name, h)) {
+        if all[ci].selfhost && overture_base::options().opt_hof && pc > 0 && matches!(caller.ops[pc - 1], Op::Closure(_)) && crate::hof::NAMES.iter().any(|h| name_is(name, h)) {
             continue;
         }
         if round > 0 && all[ci].ops.iter().any(|o| matches!(o, Op::GuardCall(..))) {

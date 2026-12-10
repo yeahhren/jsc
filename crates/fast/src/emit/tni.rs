@@ -15,6 +15,7 @@ fn holder_of(name: &[u16]) -> Option<Holder> {
     match s.as_str() {
         "Math" => Some(Holder::Math),
         "Number" => Some(Holder::Number),
+        "JSON" => Some(Holder::Json),
         _ => None,
     }
 }
@@ -64,7 +65,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                             let h = tni::decl(*i).holder;
                             match ns_holder {
                                 Some(nh) => h == nh,
-                                None => matches!(h, Holder::StringProto | Holder::ArrayProto),
+                                None => matches!(h, Holder::StringProto | Holder::ArrayProto | Holder::MapProto | Holder::SetProto | Holder::BufferProto | Holder::BufferCtor),
                             }
                         })
                         .collect();
@@ -340,7 +341,11 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let d = tni::decl(id);
         let n = self.stack.len();
         let base = n - argc as usize;
-        if matches!(d.lower, lower::HAS_DENSE | lower::DENSE_GET) && argc == 2 && self.layout.is_some() {
+        if d.lower == lower::IS_EMPTY && argc == 1 {
+            self.emit_tni_is_empty(base);
+            return;
+        }
+        if matches!(d.lower, lower::HAS_DENSE | lower::DENSE_GET | lower::DENSE_READ) && argc == 2 && self.layout.is_some() {
             self.emit_tni_dense(id, base);
             return;
         }
@@ -394,17 +399,45 @@ impl<'a, 'b> Emitter<'a, 'b> {
     fn emit_tni_dense(&mut self, id: u32, base: usize) {
         let d = tni::decl(id);
         let l = self.layout.expect("layout");
-        let get = d.lower == lower::DENSE_GET;
-        self.materialize(base);
+        let get = d.lower != lower::HAS_DENSE;
+        let borrowed = match self.stack[base] {
+            Opd::Ref(rl, src) => {
+                self.stack[base] = Opd::Mem;
+                Some((rl, src))
+            }
+            _ => None,
+        };
+        if borrowed.is_none() && get {
+            let opds: Vec<Opd> = self.stack[base..base + 2].to_vec();
+            for i in base..base + 2 {
+                self.materialize(i);
+            }
+            let oa = self.pos(base);
+            let skip: Vec<bool> = opds.iter().map(|o| matches!(o, Opd::Num(_) | Opd::Int(_) | Opd::Bool(_))).collect();
+            self.tni_private_call(d, base, 2, &skip, oa);
+            self.stack.truncate(base);
+            self.stack.push(Opd::Mem);
+            return;
+        }
+        if borrowed.is_none() {
+            self.materialize(base);
+        }
         self.materialize_ref(base + 1);
         let oa = self.pos(base);
+        let os = borrowed.map_or(oa, |(_, s)| s);
         let kopd = self.stack[base + 1];
         let slow = self.blk();
         let join = self.blk();
         if !get {
             self.b.append_block_param(join, types::I8);
         }
-        let o = self.guard_plain(&l, oa, slow);
+        let o = match borrowed {
+            Some((rl, _)) => {
+                self.elem_ref = Some(rl);
+                self.guard_plain_memo(&l, os, slow)
+            }
+            None => self.guard_plain(&l, os, slow),
+        };
         let key: Key = self.num_key(base + 1, slow);
         let (ii, ep) = self.elem_idx(&l, o, key, slow);
         let kind = self.b.ins().load(types::I8, TRUSTED, o, l.elems_kind as i32);
@@ -437,11 +470,14 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.switch_to_block(slow);
         self.spill_key(base + 1);
         if get {
+            if borrowed.is_some() {
+                self.copy_val(oa, os);
+            }
             self.tni_private_call(d, base, 2, &[true, true], oa);
             self.b.ins().jump(join, &[]);
         } else {
             let vm = self.vm;
-            let ow = self.load_word(oa);
+            let ow = self.load_word(os);
             let kp = self.pos(base + 1);
             let kw = self.load_word(kp);
             let f = self.hrefs[d.sym];
@@ -456,6 +492,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
         if !matches!(kopd, Opd::Num(_) | Opd::Int(_) | Opd::Bool(_)) {
             let kp = self.pos(base + 1);
             self.drop_at(kp);
+        }
+        if borrowed.is_none() {
+            self.drop_at(oa);
         }
         self.stack.truncate(base);
         if get {
@@ -496,22 +535,56 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.ins().brif(hole, slow, &[], join, &[one.into()]);
     }
 
+    fn emit_tni_is_empty(&mut self, base: usize) {
+        let r = match self.stack[base] {
+            Opd::Ref(_, src) => {
+                let w = self.load_word(src);
+                self.b.ins().icmp_imm_s(IntCC::Equal, w, overture_engine::value::EMPTY_BITS as i64)
+            }
+            Opd::Mem => {
+                let p = self.pos(base);
+                let w = self.load_word(p);
+                let r = self.b.ins().icmp_imm_s(IntCC::Equal, w, overture_engine::value::EMPTY_BITS as i64);
+                self.drop_at(p);
+                r
+            }
+            _ => self.b.ins().iconst(types::I8, 0),
+        };
+        self.stack.truncate(base);
+        self.stack.push(Opd::Bool(r));
+    }
+
     fn emit_tni_append(&mut self, id: u32, base: usize) {
         let d = tni::decl(id);
         let l = self.layout.expect("layout");
-        self.materialize(base);
+        let borrowed = match self.stack[base] {
+            Opd::Ref(rl, src) => {
+                self.stack[base] = Opd::Mem;
+                Some((rl, src))
+            }
+            _ => None,
+        };
+        if borrowed.is_none() {
+            self.materialize(base);
+        }
         self.materialize(base + 2);
         let slow = self.blk();
         let join = self.blk();
         let oa = self.pos(base);
+        let os = borrowed.map_or(oa, |(_, s)| s);
         let key = self.num_key(base + 1, slow);
         let kf = match key {
             Key::I(x) => self.int_to_f64(x),
             Key::F(x) | Key::G(x) => x,
         };
-        let skip: Vec<bool> = self.stack[base..base + 3].iter().map(|o| matches!(o, Opd::Num(_) | Opd::Int(_) | Opd::Bool(_))).collect();
+        let mut skip: Vec<bool> = self.stack[base..base + 3].iter().map(|o| matches!(o, Opd::Num(_) | Opd::Int(_) | Opd::Bool(_))).collect();
+        skip[0] = borrowed.is_some();
+        let pm = match borrowed {
+            Some((rl, _)) if self.spec && self.mem_of[rl].is_some() && self.var_s[rl].is_none() => self.pmemo.get(&rl).copied(),
+            _ => None,
+        };
         let arg = self.pos(base + 2);
-        let _ = self.inline_append(&l, oa, arg, Some(kf), slow);
+        let _ = self.inline_append(&l, os, arg, Some(kf), slow, pm);
         for (k, s) in skip.iter().enumerate() {
             if !*s {
                 let p = self.pos(base + k);
@@ -523,6 +596,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.ins().jump(join, &[]);
         self.b.switch_to_block(slow);
         self.spill_key(base + 1);
+        if borrowed.is_some() {
+            self.copy_val(oa, os);
+        }
         self.tni_private_call(d, base, 3, &skip, oa);
         self.b.ins().jump(join, &[]);
         self.b.switch_to_block(join);
@@ -545,6 +621,14 @@ impl<'a, 'b> Emitter<'a, 'b> {
             }
         }
         found
+    }
+
+    pub(super) fn tni_method_intrinsic(&self, pc: usize, argc: u32, want: i64) -> Option<u64> {
+        let site = self.tni_site(pc, argc)?;
+        if site.ns {
+            return None;
+        }
+        site.cands.iter().find_map(|id| tni::intrinsic(*id).filter(|(k, _)| *k as i64 == want).map(|(_, w)| w))
     }
 
     pub(super) fn emit_arg_count(&mut self) {

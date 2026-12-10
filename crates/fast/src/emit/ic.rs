@@ -1407,7 +1407,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         o
     }
 
-    fn guard_plain_memo(&mut self, l: &Layout, a: Value, slow: ir::Block) -> Value {
+    pub(super) fn guard_plain_memo(&mut self, l: &Layout, a: Value, slow: ir::Block) -> Value {
         let Some(rl) = self.elem_ref.take() else { return self.guard_plain(l, a, slow) };
         if !self.spec || self.mem_of[rl].is_none() || self.var_s[rl].is_some() {
             return self.guard_plain(l, a, slow);

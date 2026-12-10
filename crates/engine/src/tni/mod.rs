@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 mod private;
 mod public;
 
@@ -75,6 +76,11 @@ pub enum Holder {
     Number,
     StringProto,
     ArrayProto,
+    MapProto,
+    SetProto,
+    Json,
+    BufferProto,
+    BufferCtor,
 }
 
 #[derive(Clone, Copy)]
@@ -133,6 +139,8 @@ pub mod lower {
     pub const IS_CALLABLE: u16 = 42;
     pub const SAME_VALUE_ZERO: u16 = 43;
     pub const CREATE_DATA_PROP: u16 = 44;
+    pub const DENSE_READ: u16 = 45;
+    pub const IS_EMPTY: u16 = 46;
 }
 
 pub fn decl(id: u32) -> &'static Decl {
@@ -187,9 +195,13 @@ fn holder_obj(vm: &mut Vm, h: Holder) -> Option<Obj> {
         Holder::Private => None,
         Holder::Global => Some(global),
         Holder::Math => own(&global, "Math"),
+        Holder::Json => own(&global, "JSON"),
         Holder::Number => vm.intr.ctors.get("Number").cloned(),
         Holder::StringProto => Some(vm.intr.string_proto.clone()),
         Holder::ArrayProto => Some(vm.intr.array_proto.clone()),
+        Holder::MapProto => vm.intr.protos.get("Map.prototype").cloned(),
+        Holder::SetProto => vm.intr.protos.get("Set.prototype").cloned(),
+        Holder::BufferProto | Holder::BufferCtor => None,
     }
 }
 
@@ -205,27 +217,50 @@ pub fn install(vm: &mut Vm) {
         return;
     }
     assert!(TABLE.len() <= EMPTY.len());
-    let mut words = vec![NO_ENTRY; TABLE.len()];
-    let mut intrs = vec![(0u8, NO_ENTRY); TABLE.len()];
+    let words = vec![NO_ENTRY; TABLE.len()];
+    let table = Box::leak(words.into_boxed_slice());
+    let mut found = Vec::new();
     for (i, d) in TABLE.iter().enumerate() {
         let Some(h) = holder_obj(vm, d.holder) else { continue };
         let Some(f) = native_fn(&h, d.name) else { continue };
-        words[i] = Value::Obj(f.clone()).to_bits();
-        if let Class::Function(k) = &f.borrow().class {
-            if let FuncKind::Native(n) = &**k {
-                intrs[i] = (n.intr.get(), words[i]);
-            }
-        }
-        vm.intr.protos.insert(d.sym, f);
+        found.push((i, f));
     }
-    let _ = INTRS.set(intrs.into_boxed_slice());
-    vm.tni = Box::leak(words.into_boxed_slice()).as_ptr();
+    vm.tni = table.as_ptr();
+    for (i, f) in found {
+        set_entry(vm, i, f);
+    }
 }
 
-static INTRS: std::sync::OnceLock<Box<[(u8, u64)]>> = std::sync::OnceLock::new();
+fn set_entry(vm: &mut Vm, i: usize, f: Obj) {
+    let w = Value::Obj(f.clone()).to_bits();
+    unsafe { *(vm.tni as *mut u64).add(i) = w };
+    if let Class::Function(k) = &f.borrow().class {
+        if let FuncKind::Native(n) = &**k {
+            INTR_K[i].store(n.intr.get(), Ordering::Relaxed);
+            INTR_W[i].store(w, Ordering::Relaxed);
+        }
+    }
+    vm.intr.protos.insert(TABLE[i].sym, f);
+}
+
+pub fn bind(vm: &mut Vm, sym: &str, f: Obj) {
+    if vm.tni == empty_table() {
+        return;
+    }
+    if let Some(i) = TABLE.iter().position(|d| d.sym == sym) {
+        set_entry(vm, i, f);
+    }
+}
+
+static INTR_K: [AtomicU8; 256] = [const { AtomicU8::new(0) }; 256];
+static INTR_W: [AtomicU64; 256] = [const { AtomicU64::new(NO_ENTRY) }; 256];
 
 pub fn intrinsic(id: u32) -> Option<(u8, u64)> {
-    let (k, w) = *INTRS.get()?.get(id as usize)?;
+    let i = id as usize;
+    if i >= TABLE.len() {
+        return None;
+    }
+    let (k, w) = (INTR_K[i].load(Ordering::Relaxed), INTR_W[i].load(Ordering::Relaxed));
     (k != 0 && w != NO_ENTRY).then_some((k, w))
 }
 

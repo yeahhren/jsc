@@ -3778,15 +3778,29 @@ impl<'a, 'b> Emitter<'a, 'b> {
     fn inline_push(&mut self, l: &overture_engine::layout::Layout, base: usize, a: Value, _payload: Value, join: ir::Block, fail: ir::Block) {
         let this = self.b.ins().iadd_imm_s(a, VSZ as i64);
         let arg = self.b.ins().iadd_imm_s(a, 2 * VSZ as i64);
-        let n1 = self.inline_append(l, this, arg, None, fail);
+        let n1 = self.inline_append(l, this, arg, None, fail, None);
         self.drop_range(base + 1, base + 3);
         self.tni_box_f64(a, n1);
         self.kill_after_push();
         self.b.ins().jump(join, &[]);
     }
 
-    pub(super) fn inline_append(&mut self, l: &overture_engine::layout::Layout, this: Value, arg: Value, key: Option<Value>, fail: ir::Block) -> Value {
+    pub(super) fn inline_append(&mut self, l: &overture_engine::layout::Layout, this: Value, arg: Value, key: Option<Value>, fail: ir::Block, pm: Option<(Variable, Variable, Variable)>) -> Value {
         let steps: [ir::Block; 7] = std::array::from_fn(|_| self.blk());
+        let gj = self.blk();
+        self.b.append_block_param(gj, types::I64);
+        self.b.append_block_param(gj, types::I64);
+        if let Some((vv, ov, pv)) = pm {
+            let valid = self.b.use_var(vv);
+            let hit = self.blk();
+            let chain = self.blk();
+            self.b.ins().brif(valid, hit, &[], chain, &[]);
+            self.b.switch_to_block(hit);
+            let ho = self.b.use_var(ov);
+            let hv = self.b.use_var(pv);
+            self.b.ins().jump(gj, &[ho.into(), hv.into()]);
+            self.b.switch_to_block(chain);
+        }
         let isobj = self.tag_eq(this, 7);
         self.b.ins().brif(isobj, steps[0], &[], fail, &[]);
         self.b.switch_to_block(steps[0]);
@@ -3808,6 +3822,16 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let wr = self.b.ins().band_imm(fl, overture_engine::property::WRITABLE as i64);
         self.b.ins().brif(wr, steps[5], &[], fail, &[]);
         self.b.switch_to_block(steps[5]);
+        if let Some((vv, ov, pv)) = pm {
+            let one = self.b.ins().iconst(types::I8, 1);
+            self.b.def_var(ov, o);
+            self.b.def_var(pv, vp);
+            self.b.def_var(vv, one);
+        }
+        self.b.ins().jump(gj, &[o.into(), vp.into()]);
+        self.b.switch_to_block(gj);
+        let o = self.b.block_params(gj)[0];
+        let vp = self.b.block_params(gj)[1];
         let n = self.unbox_num(vp);
         let elen = self.b.ins().load(types::I64, TRUSTED, o, l.elems_len as i32);
         let ecap = self.b.ins().load(types::I64, TRUSTED, o, l.elems_cap as i32);
@@ -4365,7 +4389,13 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.cur_pc = saved;
         let (Some(Site::Addr(ca)), Some(Site::Addr(pa))) = (self.memo.get(&(1u8, callpc)).copied(), self.memo.get(&(2u8, pc + 1)).copied()) else { return false };
         let (c, p) = (self.call_fb(ca), self.prop_fb(pa));
-        let (intr, nobj, shape, kind, holder, hshape, hidx) = (c.intr, c.nobj as u64, p.shape as u64, p.kind, p.holder as u64, p.hshape as u64, p.idx);
+        let (mut intr, mut nobj, shape, kind, holder, hshape, hidx) = (c.intr, c.nobj as u64, p.shape as u64, p.kind, p.holder as u64, p.hshape as u64, p.idx);
+        if intr == 0 || nobj == 0 {
+            if let Some(w) = self.tni_method_intrinsic(callpc, 1, 32) {
+                intr = 32;
+                nobj = w;
+            }
+        }
         if overture_base::log::enabled(overture_base::log::Level::Debug, "emit") {
             overture_base::log::debug("emit", format_args!("push_macro pc={pc} intr={intr} nobj={nobj:#x} shape={shape:#x} kind={kind} holder={holder:#x} hshape={hshape:#x}"));
         }

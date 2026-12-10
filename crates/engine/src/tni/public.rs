@@ -10,6 +10,9 @@ const P: Eff = Eff::PURE;
 const A: Eff = Eff::ALLOCS;
 const J: Eff = Eff::CALLS_JS;
 const RAND: Eff = Eff::SIDE;
+const MR: Eff = Eff::READS.with(Eff::THROWS).with(Eff::GC);
+const PJ: Eff = Eff::ALLOCS.with(Eff::THROWS).with(Eff::GC);
+const MW: Eff = Eff::READS.with(Eff::WRITES).with(Eff::THROWS).with(Eff::GC);
 
 macro_rules! unary {
     ($($sym:ident => $f:expr;)*) => {
@@ -536,6 +539,102 @@ unsafe fn slow_num(vm: *mut Vm, id: usize, o: &u64, args: &[Value]) -> f64 {
     }
 }
 
+const MAP_GET: usize = id_of("ov_tni_map_get");
+const MAP_SET: usize = id_of("ov_tni_map_set");
+const MAP_HAS: usize = id_of("ov_tni_map_has");
+const MAP_DELETE: usize = id_of("ov_tni_map_delete");
+const SET_ADD: usize = id_of("ov_tni_set_add");
+const SET_HAS: usize = id_of("ov_tni_set_has");
+const SET_DELETE: usize = id_of("ov_tni_set_delete");
+
+#[inline(always)]
+unsafe fn with_table<R>(o: &u64, is_map: bool, f: impl FnOnce(&mut crate::builtins::collections::Table) -> R) -> Option<R> {
+    let ob = val(o).as_object()?;
+    crate::builtins::collections::with_table(ob, is_map, f)
+}
+
+#[inline(always)]
+unsafe fn read_table<R>(o: &u64, is_map: bool, f: impl FnOnce(&crate::builtins::collections::Table) -> R) -> Option<R> {
+    use crate::builtins::collections::{MapData, SetData};
+    let ob = val(o).as_object()?;
+    let d = ob.borrow();
+    match &d.class {
+        Class::Host(h) if is_map => h.downcast_ref::<MapData>().map(|m| f(&m.0)),
+        Class::Host(h) => h.downcast_ref::<SetData>().map(|s| f(&s.0)),
+        _ => None,
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ov_tni_map_get(vm: *mut Vm, o: u64, k: u64) -> u64 {
+    if let Some(r) = read_table(&o, true, |t| t.get(val(&k)).cloned()) {
+        return out(r.unwrap_or(Value::Undefined));
+    }
+    finish(vm, call_original(&mut *vm, MAP_GET, val(&o), std::slice::from_ref(val(&k))))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ov_tni_map_set(vm: *mut Vm, o: u64, k: u64, v: u64) -> u64 {
+    if with_table(&o, true, |t| t.set(val(&k).clone(), val(&v).clone())).is_some() {
+        return out(val(&o).clone());
+    }
+    let args = [val(&k).clone(), val(&v).clone()];
+    finish(vm, call_original(&mut *vm, MAP_SET, val(&o), &args))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ov_tni_map_has(vm: *mut Vm, o: u64, k: u64) -> i32 {
+    if let Some(r) = read_table(&o, true, |t| t.has(val(&k))) {
+        return r as i32;
+    }
+    slow_bool(vm, MAP_HAS, &o, std::slice::from_ref(val(&k)))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ov_tni_map_delete(vm: *mut Vm, o: u64, k: u64) -> i32 {
+    if let Some(r) = with_table(&o, true, |t| t.delete(val(&k))) {
+        return r as i32;
+    }
+    slow_bool(vm, MAP_DELETE, &o, std::slice::from_ref(val(&k)))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ov_tni_set_add(vm: *mut Vm, o: u64, k: u64) -> u64 {
+    if with_table(&o, false, |t| t.set(val(&k).clone(), Value::Undefined)).is_some() {
+        return out(val(&o).clone());
+    }
+    finish(vm, call_original(&mut *vm, SET_ADD, val(&o), std::slice::from_ref(val(&k))))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ov_tni_set_has(vm: *mut Vm, o: u64, k: u64) -> i32 {
+    if let Some(r) = read_table(&o, false, |t| t.has(val(&k))) {
+        return r as i32;
+    }
+    slow_bool(vm, SET_HAS, &o, std::slice::from_ref(val(&k)))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ov_tni_set_delete(vm: *mut Vm, o: u64, k: u64) -> i32 {
+    if let Some(r) = with_table(&o, false, |t| t.delete(val(&k))) {
+        return r as i32;
+    }
+    slow_bool(vm, SET_DELETE, &o, std::slice::from_ref(val(&k)))
+}
+
+const JSON_PARSE: usize = id_of("ov_tni_json_parse");
+const JSON_STRINGIFY: usize = id_of("ov_tni_json_stringify");
+
+#[no_mangle]
+pub unsafe extern "C" fn ov_tni_json_parse(vm: *mut Vm, text: u64) -> u64 {
+    finish(vm, call_original(&mut *vm, JSON_PARSE, &Value::Undefined, std::slice::from_ref(val(&text))))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ov_tni_json_stringify(vm: *mut Vm, v: u64) -> u64 {
+    finish(vm, call_original(&mut *vm, JSON_STRINGIFY, &Value::Undefined, std::slice::from_ref(val(&v))))
+}
+
 unsafe fn slow_bool(vm: *mut Vm, id: usize, o: &u64, args: &[Value]) -> i32 {
     match call_original(&mut *vm, id, val(o), args) {
         Ok(v) => v.to_boolean() as i32,
@@ -629,6 +728,15 @@ table! {
     ov_tni_arr_index_of2, ArrayProto, "indexOf", Obj, [Any, F64], F64, J, l::NONE;
     ov_tni_arr_includes, ArrayProto, "includes", Obj, [Any], Bool, J, l::NONE;
     ov_tni_arr_includes2, ArrayProto, "includes", Obj, [Any, F64], Bool, J, l::NONE;
+    ov_tni_map_get, MapProto, "get", Obj, [Any], Any, MR, l::NONE;
+    ov_tni_map_set, MapProto, "set", Obj, [Any, Any], Any, MW, l::NONE;
+    ov_tni_map_has, MapProto, "has", Obj, [Any], Bool, MR, l::NONE;
+    ov_tni_map_delete, MapProto, "delete", Obj, [Any], Bool, MW, l::NONE;
+    ov_tni_set_add, SetProto, "add", Obj, [Any], Any, MW, l::NONE;
+    ov_tni_set_has, SetProto, "has", Obj, [Any], Bool, MR, l::NONE;
+    ov_tni_set_delete, SetProto, "delete", Obj, [Any], Bool, MW, l::NONE;
+    ov_tni_json_parse, Json, "parse", Void, [Str], Any, PJ, l::NONE;
+    ov_tni_json_stringify, Json, "stringify", Void, [Any], Any, J, l::NONE;
 }
 
 const _: () = assert!(ARR_PUSH != usize::MAX && ARR_POP != usize::MAX && ARR_INDEX_OF2 != usize::MAX && ARR_INCLUDES2 != usize::MAX);
