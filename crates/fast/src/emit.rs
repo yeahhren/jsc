@@ -4668,6 +4668,13 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 self.synth = Some(Op::InitVar(h, sl));
                 self.op(pc);
             }
+            Op::CreateArguments => {
+                let l = self.plan.base[&FN_SID] + self.code.args_slot.unwrap() as usize;
+                let idx = self.mem_of[l].unwrap();
+                let dst = self.addr(idx);
+                let (vm, ctx, args, argc) = (self.vm, self.ctx, self.args, self.argc);
+                self.call("ov_f_createargs", &[vm, ctx, args, argc, dst]);
+            }
             Op::GetRestArgs(i) => {
                 let p = self.stack.len();
                 self.stack.push(Opd::Mem);

@@ -118,6 +118,7 @@ pub fn effect(op: &Op) -> Option<(usize, usize)> {
         GetArg(_) => (0, 1),
         GetRestArgs(_) => (0, 1),
         BindThis(..) => (1, 1),
+        CreateArguments => (0, 0),
         LoadThis => (0, 1),
         PushScope(_) | PopScope | CopyScope | Nop => (0, 0),
         _ => return None,
@@ -290,7 +291,8 @@ pub fn build_with(code: &FuncCode, hints: &[u8]) -> Option<Plan> {
         ClosureKind::Normal | ClosureKind::Arrow | ClosureKind::Method | ClosureKind::ClassConstructor | ClosureKind::DerivedConstructor => {}
         _ => return fail(line!(), &code.name.to_string()),
     }
-    if code.args_slot.is_some() || (code.has_fields && code.kind != ClosureKind::ClassConstructor) {
+    let args_ok = code.args_slot.is_none() || code.param_slots.is_empty() || code.strict || !code.simple_params;
+    if !args_ok || (code.has_fields && code.kind != ClosureKind::ClassConstructor) {
         return fail(line!(), &code.name.to_string());
     }
     let n = code.ops.len();
@@ -308,7 +310,7 @@ pub fn build_with(code: &FuncCode, hints: &[u8]) -> Option<Plan> {
     let fn_slots = code.fn_layout.names.len();
     base.insert(FN_SID, 0);
     for s in 0..fn_slots {
-        let special = [code.this_slot, code.new_target_slot, code.func_slot, code.self_slot, code.home_slot].contains(&Some(s as u32));
+        let special = [code.this_slot, code.new_target_slot, code.func_slot, code.self_slot, code.home_slot, code.args_slot].contains(&Some(s as u32));
         locals.push(LocalInfo { sid: FN_SID, layout: u32::MAX, slot: s as u32, tdz: code.fn_layout.tdz[s], special });
     }
 
@@ -440,6 +442,9 @@ pub fn build_with(code: &FuncCode, hints: &[u8]) -> Option<Plan> {
     }
     let try_at: Vec<Option<usize>> = hs.iter().map(|h| h.last().copied()).collect();
     let env_mode = code.ops.iter().enumerate().any(|(pc, o)| matches!(o, Op::Closure(i) if depth[pc] >= 0 && captures(&code.funcs[*i as usize])));
+    if env_mode && code.args_slot.is_some() {
+        return fail(line!(), &code.name.to_string());
+    }
     if code.kind == ClosureKind::DerivedConstructor {
         let binds = code.ops.iter().enumerate().filter(|(pc, o)| depth[*pc] >= 0 && matches!(o, Op::BindThis(..))).count();
         let outer = code.ops.iter().enumerate().any(|(pc, o)| depth[pc] >= 0 && matches!(o, Op::BindThis(h, _) if *h != 0));

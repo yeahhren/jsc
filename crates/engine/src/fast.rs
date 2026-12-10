@@ -682,6 +682,14 @@ pub unsafe extern "C" fn ov_f_derived_ret(vm: *mut Vm, out: *mut Value, this: *c
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn ov_f_createargs(vm: *mut Vm, ctx: *const FastCtx, args: *const Value, argc: u32, dst: *mut Value) {
+    let c = code(ctx);
+    let list: &[Value] = if argc == 0 { &[] } else { std::slice::from_raw_parts(args, argc as usize) };
+    let a = (*vm).create_arguments(list, Some((*(*ctx).func).clone()), c.strict || !c.simple_params);
+    *dst = Value::Obj(a);
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn ov_f_restargs(vm: *mut Vm, args: *const Value, argc: u32, from: u32, dst: *mut Value) {
     let from = from as usize;
     let rest: Vec<Value> = if argc as usize > from { std::slice::from_raw_parts(args.add(from), argc as usize - from).to_vec() } else { Vec::new() };
@@ -944,6 +952,7 @@ fn symbols_core() -> Vec<(&'static str, usize)> {
     vec![
         ("ov_f_op", ov_f_op as *const () as usize),
         ("ov_f_restargs", ov_f_restargs as *const () as usize),
+        ("ov_f_createargs", ov_f_createargs as *const () as usize),
         ("ov_f_derived_ret", ov_f_derived_ret as *const () as usize),
         ("ov_f_derived_ret_env", ov_f_derived_ret_env as *const () as usize),
         ("ov_f_gen_drop", ov_f_gen_drop as *const () as usize),

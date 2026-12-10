@@ -50,6 +50,7 @@ pub const HELPERS: &[(&str, &str, bool)] = &[
     ("ov_f_newobject", "ppi", false),
     ("ov_f_newarray", "pp", false),
     ("ov_f_restargs", "ppiip", false),
+    ("ov_f_createargs", "pppip", false),
     ("ov_f_derived_ret", "pppp", true),
     ("ov_f_derived_ret_env", "ppppp", true),
     ("ov_f_arraypush", "pp", false),
