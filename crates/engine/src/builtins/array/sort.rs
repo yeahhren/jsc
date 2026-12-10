@@ -1,58 +1,71 @@
+use super::runsort::sort_by;
 use super::{array_with_length, define_index, delete_index, get_index, has_index, length_of, put_index, this_object};
 use crate::native::arg;
 use crate::object::Obj;
 use crate::string::JsStr;
 use crate::value::{JsResult, Value};
 use crate::vm::Vm;
+use std::mem::ManuallyDrop;
 
-type Keyed = (Value, Option<JsStr>);
+fn order(vm: &mut Vm, r: Value) -> JsResult<bool> {
+    match r.as_num() {
+        Some(n) => Ok(n < 0.0),
+        None => Ok(vm.to_number(&r)? < 0.0),
+    }
+}
 
-fn compare(vm: &mut Vm, cmp: &Value, a: &Keyed, b: &Keyed) -> JsResult<bool> {
+fn sort_with(vm: &mut Vm, cmp: &Value, items: &mut Vec<Value>) -> JsResult<()> {
+    let mut raw: Vec<u64> = items.iter().map(|v| v.to_bits()).collect();
+    sort_by(&mut raw, |x, y| {
+        let args = ManuallyDrop::new(unsafe { [Value::from_bits(x), Value::from_bits(y)] });
+        let r = vm.call(cmp, &Value::Undefined, &args[..])?;
+        order(vm, r)
+    })?;
+    let out: Vec<Value> = raw.iter().map(|b| unsafe { (*(b as *const u64 as *const Value)).clone() }).collect();
+    *items = out;
+    Ok(())
+}
+
+fn sort_default(vm: &mut Vm, items: &mut Vec<Value>) -> JsResult<()> {
+    let mut keyed: Vec<(JsStr, Value)> = Vec::with_capacity(items.len());
+    for v in items.drain(..) {
+        let k = vm.to_string(&v)?;
+        keyed.push((k, v));
+    }
+    let mut idx: Vec<u32> = (0..keyed.len() as u32).collect();
+    sort_by(&mut idx, |x, y| Ok(keyed[x as usize].0 < keyed[y as usize].0))?;
+    let mut slots: Vec<Option<Value>> = keyed.into_iter().map(|(_, v)| Some(v)).collect();
+    items.extend(idx.iter().map(|&i| slots[i as usize].take().unwrap_or(Value::Undefined)));
+    Ok(())
+}
+
+fn sort_items(vm: &mut Vm, cmp: &Value, items: &mut Vec<Value>) -> JsResult<()> {
+    if items.len() < 2 {
+        return Ok(());
+    }
     if cmp.is_undefined() {
-        return Ok(a.1 <= b.1);
+        sort_default(vm, items)
+    } else {
+        sort_with(vm, cmp, items)
     }
-    let r = vm.call(cmp, &Value::Undefined, &[a.0.clone(), b.0.clone()])?;
-    let n = vm.to_number(&r)?;
-    Ok(n.is_nan() || n <= 0.0)
 }
 
-fn merge_sort(vm: &mut Vm, cmp: &Value, items: Vec<Keyed>) -> JsResult<Vec<Keyed>> {
-    if items.len() <= 1 {
-        return Ok(items);
-    }
-    let mut right = items;
-    let left = right.drain(..right.len() / 2).collect::<Vec<_>>();
-    let left = merge_sort(vm, cmp, left)?;
-    let right = merge_sort(vm, cmp, right)?;
-    let mut out = Vec::with_capacity(left.len() + right.len());
-    let (mut l, mut r) = (left.into_iter().peekable(), right.into_iter().peekable());
-    while let (Some(a), Some(b)) = (l.peek(), r.peek()) {
-        if compare(vm, cmp, a, b)? {
-            out.extend(l.next());
-        } else {
-            out.extend(r.next());
+fn collect(vm: &mut Vm, o: &Obj, len: f64, skip_holes: bool) -> JsResult<(Vec<Value>, usize)> {
+    let mut items = Vec::new();
+    let mut undef = 0usize;
+    let mut k = 0.0;
+    while k < len {
+        if !skip_holes || has_index(vm, o, k)? {
+            let v = get_index(vm, o, k)?;
+            if v.is_undefined() {
+                undef += 1;
+            } else {
+                items.push(v);
+            }
         }
+        k += 1.0;
     }
-    out.extend(l);
-    out.extend(r);
-    Ok(out)
-}
-
-fn sort_values(vm: &mut Vm, cmp: &Value, values: Vec<Value>) -> JsResult<Vec<Value>> {
-    let mut defined: Vec<Keyed> = Vec::with_capacity(values.len());
-    let mut undefined = 0;
-    for v in values {
-        if v.is_undefined() {
-            undefined += 1;
-        } else {
-            let key = if cmp.is_undefined() { Some(vm.to_string(&v)?) } else { None };
-            defined.push((v, key));
-        }
-    }
-    let sorted = merge_sort(vm, cmp, defined)?;
-    let mut out: Vec<Value> = sorted.into_iter().map(|(v, _)| v).collect();
-    out.extend(std::iter::repeat_n(Value::Undefined, undefined));
-    Ok(out)
+    Ok((items, undef))
 }
 
 fn check_comparator(vm: &mut Vm, args: &[Value]) -> JsResult<Value> {
@@ -67,20 +80,21 @@ fn sort(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
     let cmp = check_comparator(vm, args)?;
     let o = this_object(vm, this)?;
     let len = length_of(vm, &o)?;
-    let mut values = Vec::new();
-    let mut k = 0.0;
-    while k < len {
-        if has_index(vm, &o, k)? {
-            values.push(get_index(vm, &o, k)?);
-        }
-        k += 1.0;
+    if len < 2.0 {
+        return Ok(Value::Obj(o));
     }
-    let count = values.len() as f64;
-    let sorted = sort_values(vm, &cmp, values)?;
-    for (i, v) in sorted.into_iter().enumerate() {
+    let (mut items, undef) = collect(vm, &o, len, true)?;
+    sort_items(vm, &cmp, &mut items)?;
+    let n = items.len();
+    for (i, v) in items.into_iter().enumerate() {
         put_index(vm, &o, i as f64, v)?;
     }
-    let mut k = count;
+    let mut k = n as f64;
+    let count = (n + undef) as f64;
+    while k < count {
+        put_index(vm, &o, k, Value::Undefined)?;
+        k += 1.0;
+    }
     while k < len {
         delete_index(vm, &o, k)?;
         k += 1.0;
@@ -93,13 +107,10 @@ fn to_sorted(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
     let o = this_object(vm, this)?;
     let len = length_of(vm, &o)?;
     let a = array_with_length(vm, len)?;
-    let mut values = Vec::new();
-    let mut k = 0.0;
-    while k < len {
-        values.push(get_index(vm, &o, k)?);
-        k += 1.0;
-    }
-    for (i, v) in sort_values(vm, &cmp, values)?.into_iter().enumerate() {
+    let (mut items, undef) = collect(vm, &o, len, false)?;
+    sort_items(vm, &cmp, &mut items)?;
+    items.extend(std::iter::repeat_n(Value::Undefined, undef));
+    for (i, v) in items.into_iter().enumerate() {
         define_index(vm, &a, i as f64, v)?;
     }
     Ok(Value::Obj(a))
