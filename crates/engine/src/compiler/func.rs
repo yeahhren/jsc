@@ -39,8 +39,34 @@ fn declared_kind(generator: bool, is_async: bool) -> ClosureKind {
     }
 }
 
+fn escape_spells_eval(t: &str) -> bool {
+    let mut from = 0;
+    while let Some(off) = t[from..].find("\\u") {
+        let i = from + off + 2;
+        from = i;
+        let rest = &t[i..];
+        let hex = if let Some(r) = rest.strip_prefix('{') {
+            match r.find('}') {
+                Some(e) => &r[..e],
+                None => return true,
+            }
+        } else {
+            match rest.get(..4) {
+                Some(h) => h,
+                None => return true,
+            }
+        };
+        match u32::from_str_radix(hex, 16) {
+            Ok(v) if matches!(v, 0x65 | 0x76 | 0x61 | 0x6c) => return true,
+            Ok(_) => {}
+            Err(_) => return true,
+        }
+    }
+    false
+}
+
 fn may_call_eval(t: &str) -> bool {
-    if t.contains("\\u") {
+    if escape_spells_eval(t) {
         return true;
     }
     let b = t.as_bytes();
