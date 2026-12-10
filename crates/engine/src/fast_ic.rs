@@ -12,6 +12,8 @@ pub const KIND_ADD_CHECKED: u32 = 4;
 pub const KIND_ADD_PLAIN: u32 = 6;
 pub const KIND_STR_PROTO: u32 = 7;
 pub const KIND_TA_LEN: u32 = 8;
+pub const KIND_ABSENT: u32 = 9;
+pub const KIND_ADD_CHAIN: u32 = 10;
 
 #[repr(C)]
 pub struct PropCache {
@@ -23,6 +25,7 @@ pub struct PropCache {
     pub idx: u32,
     pub kind: u32,
     pub h2: usize,
+    pub chain: usize,
 }
 
 pub const PC_SHAPE: i32 = 0;
@@ -37,7 +40,7 @@ pub const PC_H2SHAPE: i32 = 32;
 pub const PROP_CACHE_SIZE: usize = std::mem::size_of::<PropCache>();
 
 pub fn new_prop_cache() -> usize {
-    crate::gc::pin(Box::new(PropCache { shape: 0, to: 0, holder: 0, hshape: 0, h2shape: 0, idx: 0, kind: 0, h2: 0 })) as usize
+    crate::gc::pin(Box::new(PropCache { shape: 0, to: 0, holder: 0, hshape: 0, h2shape: 0, idx: 0, kind: 0, h2: 0, chain: 0 })) as usize
 }
 
 pub fn obj_raw(o: &Obj) -> usize {
@@ -88,7 +91,60 @@ fn data_at(d: &crate::object::ObjData, i: usize) -> Option<&Value> {
     }
 }
 
+unsafe fn chain_slot(c: &mut PropCache) -> &mut Chain {
+    if c.chain == 0 {
+        c.chain = Box::into_raw(Box::new(Chain { n: 0, v: [(0, 0); 8] })) as usize;
+    }
+    &mut *(c.chain as *mut Chain)
+}
+
+unsafe fn absent_chain(d: &crate::object::ObjData, key: &PropKey, out: &mut Chain) -> bool {
+    let mut cur = d.proto.clone();
+    let mut n = 0usize;
+    while let Some(p) = cur {
+        let h = &*p.0.data.as_ptr();
+        let ha = h.props.shape_addr();
+        if ha == 0 || n >= 8 || !matches!(h.class, Class::Ordinary) || !h.props.no_indexed() || h.props.find_named(key).is_some() {
+            return false;
+        }
+        out.v[n] = (obj_raw(&p), ha);
+        n += 1;
+        cur = h.proto.clone();
+    }
+    out.n = n as u32;
+    true
+}
+
+unsafe fn chain_valid(d: &crate::object::ObjData, ch: &Chain) -> bool {
+    let mut cur = d.proto.as_ref();
+    for k in 0..ch.n as usize {
+        let (raw, sh) = ch.v[k];
+        match cur {
+            Some(p) if obj_raw(p) == raw && (&*p.0.data.as_ptr()).props.shape_addr() == sh => cur = (&*p.0.data.as_ptr()).proto.as_ref(),
+            _ => return false,
+        }
+    }
+    cur.is_none()
+}
+
 unsafe fn fill_read(o: &Obj, key: &PropKey, c: &mut PropCache) {
+    if !numeric_key(key) {
+        let d = &*o.0.data.as_ptr();
+        let addr = d.props.shape_addr();
+        if addr > 1 && matches!(d.class, Class::Ordinary) && d.props.find_named(key).is_none() && d.props.no_indexed() {
+            let mut tmp = Chain { n: 0, v: [(0, 0); 8] };
+            if absent_chain(d, key, &mut tmp) {
+                *chain_slot(c) = tmp;
+                c.kind = KIND_ABSENT;
+                c.shape = addr;
+                return;
+            }
+        }
+    }
+    fill_read_present(o, key, c)
+}
+
+unsafe fn fill_read_present(o: &Obj, key: &PropKey, c: &mut PropCache) {
     if numeric_key(key) {
         return;
     }
@@ -188,6 +244,16 @@ pub unsafe extern "C" fn ov_f_getprop_ic(vm: *mut Vm, ctx: *const FastCtx, idx: 
             }
         }
     }
+    if c.kind == KIND_ABSENT {
+        if let View::Obj(o) = (&*slot).view() {
+            let d = &*o.0.data.as_ptr();
+            if d.props.shape_addr() == c.shape && matches!(d.class, Class::Ordinary) && d.props.no_indexed() && chain_valid(d, &*(c.chain as *const Chain)) {
+                std::ptr::drop_in_place(slot);
+                std::ptr::write(slot, Value::Undefined);
+                return 0;
+            }
+        }
+    }
     if c.kind == KIND_TA_LEN {
         if let View::Obj(o) = (&*slot).view() {
             let d = &*o.0.data.as_ptr();
@@ -273,7 +339,38 @@ unsafe fn chain_ok(vm: &Vm, d: &crate::object::ObjData, c: &PropCache) -> bool {
     }
 }
 
+unsafe fn fill_add_chain(o: &Obj, key: &PropKey, before: usize, c: &mut PropCache) {
+    if matches!(key, PropKey::Index(_)) || before == 0 || numeric_key(key) {
+        return;
+    }
+    let d = &*o.0.data.as_ptr();
+    let after = d.props.shape_addr();
+    if after == 0 || after == before || !matches!(d.class, Class::Ordinary) || !d.props.extensible {
+        return;
+    }
+    let mut tmp = Chain { n: 0, v: [(0, 0); 8] };
+    if !absent_chain(d, key, &mut tmp) {
+        return;
+    }
+    *chain_slot(c) = tmp;
+    c.kind = KIND_ADD_CHAIN;
+    c.shape = if before == 1 { 0 } else { before };
+    c.to = after;
+}
+
 unsafe fn fill_add_checked(vm: &Vm, o: &Obj, key: &PropKey, before: usize, c: &mut PropCache) {
+    let k0 = c.kind;
+    c.kind = 0;
+    fill_add_checked2(vm, o, key, before, c);
+    if c.kind == 0 {
+        fill_add_chain(o, key, before, c);
+    }
+    if c.kind == 0 {
+        c.kind = k0;
+    }
+}
+
+unsafe fn fill_add_checked2(vm: &Vm, o: &Obj, key: &PropKey, before: usize, c: &mut PropCache) {
     if matches!(key, PropKey::Index(_)) || before == 0 {
         return;
     }
@@ -317,7 +414,7 @@ unsafe fn fill_add_checked(vm: &Vm, o: &Obj, key: &PropKey, before: usize, c: &m
 pub unsafe extern "C" fn ov_f_setprop_ic(vm: *mut Vm, ctx: *const FastCtx, idx: u32, base: *mut Value, exc: *mut Value, cache: *mut PropCache) -> u32 {
     let c = &mut *cache;
     if let View::Obj(o) = (&*base).view() {
-        if c.kind == KIND_OWN_WRITE || c.kind == KIND_ADD_CHECKED {
+        if c.kind == KIND_OWN_WRITE || c.kind == KIND_ADD_CHECKED || c.kind == KIND_ADD_CHAIN {
             o.0.barrier();
             let d = &mut *o.0.data.as_ptr();
             let sa = d.props.shape_addr();
@@ -332,7 +429,7 @@ pub unsafe extern "C" fn ov_f_setprop_ic(vm: *mut Vm, ctx: *const FastCtx, idx: 
                             return 0;
                         }
                     }
-                } else if d.props.extensible && chain_ok(&*vm, d, c) {
+                } else if d.props.extensible && (if c.kind == KIND_ADD_CHAIN { matches!(d.class, Class::Ordinary) && chain_valid(d, &*(c.chain as *const Chain)) } else { chain_ok(&*vm, d, c) }) {
                     let v = take(base.add(1));
                     d.props.push_with_shape(c.to, Prop::data(v.clone(), ALL));
                     std::ptr::drop_in_place(base);
