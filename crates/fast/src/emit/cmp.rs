@@ -159,11 +159,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 self.b.ins().brif(is_str, sb, &[], other, &[]);
                 self.b.switch_to_block(sb);
                 let ctx = self.ctx;
-                let kv = self.iconst32(k as i64);
-                let f = self.hrefs["ov_f_str_eq"];
-                let c = self.b.ins().call(f, &[ctx, kv, a]);
-                let e = self.b.inst_results(c)[0];
-                let e8 = self.b.ins().ireduce(types::I8, e);
+                let e8 = self.str_eq_const(a, k as u32, true);
                 if let Opd::Mem = x {
                     self.drop_at(a);
                 }

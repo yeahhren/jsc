@@ -88,10 +88,15 @@ pub unsafe extern "C" fn ov_f_str(ctx: *const FastCtx, idx: u32, dst: *mut Value
     std::ptr::write(dst, Value::Str(code(ctx).strs[idx as usize].clone()));
 }
 
+#[inline(always)]
+fn str_eq_fast(a: &crate::string::JsStr, b: &crate::string::JsStr) -> bool {
+    a.same(b) || (a.len() == b.len() && !(a.is_atom() && b.is_atom()) && a == b)
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn ov_f_streq_k(ctx: *const FastCtx, idx: u32, a: *const Value) -> u32 {
     match (&*a).view() {
-        View::Str(s) => (s == &code(ctx).strs[idx as usize]) as u32,
+        View::Str(s) => str_eq_fast(s, &code(ctx).strs[idx as usize]) as u32,
         _ => 0,
     }
 }
@@ -309,7 +314,7 @@ pub unsafe extern "C" fn ov_f_typeofglobal(vm: *mut Vm, ctx: *const FastCtx, idx
 #[no_mangle]
 pub unsafe extern "C" fn ov_f_str_eq(ctx: *const FastCtx, idx: u32, a: *const Value) -> u32 {
     match (*a).as_str() {
-        Some(x) => (*x == code(ctx).strs[idx as usize]) as u32,
+        Some(x) => str_eq_fast(x, &code(ctx).strs[idx as usize]) as u32,
         None => 0,
     }
 }

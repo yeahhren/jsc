@@ -2904,6 +2904,83 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.skip_to = Some(pc + 2);
     }
 
+    pub(super) fn str_eq_const(&mut self, a: Value, idx: u32, raw: bool) -> Value {
+        let join = self.blk();
+        self.b.append_block_param(join, types::I8);
+        let slow = self.blk();
+        match self.layout.filter(|l| l.code_strs != 0) {
+            Some(l) => {
+                let w = self.b.ins().load(types::I64, TRUSTED, a, 0);
+                let code = self.b.ins().load(types::I64, TRUSTED, self.ctx, 0);
+                let sp = self.b.ins().load(types::I64, TRUSTED, code, l.code_strs as i32);
+                let k = self.b.ins().load(types::I64, TRUSTED, sp, idx as i32 * 8);
+                let same = self.b.ins().icmp(IntCC::Equal, w, k);
+                let one = self.b.ins().iconst(types::I8, 1);
+                let c1 = self.blk();
+                self.b.ins().brif(same, join, &[one.into()], c1, &[]);
+                self.b.switch_to_block(c1);
+                let sh = self.mask_ptr(w);
+                let kh = self.mask_ptr(k);
+                let sl = self.b.ins().load(types::I32, TRUSTED, sh, l.str_len as i32);
+                let kl = self.b.ins().load(types::I32, TRUSTED, kh, l.str_len as i32);
+                let lne = self.b.ins().icmp(IntCC::NotEqual, sl, kl);
+                let zero = self.b.ins().iconst(types::I8, 0);
+                let c2 = self.blk();
+                self.b.ins().brif(lne, join, &[zero.into()], c2, &[]);
+                self.b.switch_to_block(c2);
+                let sm = self.b.ins().load(types::I32, TRUSTED, sh, l.str_meta as i32);
+                let km = self.b.ins().load(types::I32, TRUSTED, kh, l.str_meta as i32);
+                let both = self.b.ins().band(sm, km);
+                let atoms = self.b.ins().band_imm(both, l.str_atom as i64);
+                self.b.ins().brif(atoms, join, &[zero.into()], slow, &[]);
+            }
+            None => {
+                self.b.ins().jump(slow, &[]);
+            }
+        }
+        self.b.switch_to_block(slow);
+        let (ctx, k) = (self.ctx, self.iconst32(idx as i64));
+        let r = if raw {
+            let f = self.hrefs["ov_f_streq_k"];
+            let c = self.b.ins().call(f, &[ctx, k, a]);
+            self.b.inst_results(c)[0]
+        } else {
+            self.call("ov_f_streq_k", &[ctx, k, a]).unwrap()
+        };
+        let r8 = self.b.ins().ireduce(types::I8, r);
+        self.b.ins().jump(join, &[r8.into()]);
+        self.b.switch_to_block(join);
+        self.b.block_params(join)[0]
+    }
+
+    fn dup_str_eq(&mut self, pc: usize) -> bool {
+        let Some(Op::Str(idx)) = self.code.ops.get(pc + 1).cloned() else { return false };
+        let ne = match self.code.ops.get(pc + 2) {
+            Some(Op::StrictEq) => false,
+            Some(Op::StrictNe) => true,
+            _ => return false,
+        };
+        if self.stack.is_empty() || !matches!(self.stack.last(), Some(Opd::Mem)) || !self.plain_next(pc + 1) || !self.plain_next(pc + 2) {
+            return false;
+        }
+        let a = self.pos(self.stack.len() - 1);
+        let isstr = self.tag_eq(a, 5);
+        let cmpb = self.blk();
+        let join = self.blk();
+        self.b.append_block_param(join, types::I8);
+        let zero = self.b.ins().iconst(types::I8, 0);
+        self.b.ins().brif(isstr, cmpb, &[], join, &[zero.into()]);
+        self.b.switch_to_block(cmpb);
+        let r8 = self.str_eq_const(a, idx, false);
+        self.b.ins().jump(join, &[r8.into()]);
+        self.b.switch_to_block(join);
+        let r = self.b.block_params(join)[0];
+        let r = if ne { self.b.ins().bxor_imm_u(r, 1) } else { r };
+        self.stack.push(Opd::Bool(r));
+        self.skip_to = Some(pc + 2);
+        true
+    }
+
     fn emit_str_eq(&mut self, pc: usize, idx: u32) {
         let ne = matches!(self.code.ops[pc + 1], Op::StrictNe);
         let i = self.stack.len() - 1;
@@ -2921,9 +2998,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 let zero = self.b.ins().iconst(types::I8, 0);
                 self.b.ins().brif(isstr, cmpb, &[], join, &[zero.into()]);
                 self.b.switch_to_block(cmpb);
-                let (ctx, k) = (self.ctx, self.iconst32(idx as i64));
-                let r = self.call("ov_f_streq_k", &[ctx, k, a]).unwrap();
-                let r8 = self.b.ins().ireduce(types::I8, r);
+                let r8 = self.str_eq_const(a, idx, false);
                 self.b.ins().jump(join, &[r8.into()]);
                 self.b.switch_to_block(join);
                 if owned {
@@ -5806,6 +5881,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 self.stack.pop();
             }
             Op::Dup if self.push_macro(pc) || self.buf_macro(pc) => {}
+            Op::Dup if self.dup_str_eq(pc) => {}
             Op::Dup => {
                 let i = self.stack.len() - 1;
                 match self.stack[i] {
