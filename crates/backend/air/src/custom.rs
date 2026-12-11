@@ -1,0 +1,560 @@
+// Ported from JavaScriptCore b3/air/AirCustom.h and AirCustom.cpp, BSD-2-Clause, Copyright Apple Inc.
+
+use crate::arg::{cooled, is_late_def, is_late_use, Arg, ArgKind, Role};
+use crate::ccall_special::CCallSpecial;
+use crate::generation_context::GenerationContext;
+use crate::inst::Inst;
+use crate::masm::{Jump, MacroAssembler, RelationalCondition};
+use crate::opcode::Opcode;
+use crate::reg::{RegisterSet, IGNORE_VECTORS};
+use crate::width::{conservative_width_without_vectors, pointer_width, Bank, Width, FP, GP};
+use std::collections::HashSet;
+
+pub struct PatchCustom;
+
+impl PatchCustom {
+    pub fn for_each_arg(inst: &Inst, f: &mut dyn FnMut(usize, Role, Bank, Width)) {
+        f(0, Role::Use, GP, pointer_width());
+        inst.args[0].special_ref().for_each_arg(inst, f);
+    }
+
+    pub fn is_valid_form_static(_kinds: &[ArgKind]) -> bool {
+        false
+    }
+
+    pub fn is_valid_form(inst: &Inst) -> bool {
+        if inst.args.is_empty() || !inst.args[0].is_special() {
+            return false;
+        }
+        if !inst.args[0].special_ref().is_valid(inst) {
+            return false;
+        }
+        let mut clobbered_early = inst.extra_early_clobbered_regs();
+        clobbered_early.filter(&RegisterSet::all_scalar_registers());
+        let mut clobbered_late = inst.extra_clobbered_regs();
+        clobbered_late.filter(&RegisterSet::all_scalar_registers());
+        let mut ok = true;
+        inst.for_each_tmp_ref(|tmp, role, _, _| {
+            if !tmp.is_reg() {
+                return;
+            }
+            if is_late_def(role) || is_late_use(role) {
+                ok &= !clobbered_late.contains(tmp.reg(), IGNORE_VECTORS);
+            } else {
+                ok &= !clobbered_early.contains(tmp.reg(), IGNORE_VECTORS);
+            }
+        });
+        ok
+    }
+
+    pub fn admits_stack(inst: &Inst, arg_index: usize) -> bool {
+        if arg_index == 0 {
+            return false;
+        }
+        inst.args[0].special_ref().admits_stack(inst, arg_index)
+    }
+
+    pub fn admits_extended_offset_addr(inst: &Inst, arg_index: usize) -> bool {
+        if arg_index == 0 {
+            return false;
+        }
+        inst.args[0].special_ref().admits_extended_offset_addr(inst, arg_index)
+    }
+
+    pub fn should_try_aliasing_def(inst: &Inst) -> Option<usize> {
+        inst.args[0].special_ref().should_try_aliasing_def(inst)
+    }
+
+    pub fn is_terminal(inst: &Inst) -> bool {
+        inst.args[0].special_ref().is_terminal(inst)
+    }
+
+    pub fn needs_frame(inst: &Inst) -> bool {
+        inst.args[0].special_ref().needs_frame(inst)
+    }
+
+    pub fn has_non_arg_effects(inst: &Inst) -> bool {
+        inst.args[0].special_ref().has_non_arg_effects(inst)
+    }
+
+    pub fn has_non_arg_non_control_effects(inst: &Inst) -> bool {
+        inst.args[0].special_ref().has_non_arg_non_control_effects(inst)
+    }
+
+    pub fn generate(inst: &Inst, jit: &mut dyn MacroAssembler, context: &mut GenerationContext) -> Jump {
+        inst.args[0].special_ref().generate(inst, jit, context)
+    }
+}
+
+pub struct CCallCustom;
+
+impl CCallCustom {
+    fn special(inst: &Inst) -> &CCallSpecial {
+        inst.args[0].special_ref().as_any().downcast_ref::<CCallSpecial>().expect("CCall needs CCallSpecial")
+    }
+
+    pub fn for_each_arg(inst: &Inst, f: &mut dyn FnMut(usize, Role, Bank, Width)) {
+        let shape = Self::special(inst).shape(inst.origin).expect("CCall has no shape");
+        let mut index = 1;
+        f(index, Role::Use, GP, pointer_width());
+        index += 1;
+        for &(bank, width) in &shape.results {
+            f(index, Role::Def, bank, width);
+            index += 1;
+        }
+        for &(bank, width) in &shape.arguments {
+            f(index, Role::Use, bank, width);
+            index += 1;
+        }
+        debug_assert_eq!(index, inst.args.len());
+    }
+
+    pub fn is_valid_form_static(_kinds: &[ArgKind]) -> bool {
+        false
+    }
+
+    pub fn is_valid_form(inst: &Inst) -> bool {
+        if inst.args.is_empty() || !inst.args[0].is_special() {
+            return false;
+        }
+        let Some(special) = inst.args[0].special_ref().as_any().downcast_ref::<CCallSpecial>() else {
+            return false;
+        };
+        let Some(shape) = special.shape(inst.origin) else {
+            return false;
+        };
+        let expected = shape.results.len() + 2 + shape.arguments.len();
+        if inst.args.len() != expected {
+            return false;
+        }
+        for i in (1..inst.args.len()).rev() {
+            let arg = &inst.args[i];
+            if !arg.is_tmp() && !arg.is_stack_memory() && !arg.is_some_imm() {
+                return false;
+            }
+        }
+        if !inst.args[1].is_gp() {
+            return false;
+        }
+        let mut offset = 2;
+        for &(bank, _) in &shape.results {
+            if inst.args[offset].is_some_imm() || !inst.args[offset].is_bank(bank) {
+                return false;
+            }
+            offset += 1;
+        }
+        for &(bank, _) in &shape.arguments {
+            if !inst.args[offset].is_bank(bank) {
+                return false;
+            }
+            offset += 1;
+        }
+        true
+    }
+
+    pub fn admits_stack(_inst: &Inst, _i: usize) -> bool {
+        true
+    }
+
+    pub fn admits_extended_offset_addr(_inst: &Inst, _i: usize) -> bool {
+        false
+    }
+
+    pub fn is_terminal(_inst: &Inst) -> bool {
+        false
+    }
+
+    pub fn needs_frame(_inst: &Inst) -> bool {
+        true
+    }
+
+    pub fn has_non_arg_non_control_effects(_inst: &Inst) -> bool {
+        true
+    }
+
+    pub fn has_non_arg_effects(inst: &Inst) -> bool {
+        Self::is_terminal(inst) || Self::has_non_arg_non_control_effects(inst)
+    }
+
+    pub fn generate(inst: &Inst, _jit: &mut dyn MacroAssembler, _context: &mut GenerationContext) -> Jump {
+        panic!("FATAL: Unlowered C call: {inst:?}")
+    }
+}
+
+pub struct ColdCCallCustom;
+
+impl ColdCCallCustom {
+    pub fn for_each_arg(inst: &Inst, f: &mut dyn FnMut(usize, Role, Bank, Width)) {
+        CCallCustom::for_each_arg(inst, &mut |i, role, bank, width| f(i, cooled(role), bank, width));
+    }
+
+    pub fn is_valid_form_static(kinds: &[ArgKind]) -> bool {
+        CCallCustom::is_valid_form_static(kinds)
+    }
+
+    pub fn is_valid_form(inst: &Inst) -> bool {
+        CCallCustom::is_valid_form(inst)
+    }
+
+    pub fn admits_stack(inst: &Inst, i: usize) -> bool {
+        CCallCustom::admits_stack(inst, i)
+    }
+
+    pub fn admits_extended_offset_addr(inst: &Inst, i: usize) -> bool {
+        CCallCustom::admits_extended_offset_addr(inst, i)
+    }
+
+    pub fn is_terminal(inst: &Inst) -> bool {
+        CCallCustom::is_terminal(inst)
+    }
+
+    pub fn needs_frame(inst: &Inst) -> bool {
+        CCallCustom::needs_frame(inst)
+    }
+
+    pub fn has_non_arg_non_control_effects(inst: &Inst) -> bool {
+        CCallCustom::has_non_arg_non_control_effects(inst)
+    }
+
+    pub fn has_non_arg_effects(inst: &Inst) -> bool {
+        CCallCustom::has_non_arg_effects(inst)
+    }
+
+    pub fn generate(inst: &Inst, jit: &mut dyn MacroAssembler, context: &mut GenerationContext) -> Jump {
+        CCallCustom::generate(inst, jit, context)
+    }
+}
+
+pub struct ShuffleCustom;
+
+impl ShuffleCustom {
+    pub fn for_each_arg(inst: &Inst, f: &mut dyn FnMut(usize, Role, Bank, Width)) {
+        let limit = inst.args.len() / 3 * 3;
+        let mut i = 0;
+        while i < limit {
+            let src = &inst.args[i];
+            let dst = &inst.args[i + 1];
+            let width = inst.args[i + 2].width();
+            let bank = if src.is_gp() && dst.is_gp() { GP } else { FP };
+            f(i, Role::Use, bank, width);
+            f(i + 1, Role::Def, bank, width);
+            f(i + 2, Role::Use, GP, Width::W8);
+            i += 3;
+        }
+    }
+
+    pub fn is_valid_form_static(_kinds: &[ArgKind]) -> bool {
+        false
+    }
+
+    pub fn is_valid_form(inst: &Inst) -> bool {
+        if inst.args.len() % 3 != 0 {
+            return false;
+        }
+        let mut dsts: HashSet<Arg> = HashSet::new();
+        for i in 0..inst.args.len() {
+            let arg = inst.args[i];
+            let mode = i % 3;
+            if mode == 2 {
+                if !arg.is_width_arg() {
+                    return false;
+                }
+                continue;
+            }
+            if mode == 0 {
+                if arg.is_some_imm() {
+                    continue;
+                }
+                if !arg.is_compatible_bank(&inst.args[i + 1]) {
+                    return false;
+                }
+            } else if !dsts.insert(arg) {
+                return false;
+            }
+            if arg.is_tmp() || arg.is_memory() {
+                continue;
+            }
+            return false;
+        }
+        for arg in &inst.args {
+            if !arg.is_memory() {
+                continue;
+            }
+            let mut ok = true;
+            arg.for_each_tmp_fast_ref(|tmp| {
+                if dsts.contains(&Arg::from(tmp)) {
+                    ok = false;
+                }
+            });
+            if !ok {
+                return false;
+            }
+        }
+        true
+    }
+
+    pub fn admits_stack(_inst: &Inst, index: usize) -> bool {
+        matches!(index % 3, 0 | 1)
+    }
+
+    pub fn admits_extended_offset_addr(_inst: &Inst, _i: usize) -> bool {
+        false
+    }
+
+    pub fn is_terminal(_inst: &Inst) -> bool {
+        false
+    }
+
+    pub fn needs_frame(_inst: &Inst) -> bool {
+        true
+    }
+
+    pub fn has_non_arg_non_control_effects(_inst: &Inst) -> bool {
+        false
+    }
+
+    pub fn has_non_arg_effects(inst: &Inst) -> bool {
+        Self::is_terminal(inst) || Self::has_non_arg_non_control_effects(inst)
+    }
+
+    pub fn generate(inst: &Inst, _jit: &mut dyn MacroAssembler, _context: &mut GenerationContext) -> Jump {
+        panic!("FATAL: Unlowered shuffle: {inst:?}")
+    }
+}
+
+pub struct EntrySwitchCustom;
+
+impl EntrySwitchCustom {
+    pub fn for_each_arg(_inst: &Inst, _f: &mut dyn FnMut(usize, Role, Bank, Width)) {}
+
+    pub fn is_valid_form_static(kinds: &[ArgKind]) -> bool {
+        kinds.is_empty()
+    }
+
+    pub fn is_valid_form(inst: &Inst) -> bool {
+        inst.args.is_empty()
+    }
+
+    pub fn admits_stack(_inst: &Inst, _i: usize) -> bool {
+        false
+    }
+
+    pub fn admits_extended_offset_addr(_inst: &Inst, _i: usize) -> bool {
+        false
+    }
+
+    pub fn is_terminal(_inst: &Inst) -> bool {
+        true
+    }
+
+    pub fn needs_frame(_inst: &Inst) -> bool {
+        false
+    }
+
+    pub fn has_non_arg_non_control_effects(_inst: &Inst) -> bool {
+        false
+    }
+
+    pub fn has_non_arg_effects(inst: &Inst) -> bool {
+        Self::is_terminal(inst) || Self::has_non_arg_non_control_effects(inst)
+    }
+
+    pub fn generate(_inst: &Inst, _jit: &mut dyn MacroAssembler, _context: &mut GenerationContext) -> Jump {
+        unreachable!("EntrySwitch must be lowered before generation")
+    }
+}
+
+pub struct WasmBoundsCheckCustom;
+
+impl WasmBoundsCheckCustom {
+    pub fn for_each_arg(inst: &Inst, f: &mut dyn FnMut(usize, Role, Bank, Width)) {
+        f(0, Role::Use, GP, pointer_width());
+        f(1, Role::Use, GP, pointer_width());
+        if inst.args.len() > 2 {
+            f(2, Role::Use, GP, pointer_width());
+        }
+    }
+
+    pub fn is_valid_form_static(_kinds: &[ArgKind]) -> bool {
+        false
+    }
+
+    pub fn is_valid_form(inst: &Inst) -> bool {
+        if inst.args.len() < 2 || inst.args.len() > 3 {
+            return false;
+        }
+        if !inst.args[0].is_tmp() && !inst.args[0].is_some_imm() {
+            return false;
+        }
+        if !(inst.args[1].is_reg() || inst.args[1].is_tmp() || inst.args[1].is_some_imm()) {
+            return false;
+        }
+        if inst.args.len() == 3 {
+            return inst.args[2].is_tmp() || inst.args[2].is_reg();
+        }
+        true
+    }
+
+    pub fn admits_stack(_inst: &Inst, _i: usize) -> bool {
+        false
+    }
+
+    pub fn admits_extended_offset_addr(_inst: &Inst, _i: usize) -> bool {
+        false
+    }
+
+    pub fn is_terminal(_inst: &Inst) -> bool {
+        false
+    }
+
+    pub fn needs_frame(_inst: &Inst) -> bool {
+        true
+    }
+
+    pub fn has_non_arg_non_control_effects(_inst: &Inst) -> bool {
+        true
+    }
+
+    pub fn has_non_arg_effects(inst: &Inst) -> bool {
+        Self::is_terminal(inst) || Self::has_non_arg_non_control_effects(inst)
+    }
+
+    pub fn generate(inst: &Inst, jit: &mut dyn MacroAssembler, context: &mut GenerationContext) -> Jump {
+        let origin = inst.origin;
+        let mut overflow_oob = Jump::default();
+        if inst.args.len() > 2 {
+            overflow_oob = Inst::new(
+                Opcode::Branch64,
+                origin,
+                &[Arg::rel_cond(RelationalCondition::Below), inst.args[0], inst.args[2]],
+            )
+            .generate(jit, context);
+        }
+        let out_of_bounds = Inst::new(
+            Opcode::Branch64,
+            origin,
+            &[Arg::rel_cond(RelationalCondition::AboveOrEqual), inst.args[0], inst.args[1]],
+        )
+        .generate(jit, context);
+        context.add_late_path(origin, move |jit, context| {
+            if overflow_oob.is_set() {
+                overflow_oob.link(jit);
+            }
+            out_of_bounds.link(jit);
+            let generator = context.code().wasm_bounds_check_generator().expect("no wasm bounds check generator");
+            generator(jit, origin);
+        });
+        Jump::default()
+    }
+}
+
+pub struct EnterFrameCustom;
+
+impl EnterFrameCustom {
+    pub fn number_of_scratch_registers(inst: &Inst) -> usize {
+        inst.args[0].value() as usize
+    }
+
+    pub fn for_each_arg(inst: &Inst, f: &mut dyn FnMut(usize, Role, Bank, Width)) {
+        f(0, Role::Use, GP, Width::W32);
+        let end_of_scratch = 1 + Self::number_of_scratch_registers(inst);
+        for i in 1..inst.args.len() {
+            let arg = &inst.args[i];
+            if arg.is_imm() {
+                f(i, Role::Use, GP, Width::W32);
+                continue;
+            }
+            let bank = arg.tmp().bank();
+            f(i, if i < end_of_scratch { Role::Scratch } else { Role::Use }, bank, conservative_width_without_vectors(bank));
+        }
+    }
+
+    pub fn is_valid_form_static(_kinds: &[ArgKind]) -> bool {
+        false
+    }
+
+    pub fn is_valid_form(inst: &Inst) -> bool {
+        !inst.args.is_empty()
+            && inst.args[0].is_imm()
+            && inst.args[1..].iter().all(|a| a.is_imm() || a.is_reg())
+    }
+
+    pub fn admits_stack(_inst: &Inst, _i: usize) -> bool {
+        false
+    }
+
+    pub fn admits_extended_offset_addr(_inst: &Inst, _i: usize) -> bool {
+        false
+    }
+
+    pub fn is_terminal(_inst: &Inst) -> bool {
+        false
+    }
+
+    pub fn needs_frame(_inst: &Inst) -> bool {
+        false
+    }
+
+    pub fn has_non_arg_non_control_effects(_inst: &Inst) -> bool {
+        true
+    }
+
+    pub fn has_non_arg_effects(inst: &Inst) -> bool {
+        Self::is_terminal(inst) || Self::has_non_arg_non_control_effects(inst)
+    }
+
+    pub fn generate(inst: &Inst, _jit: &mut dyn MacroAssembler, _context: &mut GenerationContext) -> Jump {
+        panic!("EnterFrame needs frame emission, which this port does not include: {inst:?}")
+    }
+}
+
+pub struct LeaveFrameCustom;
+
+impl LeaveFrameCustom {
+    pub fn for_each_arg(inst: &Inst, f: &mut dyn FnMut(usize, Role, Bank, Width)) {
+        for (i, arg) in inst.args.iter().enumerate() {
+            if arg.is_imm() {
+                f(i, Role::Use, GP, Width::W32);
+                continue;
+            }
+            let bank = arg.tmp().bank();
+            f(i, Role::Def, bank, conservative_width_without_vectors(bank));
+        }
+    }
+
+    pub fn is_valid_form_static(_kinds: &[ArgKind]) -> bool {
+        false
+    }
+
+    pub fn is_valid_form(inst: &Inst) -> bool {
+        inst.args.iter().all(|a| a.is_imm() || a.is_reg())
+    }
+
+    pub fn admits_stack(_inst: &Inst, _i: usize) -> bool {
+        false
+    }
+
+    pub fn admits_extended_offset_addr(_inst: &Inst, _i: usize) -> bool {
+        false
+    }
+
+    pub fn is_terminal(_inst: &Inst) -> bool {
+        false
+    }
+
+    pub fn needs_frame(_inst: &Inst) -> bool {
+        false
+    }
+
+    pub fn has_non_arg_non_control_effects(_inst: &Inst) -> bool {
+        true
+    }
+
+    pub fn has_non_arg_effects(inst: &Inst) -> bool {
+        Self::is_terminal(inst) || Self::has_non_arg_non_control_effects(inst)
+    }
+
+    pub fn generate(inst: &Inst, _jit: &mut dyn MacroAssembler, _context: &mut GenerationContext) -> Jump {
+        panic!("LeaveFrame needs frame emission, which this port does not include: {inst:?}")
+    }
+}
