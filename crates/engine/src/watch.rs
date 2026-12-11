@@ -49,6 +49,7 @@ pub enum Ev<'a> {
     Layout,
     All,
     Reshape,
+    Attr(&'a PropKey),
 }
 
 pub enum Lookup {
@@ -180,6 +181,8 @@ fn survives(ev: Ev, pm: &PropMap, c: &Cond) -> bool {
         (_, Cond::Proto(_)) => true,
         (Ev::Add(k), Cond::Absent(a)) => a != k,
         (Ev::Add(_), _) => true,
+        (Ev::Attr(k), Cond::Present(a, _) | Cond::Equals(a, _)) => a != k,
+        (Ev::Attr(_), _) => true,
         (Ev::Slot(k), Cond::Equals(a, _)) => a != k,
         (Ev::SlotAt(i), Cond::Equals(a, _)) => pm.shaped_key_at(i).is_some_and(|k| k != a) && !pm.has_dict(),
         (Ev::Slot(_) | Ev::SlotAt(_), _) => true,
@@ -273,7 +276,7 @@ pub fn on_props(pm: &PropMap, ev: Ev) {
                 let (holder, cond) = &s.conds[l.cond as usize];
                 if !survives(ev, pm, cond) {
                     doomed.push(l.set);
-                } else if matches!(ev, Ev::Reshape | Ev::Add(_)) {
+                } else if matches!(ev, Ev::Reshape | Ev::Add(_) | Ev::Attr(_)) {
                     refresh(s.dep, id_of(l.set, l.gen), holder, pm);
                 }
             }

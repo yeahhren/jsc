@@ -279,14 +279,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.br(isn, c1, bb);
             self.b.switch_to_block(c1);
         }
-        if !prior.is_some_and(|f| f.wok) && !self.wchk.contains(&rl) {
-            let o = self.load_obj(ab);
-            let ro = self.b.ins().load(types::I8, TRUSTED, o, l.has_ro as i32);
-            let c2 = self.blk();
-            self.br(ro, bb, c2);
-            self.b.switch_to_block(c2);
-            self.wchk.insert(rl);
-        }
+        self.wchk.insert(rl);
         let slot = sa;
         self.box_num(slot, x);
         self.fwd.retain(|k, f| !(f.shape == shape && k.1 == ix && k.0 != rl));
@@ -830,19 +823,15 @@ impl<'a, 'b> Emitter<'a, 'b> {
         if let (Some(fm), Opd::Num(x)) = (memo_l.and_then(|rl| self.fc_key(rl, idx)), self.stack[n - 1]) {
             let fv = self.b.use_var(fm.valid);
             let sfast = self.blk();
-            let schk = self.blk();
             let sdo = self.blk();
             let sfull = self.blk();
-            self.br(fv, sfast, sfull);
+            let fw = self.b.ins().icmp_imm(IntCC::Equal, fv, 2);
+            self.br(fw, sfast, sfull);
             self.b.switch_to_block(sfast);
             let fslot = self.b.use_var(fm.slot);
             let ft = self.load_tag(fslot);
             let okt = self.b.ins().icmp_imm(IntCC::UnsignedLessThan, ft, overture_engine::value::T_STR as i64);
-            self.br(okt, schk, sfull);
-            self.b.switch_to_block(schk);
-            let ffl = self.b.ins().load(types::I8, TRUSTED, fslot, l.prop_flags as i32);
-            let fwr = self.b.ins().band_imm(ffl, overture_engine::property::WRITABLE as i64);
-            self.br(fwr, sdo, sfull);
+            self.br(okt, sdo, sfull);
             self.b.switch_to_block(sdo);
             self.box_num(fslot, x);
             self.setprop_tail(a, fslot, fslot, false, stmt);
@@ -923,21 +912,11 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.ins().jump(wb, &[cslot.into()]);
         self.b.switch_to_block(wb);
         let slot = self.b.block_params(wb)[0];
-        let vt = self.load_tag(slot);
-        let isdata = self.b.ins().icmp_imm(IntCC::NotEqual, vt, overture_engine::property::T_ACC as i64);
-        let c5 = self.blk();
-        self.br(isdata, c5, slow);
-        self.b.switch_to_block(c5);
-        let fl = self.b.ins().load(types::I8, TRUSTED, slot, l.prop_flags as i32);
-        let wr = self.b.ins().band_imm(fl, overture_engine::property::WRITABLE as i64);
-        let c6 = self.blk();
-        self.br(wr, c6, slow);
-        self.b.switch_to_block(c6);
         self.drop_at(slot);
         self.store_set_value(slot, n - 1, v, ab);
         if let Some(fm) = memo_l.and_then(|rl| self.fc_key(rl, idx)) {
-                let one = self.b.ins().iconst(types::I8, 1);
-                self.b.def_var(fm.valid, one);
+                let two = self.b.ins().iconst(types::I8, 2);
+                self.b.def_var(fm.valid, two);
                 self.b.def_var(fm.slot, slot);
         }
         self.setprop_tail(a, o, slot, borrowed.is_none(), stmt);
@@ -1003,8 +982,6 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let off = self.b.ins().imul_imm(len, l.prop_size as i64);
         let slot = self.b.ins().iadd(ptr, off);
         self.store_set_value(slot, n - 1, v, ab);
-        let fl = self.b.ins().iconst(types::I8, overture_engine::property::ALL as i64);
-        self.b.ins().store(TRUSTED, fl, slot, l.prop_flags as i32);
         let nl = self.b.ins().iadd_imm_s(len, 1);
         self.b.ins().store(TRUSTED, nl, o, l.vals_len as i32);
         let to = self.b.ins().load(types::I64, TRUSTED, cache, PC_TO);
@@ -1350,8 +1327,6 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let sv = self.stack[n - 1];
         self.gc_barrier_if_ref(o, sv);
         self.copy_val(slot, v);
-        let fl = self.b.ins().iconst(types::I8, overture_engine::property::ALL as i64);
-        self.b.ins().store(TRUSTED, fl, slot, l.prop_flags as i32);
         let nl = self.b.ins().iadd_imm_s(len, 1);
         self.b.ins().store(TRUSTED, nl, o, l.vals_len as i32);
         self.store_tag(v, 0);
@@ -2052,16 +2027,6 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let kw = self.load_word(k);
         let sh = self.load_shape(o, l);
         let slot = self.word_slot(l, o, kw, sh, overture_engine::poly_ic::Op::Set as u8, overture_engine::poly_ic::S_DATA, slow);
-        let vt = self.load_tag(slot);
-        let isdata = self.b.ins().icmp_imm(IntCC::NotEqual, vt, overture_engine::property::T_ACC as i64);
-        let c1 = self.blk();
-        self.br(isdata, c1, slow);
-        self.b.switch_to_block(c1);
-        let fl = self.b.ins().load(types::I8, TRUSTED, slot, l.prop_flags as i32);
-        let wr = self.b.ins().band_imm(fl, overture_engine::property::WRITABLE as i64);
-        let c2 = self.blk();
-        self.br(wr, c2, slow);
-        self.b.switch_to_block(c2);
         self.drop_at(slot);
         match self.stack[n - 1] {
             Opd::Int(x) => self.box_int(slot, x),

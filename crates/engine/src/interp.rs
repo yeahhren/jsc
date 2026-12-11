@@ -208,10 +208,10 @@ struct FnShapes {
 thread_local! {
     static FN_SHAPES: FnShapes = {
         let root = crate::shape::Shape::root();
-        let plain = root.add_always(&PropKey::name("length")).add_always(&PropKey::name("name"));
-        let with_proto = plain.add_always(&PropKey::name("prototype"));
-        let sloppy = plain.add_always(&PropKey::name("arguments")).add_always(&PropKey::name("caller")).add_always(&PropKey::name("prototype"));
-        let ctor = root.add_always(&PropKey::name("constructor"));
+        let plain = root.add_always_attr(&PropKey::name("length"), CONFIGURABLE).add_always_attr(&PropKey::name("name"), CONFIGURABLE);
+        let with_proto = plain.add_always_attr(&PropKey::name("prototype"), WRITABLE);
+        let sloppy = plain.add_always_attr(&PropKey::name("arguments"), 0).add_always_attr(&PropKey::name("caller"), 0).add_always_attr(&PropKey::name("prototype"), WRITABLE);
+        let ctor = root.add_always_attr(&PropKey::name("constructor"), HIDDEN);
         FnShapes { plain, with_proto, sloppy, ctor, proto_key: PropKey::name("prototype") }
     };
 }

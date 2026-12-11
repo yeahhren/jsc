@@ -726,7 +726,7 @@ pub unsafe extern "C" fn ov_f_setprop_ic(vm: *mut Vm, ctx: *const FastCtx, idx: 
             if c.kind == KIND_OWN_WRITE {
                 *d.props.val_at_mut(c.idx as usize).unwrap().val_mut().unwrap() = v.clone();
             } else {
-                d.props.push_with_shape(c.to, Prop::data(v.clone(), ALL));
+                d.props.push_with_shape(c.to, v.clone());
             }
             std::ptr::drop_in_place(base);
             std::ptr::write(base, v);
@@ -800,7 +800,7 @@ pub unsafe extern "C" fn ov_f_initprop_ic(vm: *mut Vm, ctx: *const FastCtx, idx:
             let d = &mut *o.0.data.as_ptr();
             if d.props.shape_word() == c.shape && !d.props.has_dict() && d.props.extensible && matches!(d.class, Class::Ordinary) {
                 let v = take(base.add(1));
-                d.props.push_with_shape(c.to, Prop::data(v, ALL));
+                d.props.push_with_shape(c.to, v);
                 return 0;
             }
         }

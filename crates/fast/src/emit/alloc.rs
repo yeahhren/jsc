@@ -8,7 +8,7 @@ use overture_engine::layout::Layout;
 use std::collections::HashMap;
 
 const RO: MemFlagsData = MemFlagsData::trusted().with_readonly(true).with_can_move(true);
-const PROP: usize = 16;
+const PROP: usize = 8;
 const ARR_INLINE_MAX: usize = 16;
 
 #[derive(Default)]
@@ -39,7 +39,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             return None;
         }
         let aligned = [l.proto, l.shape, l.vals_ptr, l.vals_len, l.vals_cap, l.obj_inline, l.obj_base].iter().all(|o| o % 8 == 0);
-        if !aligned || (l.obj_base as usize + PROP) / 8 > ia::TMPL_WORDS || l.prop_size as usize != PROP || l.prop_flags != 8 || l.obj_inline > l.obj_base {
+        if !aligned || (l.obj_base as usize + PROP) / 8 > ia::TMPL_WORDS || l.prop_size as usize != PROP || l.obj_inline > l.obj_base {
             return None;
         }
         Some(l)
@@ -279,11 +279,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let proto = self.object_proto(l);
         self.init_obj(l, q, proto, n, n, to);
         let und = self.b.ins().iconst(types::I64, overture_engine::value::UNDEFINED_BITS as i64);
-        let fl = self.b.ins().iconst(types::I64, overture_engine::property::ALL as i64);
         for i in 0..n {
             let off = (l.obj_inline as usize + i * PROP) as i32;
             self.b.ins().store(TRUSTED, und, q, off);
-            self.b.ins().store(TRUSTED, fl, q, off + 8);
         }
         let w = self.obj_word(q);
         self.b.ins().store(TRUSTED, w, dst, 0);

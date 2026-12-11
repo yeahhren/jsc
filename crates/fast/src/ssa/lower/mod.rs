@@ -13,7 +13,7 @@ use overture_engine::fast_ic::{
 };
 use overture_engine::gc::handle::{F_OLD, F_REMEMBERED};
 use overture_engine::layout::Layout as Layout2;
-use overture_engine::property::{T_ACC, WRITABLE};
+use overture_engine::property::T_ACC;
 use overture_engine::value::{
     EMPTY_BITS, NULL_BITS, NUM_LIMIT, PTR_MASK, TAG_SHIFT, T_BOOL, T_OBJ, T_STR, T_SYM, UNDEFINED_BITS,
 };
@@ -673,9 +673,7 @@ impl<'a, 'b> Lower<'a, 'b> {
         let lenw = self.b.ins().load(types::I64, self.heap, vp, 0);
         let bad = self.not_num(lenw);
         self.exit_if(bad, n);
-        let fl = self.b.ins().load(types::I8, self.heap, vp, l.prop_flags as i32);
-        let wr = self.b.ins().band_imm(fl, WRITABLE as i64);
-        let ro = self.b.ins().icmp_imm(IntCC::Equal, wr, 0);
+        let ro = self.b.ins().load(types::I8, m, o, l.has_ro as i32);
         self.exit_if(ro, n);
         let elen = self.b.ins().load(types::I64, m, o, l.elems_len as i32);
         let lenf = self.b.ins().fcvt_from_sint(types::F64, elen);
@@ -1154,9 +1152,6 @@ impl<'a, 'b> Lower<'a, 'b> {
             let data = self.b.create_block();
             self.b.ins().brif(isacc, slow, &[], data, &[]);
             self.b.switch_to_block(data);
-            let fl = self.b.ins().load(types::I8, self.heap, slot, l.prop_flags as i32);
-            let wr = self.b.ins().band_imm(fl, WRITABLE as i64);
-            self.brto(wr, slow);
         }
         self.release(old);
         let plain = SpecType(SpecType::NUMBER.0 | SpecType::BOOL.0 | SpecType::OTHER.0);
@@ -1658,10 +1653,6 @@ impl<'a, 'b> Lower<'a, 'b> {
             self.exit_if(acc, n);
             Some(old)
         };
-        let fl = self.b.ins().load(types::I8, self.heap, vp, off + l.prop_flags as i32);
-        let wr = self.b.ins().band_imm(fl, WRITABLE as i64);
-        let ro = self.b.ins().icmp_imm(IntCC::Equal, wr, 0);
-        self.exit_if(ro, n);
         if let Some(old) = old {
             self.release(old);
         }

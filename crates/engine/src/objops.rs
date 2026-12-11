@@ -216,11 +216,7 @@ impl Vm {
     }
 
     pub fn freeze_object(&mut self, o: &Obj) {
-        let mut d = o.borrow_mut();
-        d.props.extensible = false;
-        for p in d.props.values_mut() {
-            p.flags &= !(CONFIGURABLE | if p.is_accessor() { 0 } else { WRITABLE });
-        }
+        o.borrow_mut().props.integrity(true);
     }
 
     pub fn template_object(&mut self, code: &crate::bytecode::FuncCode, idx: u32) -> Obj {
@@ -422,9 +418,9 @@ impl Vm {
             let values = self.intr.protos.get("Array.prototype.values").cloned()?;
             let thrower = self.intr.protos.get("ThrowTypeError").cloned()?;
             let shape = crate::shape::Shape::root()
-                .add_always(&PropKey::name("length"))
-                .add_always(&PropKey::Sym(self.sym.iterator.clone()))
-                .add_always(&PropKey::name("callee"));
+                .add_always_attr(&PropKey::name("length"), HIDDEN)
+                .add_always_attr(&PropKey::Sym(self.sym.iterator.clone()), HIDDEN)
+                .add_always_attr(&PropKey::name("callee"), HIDDEN);
             self.intr.args_cache = Some((values, thrower, shape));
         }
         self.intr.args_cache

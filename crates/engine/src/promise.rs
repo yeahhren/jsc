@@ -323,7 +323,7 @@ pub struct PromiseIntr {
 static EPOCH: AtomicU32 = AtomicU32::new(1);
 
 thread_local! {
-    static RESOLVER_SHAPE: &'static crate::shape::Shape = crate::shape::Shape::root().add_always(&PropKey::name("length")).add_always(&PropKey::name("name"));
+    static RESOLVER_SHAPE: &'static crate::shape::Shape = crate::shape::Shape::root().add_always_attr(&PropKey::name("length"), crate::property::CONFIGURABLE).add_always_attr(&PropKey::name("name"), crate::property::CONFIGURABLE);
     static THEN_KEY: PropKey = PropKey::name("then");
     static CTOR_KEY: PropKey = PropKey::name("constructor");
 }

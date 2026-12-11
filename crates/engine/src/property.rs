@@ -12,6 +12,7 @@ pub const ENUMERABLE: u8 = 2;
 pub const CONFIGURABLE: u8 = 4;
 pub const ALL: u8 = WRITABLE | ENUMERABLE | CONFIGURABLE;
 pub const HIDDEN: u8 = WRITABLE | CONFIGURABLE;
+pub const ACCESSOR: u8 = 8;
 
 const MEMO: usize = 128;
 const NAME_SLOTS: usize = 256;
@@ -186,41 +187,45 @@ pub enum SlotRef<'a> {
 
 pub const T_ACC: u64 = 0xFFFF;
 
-#[repr(C)]
-pub struct Prop {
+#[repr(transparent)]
+pub struct PSlot {
     value: Value,
-    pub flags: u8,
 }
 
-impl Clone for Prop {
-    fn clone(&self) -> Prop {
-        match self.slot() {
-            SlotRef::Data(v) => Prop::data(v.clone(), self.flags),
-            SlotRef::Accessor(a) => Prop::from_box(Box::new(a.clone()), self.flags),
-        }
-    }
-}
-
-impl Drop for Prop {
+impl Drop for PSlot {
     fn drop(&mut self) {
         if let Some(p) = self.acc_ptr() {
             drop(unsafe { Box::from_raw(p) });
+            unsafe { std::ptr::write(&mut self.value, Value::Undefined) };
         }
     }
 }
 
-impl Prop {
-    pub fn data(value: Value, flags: u8) -> Prop {
-        Prop { value, flags }
+impl Clone for PSlot {
+    fn clone(&self) -> PSlot {
+        match self.slot() {
+            SlotRef::Data(v) => PSlot::data(v.clone()),
+            SlotRef::Accessor(a) => PSlot::from_box(Box::new(a.clone())),
+        }
+    }
+}
+
+impl PSlot {
+    #[inline(always)]
+    pub fn data(value: Value) -> PSlot {
+        PSlot { value }
     }
 
-    pub fn accessor(get: Option<Obj>, set: Option<Obj>, flags: u8) -> Prop {
-        Prop::from_box(Box::new(Accessor { get, set }), flags & !WRITABLE)
-    }
-
-    fn from_box(b: Box<Accessor>, flags: u8) -> Prop {
+    fn from_box(b: Box<Accessor>) -> PSlot {
         let w = Box::into_raw(b) as u64 | (T_ACC << crate::value::TAG_SHIFT);
-        Prop { value: unsafe { Value::from_bits(w) }, flags }
+        PSlot { value: unsafe { Value::from_bits(w) } }
+    }
+
+    pub fn from_slot(s: Slot) -> PSlot {
+        match s {
+            Slot::Data(v) => PSlot::data(v),
+            Slot::Accessor(a) => PSlot::from_box(a),
+        }
     }
 
     #[inline(always)]
@@ -279,6 +284,16 @@ impl Prop {
         self.acc_ptr().map(|p| unsafe { &*p })
     }
 
+    #[inline(always)]
+    pub fn is_accessor(&self) -> bool {
+        self.value.tag() == T_ACC
+    }
+
+    #[inline(always)]
+    pub fn bits(&self) -> u64 {
+        self.value.to_bits()
+    }
+
     pub fn into_slot(self) -> Slot {
         let me = std::mem::ManuallyDrop::new(self);
         unsafe {
@@ -289,12 +304,99 @@ impl Prop {
         }
     }
 
+    pub fn set_value(&mut self, v: Value) {
+        *self = PSlot::data(v);
+    }
+}
+
+#[repr(C)]
+pub struct Prop {
+    slot: PSlot,
+    pub flags: u8,
+}
+
+impl Clone for Prop {
+    fn clone(&self) -> Prop {
+        Prop { slot: self.slot.clone(), flags: self.flags }
+    }
+}
+
+#[inline(always)]
+pub fn attr_of(flags: u8, acc: bool) -> u8 {
+    if acc {
+        (flags & ALL & !WRITABLE) | ACCESSOR
+    } else {
+        flags & ALL
+    }
+}
+
+impl Prop {
+    pub fn data(value: Value, flags: u8) -> Prop {
+        Prop { slot: PSlot::data(value), flags }
+    }
+
+    pub fn accessor(get: Option<Obj>, set: Option<Obj>, flags: u8) -> Prop {
+        Prop { slot: PSlot::from_box(Box::new(Accessor { get, set })), flags: flags & !WRITABLE }
+    }
+
+    pub fn from_parts(slot: PSlot, flags: u8) -> Prop {
+        let flags = if slot.is_accessor() { flags & !WRITABLE } else { flags };
+        Prop { slot, flags: flags & ALL }
+    }
+
+    pub fn into_parts(self) -> (PSlot, u8) {
+        let Prop { slot, flags } = self;
+        (slot, flags)
+    }
+
+    #[inline(always)]
+    pub fn attr(&self) -> u8 {
+        attr_of(self.flags, self.slot.is_accessor())
+    }
+
+    #[inline(always)]
+    pub fn view(&self) -> PView<'_> {
+        PView { s: &self.slot, flags: self.flags }
+    }
+
+    #[inline(always)]
+    pub fn slot(&self) -> SlotRef<'_> {
+        self.slot.slot()
+    }
+
+    #[inline(always)]
+    pub fn val(&self) -> Option<&Value> {
+        self.slot.val()
+    }
+
+    #[inline(always)]
+    pub fn val_mut(&mut self) -> Option<&mut Value> {
+        self.slot.val_mut()
+    }
+
+    #[inline(always)]
+    pub fn num(&self) -> Option<f64> {
+        self.slot.num()
+    }
+
+    #[inline(always)]
+    pub fn num_mut(&mut self) -> Option<&mut f64> {
+        self.slot.num_mut()
+    }
+
+    pub fn accessor_ref(&self) -> Option<&Accessor> {
+        self.slot.accessor_ref()
+    }
+
+    pub fn into_slot(self) -> Slot {
+        self.slot.into_slot()
+    }
+
     pub fn set_slot(&mut self, s: Slot) {
-        let flags = self.flags;
-        *self = match s {
-            Slot::Data(v) => Prop::data(v, flags),
-            Slot::Accessor(a) => Prop::from_box(a, flags),
-        };
+        self.slot = PSlot::from_slot(s);
+        if self.slot.is_accessor() {
+            self.flags &= !WRITABLE;
+        }
     }
 
     pub fn writable(&self) -> bool {
@@ -310,11 +412,97 @@ impl Prop {
     }
 
     pub fn is_accessor(&self) -> bool {
-        self.value.tag() == T_ACC
+        self.slot.is_accessor()
     }
 
     pub fn bits(&self) -> u64 {
-        self.value.to_bits()
+        self.slot.bits()
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct PView<'a> {
+    s: &'a PSlot,
+    pub flags: u8,
+}
+
+impl<'a> PView<'a> {
+    #[inline(always)]
+    pub fn slot(&self) -> SlotRef<'a> {
+        self.s.slot()
+    }
+
+    #[inline(always)]
+    pub fn val(&self) -> Option<&'a Value> {
+        self.s.val()
+    }
+
+    #[inline(always)]
+    pub fn num(&self) -> Option<f64> {
+        self.s.num()
+    }
+
+    pub fn accessor_ref(&self) -> Option<&'a Accessor> {
+        self.s.accessor_ref()
+    }
+
+    pub fn is_accessor(&self) -> bool {
+        self.s.is_accessor()
+    }
+
+    pub fn bits(&self) -> u64 {
+        self.s.bits()
+    }
+
+    pub fn writable(&self) -> bool {
+        self.flags & WRITABLE != 0
+    }
+
+    pub fn enumerable(&self) -> bool {
+        self.flags & ENUMERABLE != 0
+    }
+
+    pub fn configurable(&self) -> bool {
+        self.flags & CONFIGURABLE != 0
+    }
+
+    pub fn to_prop(&self) -> Prop {
+        Prop { slot: self.s.clone(), flags: self.flags }
+    }
+}
+
+pub struct PMut<'a> {
+    s: &'a mut PSlot,
+    pub flags: u8,
+}
+
+impl<'a> PMut<'a> {
+    pub fn val(&self) -> Option<&Value> {
+        self.s.val()
+    }
+
+    pub fn val_mut(self) -> Option<&'a mut Value> {
+        self.s.val_mut()
+    }
+
+    pub fn num_mut(self) -> Option<&'a mut f64> {
+        self.s.num_mut()
+    }
+
+    pub fn num(&self) -> Option<f64> {
+        self.s.num()
+    }
+
+    pub fn is_accessor(&self) -> bool {
+        self.s.is_accessor()
+    }
+
+    pub fn set_data(self, v: Value) -> bool {
+        if self.s.is_accessor() {
+            return false;
+        }
+        self.s.set_value(v);
+        true
     }
 }
 
@@ -369,14 +557,14 @@ const DENSE_GAP: usize = 64;
 const FLATTEN_MAX: usize = 64;
 
 pub enum PropRef<'a> {
-    Stored(&'a Prop),
+    Stored(PView<'a>),
     Elem(Value),
 }
 
 impl PropRef<'_> {
     pub fn to_prop(&self) -> Prop {
         match self {
-            PropRef::Stored(p) => (*p).clone(),
+            PropRef::Stored(p) => p.to_prop(),
             PropRef::Elem(v) => Prop::data(v.clone(), ALL),
         }
     }
@@ -447,7 +635,7 @@ pub fn shape_raw(s: &Shape) -> usize {
 }
 
 thread_local! {
-    static ARRAY_SHAPE: &'static Shape = Shape::root().add_always(&PropKey::name("length"));
+    static ARRAY_SHAPE: &'static Shape = Shape::root().add_always_attr(&PropKey::name("length"), WRITABLE);
     static MATCH_SHAPE: &'static Shape = ARRAY_SHAPE.with(|s| *s)
         .add_always(&PropKey::name("index"))
         .add_always(&PropKey::name("input"))
@@ -455,15 +643,36 @@ thread_local! {
     static ITER_SHAPE: &'static Shape = Shape::root().add_always(&PropKey::name("value")).add_always(&PropKey::name("done"));
 }
 
+pub fn array_shape() -> &'static Shape {
+    ARRAY_SHAPE.with(|s| *s)
+}
+
 impl PropMap {
+    #[inline(always)]
+    fn set_shape(&mut self, s: Option<&'static Shape>) {
+        self.shape = s;
+        self.has_ro = s.is_some_and(|s| s.has_ro());
+    }
+
+    #[inline(always)]
+    fn len_writable(&self) -> bool {
+        self.dict.is_none() && self.shape.is_some_and(|s| s.is_data_writable(0))
+    }
+
     pub fn init_iter_result(&mut self, value: Value, done: bool) {
-        let props = [Prop::data(value, ALL), Prop::data(Value::Bool(done), ALL)];
-        ITER_SHAPE.with(|s| self.init_shaped(s, props));
+        let s = ITER_SHAPE.with(|s| *s);
+        if self.shape.is_some() || self.dict.is_some() || self.vals.len() != 0 {
+            self.init_shaped(s, [Prop::data(value, ALL), Prop::data(Value::Bool(done), ALL)]);
+            return;
+        }
+        self.vals.push(PSlot::data(value));
+        self.vals.push(PSlot::data(Value::Bool(done)));
+        self.set_shape(Some(s));
     }
 
     pub fn init_array(&mut self, elems: Vec<Value>, len: f64) {
-        self.shape = Some(ARRAY_SHAPE.with(|s| *s));
-        self.vals.push(Prop::data(Value::Num(len), WRITABLE));
+        self.set_shape(Some(array_shape()));
+        self.vals.push(PSlot::data(Value::Num(len)));
         self.elems = Elems::from_values(elems);
     }
 
@@ -478,24 +687,21 @@ impl PropMap {
     }
 
     pub fn init_array_keep(&mut self, len: f64) {
-        self.shape = Some(ARRAY_SHAPE.with(|s| *s));
-        self.vals.push(Prop::data(Value::Num(len), WRITABLE));
+        self.set_shape(Some(array_shape()));
+        self.vals.push(PSlot::data(Value::Num(len)));
     }
 
     pub fn init_match_keep(&mut self, len: usize, index: Value, input: Value, groups: Value) {
-        self.shape = Some(MATCH_SHAPE.with(|s| *s));
-        self.vals.push(Prop::data(Value::Num(len as f64), WRITABLE));
-        self.vals.push(Prop::data(index, ALL));
-        self.vals.push(Prop::data(input, ALL));
-        self.vals.push(Prop::data(groups, ALL));
+        self.set_shape(Some(MATCH_SHAPE.with(|s| *s)));
+        self.vals.push(PSlot::data(Value::Num(len as f64)));
+        self.vals.push(PSlot::data(index));
+        self.vals.push(PSlot::data(input));
+        self.vals.push(PSlot::data(groups));
     }
 
     pub fn init_match(&mut self, elems: Vec<Value>, index: Value, input: Value, groups: Value) {
-        self.shape = Some(MATCH_SHAPE.with(|s| *s));
-        self.vals.push(Prop::data(Value::Num(elems.len() as f64), WRITABLE));
-        self.vals.push(Prop::data(index, ALL));
-        self.vals.push(Prop::data(input, ALL));
-        self.vals.push(Prop::data(groups, ALL));
+        let n = elems.len();
+        self.init_match_keep(n, index, input, groups);
         self.elems = Elems::from_values(elems);
     }
 
@@ -512,12 +718,12 @@ impl PropMap {
 
     #[inline]
     pub fn array_push_or(&mut self, v: Value) -> Option<Value> {
-        if self.sparse || self.dict.is_some() {
+        if self.sparse || !self.len_writable() {
             return Some(v);
         }
         let len = self.elems.len();
         match self.vals.first_mut() {
-            Some(p) if p.flags & WRITABLE != 0 && p.num().is_some_and(|n| n as usize == len) => {
+            Some(p) if p.num().is_some_and(|n| n as usize == len) => {
                 *p.num_mut().unwrap() += 1.0;
                 self.elems.push(v);
                 None
@@ -527,7 +733,7 @@ impl PropMap {
     }
 
     pub fn array_empty_plain(&self) -> bool {
-        !self.sparse && self.dict.is_none() && self.elems.is_empty() && matches!(self.vals.first(), Some(p) if p.flags & WRITABLE != 0 && p.num() == Some(0.0))
+        !self.sparse && self.len_writable() && self.elems.is_empty() && matches!(self.vals.first(), Some(p) if p.num() == Some(0.0))
     }
 
     pub fn array_install_packed(&mut self, v: crate::elems::Packed) -> bool {
@@ -544,12 +750,12 @@ impl PropMap {
     }
 
     pub fn array_push_hole(&mut self) -> bool {
-        if self.sparse || self.dict.is_some() {
+        if self.sparse || !self.len_writable() {
             return false;
         }
         let len = self.elems.len();
         match self.vals.first_mut() {
-            Some(p) if p.flags & WRITABLE != 0 && p.num().is_some_and(|n| n as usize == len) => {
+            Some(p) if p.num().is_some_and(|n| n as usize == len) => {
                 *p.num_mut().unwrap() += 1.0;
                 self.elems.resize_holes(len + 1);
                 true
@@ -582,7 +788,7 @@ impl PropMap {
         if self.sparse || self.dict.is_some() || !self.elems.is_empty() || self.vals.len() != 1 {
             return false;
         }
-        matches!(self.vals.first(), Some(p) if p.num().is_some() && p.flags & WRITABLE != 0)
+        self.len_writable() && matches!(self.vals.first(), Some(p) if p.num().is_some())
     }
 
     pub fn array_install(&mut self, elems: Vec<Value>) -> Result<(), Vec<Value>> {
@@ -608,12 +814,12 @@ impl PropMap {
     }
 
     pub fn array_extend(&mut self, src: &Elems, s: usize, e: usize) -> bool {
-        if !self.array || self.sparse || self.dict.is_some() {
+        if !self.array || self.sparse || !self.len_writable() {
             return false;
         }
         let len = self.elems.len();
         match self.vals.first_mut() {
-            Some(p) if p.flags & WRITABLE != 0 && p.num().is_some_and(|n| n as usize == len) => {
+            Some(p) if p.num().is_some_and(|n| n as usize == len) => {
                 self.elems.append_range(src, s, e);
                 *p.num_mut().unwrap() = self.elems.len() as f64;
                 true
@@ -627,25 +833,20 @@ impl PropMap {
     }
 
     pub fn array_shift(&mut self) -> Option<Value> {
-        if !self.array_plain() || self.elems.is_empty() || !self.elems.present(0) {
+        if !self.array_plain() || self.elems.is_empty() || !self.elems.present(0) || !self.len_writable() {
             return None;
         }
-        match self.vals.first_mut() {
-            Some(p) if p.flags & WRITABLE != 0 => {
-                *p.num_mut().unwrap() -= 1.0;
-                self.elems.remove_first()
-            }
-            _ => None,
-        }
+        *self.vals.first_mut()?.num_mut()? -= 1.0;
+        self.elems.remove_first()
     }
 
     pub fn array_pop(&mut self) -> Option<Value> {
-        if self.sparse || self.dict.is_some() || !self.elems.last_present() {
+        if self.sparse || !self.len_writable() || !self.elems.last_present() {
             return None;
         }
         let len = self.elems.len();
         match self.vals.first_mut() {
-            Some(p) if p.flags & WRITABLE != 0 && p.num().is_some_and(|n| n as usize == len) => {
+            Some(p) if p.num().is_some_and(|n| n as usize == len) => {
                 *p.num_mut().unwrap() -= 1.0;
                 self.elems.pop()
             }
@@ -689,16 +890,12 @@ impl PropMap {
 
     #[inline]
     pub fn array_set_len(&mut self, n: u32) -> bool {
-        if self.sparse || self.dict.is_some() || self.watch != 0 || self.wbits != 0 {
+        if self.sparse || self.watch != 0 || self.wbits != 0 || !self.len_writable() {
             return false;
         }
         let Some(p) = self.vals.first_mut() else { return false };
-        if p.flags & WRITABLE == 0 || !p.value.is_num() {
-            return false;
-        }
-        if let Some(slot) = p.num_mut() {
-            *slot = n as f64;
-        }
+        let Some(slot) = p.num_mut() else { return false };
+        *slot = n as f64;
         self.elems.truncate(n as usize);
         true
     }
@@ -711,9 +908,8 @@ impl PropMap {
         if new_len >= u32::MAX as usize || self.elems.len() > len || self.elems.len() + DENSE_GAP < len {
             return Err(items);
         }
-        match self.vals.first() {
-            Some(p) if p.flags & WRITABLE != 0 && p.num() == Some(len as f64) => {}
-            _ => return Err(items),
+        if !self.len_writable() || self.vals.first().and_then(|p| p.num()) != Some(len as f64) {
+            return Err(items);
         }
         self.elems.resize_holes(len);
         self.elems.splice(start, del, items);
@@ -728,12 +924,12 @@ impl PropMap {
     }
 
     #[inline(always)]
-    pub unsafe fn attach_inline(&mut self, buf: *mut Prop, cap: usize) {
+    pub unsafe fn attach_inline(&mut self, buf: *mut PSlot, cap: usize) {
         self.vals.attach_inline(buf, cap);
     }
 
     #[inline]
-    pub unsafe fn relocate_inline(&mut self, buf: *mut Prop) {
+    pub unsafe fn relocate_inline(&mut self, buf: *mut PSlot) {
         self.vals.relocate_inline(buf);
     }
 
@@ -796,17 +992,20 @@ impl PropMap {
         self.shape.map_or(0, |s| s.addr())
     }
 
+    pub fn shape_ref(&self) -> Option<&'static Shape> {
+        self.shape
+    }
+
     pub fn enum_string_keys(&self, data_only: bool) -> Option<Rc<[JsStr]>> {
         if self.dict.is_some() || self.sparse || !self.elems.is_empty() {
             return None;
         }
         let Some(shape) = self.shape else { return Some(Rc::from([])) };
-        for (k, p) in shape.keys().iter().zip(self.vals.iter()) {
-            if let PropKey::Str(_) = k {
-                if p.flags & ENUMERABLE == 0 || (data_only && p.is_accessor()) {
-                    return None;
-                }
-            }
+        if !shape.all_enumerable() {
+            return None;
+        }
+        if data_only && shape.has_accessor() {
+            return None;
         }
         Some(shape.string_keys())
     }
@@ -823,12 +1022,15 @@ impl PropMap {
             return true;
         }
         let Some(shape) = self.shape else { return false };
-        shape.keys().iter().zip(self.vals.iter()).any(|(k, p)| !k.is_symbol() && p.flags & ENUMERABLE != 0)
+        shape.keys().iter().zip(shape.attrs()).any(|(k, a)| !k.is_symbol() && a & ENUMERABLE != 0)
     }
 
-    pub fn string_vals(&self) -> impl Iterator<Item = &Prop> + '_ {
-        let keys: &[PropKey] = self.shape.map_or(&[], |s| s.keys());
-        keys.iter().zip(self.vals.iter()).filter(|(k, _)| matches!(k, PropKey::Str(_))).map(|(_, p)| p)
+    pub fn string_vals(&self) -> impl Iterator<Item = PView<'_>> + '_ {
+        let (keys, attrs): (&[PropKey], &[u8]) = match self.shape {
+            Some(s) if self.dict.is_none() => (s.keys(), s.attrs()),
+            _ => (&[], &[]),
+        };
+        keys.iter().zip(attrs).zip(self.vals.iter()).filter(|((k, _), _)| matches!(k, PropKey::Str(_))).map(|((_, a), p)| PView { s: p, flags: a & ALL })
     }
 
     pub fn shape_linear(&self) -> bool {
@@ -843,11 +1045,19 @@ impl PropMap {
         self.dict.is_some()
     }
 
-    pub fn val_at(&self, i: usize) -> Option<&Prop> {
+    #[inline]
+    pub fn val_at(&self, i: usize) -> Option<PView<'_>> {
+        let s = self.vals.get(i)?;
+        let flags = self.shape.map_or(ALL, |sh| sh.attrs().get(i).copied().unwrap_or(ALL) & ALL);
+        Some(PView { s, flags })
+    }
+
+    #[inline]
+    pub fn slot_at(&self, i: usize) -> Option<&PSlot> {
         self.vals.get(i)
     }
 
-    pub fn val_at_mut(&mut self, i: usize) -> Option<&mut Prop> {
+    pub fn val_at_mut(&mut self, i: usize) -> Option<&mut PSlot> {
         if self.watch != 0 {
             crate::watch::on_props(self, crate::watch::Ev::SlotAt(i));
         }
@@ -864,15 +1074,12 @@ impl PropMap {
         self.shape?.find(key)
     }
 
-    pub unsafe fn push_with_shape(&mut self, to: usize, prop: Prop) {
+    pub unsafe fn push_with_shape(&mut self, to: usize, v: Value) {
         if self.wbits != 0 {
             touch_watch(self.wbits);
         }
-        self.shape = Some(&*((to + RC_HDR) as *const Shape));
-        if prop.flags & WRITABLE == 0 {
-            self.has_ro = true;
-        }
-        self.vals.push(prop);
+        self.set_shape(Some(&*((to + RC_HDR) as *const Shape)));
+        self.vals.push(PSlot::data(v));
         if self.watch != 0 {
             self.fire_last_add();
         }
@@ -892,7 +1099,7 @@ impl PropMap {
             Some(s) => s.unique(),
             None => Shape::root().unique(),
         };
-        self.shape = Some(fresh.clone());
+        self.set_shape(Some(fresh));
         fresh
     }
 
@@ -948,15 +1155,16 @@ impl PropMap {
         self.stored(key).map(PropRef::Stored)
     }
 
-    fn stored(&self, key: &PropKey) -> Option<&Prop> {
+    fn stored(&self, key: &PropKey) -> Option<PView<'_>> {
         if let Some(d) = &self.dict {
-            return d.get(key);
+            return d.get(key).map(|p| p.view());
         }
-        let i = self.shape?.find(key)?;
-        self.vals.get(i)
+        let sh = self.shape?;
+        let i = sh.find(key)?;
+        Some(PView { s: self.vals.get(i)?, flags: sh.flags(i) })
     }
 
-    pub fn get_mut(&mut self, key: &PropKey) -> Option<&mut Prop> {
+    pub fn get_mut(&mut self, key: &PropKey) -> Option<PMut<'_>> {
         if self.watch != 0 {
             crate::watch::on_props(self, crate::watch::Ev::Slot(key));
         }
@@ -967,10 +1175,15 @@ impl PropMap {
             self.spill();
         }
         if let Some(d) = &mut self.dict {
-            return d.get_mut(key);
+            return d.get_mut(key).map(|p| {
+                let flags = p.flags;
+                PMut { s: &mut p.slot, flags }
+            });
         }
-        let i = self.shape?.find(key)?;
-        self.vals.get_mut(i)
+        let sh = self.shape?;
+        let i = sh.find(key)?;
+        let flags = sh.flags(i);
+        Some(PMut { s: self.vals.get_mut(i)?, flags })
     }
 
     pub fn set_data(&mut self, key: &PropKey, v: Value) -> bool {
@@ -984,10 +1197,7 @@ impl PropMap {
             }
         }
         match self.get_mut(key) {
-            Some(p) if p.flags & WRITABLE != 0 && p.val().is_some() => {
-                *p.val_mut().unwrap() = v;
-                true
-            }
+            Some(p) if p.flags & WRITABLE != 0 && !p.is_accessor() => p.set_data(v),
             _ => false,
         }
     }
@@ -1003,11 +1213,12 @@ impl PropMap {
         self.shape?.find(key)
     }
 
-    pub fn get_index(&self, i: usize) -> Option<(&PropKey, &Prop)> {
+    pub fn get_index(&self, i: usize) -> Option<(&PropKey, PView<'_>)> {
         if let Some(d) = &self.dict {
-            return d.get_index(i);
+            return d.get_index(i).map(|(k, p)| (k, p.view()));
         }
-        Some((self.shape?.keys().get(i)?, self.vals.get(i)?))
+        let sh = self.shape?;
+        Some((sh.keys().get(i)?, PView { s: self.vals.get(i)?, flags: sh.flags(i) }))
     }
 
     pub fn insert(&mut self, key: PropKey, prop: Prop) -> Option<Prop> {
@@ -1042,13 +1253,15 @@ impl PropMap {
             }
             return;
         }
-        for p in props {
-            if p.flags & WRITABLE == 0 {
-                self.has_ro = true;
+        let mut s = shape;
+        for (i, p) in props.into_iter().enumerate() {
+            let a = p.attr();
+            if s.attr(i) != a {
+                s = s.reattr(i, a);
             }
-            self.vals.push(p);
+            self.vals.push(p.slot);
         }
-        self.shape = Some(shape);
+        self.set_shape(Some(s));
     }
 
     pub fn adopt_shape(&mut self, shape: &'static Shape, vals: impl Iterator<Item = Prop>) -> bool {
@@ -1056,10 +1269,15 @@ impl PropMap {
             return false;
         }
         self.vals.reserve_exact(shape.len());
-        for p in vals {
-            self.vals.push(p);
+        let mut s = shape;
+        for (i, p) in vals.enumerate() {
+            let a = p.attr();
+            if s.attr(i) != a {
+                s = s.reattr(i, a);
+            }
+            self.vals.push(p.slot);
         }
-        self.shape = Some(shape);
+        self.set_shape(Some(s));
         true
     }
 
@@ -1069,9 +1287,11 @@ impl PropMap {
         }
         if self.watch != 0 {
             let was_dict = self.dict.is_some();
+            let before = self.shape_addr();
             let k = key.clone();
             let old = self.insert_stored_raw(key, prop);
             let ev = match (&old, was_dict == self.dict.is_some()) {
+                (Some(_), _) if before != self.shape_addr() => crate::watch::Ev::Attr(&k),
                 (Some(_), _) => crate::watch::Ev::Slot(&k),
                 (None, true) => crate::watch::Ev::Add(&k),
                 (None, false) => crate::watch::Ev::Layout,
@@ -1083,10 +1303,11 @@ impl PropMap {
     }
 
     fn insert_stored_raw(&mut self, key: PropKey, prop: Prop) -> Option<Prop> {
-        if prop.flags & WRITABLE == 0 {
-            self.has_ro = true;
-        }
+        let attr = prop.attr();
         if let Some(d) = &mut self.dict {
+            if attr & (WRITABLE | ACCESSOR) != WRITABLE {
+                self.has_ro = true;
+            }
             self.gen = next_gen();
             return d.insert(key, prop);
         }
@@ -1095,16 +1316,21 @@ impl PropMap {
             None => Shape::root(),
         };
         if let Some(i) = shape.find(&key) {
-            return Some(std::mem::replace(&mut self.vals[i], prop));
+            let old_flags = shape.flags(i);
+            if shape.attr(i) != attr {
+                self.set_shape(Some(shape.reattr(i, attr)));
+            }
+            let old = std::mem::replace(&mut self.vals[i], prop.slot);
+            return Some(Prop { slot: old, flags: old_flags });
         }
-        match shape.add(&key) {
+        match shape.add_attr(&key, attr) {
             Some(next) => {
-                self.shape = Some(next);
-                self.vals.push(prop);
+                self.set_shape(Some(next));
+                self.vals.push(prop.slot);
                 None
             }
             None => {
-                self.shape = Some(shape);
+                self.set_shape(Some(shape));
                 self.to_dict();
                 self.dict.as_mut().and_then(|d| d.insert(key, prop))
             }
@@ -1153,10 +1379,11 @@ impl PropMap {
         if self.dict.is_none() {
             let shape = self.shape?;
             let i = shape.find(key)?;
-            if i + 1 == shape.len() {
+            if i + 1 == shape.len() && shape.transition_kind() == crate::shape::T_ADD {
                 if let Some(parent) = shape.parent() {
-                    self.shape = if parent.len() == 0 { None } else { Some(parent) };
-                    return self.vals.pop();
+                    let flags = shape.flags(i);
+                    self.set_shape(if parent.len() == 0 { None } else { Some(parent) });
+                    return self.vals.pop().map(|s| Prop { slot: s, flags });
                 }
             }
             self.to_dict();
@@ -1177,20 +1404,20 @@ impl PropMap {
         if d.len() > FLATTEN_MAX || d.len() == 0 {
             return false;
         }
-        let Some(shape) = Shape::from_keys(d.keys()) else { return false };
+        let Some(shape) = Shape::from_entries(d.iter().map(|(k, p)| (k, p.attr()))) else { return false };
         let d = self.dict.take().unwrap();
         self.vals.reserve_exact(shape.len());
         for (_, p) in d.into_entries() {
-            self.vals.push(p);
+            self.vals.push(p.slot);
         }
-        self.shape = Some(shape);
+        self.set_shape(Some(shape));
         self.gen = next_gen();
         true
     }
 
     pub fn watch_unique(&mut self, bit: u8) {
         if let Some(s) = self.shape {
-            self.shape = Some(s.unique());
+            self.set_shape(Some(s.unique()));
         }
         self.wbits |= bit;
     }
@@ -1208,24 +1435,47 @@ impl PropMap {
     fn to_dict(&mut self) {
         let mut d = Dict::with_capacity(self.vals.len() + 1);
         if let Some(shape) = self.shape.take() {
-            for (k, v) in shape.keys().iter().zip(std::mem::take(&mut self.vals).into_vec()) {
-                d.insert(k.clone(), v);
+            for ((k, a), v) in shape.keys().iter().zip(shape.attrs()).zip(std::mem::take(&mut self.vals).into_vec()) {
+                d.insert(k.clone(), Prop { slot: v, flags: a & ALL });
             }
+            self.has_ro |= shape.has_ro();
         }
         self.dict = Some(Box::new(d));
         self.gen = next_gen();
     }
 
+    pub fn integrity(&mut self, freeze: bool) {
+        if self.watch != 0 {
+            crate::watch::on_props(self, crate::watch::Ev::All);
+        }
+        if self.wbits != 0 {
+            touch_watch(self.wbits);
+        }
+        self.spill();
+        self.extensible = false;
+        if let Some(d) = &mut self.dict {
+            for p in d.values_mut() {
+                p.flags &= !(CONFIGURABLE | if p.is_accessor() || !freeze { 0 } else { WRITABLE });
+            }
+            self.has_ro |= freeze || d.values().any(|p| p.is_accessor() || !p.writable());
+            self.gen = next_gen();
+            return;
+        }
+        if let Some(s) = self.shape {
+            self.set_shape(Some(s.integrity(freeze)));
+        }
+    }
+
     pub fn index_keys(&self) -> Vec<u32> {
         let mut out: Vec<u32> = self.elems.present_indices();
-        out.extend(self.named_iter().filter_map(|(k, _)| if let PropKey::Index(i) = k { Some(*i) } else { None }));
+        out.extend(self.named_keys().filter_map(|k| if let PropKey::Index(i) = k { Some(*i) } else { None }));
         out
     }
 
-    pub fn named_iter(&self) -> Box<dyn Iterator<Item = (&PropKey, &Prop)> + '_> {
+    pub fn named_iter(&self) -> Box<dyn Iterator<Item = (&PropKey, PView<'_>)> + '_> {
         match (&self.dict, &self.shape) {
-            (Some(d), _) => Box::new(d.iter()),
-            (None, Some(s)) => Box::new(s.keys().iter().zip(self.vals.iter())),
+            (Some(d), _) => Box::new(d.iter().map(|(k, p)| (k, p.view()))),
+            (None, Some(s)) => Box::new(s.keys().iter().zip(s.attrs()).zip(self.vals.iter()).map(|((k, a), p)| (k, PView { s: p, flags: a & ALL }))),
             (None, None) => Box::new(std::iter::empty()),
         }
     }
@@ -1237,8 +1487,8 @@ impl PropMap {
         }
     }
 
-    pub fn shaped_prop_at(&self, i: usize) -> Option<&Prop> {
-        self.vals.get(i)
+    pub fn shaped_prop_at(&self, i: usize) -> Option<PView<'_>> {
+        self.val_at(i)
     }
 
     pub fn shaped_key_at(&self, i: usize) -> Option<&PropKey> {
@@ -1253,21 +1503,6 @@ impl PropMap {
             (Some(d), _) => Box::new(d.keys()),
             (None, Some(s)) => Box::new(s.keys().iter()),
             (None, None) => Box::new(std::iter::empty()),
-        }
-    }
-
-    pub fn values_mut(&mut self) -> Box<dyn Iterator<Item = &mut Prop> + '_> {
-        if self.watch != 0 {
-            crate::watch::on_props(self, crate::watch::Ev::All);
-        }
-        if self.wbits != 0 {
-            touch_watch(self.wbits);
-        }
-        self.spill();
-        self.has_ro = true;
-        match &mut self.dict {
-            Some(d) => Box::new(d.values_mut()),
-            None => Box::new(self.vals.iter_mut()),
         }
     }
 
@@ -1288,7 +1523,7 @@ impl PropMap {
     }
 
     fn for_each_obj_props(&self, f: &mut dyn FnMut(&Obj)) {
-        let mut each = |p: &Prop| match p.slot() {
+        let mut each = |p: &PSlot| match p.slot() {
             SlotRef::Data(v) => {
                 if let Some(o) = v.as_object() {
                     f(o)
@@ -1297,7 +1532,7 @@ impl PropMap {
             SlotRef::Accessor(a) => a.get.iter().chain(a.set.iter()).for_each(&mut *f),
         };
         match &self.dict {
-            Some(d) => d.values().for_each(&mut each),
+            Some(d) => d.values().for_each(|p| each(&p.slot)),
             None => self.vals.iter().for_each(&mut each),
         }
     }
@@ -1316,9 +1551,10 @@ impl IntoIterator for PropMap {
             .filter(|(_, v)| !v.is_empty())
             .map(|(i, v)| (PropKey::Index(i as u32), Prop::data(v, ALL)))
             .collect();
-        match (self.dict, self.shape) {
+        let vals = std::mem::take(&mut self.vals);
+        match (self.dict.take(), self.shape) {
             (Some(d), _) => items.extend((*d).into_entries()),
-            (None, Some(s)) => items.extend(s.keys().iter().cloned().zip(self.vals)),
+            (None, Some(s)) => items.extend(s.keys().iter().cloned().zip(s.attrs().iter()).zip(vals).map(|((k, a), v)| (k, Prop { slot: v, flags: a & ALL }))),
             (None, None) => {}
         }
         items.into_iter()

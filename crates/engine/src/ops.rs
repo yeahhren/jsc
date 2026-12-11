@@ -300,9 +300,6 @@ impl Vm {
             Some(p) => {
                 if !virtual_prop {
                     let mut d = o.borrow_mut();
-                    if !matches!(key, PropKey::Index(_)) && current.as_ref().is_some_and(|c| c.is_accessor() != p.is_accessor()) {
-                        d.props.force_dict();
-                    }
                     d.props.insert(key.clone(), p);
                 }
                 true
@@ -339,7 +336,7 @@ impl Vm {
         d.props.insert(key.clone(), Prop::data(v.clone(), ALL));
         if index >= len {
             if let Some(p) = d.props.get_mut(&length_key()) {
-                p.set_slot(Slot::Data(Value::Num(index as f64 + 1.0)));
+                p.set_data(Value::Num(index as f64 + 1.0));
             }
         }
         true
@@ -362,7 +359,7 @@ impl Vm {
         }
         if index >= len {
             if let Some(p) = o.borrow_mut().props.get_mut(&length_key()) {
-                p.set_slot(Slot::Data(Value::Num(index as f64 + 1.0)));
+                p.set_data(Value::Num(index as f64 + 1.0));
             }
         }
         Ok(true)

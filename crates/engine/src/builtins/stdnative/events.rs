@@ -110,17 +110,15 @@ impl Named {
             if matches!(d.class, Class::Ordinary) {
                 if let Some((b, t)) = self.add.get() {
                     if d.props.shape_word() == b && !d.props.has_dict() && d.props.extensible && self.chain_ok(&d.proto) {
-                        unsafe { d.props.push_with_shape(t, crate::property::Prop::data(v, crate::property::ALL)) };
+                        unsafe { d.props.push_with_shape(t, v) };
                         return Ok(());
                     }
                 }
                 if let Some(i) = self.index(&d) {
-                    if let Some(p) = d.props.val_at_mut(i) {
-                        if p.flags & WRITABLE != 0 {
-                            if let Some(slot) = p.val_mut() {
-                                *slot = v;
-                                return Ok(());
-                            }
+                    if d.props.shaped().is_some_and(|s| s.is_data_writable(i)) {
+                        if let Some(slot) = d.props.val_at_mut(i).and_then(|p| p.val_mut()) {
+                            *slot = v;
+                            return Ok(());
                         }
                     }
                 } else if d.props.extensible && !d.props.has_dict() && d.props.get(&self.key).is_none() && self.chain_ok(&d.proto) {

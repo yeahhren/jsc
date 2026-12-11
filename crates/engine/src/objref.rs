@@ -9,7 +9,7 @@ pub const MAX_INLINE: usize = 12;
 pub struct ObjBox {
     hdr: Header,
     cell: ObjCell,
-    inline: [std::mem::MaybeUninit<crate::property::Prop>; 0],
+    inline: [std::mem::MaybeUninit<crate::property::PSlot>; 0],
 }
 
 pub const HEADER: usize = std::mem::offset_of!(ObjBox, cell);
@@ -39,12 +39,12 @@ impl ObjRef {
     pub fn with_inline(cell: ObjCell, n: usize) -> ObjRef {
         let n = n.min(MAX_INLINE);
         unsafe {
-            let prop = std::mem::size_of::<crate::property::Prop>();
+            let prop = std::mem::size_of::<crate::property::PSlot>();
             let total = (std::mem::size_of::<ObjBox>() + n * prop + 15) & !15;
             let payload = alloc_cell(K_OBJ, total);
             let p = payload.sub(HEADER) as *mut ObjBox;
             std::ptr::addr_of_mut!((*p).cell).write(cell);
-            let buf = std::ptr::addr_of_mut!((*p).inline) as *mut crate::property::Prop;
+            let buf = std::ptr::addr_of_mut!((*p).inline) as *mut crate::property::PSlot;
             if n > 0 {
                 std::ptr::write_bytes(buf as *mut u8, 0, n * prop);
                 let d = (*p).cell.data.as_ptr();
@@ -58,12 +58,12 @@ impl ObjRef {
     pub fn with_inline_extra(cell: ObjCell, n: usize, extra: usize) -> (ObjRef, *mut u8) {
         let n = n.min(MAX_INLINE);
         unsafe {
-            let prop = std::mem::size_of::<crate::property::Prop>();
+            let prop = std::mem::size_of::<crate::property::PSlot>();
             let base = (std::mem::size_of::<ObjBox>() + n * prop + 7) & !7;
             let payload = alloc_cell(K_OBJ, base + extra);
             let p = payload.sub(HEADER) as *mut ObjBox;
             std::ptr::addr_of_mut!((*p).cell).write(cell);
-            let buf = std::ptr::addr_of_mut!((*p).inline) as *mut crate::property::Prop;
+            let buf = std::ptr::addr_of_mut!((*p).inline) as *mut crate::property::PSlot;
             if n > 0 {
                 std::ptr::write_bytes(buf as *mut u8, 0, n * prop);
                 let d = (*p).cell.data.as_ptr();

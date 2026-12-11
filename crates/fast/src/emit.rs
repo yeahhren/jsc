@@ -4121,8 +4121,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let isnum = self.slot_is_num(vp);
         self.b.ins().brif(isnum, steps[4], &[], fail, &[]);
         self.b.switch_to_block(steps[4]);
-        let fl = self.b.ins().load(types::I8, TRUSTED, vp, l.prop_flags as i32);
-        let wr = self.b.ins().band_imm(fl, overture_engine::property::WRITABLE as i64);
+        let ro = self.b.ins().load(types::I8, TRUSTED, o, l.has_ro as i32);
+        let wr = self.b.ins().icmp_imm(IntCC::Equal, ro, 0);
         self.b.ins().brif(wr, steps[5], &[], fail, &[]);
         self.b.switch_to_block(steps[5]);
         if let Some((vv, ov, pv)) = pm {
@@ -4777,8 +4777,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let c9 = self.blk();
         self.br(isnum, c9, bb);
         self.b.switch_to_block(c9);
-        let fl = self.b.ins().load(types::I8, TRUSTED, vp, l.prop_flags as i32);
-        let wr = self.b.ins().band_imm(fl, overture_engine::property::WRITABLE as i64);
+        let ro = self.b.ins().load(types::I8, TRUSTED, o, l.has_ro as i32);
+        let wr = self.b.ins().icmp_imm(IntCC::Equal, ro, 0);
         let c10 = self.blk();
         self.br(wr, c10, bb);
         self.b.switch_to_block(c10);
@@ -4964,8 +4964,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let c4 = self.blk();
         self.br(isnum, c4, slow);
         self.b.switch_to_block(c4);
-        let fl = self.b.ins().load(types::I8, TRUSTED, vp, l.prop_flags as i32);
-        let wr = self.b.ins().band_imm(fl, overture_engine::property::WRITABLE as i64);
+        let ro = self.b.ins().load(types::I8, TRUSTED, o, l.has_ro as i32);
+        let wr = self.b.ins().icmp_imm(IntCC::Equal, ro, 0);
         let c5 = self.blk();
         self.br(wr, c5, slow);
         self.b.switch_to_block(c5);

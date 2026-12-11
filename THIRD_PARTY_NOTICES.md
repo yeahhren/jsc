@@ -8,6 +8,7 @@ Overture itself is licensed under MIT OR Apache-2.0. Code derived from LGPL-lice
 
 | Overture file | Upstream file(s) | Copyright | Licence |
 |---|---|---|---|
+| crates/engine/src/shape.rs | Source/JavaScriptCore/runtime/Structure.cpp, Structure.h, StructureTransitionTable.h | Apple Inc. | BSD-2-Clause |
 
 ## BSD-2-Clause
 

@@ -391,16 +391,6 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let d0 = self.blk();
         self.br(own, d0, miss);
         self.b.switch_to_block(d0);
-        let vt = self.load_tag(slot);
-        let isd = self.b.ins().icmp_imm(IntCC::NotEqual, vt, overture_engine::property::T_ACC as i64);
-        let d1 = self.blk();
-        self.br(isd, d1, miss);
-        self.b.switch_to_block(d1);
-        let fl = self.b.ins().load(types::I8, TRUSTED, slot, l.prop_flags as i32);
-        let wr = self.b.ins().band_imm(fl, overture_engine::property::WRITABLE as i64);
-        let d2 = self.blk();
-        self.br(wr, d2, miss);
-        self.b.switch_to_block(d2);
         self.drop_at(slot);
         let cell = self.load_obj(ab);
         self.gc_barrier(cell);

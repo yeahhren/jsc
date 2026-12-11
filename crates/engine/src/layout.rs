@@ -388,7 +388,7 @@ pub fn measure() -> Option<Layout> {
         named: (hdr + std::ptr::addr_of!(d.props.named) as usize - dbase) as u32,
         extensible: (hdr + std::ptr::addr_of!(d.props.extensible) as usize - dbase) as u32,
         proto: (hdr + std::ptr::addr_of!(d.proto) as usize - dbase) as u32,
-        prop_size: std::mem::size_of::<Prop>() as u32,
+        prop_size: std::mem::size_of::<crate::property::PSlot>() as u32,
         prop_flags: std::ptr::addr_of!(sample.flags) as usize as u32 - pb as u32,
         rc_hdr: crate::property::RC_HDR as u32,
         sparse: (hdr + d.props.sparse_ptr() as usize - dbase) as u32,

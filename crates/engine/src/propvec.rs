@@ -1,10 +1,10 @@
-use crate::property::Prop;
+use crate::property::PSlot;
 use std::ops::{Deref, DerefMut};
 use std::ptr::NonNull;
 
 #[repr(C)]
 pub struct PVec {
-    ptr: *mut Prop,
+    ptr: *mut PSlot,
     len: usize,
     cap: usize,
     inl: bool,
@@ -16,17 +16,17 @@ pub const CAP_OFF: u32 = std::mem::offset_of!(PVec, cap) as u32;
 
 impl Default for PVec {
     fn default() -> PVec {
-        PVec { ptr: NonNull::<Prop>::dangling().as_ptr(), len: 0, cap: 0, inl: false }
+        PVec { ptr: NonNull::<PSlot>::dangling().as_ptr(), len: 0, cap: 0, inl: false }
     }
 }
 
 impl PVec {
-    pub fn from_vec(v: Vec<Prop>) -> PVec {
+    pub fn from_vec(v: Vec<PSlot>) -> PVec {
         let mut v = std::mem::ManuallyDrop::new(v);
         PVec { ptr: v.as_mut_ptr(), len: v.len(), cap: v.capacity(), inl: false }
     }
 
-    pub fn into_vec(mut self) -> Vec<Prop> {
+    pub fn into_vec(mut self) -> Vec<PSlot> {
         unsafe {
             if self.inl {
                 let mut v = Vec::with_capacity(self.len);
@@ -36,7 +36,7 @@ impl PVec {
                 v
             } else {
                 let v = Vec::from_raw_parts(self.ptr, self.len, self.cap);
-                self.ptr = NonNull::<Prop>::dangling().as_ptr();
+                self.ptr = NonNull::<PSlot>::dangling().as_ptr();
                 self.len = 0;
                 self.cap = 0;
                 v
@@ -45,7 +45,7 @@ impl PVec {
     }
 
     #[inline(always)]
-    pub unsafe fn attach_inline(&mut self, buf: *mut Prop, cap: usize) {
+    pub unsafe fn attach_inline(&mut self, buf: *mut PSlot, cap: usize) {
         if self.len == 0 && self.cap == 0 && !self.inl {
             self.ptr = buf;
             self.cap = cap;
@@ -65,7 +65,7 @@ impl PVec {
     }
 
     #[inline]
-    pub unsafe fn relocate_inline(&mut self, buf: *mut Prop) {
+    pub unsafe fn relocate_inline(&mut self, buf: *mut PSlot) {
         if self.inl {
             self.ptr = buf;
         }
@@ -74,7 +74,7 @@ impl PVec {
     #[cold]
     fn grow(&mut self, min: usize) {
         let new_cap = min.max(self.cap * 2).max(4);
-        let mut v: Vec<Prop> = Vec::with_capacity(new_cap);
+        let mut v: Vec<PSlot> = Vec::with_capacity(new_cap);
         unsafe {
             std::ptr::copy_nonoverlapping(self.ptr, v.as_mut_ptr(), self.len);
             if !self.inl && self.cap > 0 {
@@ -88,7 +88,7 @@ impl PVec {
     }
 
     #[inline]
-    pub fn push(&mut self, p: Prop) {
+    pub fn push(&mut self, p: PSlot) {
         if self.len == self.cap {
             self.grow(self.len + 1);
         }
@@ -97,7 +97,7 @@ impl PVec {
     }
 
     #[inline]
-    pub fn pop(&mut self) -> Option<Prop> {
+    pub fn pop(&mut self) -> Option<PSlot> {
         if self.len == 0 {
             return None;
         }
@@ -113,24 +113,24 @@ impl PVec {
 }
 
 impl Deref for PVec {
-    type Target = [Prop];
+    type Target = [PSlot];
 
     #[inline]
-    fn deref(&self) -> &[Prop] {
+    fn deref(&self) -> &[PSlot] {
         unsafe { std::slice::from_raw_parts(self.ptr, self.len) }
     }
 }
 
 impl DerefMut for PVec {
     #[inline]
-    fn deref_mut(&mut self) -> &mut [Prop] {
+    fn deref_mut(&mut self) -> &mut [PSlot] {
         unsafe { std::slice::from_raw_parts_mut(self.ptr, self.len) }
     }
 }
 
 impl IntoIterator for PVec {
-    type Item = Prop;
-    type IntoIter = std::vec::IntoIter<Prop>;
+    type Item = PSlot;
+    type IntoIter = std::vec::IntoIter<PSlot>;
 
     fn into_iter(self) -> Self::IntoIter {
         self.into_vec().into_iter()

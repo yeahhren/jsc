@@ -60,7 +60,7 @@ pub fn init() {
         a.serial = std::ptr::addr_of_mut!(crate::gc::handle::SERIAL);
         a.live = std::ptr::addr_of_mut!(crate::gc::handle::LIVE);
         let words = obj_payload_words();
-        let prop_words = std::mem::size_of::<Prop>() / 8;
+        let prop_words = std::mem::size_of::<crate::property::PSlot>() / 8;
         if words + prop_words > TMPL_WORDS {
             return;
         }

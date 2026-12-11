@@ -181,10 +181,7 @@ pub fn init(vm: &mut Vm) {
     });
     {
         let mut d = thrower.borrow_mut();
-        for p in d.props.values_mut() {
-            p.flags = 0;
-        }
-        d.props.extensible = false;
+        d.props.integrity(true);
     }
     for name in ["caller", "arguments"] {
         let acc = crate::property::Prop::accessor(Some(thrower.clone()), Some(thrower.clone()), crate::property::CONFIGURABLE);

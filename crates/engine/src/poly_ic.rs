@@ -466,7 +466,7 @@ pub unsafe fn exec_set(vm: *mut Vm, recv: &Value, v: &Value, e: &Ent) -> Option<
                 return None;
             }
             o.0.barrier();
-            dat(o).props.push_with_shape(e.to, Prop::data(v.clone(), ALL));
+            dat(o).props.push_with_shape(e.to, v.clone());
             Some(Ok(()))
         }
         S_SETTER => {
