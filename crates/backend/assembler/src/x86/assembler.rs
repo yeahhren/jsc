@@ -1394,6 +1394,10 @@ impl X86Assembler {
         self.one64(OP_MOV_EvGv, src as u8, bi(base, index, scale, offset));
     }
 
+    pub fn movl_rm_addr(&mut self, src: R, address: u32) {
+        self.one(OP_MOV_EvGv, src as u8, Rm::Addr(address));
+    }
+
     pub fn movq_rm_addr(&mut self, src: R, address: u32) {
         self.one64(OP_MOV_EvGv, src as u8, Rm::Addr(address));
     }
