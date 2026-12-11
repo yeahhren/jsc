@@ -471,6 +471,27 @@ unsafe fn scan(vm: *mut Vm, o: &u64, needle: &Value, from: Option<f64>, zero: bo
         let k = if n == 0.0 { Some(0) } else { crate::elems::as_i32(n) };
         return Scan::Done(k.and_then(|k| xs[start..].iter().position(|&x| x == k).map(|i| i + start)));
     }
+    if let Some(vs) = e.vals() {
+        let nb = needle.to_bits();
+        if matches!(needle.view(), View::Obj(_) | View::Bool(_) | View::Undefined | View::Null) {
+            let tail = vs.get(start..).unwrap_or(&[]);
+            let hit = tail.iter().position(|v| v.to_bits() == nb);
+            let upto = hit.unwrap_or(tail.len());
+            if tail[..upto].iter().any(|v| v.is_empty()) {
+                return Scan::Slow;
+            }
+            return Scan::Done(hit.map(|p| p + start));
+        }
+        for (i, v) in vs.iter().enumerate().skip(start) {
+            if v.is_empty() {
+                return Scan::Slow;
+            }
+            if if zero { same_value_zero(v, needle) } else { strict_equals(v, needle) } {
+                return Scan::Done(Some(i));
+            }
+        }
+        return Scan::Done(None);
+    }
     let mut i = start;
     while i < len {
         match e.get(i) {
