@@ -185,8 +185,9 @@ pub fn opt_level() -> u32 {
     }
 }
 
-pub fn air_opt_level() -> u32 {
-    0
+pub fn pipeline_options(target: Target) -> PipelineOptions {
+    let _ = target;
+    PipelineOptions { opt_level: opt_level().max(1), ..Default::default() }
 }
 
 impl Session {
@@ -211,7 +212,10 @@ impl Session {
     fn prepare(&mut self) -> Result<(Code, Rc<std::cell::RefCell<Option<Marks>>>)> {
         self.proc.reset_reachability();
         self.proc.reset_reachability();
-        let options = PipelineOptions { opt_level: air_opt_level(), ..Default::default() };
+        let options = pipeline_options(self.target);
+        if options.allocate_registers.is_none() {
+            return Err(anyhow!("the Air pipeline has no register allocator yet"));
+        }
         let code = overture_b3::generate::prepare_for_generation(&mut self.proc, &options);
         let Some(mut code) = code else {
             let why = self.proc.report().failure.as_ref().map(|f| format!("{:?} at {} {}", f.0, f.1, f.2)).unwrap_or_default();

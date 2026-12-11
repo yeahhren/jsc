@@ -1402,6 +1402,22 @@ pub mod frontend {
             self.push_inst(InstructionData::Return, Vec::new())
         }
 
+        pub fn trap_unless(&mut self, ok: Value, _code: TrapCode) {
+            let x = self.id(ok);
+            let z = self.kty(self.ty(ok), 0);
+            let fail = self.raw(Opcode::Equal, BType::Int32, &[x, z]);
+            let cb = self.blk();
+            let o = self.origin;
+            let c = self.proc.add_check(Opcode::Check, o, &[fail]);
+            if let Some(sm) = self.proc.value_mut(c).stackmap_mut() {
+                sm.generator = Some(Arc::new(|jit: &mut dyn overture_air::masm::MacroAssembler, _p: &mut overture_b3::stackmap::StackmapGenerationParams<'_>| {
+                    jit.breakpoint();
+                }));
+            }
+            self.proc.append(cb, c);
+            self.push_inst(InstructionData::Other, Vec::new());
+        }
+
         pub fn trap(&mut self, _code: TrapCode) -> Inst {
             let cb = self.blk();
             let o = self.origin;

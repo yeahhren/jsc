@@ -490,12 +490,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
     }
 
     fn pure_trap_unless(&mut self, ok: Value) {
-        let cont = self.blk();
-        let bad = self.blk();
-        self.b.ins().brif(ok, cont, &[], bad, &[]);
-        self.b.switch_to_block(bad);
-        self.b.ins().trap(TrapCode::unwrap_user(4));
-        self.b.switch_to_block(cont);
+        self.b.trap_unless(ok, TrapCode::unwrap_user(4));
     }
 
     fn pure_f64(&mut self, i: usize) -> Value {
