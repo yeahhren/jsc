@@ -74,11 +74,36 @@ pub fn string_to_number(s: &JsStr) -> f64 {
     if t.is_empty() {
         return 0.0;
     }
-    let text: String = match String::from_utf16(t) {
-        Ok(x) => x,
-        Err(_) => return f64::NAN,
+    if t.len() <= 15 {
+        let mut v = 0u64;
+        let mut ok = true;
+        for &u in t {
+            let d = u.wrapping_sub(b'0' as u16);
+            if d > 9 {
+                ok = false;
+                break;
+            }
+            v = v * 10 + d as u64;
+        }
+        if ok {
+            return v as f64;
+        }
+    }
+    if t.iter().any(|&u| u >= 0x80) {
+        return f64::NAN;
+    }
+    let mut stack = [0u8; 64];
+    let heap: Vec<u8>;
+    let b: &[u8] = if t.len() <= stack.len() {
+        for (o, &u) in stack.iter_mut().zip(t) {
+            *o = u as u8;
+        }
+        &stack[..t.len()]
+    } else {
+        heap = t.iter().map(|&u| u as u8).collect();
+        &heap
     };
-    let b = text.as_bytes();
+    let text = unsafe { std::str::from_utf8_unchecked(b) };
     if b.len() > 2 && b[0] == b'0' {
         let radix = match b[1] {
             b'x' | b'X' => 16,
@@ -97,7 +122,7 @@ pub fn string_to_number(s: &JsStr) -> f64 {
             return v;
         }
     }
-    match text.as_str() {
+    match text {
         "Infinity" | "+Infinity" => return f64::INFINITY,
         "-Infinity" => return f64::NEG_INFINITY,
         _ => {}

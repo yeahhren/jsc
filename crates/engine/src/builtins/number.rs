@@ -256,8 +256,20 @@ fn to_fixed(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
 
 pub fn parse_float_units(units: &[u16]) -> f64 {
     let trimmed = trim_units(units, true, false);
-    let text: String = trimmed.iter().map_while(|u| char::from_u32(*u as u32)).collect();
-    let b = text.as_bytes();
+    let ascii = trimmed.iter().position(|&u| u >= 0x80).unwrap_or(trimmed.len());
+    let t = &trimmed[..ascii];
+    let mut stack = [0u8; 64];
+    let heap: Vec<u8>;
+    let b: &[u8] = if t.len() <= stack.len() {
+        for (o, &u) in stack.iter_mut().zip(t) {
+            *o = u as u8;
+        }
+        &stack[..t.len()]
+    } else {
+        heap = t.iter().map(|&u| u as u8).collect();
+        &heap
+    };
+    let text = unsafe { std::str::from_utf8_unchecked(b) };
     let mut i = 0;
     if i < b.len() && (b[i] == b'+' || b[i] == b'-') {
         i += 1;
