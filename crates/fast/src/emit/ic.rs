@@ -111,7 +111,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
     }
 
     fn t2_bail_block(&mut self, dst: Value, src: Value) -> ir::Block {
-        let cur = self.b.current_block().unwrap();
+        let cur = self.blk();
+        self.b.ins().jump(cur, &[]);
         self.cold_on();
         let bb = self.blk();
         self.b.switch_to_block(bb);
