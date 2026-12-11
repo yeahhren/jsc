@@ -111,11 +111,11 @@ fn to_locale_string(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value
 }
 
 pub fn init(vm: &mut Vm, proto: &Obj) {
-    vm.def_fn(proto, "indexOf", 1, |vm, this, args, _| index_of(vm, this, args));
-    vm.def_fn(proto, "lastIndexOf", 1, |vm, this, args, _| last_index_of(vm, this, args));
-    vm.def_fn(proto, "includes", 1, |vm, this, args, _| includes(vm, this, args));
-    vm.def_fn(proto, "join", 1, |vm, this, args, _| join(vm, this, args));
-    vm.def_fn(proto, "toLocaleString", 0, |vm, this, args, _| to_locale_string(vm, this, args));
+    gate!("TypedArray_prototype__indexOf", vm, proto, vm.def_fn(proto, "indexOf", 1, |vm, this, args, _| index_of(vm, this, args)));
+    gate!("TypedArray_prototype__lastIndexOf", vm, proto, vm.def_fn(proto, "lastIndexOf", 1, |vm, this, args, _| last_index_of(vm, this, args)));
+    gate!("TypedArray_prototype__includes", vm, proto, vm.def_fn(proto, "includes", 1, |vm, this, args, _| includes(vm, this, args)));
+    gate!("TypedArray_prototype__join", vm, proto, vm.def_fn(proto, "join", 1, |vm, this, args, _| join(vm, this, args)));
+    gate!("TypedArray_prototype__toLocaleString", vm, proto, vm.def_fn(proto, "toLocaleString", 0, |vm, this, args, _| to_locale_string(vm, this, args)));
     if let Some(p) = vm.intr.array_proto.get_own(&PropKey::name("toString")) {
         if let crate::property::Slot::Data(f) = p.into_slot() {
             proto.set_raw("toString", f, HIDDEN);

@@ -77,7 +77,7 @@ pub fn init(vm: &mut Vm) {
     ctor.set_raw("prototype", Value::Obj(proto.clone()), 0);
     vm.intr.ctors.insert("Iterator", ctor.clone());
     install_global(vm, "Iterator", Value::Obj(ctor.clone()));
-    vm.def_fn(&ctor, "from", 1, |vm, _, args, _| from(vm, args));
+    gate!("Iterator__from", vm, ctor, vm.def_fn(&ctor, "from", 1, |vm, _, args, _| from(vm, args)));
 
     let home = proto.clone();
     let get_ctor = vm.native_fn("get constructor", 0, |vm, _, _, _| Ok(vm.intr_ctor("Iterator")));

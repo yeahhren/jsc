@@ -63,7 +63,7 @@ pub fn init(vm: &mut Vm) {
         ctor.set_raw(name, Value::Sym(sym), 0);
     }
 
-    vm.def_fn(&ctor, "for", 1, |vm, _, args, _| {
+    gate!("Symbol__for", vm, ctor, vm.def_fn(&ctor, "for", 1, |vm, _, args, _| {
         let key = vm.to_string(&arg(args, 0))?;
         if let Some(s) = vm.symbol_registry.get(&key) {
             return Ok(Value::Sym(s.clone()));
@@ -71,12 +71,12 @@ pub fn init(vm: &mut Vm) {
         let s = Symbol::registered(key.clone());
         vm.symbol_registry.insert(key, s.clone());
         Ok(Value::Sym(s))
-    });
-    vm.def_fn(&ctor, "keyFor", 1, |vm, _, args, _| match arg(args, 0).view() {
+    }));
+    gate!("Symbol__keyFor", vm, ctor, vm.def_fn(&ctor, "keyFor", 1, |vm, _, args, _| match arg(args, 0).view() {
         View::Sym(s) if s.registered => Ok(s.description().map_or(Value::Undefined, |d| Value::Str(d.clone()))),
         View::Sym(_) => Ok(Value::Undefined),
         _ => vm.type_error("not a symbol"),
-    });
+    }));
 
     vm.def_fn(&proto, "toString", 0, |vm, this, _, _| {
         let s = this_symbol(vm, this)?;

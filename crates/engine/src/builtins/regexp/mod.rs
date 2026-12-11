@@ -606,15 +606,15 @@ pub fn init(vm: &mut Vm) {
     let proto = vm.new_object();
     let ctor = vm.native_ctor("RegExp", 2, |vm, _, args, nt| construct(vm, args, nt));
     link_constructor(vm, "RegExp", "RegExp.prototype", &ctor, &proto);
-    vm.def_fn(&proto, "exec", 1, |vm, this, args, _| {
+    gate!("RegExp_prototype__exec", vm, proto, vm.def_fn(&proto, "exec", 1, |vm, this, args, _| {
         let (o, c) = this_regexp(vm, this)?;
         let s = vm.to_string(&arg(args, 0))?;
         if let Some(v) = fast_exec_value(vm, &o, &s) {
             return v;
         }
         builtin_exec(vm, &o, &c, &s)
-    });
-    vm.def_fn(&proto, "test", 1, |vm, this, args, _| {
+    }));
+    gate!("RegExp_prototype__test", vm, proto, vm.def_fn(&proto, "test", 1, |vm, this, args, _| {
         let View::Obj(o) = this.view() else {
             return vm.type_error("RegExp.prototype.test called on incompatible receiver");
         };
@@ -630,8 +630,8 @@ pub fn init(vm: &mut Vm) {
                 true
             }
         }))
-    });
-    vm.def_fn(&proto, "toString", 0, |vm, this, _, _| {
+    }));
+    gate!("RegExp_prototype__toString", vm, proto, vm.def_fn(&proto, "toString", 0, |vm, this, _, _| {
         let View::Obj(o) = this.view() else {
             return vm.type_error("RegExp.prototype.toString called on incompatible receiver");
         };
@@ -640,8 +640,8 @@ pub fn init(vm: &mut Vm) {
         let flags = vm.get_str(o, "flags")?;
         let f = vm.to_string(&flags)?;
         Ok(Value::str(&format!("/{s}/{f}")))
-    });
-    vm.def_fn(&proto, "compile", 2, |vm, this, args, _| {
+    }));
+    gate!("RegExp_prototype__compile", vm, proto, vm.def_fn(&proto, "compile", 2, |vm, this, args, _| {
         let (o, _) = this_regexp(vm, this)?;
         let allowed = matches!(&o.borrow().class, Class::RegExp(d) if d.legacy && d.realm == vm.realm);
         if !allowed {
@@ -659,7 +659,7 @@ pub fn init(vm: &mut Vm) {
         };
         initialize(vm, &o, &p, &f, true)?;
         Ok(this.clone())
-    });
+    }));
     accessors::init(vm, &ctor, &proto);
     legacy::init(vm, &ctor);
     symbols::init(vm, &proto);

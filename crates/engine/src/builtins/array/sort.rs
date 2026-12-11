@@ -287,6 +287,6 @@ fn to_sorted(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
 }
 
 pub fn init(vm: &mut Vm, proto: &Obj) {
-    vm.def_fn(proto, "sort", 1, |vm, this, args, _| sort(vm, this, args));
-    vm.def_fn(proto, "toSorted", 1, |vm, this, args, _| to_sorted(vm, this, args));
+    gate!("Array_prototype__sort", vm, proto, vm.def_fn(proto, "sort", 1, |vm, this, args, _| sort(vm, this, args)));
+    gate!("Array_prototype__toSorted", vm, proto, vm.def_fn(proto, "toSorted", 1, |vm, this, args, _| to_sorted(vm, this, args)));
 }

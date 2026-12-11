@@ -278,11 +278,11 @@ pub fn init(vm: &mut Vm) {
     proto.borrow_mut().props.insert(tag, Prop::data(Value::str("Iterator Helper"), CONFIGURABLE));
     vm.intr.protos.insert("IteratorHelper.prototype", proto);
 
-    vm.def_fn(&parent, "map", 1, |vm, this, args, _| with_callback(vm, this, args, Kind::Map, "mapper"));
-    vm.def_fn(&parent, "filter", 1, |vm, this, args, _| with_callback(vm, this, args, Kind::Filter, "predicate"));
-    vm.def_fn(&parent, "flatMap", 1, |vm, this, args, _| with_callback(vm, this, args, Kind::FlatMap, "mapper"));
-    vm.def_fn(&parent, "take", 1, |vm, this, args, _| with_limit(vm, this, args, Kind::Take));
-    vm.def_fn(&parent, "drop", 1, |vm, this, args, _| with_limit(vm, this, args, Kind::Drop));
+    gate!("Iterator_prototype__map", vm, parent, vm.def_fn(&parent, "map", 1, |vm, this, args, _| with_callback(vm, this, args, Kind::Map, "mapper")));
+    gate!("Iterator_prototype__filter", vm, parent, vm.def_fn(&parent, "filter", 1, |vm, this, args, _| with_callback(vm, this, args, Kind::Filter, "predicate")));
+    gate!("Iterator_prototype__flatMap", vm, parent, vm.def_fn(&parent, "flatMap", 1, |vm, this, args, _| with_callback(vm, this, args, Kind::FlatMap, "mapper")));
+    gate!("Iterator_prototype__take", vm, parent, vm.def_fn(&parent, "take", 1, |vm, this, args, _| with_limit(vm, this, args, Kind::Take)));
+    gate!("Iterator_prototype__drop", vm, parent, vm.def_fn(&parent, "drop", 1, |vm, this, args, _| with_limit(vm, this, args, Kind::Drop)));
 }
 
 impl Trace for Helper {

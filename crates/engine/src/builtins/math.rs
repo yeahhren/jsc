@@ -137,24 +137,24 @@ pub fn init(vm: &mut Vm) {
     unary(vm, &math, "fround", |x| x as f32 as f64);
     unary(vm, &math, "f16round", crate::builtins::typedarray::round_to_f16);
     unary(vm, &math, "clz32", |x| crate::convert::to_uint32_f64(x).leading_zeros() as f64);
-    vm.def_fn(&math, "atan2", 2, |vm, _, args, _| {
+    gate!("Math__atan2", vm, math, vm.def_fn(&math, "atan2", 2, |vm, _, args, _| {
         let y = num(vm, args, 0)?;
         let x = num(vm, args, 1)?;
         Ok(Value::Num(y.atan2(x)))
-    });
-    vm.def_fn(&math, "pow", 2, |vm, _, args, _| {
+    }));
+    gate!("Math__pow", vm, math, vm.def_fn(&math, "pow", 2, |vm, _, args, _| {
         let b = num(vm, args, 0)?;
         let e = num(vm, args, 1)?;
         Ok(Value::Num(js_pow(b, e)))
-    });
-    vm.def_fn(&math, "imul", 2, |vm, _, args, _| {
+    }));
+    gate!("Math__imul", vm, math, vm.def_fn(&math, "imul", 2, |vm, _, args, _| {
         let a = vm.to_int32(&arg(args, 0))?;
         let b = vm.to_int32(&arg(args, 1))?;
         Ok(Value::Num(a.wrapping_mul(b) as f64))
-    });
-    vm.def_fn(&math, "max", 2, |vm, _, args, _| extremum(vm, args, true));
-    vm.def_fn(&math, "min", 2, |vm, _, args, _| extremum(vm, args, false));
-    vm.def_fn(&math, "hypot", 2, |vm, _, args, _| hypot(vm, args));
+    }));
+    gate!("Math__max", vm, math, vm.def_fn(&math, "max", 2, |vm, _, args, _| extremum(vm, args, true)));
+    gate!("Math__min", vm, math, vm.def_fn(&math, "min", 2, |vm, _, args, _| extremum(vm, args, false)));
+    gate!("Math__hypot", vm, math, vm.def_fn(&math, "hypot", 2, |vm, _, args, _| hypot(vm, args)));
     let state = Cell::new(seed());
     vm.def_fn(&math, "random", 0, move |_, _, _, _| Ok(Value::Num(next_random(&state))));
     for (name, id) in [("sqrt", 1), ("floor", 2), ("ceil", 3), ("trunc", 4), ("abs", 5), ("min", 6), ("max", 7), ("sin", 8), ("cos", 9), ("exp", 10), ("log", 11), ("round", 12), ("pow", 13), ("atan2", 14), ("imul", 15), ("tan", 16), ("atan", 17), ("log2", 40), ("log10", 41), ("log1p", 42), ("expm1", 43), ("cbrt", 44), ("sign", 45), ("fround", 46), ("asin", 47), ("acos", 48), ("sinh", 49), ("cosh", 50), ("tanh", 51), ("asinh", 52), ("acosh", 53), ("atanh", 54), ("clz32", 55), ("hypot", 60)] {

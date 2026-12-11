@@ -143,11 +143,11 @@ pub fn init(vm: &mut Vm) {
     proto.set_raw("length", Value::Num(0.0), CONFIGURABLE);
     proto.set_raw("name", Value::str(""), CONFIGURABLE);
 
-    vm.def_fn(&proto, "call", 1, |vm, this, args, _| {
+    gate!("Function_prototype__call", vm, proto, vm.def_fn(&proto, "call", 1, |vm, this, args, _| {
         let f = this_function(vm, this)?;
         vm.call_obj(&f, &arg(args, 0), args.get(1..).unwrap_or(&[]))
-    });
-    vm.def_fn(&proto, "apply", 2, |vm, this, args, _| {
+    }));
+    gate!("Function_prototype__apply", vm, proto, vm.def_fn(&proto, "apply", 2, |vm, this, args, _| {
         let f = this_function(vm, this)?;
         let list = match arg(args, 1).view() {
             View::Undefined | View::Null => Vec::new(),
@@ -155,8 +155,8 @@ pub fn init(vm: &mut Vm) {
             _ => return vm.type_error("CreateListFromArrayLike called on non-object"),
         };
         vm.call_obj(&f, &arg(args, 0), &list)
-    });
-    vm.def_fn(&proto, "bind", 1, |vm, this, args, _| bind(vm, this, args));
+    }));
+    gate!("Function_prototype__bind", vm, proto, vm.def_fn(&proto, "bind", 1, |vm, this, args, _| bind(vm, this, args)));
     if let Some(View::Obj(f)) = proto.get_own(&PropKey::name("apply")).and_then(|p| p.val().cloned()).as_ref().map(|v| v.view()) {
         if let Class::Function(k) = &f.borrow().class {
             if let FuncKind::Native(n) = &**k {
@@ -164,10 +164,10 @@ pub fn init(vm: &mut Vm) {
             }
         }
     }
-    vm.def_fn(&proto, "toString", 0, |vm, this, _, _| {
+    gate!("Function_prototype__toString", vm, proto, vm.def_fn(&proto, "toString", 0, |vm, this, _, _| {
         let f = this_function(vm, this)?;
         Ok(Value::str(&describe_function(&f)))
-    });
+    }));
 
     let has_instance = vm.native_fn("[Symbol.hasInstance]", 1, |vm, this, args, _| {
         let r = vm.ordinary_has_instance(this, &arg(args, 0))?;

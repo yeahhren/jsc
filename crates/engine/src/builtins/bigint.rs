@@ -62,23 +62,23 @@ pub fn init(vm: &mut Vm) {
         Ok(Value::BigInt(to_bigint(vm, &prim)?))
     });
     link_constructor(vm, "BigInt", "BigInt.prototype", &ctor, &proto);
-    vm.def_fn(&ctor, "asIntN", 2, |vm, _, args, _| {
+    gate!("BigInt__asIntN", vm, ctor, vm.def_fn(&ctor, "asIntN", 2, |vm, _, args, _| {
         let bits = to_index(vm, &arg(args, 0))?;
         let b = to_bigint(vm, &arg(args, 1))?;
         if bits > bigint::MAX_BITS && b.bits() >= bits {
             return vm.range_error("Maximum BigInt size exceeded");
         }
         Ok(Value::BigInt(Rc::new(bigint::as_int_n(bits, &b))))
-    });
-    vm.def_fn(&ctor, "asUintN", 2, |vm, _, args, _| {
+    }));
+    gate!("BigInt__asUintN", vm, ctor, vm.def_fn(&ctor, "asUintN", 2, |vm, _, args, _| {
         let bits = to_index(vm, &arg(args, 0))?;
         let b = to_bigint(vm, &arg(args, 1))?;
         if bits > bigint::MAX_BITS && num_traits::Signed::is_negative(&*b) {
             return vm.range_error("Maximum BigInt size exceeded");
         }
         Ok(Value::BigInt(Rc::new(bigint::as_uint_n(bits, &b))))
-    });
-    vm.def_fn(&proto, "toString", 0, |vm, this, args, _| {
+    }));
+    gate!("BigInt_prototype__toString", vm, proto, vm.def_fn(&proto, "toString", 0, |vm, this, args, _| {
         let b = this_bigint(vm, this)?;
         let radix = match arg(args, 0).view() {
             View::Undefined => 10.0,
@@ -88,12 +88,12 @@ pub fn init(vm: &mut Vm) {
             return vm.range_error("toString() radix must be between 2 and 36");
         }
         Ok(Value::str(&bigint::to_string_radix(&b, radix as u32)))
-    });
-    vm.def_fn(&proto, "toLocaleString", 0, |vm, this, args, _| {
+    }));
+    gate!("BigInt_prototype__toLocaleString", vm, proto, vm.def_fn(&proto, "toLocaleString", 0, |vm, this, args, _| {
         let b = this_bigint(vm, this)?;
         crate::features::locale_fns::bigint_to_locale_string(vm, &b.to_string(), args)
-    });
-    vm.def_fn(&proto, "valueOf", 0, |vm, this, _, _| Ok(Value::BigInt(this_bigint(vm, this)?)));
+    }));
+    gate!("BigInt_prototype__valueOf", vm, proto, vm.def_fn(&proto, "valueOf", 0, |vm, this, _, _| Ok(Value::BigInt(this_bigint(vm, this)?))));
     let tag = PropKey::Sym(vm.sym.to_string_tag.clone());
     proto.borrow_mut().props.insert(tag, Prop::data(Value::str("BigInt"), CONFIGURABLE));
 }

@@ -96,21 +96,21 @@ pub fn init(vm: &mut Vm, proto: &Obj) {
     getter(vm, proto, "getUTCDay", false, |t| week_day(t) as f64);
     getter(vm, proto, "getYear", true, |t| field_of(t, |f| f.year) - 1900.0);
 
-    vm.def_fn(proto, "getTime", 0, |vm, this, _, _| Ok(Value::Num(this_time(vm, this)?.1)));
-    vm.def_fn(proto, "valueOf", 0, |vm, this, _, _| Ok(Value::Num(this_time(vm, this)?.1)));
-    vm.def_fn(proto, "getTimezoneOffset", 0, |vm, this, _, _| {
+    gate!("Date_prototype__getTime", vm, proto, vm.def_fn(proto, "getTime", 0, |vm, this, _, _| Ok(Value::Num(this_time(vm, this)?.1))));
+    gate!("Date_prototype__valueOf", vm, proto, vm.def_fn(proto, "valueOf", 0, |vm, this, _, _| Ok(Value::Num(this_time(vm, this)?.1))));
+    gate!("Date_prototype__getTimezoneOffset", vm, proto, vm.def_fn(proto, "getTimezoneOffset", 0, |vm, this, _, _| {
         let (_, t) = this_time(vm, this)?;
         if t.is_nan() {
             return Ok(Value::Num(f64::NAN));
         }
         Ok(Value::Num(-offset_at_utc(t) / 60_000.0 + 0.0))
-    });
-    vm.def_fn(proto, "setTime", 1, |vm, this, args, _| {
+    }));
+    gate!("Date_prototype__setTime", vm, proto, vm.def_fn(proto, "setTime", 1, |vm, this, args, _| {
         let (o, _) = this_time(vm, this)?;
         let t = time_clip(vm.to_number(&arg(args, 0))?);
         set_time_value(&o, t);
         Ok(Value::Num(t))
-    });
+    }));
 
     let table: [(&str, Field, usize); 7] = [
         ("FullYear", Field::Year, 3),
@@ -125,7 +125,7 @@ pub fn init(vm: &mut Vm, proto: &Obj) {
         setter(vm, proto, &format!("set{name}"), true, field, n);
         setter(vm, proto, &format!("setUTC{name}"), false, field, n);
     }
-    vm.def_fn(proto, "setYear", 1, |vm, this, args, _| {
+    gate!("Date_prototype__setYear", vm, proto, vm.def_fn(proto, "setYear", 1, |vm, this, args, _| {
         let (o, t) = this_time(vm, this)?;
         let y = vm.to_number(&arg(args, 0))?;
         if y.is_nan() {
@@ -141,5 +141,5 @@ pub fn init(vm: &mut Vm, proto: &Obj) {
         let clipped = time_clip(utc_from_local(date));
         set_time_value(&o, clipped);
         Ok(Value::Num(clipped))
-    });
+    }));
 }

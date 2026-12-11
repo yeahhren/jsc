@@ -150,6 +150,7 @@ define_options! {
 
     opt_dce: bool = true, "opt.dce", "Remove unused top-level declarations from bundled modules";
     opt_adce: bool = false, "opt.adce", "Also remove exports no importer uses, across the whole module graph (assumes bundled modules are never looked up at run time, and implied by build.aot)";
+    opt_adce_runtime: bool = true, "opt.adce-runtime", "Link only the built-ins and runtime modules the program can reach (off when the program uses eval, new Function or a with statement, unless built with --aot or runtime.eval=off)";
     opt_inline: bool = true, "opt.inline", "Inline small functions";
     opt_selfhost: bool = false, "opt.selfhost", "Compile self-hosted built-ins (Array callback methods) into the program";
     opt_tni: bool = true, "opt.tni", "Call typed native entries of known built-ins directly from compiled code";

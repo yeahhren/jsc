@@ -235,14 +235,14 @@ fn html_method(vm: &mut Vm, this: &Value, args: &[Value], tag: &str, attr: Optio
 }
 
 pub fn init(vm: &mut Vm, proto: &Obj) {
-    vm.def_fn(proto, "charAt", 1, |vm, this, args, _| char_at(vm, this, args));
-    vm.def_fn(proto, "charCodeAt", 1, |vm, this, args, _| char_code_at(vm, this, args));
-    vm.def_fn(proto, "codePointAt", 1, |vm, this, args, _| code_point_at_method(vm, this, args));
-    vm.def_fn(proto, "at", 1, |vm, this, args, _| at(vm, this, args));
-    vm.def_fn(proto, "slice", 2, |vm, this, args, _| slice(vm, this, args));
-    vm.def_fn(proto, "substring", 2, |vm, this, args, _| substring(vm, this, args));
-    vm.def_fn(proto, "substr", 2, |vm, this, args, _| substr(vm, this, args));
-    vm.def_fn(proto, "trim", 0, |vm, this, _, _| trim(vm, this, true, true));
+    gate!("String_prototype__charAt", vm, proto, vm.def_fn(proto, "charAt", 1, |vm, this, args, _| char_at(vm, this, args)));
+    gate!("String_prototype__charCodeAt", vm, proto, vm.def_fn(proto, "charCodeAt", 1, |vm, this, args, _| char_code_at(vm, this, args)));
+    gate!("String_prototype__codePointAt", vm, proto, vm.def_fn(proto, "codePointAt", 1, |vm, this, args, _| code_point_at_method(vm, this, args)));
+    gate!("String_prototype__at", vm, proto, vm.def_fn(proto, "at", 1, |vm, this, args, _| at(vm, this, args)));
+    gate!("String_prototype__slice", vm, proto, vm.def_fn(proto, "slice", 2, |vm, this, args, _| slice(vm, this, args)));
+    gate!("String_prototype__substring", vm, proto, vm.def_fn(proto, "substring", 2, |vm, this, args, _| substring(vm, this, args)));
+    gate!("String_prototype__substr", vm, proto, vm.def_fn(proto, "substr", 2, |vm, this, args, _| substr(vm, this, args)));
+    gate!("String_prototype__trim", vm, proto, vm.def_fn(proto, "trim", 0, |vm, this, _, _| trim(vm, this, true, true)));
     let trim_start = vm.native_fn("trimStart", 0, |vm, this, _, _| trim(vm, this, true, false));
     let trim_end = vm.native_fn("trimEnd", 0, |vm, this, _, _| trim(vm, this, false, true));
     for (name, f) in
@@ -250,15 +250,15 @@ pub fn init(vm: &mut Vm, proto: &Obj) {
     {
         proto.set_raw(name, Value::Obj(f.clone()), crate::property::HIDDEN);
     }
-    vm.def_fn(proto, "padStart", 1, |vm, this, args, _| pad(vm, this, args, true));
-    vm.def_fn(proto, "padEnd", 1, |vm, this, args, _| pad(vm, this, args, false));
-    vm.def_fn(proto, "repeat", 1, |vm, this, args, _| repeat(vm, this, args));
-    vm.def_fn(proto, "concat", 1, |vm, this, args, _| concat(vm, this, args));
-    vm.def_fn(proto, "indexOf", 1, |vm, this, args, _| index_of(vm, this, args));
-    vm.def_fn(proto, "lastIndexOf", 1, |vm, this, args, _| last_index_of(vm, this, args));
-    vm.def_fn(proto, "includes", 1, |vm, this, args, _| includes(vm, this, args));
-    vm.def_fn(proto, "startsWith", 1, |vm, this, args, _| starts_with(vm, this, args));
-    vm.def_fn(proto, "endsWith", 1, |vm, this, args, _| ends_with(vm, this, args));
+    gate!("String_prototype__padStart", vm, proto, vm.def_fn(proto, "padStart", 1, |vm, this, args, _| pad(vm, this, args, true)));
+    gate!("String_prototype__padEnd", vm, proto, vm.def_fn(proto, "padEnd", 1, |vm, this, args, _| pad(vm, this, args, false)));
+    gate!("String_prototype__repeat", vm, proto, vm.def_fn(proto, "repeat", 1, |vm, this, args, _| repeat(vm, this, args)));
+    gate!("String_prototype__concat", vm, proto, vm.def_fn(proto, "concat", 1, |vm, this, args, _| concat(vm, this, args)));
+    gate!("String_prototype__indexOf", vm, proto, vm.def_fn(proto, "indexOf", 1, |vm, this, args, _| index_of(vm, this, args)));
+    gate!("String_prototype__lastIndexOf", vm, proto, vm.def_fn(proto, "lastIndexOf", 1, |vm, this, args, _| last_index_of(vm, this, args)));
+    gate!("String_prototype__includes", vm, proto, vm.def_fn(proto, "includes", 1, |vm, this, args, _| includes(vm, this, args)));
+    gate!("String_prototype__startsWith", vm, proto, vm.def_fn(proto, "startsWith", 1, |vm, this, args, _| starts_with(vm, this, args)));
+    gate!("String_prototype__endsWith", vm, proto, vm.def_fn(proto, "endsWith", 1, |vm, this, args, _| ends_with(vm, this, args)));
     let html: [(&str, &str, Option<&str>); 13] = [
         ("anchor", "a", Some("name")),
         ("big", "big", None),

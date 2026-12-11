@@ -416,7 +416,8 @@ pub fn native_object(root: &Rc<FuncCode>, image: &[u8], inline_targets: &[Vec<us
     d.define((fb.len() as u64).to_le_bytes().to_vec().into_boxed_slice());
     d.set_align(8);
     module.define_data(fdl, &d)?;
-    let pb = prelude_image()?;
+    emit_builtins(&mut module, opts)?;
+    let pb = prelude_image(!opts.modules.iter().any(|m| m == "compile"))?;
     let pd = module.declare_data("ov_prelude", Linkage::Export, false, false)?;
     let mut d = DataDescription::new();
     d.define(pb.clone().into_boxed_slice());
@@ -735,10 +736,48 @@ fn compact_set(all: &[Rc<FuncCode>]) -> (Vec<bool>, Vec<bool>) {
     (cold, split)
 }
 
-fn prelude_image() -> Result<Vec<u8>> {
-    let o = overture_base::options();
+fn emit_builtins<M: Module>(module: &mut M, opts: &CompileOptions) -> Result<()> {
+    let all: Vec<String> = overture_engine::strip::KEYS.iter().map(|k| k.to_string()).collect();
+    let keys = opts.builtins.as_ref().unwrap_or(&all);
+    let mut entries: Vec<(u64, &String)> = keys.iter().map(|k| (overture_engine::strip::key_hash(k), k)).collect();
+    entries.sort_by_key(|e| e.0);
+    let mut d = DataDescription::new();
+    let mut bytes = vec![0u8; entries.len().max(1) * 16];
+    for (i, (h, _)) in entries.iter().enumerate() {
+        bytes[i * 16..i * 16 + 8].copy_from_slice(&h.to_le_bytes());
+    }
+    d.define(bytes.into_boxed_slice());
+    d.set_align(8);
+    for (i, (_, k)) in entries.iter().enumerate() {
+        let sig = module.make_signature();
+        let fid = module.declare_function(&format!("ov_bi_{k}"), Linkage::Import, &sig)?;
+        let r = module.declare_func_in_data(fid, &mut d);
+        d.write_function_addr((i * 16 + 8) as u32, r);
+    }
+    let t = module.declare_data("ov_bi_table", Linkage::Export, false, false)?;
+    module.define_data(t, &d)?;
+    let c = module.declare_data("ov_bi_count", Linkage::Export, false, false)?;
+    let mut d = DataDescription::new();
+    d.define((entries.len() as u64).to_le_bytes().to_vec().into_boxed_slice());
+    d.set_align(8);
+    module.define_data(c, &d)?;
+    let r = module.declare_data("ov_bi_removed", Linkage::Export, false, false)?;
+    let mut d = DataDescription::new();
+    let mut blob = opts.removed_builtins.as_bytes().to_vec();
+    blob.push(0);
+    d.define(blob.into_boxed_slice());
+    module.define_data(r, &d)?;
+    let rl = module.declare_data("ov_bi_removed_len", Linkage::Export, false, false)?;
+    let mut d = DataDescription::new();
+    d.define((opts.removed_builtins.len() as u64).to_le_bytes().to_vec().into_boxed_slice());
+    d.set_align(8);
+    module.define_data(rl, &d)?;
+    Ok(())
+}
+
+fn prelude_image(precompile: bool) -> Result<Vec<u8>> {
     let mut out = vec![0u8; 8];
-    if o.runtime_eval && !o.build_aot {
+    if !precompile {
         return Ok(out);
     }
     let srcs = overture_engine::builtins::prelude::named_sources();
@@ -883,7 +922,7 @@ pub fn ui_linked() -> bool {
     crate::link::module_available("ui")
 }
 
-pub fn required_modules(code: &FuncCode, force_intl: bool) -> Result<Vec<String>> {
+pub fn required_modules(code: &FuncCode, force_intl: bool, eval: bool) -> Result<Vec<String>> {
     let o = overture_base::options();
     let mut set = std::collections::BTreeSet::new();
     collect_modules(code, &mut set);
@@ -904,7 +943,7 @@ pub fn required_modules(code: &FuncCode, force_intl: bool) -> Result<Vec<String>
     if set.contains("ui") {
         set.insert("ffi");
     }
-    if o.runtime_eval && !o.build_aot {
+    if o.runtime_eval && !o.build_aot && eval {
         set.insert("compile");
     }
     if o.runtime_jit && !o.build_aot {
@@ -958,12 +997,22 @@ pub fn build_executable(src: &Path, out: &Path, opts: &CompileOptions, force_int
     let mut t = Timings::default();
     t.parse = t0.elapsed();
     let t1 = Instant::now();
-    let modules = required_modules(&code, force_intl)?;
+    let facts = crate::strip::analyze(&code);
+    let strip = crate::strip::enabled(&facts);
+    let modules = required_modules(&code, force_intl, !strip || facts.eval)?;
     if overture_base::options().dumps("phases") {
         eprintln!("modules {modules:?}");
     }
     let mut opts = opts.clone();
     opts.modules = modules.clone();
+    if strip {
+        let p = crate::strip::plan(Some(&facts));
+        if overture_base::options().dumps("phases") {
+            eprintln!("builtins kept {} of {}", p.kept.len(), overture_engine::strip::KEYS.len());
+        }
+        opts.builtins = Some(p.kept.iter().map(|k| k.to_string()).collect());
+        opts.removed_builtins = p.removed;
+    }
     let obj = native_object(&code, &image, &tree.targets, &cold, &split, &opts)?;
     t.codegen = t1.elapsed();
     let t2 = Instant::now();

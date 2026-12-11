@@ -26,7 +26,7 @@ pub fn init(vm: &mut Vm) {
         }
         Ok(Value::Obj(create(vm, &arg(args, 0), &arg(args, 1))?))
     });
-    vm.def_fn(&ctor, "revocable", 2, |vm, _, args, _| {
+    gate!("Proxy__revocable", vm, ctor, vm.def_fn(&ctor, "revocable", 2, |vm, _, args, _| {
         let proxy = create(vm, &arg(args, 0), &arg(args, 1))?;
         let held = proxy.clone();
         let revoker = vm.native_fn_rooted("", 0, std::rc::Rc::new(proxy.clone()), move |_, _, _, _| {
@@ -37,7 +37,7 @@ pub fn init(vm: &mut Vm) {
         result.set_raw("proxy", Value::Obj(proxy), crate::property::ALL);
         result.set_raw("revoke", Value::Obj(revoker), crate::property::ALL);
         Ok(Value::Obj(result))
-    });
+    }));
     vm.intr.ctors.insert("Proxy", ctor.clone());
     install_global(vm, "Proxy", Value::Obj(ctor));
 }

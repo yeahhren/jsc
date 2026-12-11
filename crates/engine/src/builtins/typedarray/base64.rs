@@ -273,7 +273,7 @@ fn to_base64_method(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value
 }
 
 pub fn init(vm: &mut Vm, ctor: &Obj, proto: &Obj) {
-    vm.def_fn(ctor, "fromBase64", 1, |vm, _, args, _| from_base64_static(vm, args));
-    vm.def_fn(proto, "setFromBase64", 1, |vm, this, args, _| set_from_base64(vm, this, args));
-    vm.def_fn(proto, "toBase64", 0, |vm, this, args, _| to_base64_method(vm, this, args));
+    gate!("Uint8Array__fromBase64", vm, ctor, vm.def_fn(ctor, "fromBase64", 1, |vm, _, args, _| from_base64_static(vm, args)));
+    gate!("Uint8Array_prototype__setFromBase64", vm, proto, vm.def_fn(proto, "setFromBase64", 1, |vm, this, args, _| set_from_base64(vm, this, args)));
+    gate!("Uint8Array_prototype__toBase64", vm, proto, vm.def_fn(proto, "toBase64", 0, |vm, this, args, _| to_base64_method(vm, this, args)));
 }

@@ -38,6 +38,17 @@ extern "C" {
     static ov_stackmap_count: u64;
     static ov_feature_table: usize;
     static ov_feature_count: u64;
+    static ov_bi_table: overture_engine::strip::Entry;
+    static ov_bi_count: u64;
+    static ov_bi_removed: u8;
+    static ov_bi_removed_len: u64;
+}
+
+fn install_builtins() {
+    unsafe {
+        overture_engine::strip::install(std::slice::from_raw_parts(&ov_bi_table as *const overture_engine::strip::Entry, ov_bi_count as usize));
+        overture_engine::strip::install_removed(std::slice::from_raw_parts(&ov_bi_removed as *const u8, ov_bi_removed_len as usize));
+    }
 }
 
 fn activate_features() {
@@ -140,6 +151,7 @@ fn install_prelude() {
 fn run() -> i32 {
     init_options();
     activate_features();
+    install_builtins();
     overture_engine::gc::init_engine_thread();
     if !layout_matches() {
         eprintln!("runtime layout does not match the compiled image");

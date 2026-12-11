@@ -195,18 +195,18 @@ fn init_weak_map(vm: &mut Vm) {
         Ok(Value::Obj(map))
     });
     link_constructor(vm, "WeakMap", "WeakMap.prototype", &ctor, &proto);
-    vm.def_fn(&proto, "get", 1, |vm, this, args, _| {
+    gate!("WeakCollection_prototype__get", vm, proto, vm.def_fn(&proto, "get", 1, |vm, this, args, _| {
         let k = arg(args, 0);
         Ok(with_weak(vm, this, true, "get", |t| t.get_value(&k))?.unwrap_or(Value::Undefined))
-    });
-    vm.def_fn(&proto, "set", 2, |vm, this, args, _| {
+    }));
+    gate!("WeakCollection_prototype__set", vm, proto, vm.def_fn(&proto, "set", 2, |vm, this, args, _| {
         with_weak(vm, this, true, "set", |_| ())?;
         let k = weak_key(vm, &arg(args, 0), "as weak map key")?;
         let v = arg(args, 1);
         with_weak(vm, this, true, "set", |t| t.set_value(&k, v))?;
         Ok(this.clone())
-    });
-    vm.def_fn(&proto, "getOrInsert", 2, |vm, this, args, _| {
+    }));
+    gate!("WeakCollection_prototype__getOrInsert", vm, proto, vm.def_fn(&proto, "getOrInsert", 2, |vm, this, args, _| {
         with_weak(vm, this, true, "getOrInsert", |_| ())?;
         let k = weak_key(vm, &arg(args, 0), "as weak map key")?;
         if let Some(v) = with_weak(vm, this, true, "getOrInsert", |t| t.get_value(&k))? {
@@ -215,8 +215,8 @@ fn init_weak_map(vm: &mut Vm) {
         let v = arg(args, 1);
         with_weak(vm, this, true, "getOrInsert", |t| t.set_value(&k, v.clone()))?;
         Ok(v)
-    });
-    vm.def_fn(&proto, "getOrInsertComputed", 2, |vm, this, args, _| {
+    }));
+    gate!("WeakCollection_prototype__getOrInsertComputed", vm, proto, vm.def_fn(&proto, "getOrInsertComputed", 2, |vm, this, args, _| {
         with_weak(vm, this, true, "getOrInsertComputed", |_| ())?;
         let k = weak_key(vm, &arg(args, 0), "as weak map key")?;
         let callback = arg(args, 1);
@@ -229,7 +229,7 @@ fn init_weak_map(vm: &mut Vm) {
         let v = vm.call(&callback, &Value::Undefined, &[k.clone()])?;
         with_weak(vm, this, true, "getOrInsertComputed", |t| t.set_value(&k, v.clone()))?;
         Ok(v)
-    });
+    }));
     vm.def_fn(&proto, "has", 1, |vm, this, args, _| {
         let k = arg(args, 0);
         Ok(Value::Bool(with_weak(vm, this, true, "has", |t| t.has_value(&k))?))
@@ -250,20 +250,20 @@ fn init_weak_set(vm: &mut Vm) {
         Ok(Value::Obj(set))
     });
     link_constructor(vm, "WeakSet", "WeakSet.prototype", &ctor, &proto);
-    vm.def_fn(&proto, "add", 1, |vm, this, args, _| {
+    gate!("WeakCollection_prototype__add", vm, proto, vm.def_fn(&proto, "add", 1, |vm, this, args, _| {
         with_weak(vm, this, false, "add", |_| ())?;
         let k = weak_key(vm, &arg(args, 0), "in weak set")?;
         with_weak(vm, this, false, "add", |t| t.set_value(&k, Value::Undefined))?;
         Ok(this.clone())
-    });
-    vm.def_fn(&proto, "has", 1, |vm, this, args, _| {
+    }));
+    gate!("WeakCollection_prototype__has", vm, proto, vm.def_fn(&proto, "has", 1, |vm, this, args, _| {
         let k = arg(args, 0);
         Ok(Value::Bool(with_weak(vm, this, false, "has", |t| t.has_value(&k))?))
-    });
-    vm.def_fn(&proto, "delete", 1, |vm, this, args, _| {
+    }));
+    gate!("WeakCollection_prototype__delete", vm, proto, vm.def_fn(&proto, "delete", 1, |vm, this, args, _| {
         let k = arg(args, 0);
         Ok(Value::Bool(with_weak(vm, this, false, "delete", |t| t.delete_value(&k))?))
-    });
+    }));
     tag(vm, &proto, "WeakSet");
 }
 
@@ -280,7 +280,7 @@ fn init_weak_ref(vm: &mut Vm) {
         Ok(Value::Obj(Obj::new(Some(proto), Class::Host(Box::new(data)))))
     });
     link_constructor(vm, "WeakRef", "WeakRef.prototype", &ctor, &proto);
-    vm.def_fn(&proto, "deref", 0, |vm, this, _, _| {
+    gate!("WeakCollection_prototype__deref", vm, proto, vm.def_fn(&proto, "deref", 0, |vm, this, _, _| {
         if let View::Obj(o) = this.view() {
             if let Class::Host(h) = &o.borrow().class {
                 if let Some(r) = h.downcast_ref::<WeakRefData>() {
@@ -292,7 +292,7 @@ fn init_weak_ref(vm: &mut Vm) {
             }
         }
         vm.type_error("Method WeakRef.prototype.deref called on incompatible receiver")
-    });
+    }));
     tag(vm, &proto, "WeakRef");
 }
 
@@ -307,7 +307,7 @@ fn init_registry(vm: &mut Vm) {
         Ok(Value::Obj(Obj::new(Some(proto), Class::Host(Box::new(RegistryData { tokens: std::cell::RefCell::new(Vec::new()) })))))
     });
     link_constructor(vm, "FinalizationRegistry", "FinalizationRegistry.prototype", &ctor, &proto);
-    vm.def_fn(&proto, "register", 2, |vm, this, args, _| {
+    gate!("WeakCollection_prototype__register", vm, proto, vm.def_fn(&proto, "register", 2, |vm, this, args, _| {
         check_registry(vm, this, "register")?;
         let target = weak_key(vm, &arg(args, 0), "as FinalizationRegistry target")?;
         if crate::convert::same_value(&arg(args, 1), &target) {
@@ -322,8 +322,8 @@ fn init_registry(vm: &mut Vm) {
             o.0.barrier();
         }
         Ok(Value::Undefined)
-    });
-    vm.def_fn(&proto, "unregister", 1, |vm, this, args, _| {
+    }));
+    gate!("WeakCollection_prototype__unregister", vm, proto, vm.def_fn(&proto, "unregister", 1, |vm, this, args, _| {
         check_registry(vm, this, "unregister")?;
         let token = arg(args, 0);
         if !holdable(&token) {
@@ -336,7 +336,7 @@ fn init_registry(vm: &mut Vm) {
             before != tokens.len()
         });
         Ok(Value::Bool(removed))
-    });
+    }));
     tag(vm, &proto, "FinalizationRegistry");
 }
 

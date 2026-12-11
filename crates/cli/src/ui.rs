@@ -392,6 +392,7 @@ pub fn help() -> String {
         ("--no-eval", "Leave the JavaScript front end out of the executable"),
         ("--no-jit", "Leave the in-process native tier out of the executable"),
         ("--no-compact", "Compile dependencies with full inline fast paths (larger executable)"),
+        ("--no-strip", "Link every built-in and the JavaScript front end even when the program cannot reach them (same as -O opt.adce-runtime=off)"),
         ("--no-opt", "Skip optimization for fast compiles"),
         ("--no-inline", "Disable the inliner"),
         ("--no-rc-opts", "Disable retain/release elision"),

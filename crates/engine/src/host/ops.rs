@@ -759,82 +759,87 @@ fn sleep_ms(a: &[Data]) -> OpResult {
 }
 
 pub fn lookup(name: &str) -> Option<OpFn> {
-    Some(match name {
-        "fs.readFile" => fs_read_file,
-        "fs.writeFile" => fs_write_file,
-        "fs.stat" => fs_stat,
-        "fs.readdir" => fs_readdir,
-        "fs.mkdir" => fs_mkdir,
-        "fs.rm" => fs_rm,
-        "fs.rename" => fs_rename,
-        "fs.copyFile" => fs_copy_file,
-        "fs.exists" => fs_exists,
-        "fs.realpath" => fs_realpath,
-        "fs.readlink" => fs_readlink,
-        "fs.symlink" => fs_symlink,
-        "fs.chmod" => fs_chmod,
-        "fs.truncate" => fs_truncate,
-        "fs.utimes" => fs_utimes,
-        "fs.mkdtemp" => fs_mkdtemp,
-        "fs.open" => fs_open,
-        "fs.close" => fs_close,
-        "fs.read" => fs_read,
-        "fs.write" => fs_write,
-        "fs.fstat" => fs_fstat,
-        "fs.fsync" => fs_fsync,
-        "fs.ftruncate" => fs_ftruncate,
-        "io.stdout" => io_stdout,
-        "io.stderr" => io_stderr,
-        "io.flush" => io_flush,
-        "io.stdin" => io_stdin,
-        "io.isatty" => io_isatty,
-        "proc.argv" => proc_argv,
-        "proc.env" => proc_env,
-        "proc.setenv" => proc_setenv,
-        "proc.cwd" => proc_cwd,
-        "proc.chdir" => proc_chdir,
-        "proc.exit" => proc_exit,
-        "proc.hrtime" => proc_hrtime,
-        "proc.uptime" => proc_uptime,
-        "proc.cpu" => proc_cpu,
-        "proc.pid" => proc_pid,
-        "proc.execPath" => proc_exec_path,
-        "proc.memory" => proc_memory,
-        "time.now" => time_now,
-        "os.info" => os_info,
-        "crypto.hash" => crypto_hash,
-        "crypto.hmac" => crypto_hmac,
-        "crypto.random" => crypto_random,
-        "text.hex" => text_hex,
-        "text.latin1" => super::bytes::latin1,
-        "buf.indexOf" => super::bytes::index_of,
-        "text.utf8encode" => text_utf8_encode,
-        "text.utf8decode" => text_utf8_decode,
-        "child.spawnSync" => child_spawn_sync,
-        "sleep" => sleep_ms,
-        "child.spawn" => super::child::spawn,
-        "child.read" => super::child::read,
-        "child.write" => super::child::write,
-        "child.closeStdin" => super::child::close_stdin,
-        "child.wait" => super::child::wait,
-        "child.kill" => super::child::kill,
-        "net.lookup" => super::net::lookup,
-        "net.connect" => super::net::connect,
-        "net.listen" => super::net::listen,
-        "net.accept" => super::net::accept,
-        "net.read" => super::net::read,
-        "net.tryAccept" => super::net::try_accept,
-        "net.write" => super::net::write,
-        "net.shutdown" => super::net::shutdown,
-        "net.close" => super::net::close,
-        "net.setNoDelay" => super::net::set_nodelay,
-        "net.setKeepAlive" => super::net::set_keepalive,
-        "net.udpBind" => super::net::udp_bind,
-        "net.udpSend" => super::net::udp_send,
-        "net.udpRecv" => super::net::udp_recv,
-        "net.udpClose" => super::net::udp_close,
-        _ => return crate::features::op(name),
-    })
+    match crate::strip::getter("op", name) {
+        Some(a) => Some(unsafe { std::mem::transmute::<usize, OpFn>(a) }),
+        None => crate::features::op(name),
+    }
+}
+
+#[allow(dead_code)]
+fn gates() {
+    gate_op!("op__fs_readFile", fs_read_file as OpFn);
+    gate_op!("op__fs_writeFile", fs_write_file as OpFn);
+    gate_op!("op__fs_stat", fs_stat as OpFn);
+    gate_op!("op__fs_readdir", fs_readdir as OpFn);
+    gate_op!("op__fs_mkdir", fs_mkdir as OpFn);
+    gate_op!("op__fs_rm", fs_rm as OpFn);
+    gate_op!("op__fs_rename", fs_rename as OpFn);
+    gate_op!("op__fs_copyFile", fs_copy_file as OpFn);
+    gate_op!("op__fs_exists", fs_exists as OpFn);
+    gate_op!("op__fs_realpath", fs_realpath as OpFn);
+    gate_op!("op__fs_readlink", fs_readlink as OpFn);
+    gate_op!("op__fs_symlink", fs_symlink as OpFn);
+    gate_op!("op__fs_chmod", fs_chmod as OpFn);
+    gate_op!("op__fs_truncate", fs_truncate as OpFn);
+    gate_op!("op__fs_utimes", fs_utimes as OpFn);
+    gate_op!("op__fs_mkdtemp", fs_mkdtemp as OpFn);
+    gate_op!("op__fs_open", fs_open as OpFn);
+    gate_op!("op__fs_close", fs_close as OpFn);
+    gate_op!("op__fs_read", fs_read as OpFn);
+    gate_op!("op__fs_write", fs_write as OpFn);
+    gate_op!("op__fs_fstat", fs_fstat as OpFn);
+    gate_op!("op__fs_fsync", fs_fsync as OpFn);
+    gate_op!("op__fs_ftruncate", fs_ftruncate as OpFn);
+    gate_op!("op__io_stdout", io_stdout as OpFn);
+    gate_op!("op__io_stderr", io_stderr as OpFn);
+    gate_op!("op__io_flush", io_flush as OpFn);
+    gate_op!("op__io_stdin", io_stdin as OpFn);
+    gate_op!("op__io_isatty", io_isatty as OpFn);
+    gate_op!("op__proc_argv", proc_argv as OpFn);
+    gate_op!("op__proc_env", proc_env as OpFn);
+    gate_op!("op__proc_setenv", proc_setenv as OpFn);
+    gate_op!("op__proc_cwd", proc_cwd as OpFn);
+    gate_op!("op__proc_chdir", proc_chdir as OpFn);
+    gate_op!("op__proc_exit", proc_exit as OpFn);
+    gate_op!("op__proc_hrtime", proc_hrtime as OpFn);
+    gate_op!("op__proc_uptime", proc_uptime as OpFn);
+    gate_op!("op__proc_cpu", proc_cpu as OpFn);
+    gate_op!("op__proc_pid", proc_pid as OpFn);
+    gate_op!("op__proc_execPath", proc_exec_path as OpFn);
+    gate_op!("op__proc_memory", proc_memory as OpFn);
+    gate_op!("op__time_now", time_now as OpFn);
+    gate_op!("op__os_info", os_info as OpFn);
+    gate_op!("op__crypto_hash", crypto_hash as OpFn);
+    gate_op!("op__crypto_hmac", crypto_hmac as OpFn);
+    gate_op!("op__crypto_random", crypto_random as OpFn);
+    gate_op!("op__text_hex", text_hex as OpFn);
+    gate_op!("op__text_latin1", super::bytes::latin1 as OpFn);
+    gate_op!("op__buf_indexOf", super::bytes::index_of as OpFn);
+    gate_op!("op__text_utf8encode", text_utf8_encode as OpFn);
+    gate_op!("op__text_utf8decode", text_utf8_decode as OpFn);
+    gate_op!("op__child_spawnSync", child_spawn_sync as OpFn);
+    gate_op!("op__sleep", sleep_ms as OpFn);
+    gate_op!("op__child_spawn", super::child::spawn as OpFn);
+    gate_op!("op__child_read", super::child::read as OpFn);
+    gate_op!("op__child_write", super::child::write as OpFn);
+    gate_op!("op__child_closeStdin", super::child::close_stdin as OpFn);
+    gate_op!("op__child_wait", super::child::wait as OpFn);
+    gate_op!("op__child_kill", super::child::kill as OpFn);
+    gate_op!("op__net_lookup", super::net::lookup as OpFn);
+    gate_op!("op__net_connect", super::net::connect as OpFn);
+    gate_op!("op__net_listen", super::net::listen as OpFn);
+    gate_op!("op__net_accept", super::net::accept as OpFn);
+    gate_op!("op__net_read", super::net::read as OpFn);
+    gate_op!("op__net_tryAccept", super::net::try_accept as OpFn);
+    gate_op!("op__net_write", super::net::write as OpFn);
+    gate_op!("op__net_shutdown", super::net::shutdown as OpFn);
+    gate_op!("op__net_close", super::net::close as OpFn);
+    gate_op!("op__net_setNoDelay", super::net::set_nodelay as OpFn);
+    gate_op!("op__net_setKeepAlive", super::net::set_keepalive as OpFn);
+    gate_op!("op__net_udpBind", super::net::udp_bind as OpFn);
+    gate_op!("op__net_udpSend", super::net::udp_send as OpFn);
+    gate_op!("op__net_udpRecv", super::net::udp_recv as OpFn);
+    gate_op!("op__net_udpClose", super::net::udp_close as OpFn);
 }
 
 #[cfg(feature = "compress")]

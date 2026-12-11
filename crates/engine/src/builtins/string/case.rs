@@ -79,18 +79,18 @@ fn to_well_formed(vm: &mut Vm, this: &Value) -> JsResult<Value> {
 }
 
 pub fn init(vm: &mut Vm, proto: &Obj) {
-    vm.def_fn(proto, "toUpperCase", 0, |vm, this, _, _| upper(vm, this));
-    vm.def_fn(proto, "toLowerCase", 0, |vm, this, _, _| lower(vm, this));
-    vm.def_fn(proto, "toLocaleUpperCase", 0, |vm, this, args, _| {
+    gate!("String_prototype__toUpperCase", vm, proto, vm.def_fn(proto, "toUpperCase", 0, |vm, this, _, _| upper(vm, this)));
+    gate!("String_prototype__toLowerCase", vm, proto, vm.def_fn(proto, "toLowerCase", 0, |vm, this, _, _| lower(vm, this)));
+    gate!("String_prototype__toLocaleUpperCase", vm, proto, vm.def_fn(proto, "toLocaleUpperCase", 0, |vm, this, args, _| {
         let s = this_str(vm, this)?;
         Ok(Value::Str(crate::features::locale_fns::to_locale_case(vm, &s, &arg(args, 0), true)?))
-    });
-    vm.def_fn(proto, "toLocaleLowerCase", 0, |vm, this, args, _| {
+    }));
+    gate!("String_prototype__toLocaleLowerCase", vm, proto, vm.def_fn(proto, "toLocaleLowerCase", 0, |vm, this, args, _| {
         let s = this_str(vm, this)?;
         Ok(Value::Str(crate::features::locale_fns::to_locale_case(vm, &s, &arg(args, 0), false)?))
-    });
-    vm.def_fn(proto, "normalize", 0, |vm, this, args, _| normalize(vm, this, args));
-    vm.def_fn(proto, "localeCompare", 1, |vm, this, args, _| locale_compare(vm, this, args));
-    vm.def_fn(proto, "isWellFormed", 0, |vm, this, _, _| is_well_formed(vm, this));
-    vm.def_fn(proto, "toWellFormed", 0, |vm, this, _, _| to_well_formed(vm, this));
+    }));
+    gate!("String_prototype__normalize", vm, proto, vm.def_fn(proto, "normalize", 0, |vm, this, args, _| normalize(vm, this, args)));
+    gate!("String_prototype__localeCompare", vm, proto, vm.def_fn(proto, "localeCompare", 1, |vm, this, args, _| locale_compare(vm, this, args)));
+    gate!("String_prototype__isWellFormed", vm, proto, vm.def_fn(proto, "isWellFormed", 0, |vm, this, _, _| is_well_formed(vm, this)));
+    gate!("String_prototype__toWellFormed", vm, proto, vm.def_fn(proto, "toWellFormed", 0, |vm, this, _, _| to_well_formed(vm, this)));
 }

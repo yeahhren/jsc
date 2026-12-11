@@ -322,39 +322,39 @@ pub fn init(vm: &mut Vm) {
     let key = PropKey::Sym(vm.sym.species.clone());
     ctor.borrow_mut().props.insert(key, Prop::accessor(Some(species), None, CONFIGURABLE));
 
-    vm.def_fn(&proto, "add", 1, |vm, this, args, _| {
+    gate!("Set_prototype__add", vm, proto, vm.def_fn(&proto, "add", 1, |vm, this, args, _| {
         let s = this_collection(vm, this, false, "add")?;
         add_to(&s, arg(args, 0));
         Ok(this.clone())
-    });
+    }));
     if let Some(crate::property::Slot::Data(f)) = proto.get_own(&PropKey::name("add")).map(|p| p.into_slot()) {
         if let Some(f) = f.as_object() {
             vm.intr.protos.insert("Set.prototype.add", f.clone());
         }
     }
-    vm.def_fn(&proto, "has", 1, |vm, this, args, _| {
+    gate!("Set_prototype__has", vm, proto, vm.def_fn(&proto, "has", 1, |vm, this, args, _| {
         let s = this_collection(vm, this, false, "has")?;
         Ok(Value::Bool(this_has(&s, &arg(args, 0))))
-    });
-    vm.def_fn(&proto, "delete", 1, |vm, this, args, _| {
+    }));
+    gate!("Set_prototype__delete", vm, proto, vm.def_fn(&proto, "delete", 1, |vm, this, args, _| {
         let s = this_collection(vm, this, false, "delete")?;
         Ok(Value::Bool(with_table(&s, false, |t| t.delete(&arg(args, 0))).unwrap_or(false)))
-    });
-    vm.def_fn(&proto, "clear", 0, |vm, this, _, _| {
+    }));
+    gate!("Set_prototype__clear", vm, proto, vm.def_fn(&proto, "clear", 0, |vm, this, _, _| {
         let s = this_collection(vm, this, false, "clear")?;
         with_table(&s, false, |t| t.clear());
         Ok(Value::Undefined)
-    });
+    }));
     let size = vm.native_fn("get size", 0, |vm, this, _, _| {
         let s = this_collection(vm, this, false, "size")?;
         Ok(Value::Num(size_of(&s)))
     });
     proto.borrow_mut().props.insert(PropKey::name("size"), Prop::accessor(Some(size), None, CONFIGURABLE));
-    vm.def_fn(&proto, "forEach", 1, |vm, this, args, _| for_each(vm, this, args));
-    vm.def_fn(&proto, "entries", 0, |vm, this, _, _| {
+    gate!("Set_prototype__forEach", vm, proto, vm.def_fn(&proto, "forEach", 1, |vm, this, args, _| for_each(vm, this, args)));
+    gate!("Set_prototype__entries", vm, proto, vm.def_fn(&proto, "entries", 0, |vm, this, _, _| {
         let s = this_collection(vm, this, false, "entries")?;
         Ok(create_iterator(vm, s, IterKind::Entries, false))
-    });
+    }));
     let values = vm.native_fn("values", 0, |vm, this, _, _| {
         let s = this_collection(vm, this, false, "values")?;
         Ok(create_iterator(vm, s, IterKind::Values, false))
@@ -367,11 +367,11 @@ pub fn init(vm: &mut Vm) {
     register_intrinsic(SET_ADD, &proto, &PropKey::name("add"));
     let tag = PropKey::Sym(vm.sym.to_string_tag.clone());
     proto.borrow_mut().props.insert(tag, Prop::data(Value::str("Set"), CONFIGURABLE));
-    vm.def_fn(&proto, "union", 1, |vm, this, args, _| union(vm, this, args));
-    vm.def_fn(&proto, "intersection", 1, |vm, this, args, _| intersection(vm, this, args));
-    vm.def_fn(&proto, "difference", 1, |vm, this, args, _| difference(vm, this, args));
-    vm.def_fn(&proto, "symmetricDifference", 1, |vm, this, args, _| symmetric_difference(vm, this, args));
-    vm.def_fn(&proto, "isSubsetOf", 1, |vm, this, args, _| is_subset_of(vm, this, args));
-    vm.def_fn(&proto, "isSupersetOf", 1, |vm, this, args, _| is_superset_of(vm, this, args));
-    vm.def_fn(&proto, "isDisjointFrom", 1, |vm, this, args, _| is_disjoint_from(vm, this, args));
+    gate!("Set_prototype__union", vm, proto, vm.def_fn(&proto, "union", 1, |vm, this, args, _| union(vm, this, args)));
+    gate!("Set_prototype__intersection", vm, proto, vm.def_fn(&proto, "intersection", 1, |vm, this, args, _| intersection(vm, this, args)));
+    gate!("Set_prototype__difference", vm, proto, vm.def_fn(&proto, "difference", 1, |vm, this, args, _| difference(vm, this, args)));
+    gate!("Set_prototype__symmetricDifference", vm, proto, vm.def_fn(&proto, "symmetricDifference", 1, |vm, this, args, _| symmetric_difference(vm, this, args)));
+    gate!("Set_prototype__isSubsetOf", vm, proto, vm.def_fn(&proto, "isSubsetOf", 1, |vm, this, args, _| is_subset_of(vm, this, args)));
+    gate!("Set_prototype__isSupersetOf", vm, proto, vm.def_fn(&proto, "isSupersetOf", 1, |vm, this, args, _| is_superset_of(vm, this, args)));
+    gate!("Set_prototype__isDisjointFrom", vm, proto, vm.def_fn(&proto, "isDisjointFrom", 1, |vm, this, args, _| is_disjoint_from(vm, this, args)));
 }

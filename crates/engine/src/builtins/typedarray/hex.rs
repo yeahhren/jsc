@@ -60,7 +60,7 @@ fn to_hex(vm: &mut Vm, this: &Value) -> JsResult<Value> {
 }
 
 pub fn init(vm: &mut Vm, ctor: &Obj, proto: &Obj) {
-    vm.def_fn(ctor, "fromHex", 1, |vm, _, args, _| from_hex_static(vm, args));
-    vm.def_fn(proto, "setFromHex", 1, |vm, this, args, _| set_from_hex(vm, this, args));
-    vm.def_fn(proto, "toHex", 0, |vm, this, _, _| to_hex(vm, this));
+    gate!("Uint8Array__fromHex", vm, ctor, vm.def_fn(ctor, "fromHex", 1, |vm, _, args, _| from_hex_static(vm, args)));
+    gate!("Uint8Array_prototype__setFromHex", vm, proto, vm.def_fn(proto, "setFromHex", 1, |vm, this, args, _| set_from_hex(vm, this, args)));
+    gate!("Uint8Array_prototype__toHex", vm, proto, vm.def_fn(proto, "toHex", 0, |vm, this, _, _| to_hex(vm, this)));
 }

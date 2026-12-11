@@ -92,10 +92,10 @@ fn to_array(vm: &mut Vm, this: &Value) -> JsResult<Value> {
 }
 
 pub fn init(vm: &mut Vm, proto: &Obj) {
-    vm.def_fn(proto, "reduce", 1, |vm, this, args, _| reduce(vm, this, args));
-    vm.def_fn(proto, "toArray", 0, |vm, this, _, _| to_array(vm, this));
-    vm.def_fn(proto, "forEach", 1, |vm, this, args, _| for_each(vm, this, args));
-    vm.def_fn(proto, "some", 1, |vm, this, args, _| search(vm, this, args, 0));
-    vm.def_fn(proto, "every", 1, |vm, this, args, _| search(vm, this, args, 1));
-    vm.def_fn(proto, "find", 1, |vm, this, args, _| search(vm, this, args, 2));
+    gate!("Iterator_prototype__reduce", vm, proto, vm.def_fn(proto, "reduce", 1, |vm, this, args, _| reduce(vm, this, args)));
+    gate!("Iterator_prototype__toArray", vm, proto, vm.def_fn(proto, "toArray", 0, |vm, this, _, _| to_array(vm, this)));
+    gate!("Iterator_prototype__forEach", vm, proto, vm.def_fn(proto, "forEach", 1, |vm, this, args, _| for_each(vm, this, args)));
+    gate!("Iterator_prototype__some", vm, proto, vm.def_fn(proto, "some", 1, |vm, this, args, _| search(vm, this, args, 0)));
+    gate!("Iterator_prototype__every", vm, proto, vm.def_fn(proto, "every", 1, |vm, this, args, _| search(vm, this, args, 1)));
+    gate!("Iterator_prototype__find", vm, proto, vm.def_fn(proto, "find", 1, |vm, this, args, _| search(vm, this, args, 2)));
 }

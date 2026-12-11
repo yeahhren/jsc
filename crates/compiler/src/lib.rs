@@ -1,6 +1,7 @@
 pub mod bc;
 pub mod codegen;
 pub mod dynbuild;
+pub mod strip;
 pub use overture_fast as fast;
 pub mod jit;
 pub mod link;
@@ -25,6 +26,8 @@ pub struct CompileOptions {
     pub verify: bool,
     pub lto: fast::inline::Lto,
     pub modules: Vec<String>,
+    pub builtins: Option<Vec<String>>,
+    pub removed_builtins: String,
 }
 
 impl Default for CompileOptions {
@@ -39,6 +42,8 @@ impl Default for CompileOptions {
             verify: false,
             lto: fast::inline::Lto::Thin,
             modules: Vec::new(),
+            builtins: None,
+            removed_builtins: String::new(),
         }
     }
 }

@@ -126,10 +126,10 @@ fn init_getters(vm: &mut Vm, proto: &Obj) {
 
 pub fn init(vm: &mut Vm, proto: &Obj) {
     init_getters(vm, proto);
-    vm.def_fn(proto, "at", 1, |vm, this, args, _| at(vm, this, args));
-    vm.def_fn(proto, "copyWithin", 2, |vm, this, args, _| copy_within(vm, this, args));
-    vm.def_fn(proto, "fill", 1, |vm, this, args, _| fill(vm, this, args));
-    vm.def_fn(proto, "reverse", 0, |vm, this, _, _| reverse(vm, this));
-    vm.def_fn(proto, "toReversed", 0, |vm, this, _, _| to_reversed(vm, this));
-    vm.def_fn(proto, "with", 2, |vm, this, args, _| with(vm, this, args));
+    gate!("TypedArray_prototype__at", vm, proto, vm.def_fn(proto, "at", 1, |vm, this, args, _| at(vm, this, args)));
+    gate!("TypedArray_prototype__copyWithin", vm, proto, vm.def_fn(proto, "copyWithin", 2, |vm, this, args, _| copy_within(vm, this, args)));
+    gate!("TypedArray_prototype__fill", vm, proto, vm.def_fn(proto, "fill", 1, |vm, this, args, _| fill(vm, this, args)));
+    gate!("TypedArray_prototype__reverse", vm, proto, vm.def_fn(proto, "reverse", 0, |vm, this, _, _| reverse(vm, this)));
+    gate!("TypedArray_prototype__toReversed", vm, proto, vm.def_fn(proto, "toReversed", 0, |vm, this, _, _| to_reversed(vm, this)));
+    gate!("TypedArray_prototype__with", vm, proto, vm.def_fn(proto, "with", 2, |vm, this, args, _| with(vm, this, args)));
 }

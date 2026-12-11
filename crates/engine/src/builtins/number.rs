@@ -412,16 +412,16 @@ fn init_statics(vm: &mut Vm, ctor: &Obj) {
     ] {
         ctor.set_raw(name, Value::Num(v), 0);
     }
-    vm.def_fn(ctor, "isFinite", 1, |_, _, args, _| {
+    gate!("Number__isFinite", vm, ctor, vm.def_fn(ctor, "isFinite", 1, |_, _, args, _| {
         Ok(Value::Bool(matches!(arg(args, 0).view(), View::Num(n) if n.is_finite())))
-    });
-    vm.def_fn(ctor, "isNaN", 1, |_, _, args, _| Ok(Value::Bool(matches!(arg(args, 0).view(), View::Num(n) if n.is_nan()))));
-    vm.def_fn(ctor, "isInteger", 1, |_, _, args, _| {
+    }));
+    gate!("Number__isNaN", vm, ctor, vm.def_fn(ctor, "isNaN", 1, |_, _, args, _| Ok(Value::Bool(matches!(arg(args, 0).view(), View::Num(n) if n.is_nan())))));
+    gate!("Number__isInteger", vm, ctor, vm.def_fn(ctor, "isInteger", 1, |_, _, args, _| {
         Ok(Value::Bool(matches!(arg(args, 0).view(), View::Num(n) if is_integral(n))))
-    });
-    vm.def_fn(ctor, "isSafeInteger", 1, |_, _, args, _| {
+    }));
+    gate!("Number__isSafeInteger", vm, ctor, vm.def_fn(ctor, "isSafeInteger", 1, |_, _, args, _| {
         Ok(Value::Bool(matches!(arg(args, 0).view(), View::Num(n) if is_integral(n) && n.abs() <= 9007199254740991.0)))
-    });
+    }));
 }
 
 fn init_globals(vm: &mut Vm, ctor: &Obj) {
@@ -467,13 +467,13 @@ pub fn init(vm: &mut Vm) {
     link_constructor(vm, "Number", "Number.prototype", &ctor, &proto);
     init_statics(vm, &ctor);
     init_globals(vm, &ctor);
-    vm.def_fn(&proto, "toString", 1, |vm, this, args, _| number_to_string(vm, this, args));
-    vm.def_fn(&proto, "toLocaleString", 0, |vm, this, args, _| {
+    gate!("Number_prototype__toString", vm, proto, vm.def_fn(&proto, "toString", 1, |vm, this, args, _| number_to_string(vm, this, args)));
+    gate!("Number_prototype__toLocaleString", vm, proto, vm.def_fn(&proto, "toLocaleString", 0, |vm, this, args, _| {
         let n = this_number(vm, this)?;
         crate::features::locale_fns::number_to_locale_string(vm, n, args)
-    });
-    vm.def_fn(&proto, "valueOf", 0, |vm, this, _, _| Ok(Value::Num(this_number(vm, this)?)));
-    vm.def_fn(&proto, "toFixed", 1, |vm, this, args, _| to_fixed(vm, this, args));
-    vm.def_fn(&proto, "toExponential", 1, |vm, this, args, _| to_exponential(vm, this, args));
-    vm.def_fn(&proto, "toPrecision", 1, |vm, this, args, _| to_precision(vm, this, args));
+    }));
+    gate!("Number_prototype__valueOf", vm, proto, vm.def_fn(&proto, "valueOf", 0, |vm, this, _, _| Ok(Value::Num(this_number(vm, this)?))));
+    gate!("Number_prototype__toFixed", vm, proto, vm.def_fn(&proto, "toFixed", 1, |vm, this, args, _| to_fixed(vm, this, args)));
+    gate!("Number_prototype__toExponential", vm, proto, vm.def_fn(&proto, "toExponential", 1, |vm, this, args, _| to_exponential(vm, this, args)));
+    gate!("Number_prototype__toPrecision", vm, proto, vm.def_fn(&proto, "toPrecision", 1, |vm, this, args, _| to_precision(vm, this, args)));
 }
