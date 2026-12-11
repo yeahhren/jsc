@@ -21,6 +21,16 @@ struct Inst {
     argc: u32,
     sd_base: u32,
     defs: HashMap<usize, u32>,
+    site: usize,
+    rpc: usize,
+}
+
+#[derive(Clone, Copy)]
+pub struct Prov {
+    pub idx: u32,
+    pub pc: u32,
+    pub site: u32,
+    pub rpc: u32,
 }
 
 enum RetKind {
@@ -48,6 +58,7 @@ pub struct Sim<'a> {
     pub root: usize,
     pub start: usize,
     pub out: Vec<Op>,
+    pub prov: Vec<Prov>,
     pub strs: Vec<JsStr>,
     pub layouts: Vec<Rc<ScopeLayout>>,
     pub targets: Vec<usize>,
@@ -100,6 +111,7 @@ impl<'a> Sim<'a> {
             root,
             start,
             out: Vec::new(),
+            prov: Vec::new(),
             strs: code.strs.clone(),
             layouts: code.layouts.clone(),
             targets: Vec::new(),
@@ -119,6 +131,7 @@ impl<'a> Sim<'a> {
     fn reset(&mut self) {
         let code = &self.prog.all[self.root];
         self.out.clear();
+        self.prov.clear();
         self.strs = code.strs.clone();
         self.layouts = code.layouts.clone();
         self.targets.clear();
@@ -185,6 +198,8 @@ impl<'a> Sim<'a> {
             argc: 0,
             sd_base: 0,
             defs: defs_of(&code, &plan),
+            site: usize::MAX,
+            rpc: 0,
         };
         let mut st: Vec<E> = Vec::new();
         let mut fr = Frame { labels: Vec::new(), jumps: Vec::new(), ends: Vec::new(), ret: RetKind::None };
@@ -254,6 +269,14 @@ impl<'a> Sim<'a> {
         self.tidx(target);
     }
 
+    fn fill(&mut self, inst: &Inst, pc: usize) {
+        let p = Prov { idx: inst.idx as u32, pc: pc as u32, site: inst.site as u32, rpc: if inst.root { pc } else { inst.rpc } as u32 };
+        self.prov.truncate(self.out.len());
+        while self.prov.len() < self.out.len() {
+            self.prov.push(p);
+        }
+    }
+
     fn sim(&mut self, inst: &Inst, st: &mut Vec<E>, from: usize, fr: &mut Frame) -> R<()> {
         let code = inst.code.clone();
         let plan = inst.plan.clone();
@@ -268,6 +291,7 @@ impl<'a> Sim<'a> {
             }
             if plan.depth[pc] < 0 {
                 self.out.push(if inst.root { code.ops[pc].clone() } else { Op::Nop });
+                self.fill(inst, pc);
                 pc += 1;
                 continue;
             }
@@ -284,6 +308,7 @@ impl<'a> Sim<'a> {
             }
             if let Some(si) = sites.get(&pc) {
                 if let Some(adv) = self.try_site(inst, st, si)? {
+                    self.fill(inst, pc);
                     for k in 1..adv {
                         fr.labels[pc + k] = self.out.len();
                     }
@@ -292,6 +317,7 @@ impl<'a> Sim<'a> {
                 }
             }
             self.step(inst, st, pc, fr)?;
+            self.fill(inst, pc);
             pc += 1;
         }
         fr.labels[n] = self.out.len();
@@ -759,6 +785,7 @@ impl<'a> Sim<'a> {
         st.pop();
         let mut key = inst.key.clone();
         key.push(pc as u32);
+        let site_out = self.out.len();
         for a in &args {
             if matches!(a, E::Dead(_) | E::Callee(_) | E::Undef) {
                 self.f.escape(a);
@@ -825,7 +852,10 @@ impl<'a> Sim<'a> {
             argc: n as u32,
             sd_base: self.cur_sd(inst, pc) + 1,
             defs: defs_of(&ccode, &cplan),
+            site: site_out,
+            rpc: if inst.root { pc } else { inst.rpc },
         };
+        self.fill(inst, pc);
         let mut cst: Vec<E> = Vec::new();
         let mut cfr = Frame { labels: Vec::new(), jumps: Vec::new(), ends: Vec::new(), ret: RetKind::None };
         let r = self.sim_callee(&cinst, &mut cst, &mut cfr);

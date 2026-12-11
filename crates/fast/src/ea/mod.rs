@@ -4,13 +4,13 @@ mod sim;
 
 pub use prog::Prog;
 
-use super::inline::{copy_code, extend_layout, Expanded};
+use super::inline::{copy_code_inl, extend_layout, Expanded};
 use super::plan::{self, target_of};
-use overture_engine::bytecode::Op;
+use overture_engine::bytecode::{InlRow, Op};
 use overture_engine::object::ClosureKind;
 use overture_engine::string::JsStr;
 use sim::{retarget, Sim};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 fn intern(strs: &mut Vec<JsStr>, s: &JsStr) -> u32 {
     if let Some(i) = strs.iter().position(|x| x.units() == s.units()) {
@@ -219,7 +219,30 @@ pub fn run(prog: &Prog, idx: usize) -> Option<Expanded> {
     }
     let fn_layout = extend_layout(&code.fn_layout, sim.next_slot as usize);
     let moved: Vec<usize> = (0..=code.ops.len()).map(|p| if p < start { p } else { orig_base + p - start }).collect();
-    let new = copy_code(&code, ops, strs, sim.layouts.clone(), fn_layout, &moved);
+    let mut rows: Vec<InlRow> = Vec::new();
+    let mut extra: BTreeMap<u32, (u32, u32)> = BTreeMap::new();
+    extra.insert(start as u32, code.pos_at(start));
+    for (j, p) in sim.prov.iter().enumerate().take(sim.out.len()) {
+        let npc = (opt_base + j) as u32;
+        extra.insert(npc, code.pos_at(p.rpc as usize));
+        if p.site != u32::MAX {
+            let (line, col) = prog.all[p.idx as usize].pos_at(p.pc as usize);
+            rows.push(InlRow { pc: npc, fi: p.idx, line, col, site: (opt_base + p.site as usize) as u32 });
+        }
+    }
+    extra.insert(orig_base as u32, code.pos_at(start));
+    let mut new = copy_code_inl(&code, ops, strs, sim.layouts.clone(), fn_layout, &moved, rows);
+    for &(pc, line, col) in &new.positions {
+        extra.insert(pc, (line, col));
+    }
+    let mut positions: Vec<(u32, u32, u32)> = Vec::with_capacity(extra.len());
+    for (pc, (line, col)) in extra {
+        if positions.last().is_some_and(|l: &(u32, u32, u32)| l.1 == line && l.2 == col) {
+            continue;
+        }
+        positions.push((pc, line, col));
+    }
+    new.positions = positions;
     plan::build(&new)?;
     if dbg {
         overture_base::log::debug("ea", format_args!("ea {}: applied start={start} allocs={} guards={}", code.name.to_string(), sim.allocs, sim.gfn.len()));
