@@ -10,6 +10,12 @@ pub const MF_GETTER: u8 = 2;
 pub const MF_SETTER: u8 = 4;
 pub const MF_PRIVATE: u8 = 8;
 
+pub fn loop_value_below(ops: &[Op], try_pc: usize) -> usize {
+    let iter_close = matches!(ops.get(try_pc), Some(Op::TryStart(t)) if matches!(ops.get(*t as usize), Some(Op::IterCloseSilent)));
+    let after_step = try_pc > 0 && matches!(ops.get(try_pc - 1), Some(Op::ForOfNext(_) | Op::ForAwaitResult(_)));
+    usize::from(iter_close && after_step)
+}
+
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Op {
     Undefined,

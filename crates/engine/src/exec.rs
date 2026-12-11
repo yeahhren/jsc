@@ -912,7 +912,8 @@ pub fn step_slow(vm: &mut Vm, f: &mut Frame, code: &crate::bytecode::FuncCode) -
             }
         }
         Op::TryStart(t) => {
-            let h = crate::interp::TryHandler { target: *t, sp: f.stack.len(), env: f.env.clone() };
+            let sp = f.stack.len() - crate::bytecode::loop_value_below(&code.ops, f.pc - 1);
+            let h = crate::interp::TryHandler { target: *t, sp, env: f.env.clone() };
             f.handlers.push(h);
         }
         Op::TryEnd => {

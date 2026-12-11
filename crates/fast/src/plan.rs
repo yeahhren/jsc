@@ -761,7 +761,7 @@ pub fn build_with(code: &FuncCode, hints: &[u8]) -> Option<Plan> {
         }
         if let Op::TryStart(t) = op {
             let s = *t as usize;
-            let sd = nd as i32 + 1;
+            let sd = nd as i32 + 1 - overture_engine::bytecode::loop_value_below(&code.ops, pc) as i32;
             let outer = hs[pc].clone();
             max_depth = max_depth.max(sd as usize);
             if depth[s] == -1 {

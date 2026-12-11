@@ -2206,6 +2206,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 self.pads_done.push((ts, blk));
             }
             let Op::TryStart(t) = self.code.ops[ts] else { continue };
+            let below = overture_engine::bytecode::loop_value_below(&self.code.ops, ts);
             let sp = self.plan.depth[ts] as usize;
             self.b.switch_to_block(blk);
             if self.resumable && !matches!(self.code.ops.get(t as usize), Some(Op::Gosub(_)) | Some(Op::IterCloseSilent)) {
@@ -2240,6 +2241,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             let cnt = self.iconst32((self.plan.max_depth - sp) as i64);
             self.call("ov_f_cleanup", &[base, cnt]);
             let exc = self.exc();
+            let base = self.pos(sp - below);
             self.copy_val(base, exc);
             self.store_tag(exc, 0);
             let tb = self.target(t);
