@@ -148,6 +148,7 @@ define_options! {
     b3_cold_top: bool = true, "b3.cold-top", "Build the top-level script with compact generic paths outside its loops and skip inlining at its run-once call sites";
     b3_max_values: usize = 60000, "b3.max-values", "Largest b3 procedure in values before it is re-emitted with compact paths outside loops, then fully compact";
     b3_frame_regs: bool = true, "b3.frame-regs", "Keep b3 tier frame cells in registers and write the frame only around helper calls, inline caches and exits";
+    b3_forin_enum: bool = true, "b3.forin-enum", "Start for-in loops over plain objects from the property name enumerator cached on the shape, end them inline and read o[k] by the enumerator slot";
     b3_trust_types: bool = true, "b3.trust-types", "Skip b3 tier type guards the static plan or predictor marks as certain (a wrong prediction gives a wrong result instead of a bail)";
     b3_exit_count_for_flag: usize = 16, "b3.exit-flag", "Exits through one b3 OSR exit before the function is sent to its generic path on entry";
     ssa_dfg_int_range: bool = false, "ssa.dfg-int-range", "Run the ported DFG integer range optimization on the ssa graph";

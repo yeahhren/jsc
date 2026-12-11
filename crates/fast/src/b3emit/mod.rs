@@ -22,6 +22,7 @@ mod int;
 mod tni;
 mod hoist;
 mod exits;
+mod forin;
 pub(crate) mod ic_patch;
 mod regs;
 pub mod osr_exit;
@@ -5891,93 +5892,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 self.b.switch_to_block(cont);
                 self.stack[n - 1] = Opd::Mem;
             }
-            Op::ForInStart => {
-                let n = self.stack.len();
-                self.materialize(n - 1);
-                let a = self.pos(n - 1);
-                let (vm, exc) = (self.vm, self.exc());
-                let st = self.call("ov_f_forin_start", &[vm, a, exc]).unwrap();
-                let cont = self.blk();
-                self.b.ins().brif(st, self.unwind, &[], cont, &[]);
-                self.b.switch_to_block(cont);
-                self.stack[n - 1] = Opd::Mem;
-                if self.layout.is_some() && !self.resumable {
-                    let sp = self.call("ov_f_forin_state", &[a]).unwrap();
-                    let v = match self.forin_vars.get(&(n - 1)) {
-                        Some(v) => *v,
-                        None => {
-                            let v = self.b.declare_var(types::I64);
-                            self.forin_vars.insert(n - 1, v);
-                            v
-                        }
-                    };
-                    self.b.def_var(v, sp);
-                }
-            }
-            Op::ForInNext(t) => {
-                self.materialize_all();
-                let n = self.stack.len();
-                let it = self.pos(n - 1);
-                let dst = self.pos(n);
-                let (vm, exc) = (self.vm, self.exc());
-                let slow = self.blk();
-                let fin = self.blk();
-                if let (Some(v), Some(l)) = (self.forin_vars.get(&(n - 1)).copied(), self.layout) {
-                    use overture_engine::fast::{FI_HSHAPE, FI_INDEX, FI_KEYS, FI_LEN, FI_OBJ, FI_SHAPE, VM_FORIN_HINT};
-                    let sp = self.b.use_var(v);
-                    let c1 = self.blk();
-                    let c2 = self.blk();
-                    let c3 = self.blk();
-                    let c4 = self.blk();
-                    self.b.ins().brif(sp, c1, &[], slow, &[]);
-                    self.b.switch_to_block(c1);
-                    let idx = self.b.ins().load(types::I64, TRUSTED, sp, FI_INDEX);
-                    let len = self.b.ins().load(types::I64, TRUSTED, sp, FI_LEN);
-                    let more = self.b.ins().icmp(IntCC::UnsignedLessThan, idx, len);
-                    self.br(more, c2, slow);
-                    self.b.switch_to_block(c2);
-                    let ow = self.b.ins().load(types::I64, TRUSTED, sp, FI_OBJ);
-                    let o = self.obj_ptr(ow);
-                    let sh = self.b.ins().load(types::I64, TRUSTED, o, l.shape as i32);
-                    let want = self.b.ins().load(types::I64, TRUSTED, sp, FI_SHAPE);
-                    let same = self.b.ins().icmp(IntCC::Equal, sh, want);
-                    self.br(same, c3, slow);
-                    self.b.switch_to_block(c3);
-                    let dict = self.b.ins().load(types::I64, TRUSTED, o, l.dict as i32);
-                    self.b.ins().brif(dict, slow, &[], c4, &[]);
-                    self.b.switch_to_block(c4);
-                    let kp = self.b.ins().load(types::I64, TRUSTED, sp, FI_KEYS);
-                    let off = self.b.ins().ishl_imm(idx, 3);
-                    let ka = self.b.ins().iadd(kp, off);
-                    let kw = self.b.ins().load(types::I64, TRUSTED, ka, 0);
-                    let nx = self.b.ins().iadd_imm_s(idx, 1);
-                    self.b.ins().store(TRUSTED, nx, sp, FI_INDEX);
-                    self.b.ins().store(TRUSTED, kw, dst, 0);
-                    let hs = self.b.ins().load(types::I64, TRUSTED, sp, FI_HSHAPE);
-                    self.b.ins().store(TRUSTED, hs, vm, VM_FORIN_HINT);
-                    self.b.ins().store(TRUSTED, kw, vm, VM_FORIN_HINT + 8);
-                    self.b.ins().store(TRUSTED, idx, vm, VM_FORIN_HINT + 16);
-                    self.b.ins().jump(fin, &[]);
-                } else {
-                    self.b.ins().jump(slow, &[]);
-                }
-                self.b.switch_to_block(slow);
-                let st = self.call("ov_f_forin_next", &[vm, it, dst, exc]).unwrap();
-                let done = self.b.ins().icmp_imm(IntCC::Equal, st, 2);
-                let donep = self.blk();
-                let chk = self.blk();
-                let cont = self.blk();
-                self.b.ins().brif(done, donep, &[], chk, &[]);
-                self.b.switch_to_block(chk);
-                self.b.ins().brif(st, self.unwind, &[], cont, &[]);
-                self.b.switch_to_block(donep);
-                let tb = self.target(*t);
-                self.b.ins().jump(tb, &[]);
-                self.b.switch_to_block(cont);
-                self.b.ins().jump(fin, &[]);
-                self.b.switch_to_block(fin);
-                self.stack.push(Opd::Mem);
-            }
+            Op::ForInStart => self.emit_forin_start(),
+            Op::ForInNext(t) => self.emit_forin_next(*t),
             Op::HofElem(t) => {
                 let n = self.stack.len();
                 let borrowed = match self.stack[n - 2] {
