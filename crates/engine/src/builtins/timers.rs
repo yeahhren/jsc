@@ -67,6 +67,11 @@ pub fn host_init(vm: &mut Vm, host: &Obj) {
         vm.enqueue_tick_with(callback, &args[1..]);
         Ok(Value::Undefined)
     });
+    vm.def_fn(host, "ticksIdle", 0, |vm, _, _, _| Ok(Value::Bool(vm.timers.ticks.is_empty())));
+    vm.def_fn(host, "tickFront1", 2, |vm, _, args, _| {
+        vm.enqueue_tick1_front(arg(args, 0), arg(args, 1));
+        Ok(Value::Undefined)
+    });
     for (name, n) in [("tick0", 0usize), ("tick1", 1), ("tick2", 2), ("tick3", 3)] {
         vm.def_fn(host, name, n as u32 + 1, move |vm, _, args, _| {
             let callback = arg(args, 0);

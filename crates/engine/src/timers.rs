@@ -263,6 +263,11 @@ impl Vm {
         self.timers.ticks.push_back(Tick { callback, inline: [a, Value::Undefined, Value::Undefined], argc: 1, spill: Vec::new(), ctx });
     }
 
+    pub fn enqueue_tick1_front(&mut self, callback: Value, a: Value) {
+        let ctx = self.async_ctx.clone();
+        self.timers.ticks.push_front(Tick { callback, inline: [a, Value::Undefined, Value::Undefined], argc: 1, spill: Vec::new(), ctx });
+    }
+
     pub fn enqueue_tick2(&mut self, callback: Value, a: Value, b: Value) {
         let ctx = self.async_ctx.clone();
         self.timers.ticks.push_back(Tick { callback, inline: [a, b, Value::Undefined], argc: 2, spill: Vec::new(), ctx });

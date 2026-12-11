@@ -357,19 +357,32 @@ const B_HTTP10 = 1, B_CLOSE = 2, B_KEEPALIVE = 4, B_UPGRADE = 8, B_EXPECT = 16, 
 const B_LEGACY = B_HTTP10 | B_HTTP20 | B_HTTP09;
 const EV_HEAD = 16, EV_BODY = 32, EV_END = 64, EV_ERROR = 128, EV_UPGRADE = 256;
 const httpEndOp = __host.httpEnd;
-const tick1 = __host.tick1;
+const tick1 = __host.tick1, ticksIdle = __host.ticksIdle, tickFront1 = __host.tickFront1;
 
 const S_KA = 256, S_FLUSHED = 512, S_CLOSED = 1024, S_SENT = 2048, W_MAT = 4096, W_LEND = 8192, S_QUEUED = 16384, S_HELDEND = 32768, S_LINES = 65536, S_SNAPL = 131072, F_RENDER = 255;
 function linesOf(res, hf) { return (hf & S_LINES) !== 0 ? res._hsnap : (hf & S_SNAPL) !== 0 ? res._hsnap[0] : null; }
 const eeEmit = EventEmitter.prototype.emit;
 
-function finishNT1(res) { tick1(finishNT2, res); }
-function finishNT2(res) {
+function finishNT(res) {
+  const cb = res._endCb;
+  if (cb !== null) { res._endCb = null; cb(); }
   const st = res._conn;
-  if (st !== null && st.cur === res) advance(st, res);
-  if ((res._hflags & S_CLOSED) === 0) tick1(emitCloseNT, res);
-  const ev = res._events;
-  if (ev === undefined || ev.finish !== undefined || res.emit !== eeEmit) res.emit("finish");
+  if ((res._hflags & S_CLOSED) !== 0 || !ticksIdle()) {
+    if ((res._hflags & S_CLOSED) === 0) tick1(emitCloseNT, res);
+    if (st !== null && st.cur === res) advance(st, res);
+    const ev = res._events;
+    if (ev === undefined || ev.finish !== undefined || res.emit !== eeEmit) res.emit("finish");
+    return;
+  }
+  let ok = false;
+  try {
+    if (st !== null && st.cur === res) advance(st, res);
+    const ev = res._events;
+    if (ev === undefined || ev.finish !== undefined || res.emit !== eeEmit) res.emit("finish");
+    ok = true;
+  } finally {
+    if (ok && ticksIdle()) emitCloseNT(res); else tickFront1(emitCloseNT, res);
+  }
 }
 function emitCloseNT(res) {
   const f = res._hflags;
@@ -555,12 +568,12 @@ class ServerResponse extends OutgoingMessage {
     const ka = kt ? Math.floor(kt / 1000) : -1;
     this.finished = true;
     if (!lazy) { s.ending = true; s.finalCalled = true; s.finished = true; }
-    if (cb !== undefined && typeof cb === "function") this.once("finish", cb);
-    const ev = this._events;
-    if (ev !== undefined && ev.prefinish !== undefined) this.emit("prefinish");
+    if (typeof cb === "function") this._endCb = cb;
     if ((hf & S_QUEUED) !== 0) {
       st.held.get(this).push(httpEndOp(-1, this.statusCode, this.statusMessage, lines, chunk, flags, ka), null);
       this._hflags |= S_HELDEND;
+      const ev = this._events;
+      if (ev !== undefined && ev.prefinish !== undefined) this.emit("prefinish");
       return this;
     }
     const sk = this._sk;
@@ -582,7 +595,9 @@ class ServerResponse extends OutgoingMessage {
         }
       } else if (!sock.destroyed && !sock.writableEnded) sock.write(httpEndOp(-1, this.statusCode, this.statusMessage, lines, chunk, flags, ka));
     }
-    tick1(finishNT1, this);
+    tick1(finishNT, this);
+    const ev = this._events;
+    if (ev !== undefined && ev.prefinish !== undefined) this.emit("prefinish");
     return this;
   }
   _endSlow(chunk, enc, cb) {
@@ -593,6 +608,7 @@ class ServerResponse extends OutgoingMessage {
 }
 ServerResponse.prototype._hflags = 0;
 ServerResponse.prototype._sk = undefined;
+ServerResponse.prototype._endCb = null;
 ServerResponse.prototype._conn = null;
 ServerResponse.prototype._srv = null;
 ServerResponse.prototype._headers = EMPTY_MAP;
@@ -701,7 +717,7 @@ function assign(st, res) {
   const f = res._hflags;
   res._hflags = f & ~(S_QUEUED | S_HELDEND);
   for (let i = 0; i < parts.length; i += 2) res._writeRaw(parts[i], parts[i + 1]);
-  if ((f & S_HELDEND) !== 0) tick1(finishNT1, res);
+  if ((f & S_HELDEND) !== 0) tick1(finishNT, res);
 }
 
 const PARSE_MESSAGES = {
