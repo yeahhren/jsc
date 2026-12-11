@@ -10,13 +10,11 @@ use crate::procedure::Procedure;
 use crate::types::Type;
 use crate::value::{BlockId, ValueId};
 use std::collections::{HashMap, HashSet};
-use std::time::{Duration, Instant};
 
 const ITERATION_LIMIT: usize = 8;
 const NODE_LIMIT: usize = 60_000;
 const NODE_GROWTH: usize = 8;
 const MATCH_LIMIT: usize = 4_000;
-const TIME_BUDGET: Duration = Duration::from_millis(30);
 const MAX_DEPTH: u32 = 6;
 const SITE_BUDGET: usize = 2_000;
 
@@ -111,7 +109,7 @@ impl Builder {
     }
 }
 
-fn saturate(graph: &mut EGraph, start: Instant) {
+fn saturate(graph: &mut EGraph) {
     let node_limit = (graph.node_count * NODE_GROWTH + 1_000).min(NODE_LIMIT);
     for _ in 0..ITERATION_LIMIT {
         let classes = graph.class_ids();
@@ -140,7 +138,7 @@ fn saturate(graph: &mut EGraph, start: Instant) {
         graph.fold_constants();
         graph.rebuild();
         changed |= graph.node_count != nodes_before;
-        if !changed || graph.node_count > node_limit || start.elapsed() > TIME_BUDGET {
+        if !changed || graph.node_count > node_limit {
             break;
         }
     }
@@ -383,7 +381,6 @@ pub fn egraph_rule_names() -> impl Iterator<Item = &'static str> {
 }
 
 pub fn rewrite_with_egraph(proc: &mut Procedure) -> bool {
-    let start = Instant::now();
     let dominators = proc.dominators();
     let order = dominators.pre_order();
     let slots = proc.num_value_slots();
@@ -401,7 +398,7 @@ pub fn rewrite_with_egraph(proc: &mut Procedure) -> bool {
         return false;
     }
     builder.graph.rebuild();
-    saturate(&mut builder.graph, start);
+    saturate(&mut builder.graph);
     let graph = std::mem::replace(&mut builder.graph, EGraph::new());
     let pure = std::mem::take(&mut builder.pure);
     let mut users = vec![0u32; proc.num_value_slots()];
