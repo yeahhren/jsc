@@ -22,7 +22,7 @@ mod intl;
 pub(crate) mod lean;
 mod iterator;
 mod iterator_helpers;
-mod json;
+pub(crate) mod json;
 pub mod math;
 pub(crate) mod number;
 pub(crate) mod object;

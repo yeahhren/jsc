@@ -2,7 +2,6 @@ use crate::object::Obj;
 use crate::string::JsStr;
 use crate::symbol::Symbol;
 use num_bigint::BigInt as Big;
-use std::mem::ManuallyDrop;
 
 pub type JsResult<T> = Result<T, Value>;
 
@@ -23,6 +22,7 @@ pub const BIG_OFF: u64 = 0;
 pub const INT_HI: u64 = 0xFFF8_0001;
 pub const INT_BASE: u64 = INT_HI << 32;
 
+#[derive(Clone, Copy)]
 #[repr(transparent)]
 pub struct Value(u64);
 
@@ -62,9 +62,7 @@ impl Value {
 
     #[inline(always)]
     pub fn Str(s: JsStr) -> Value {
-        let w = s.word();
-        std::mem::forget(s);
-        Value(w)
+        Value(s.word())
     }
 
     #[inline(always)]
@@ -178,11 +176,6 @@ impl Value {
     }
 
     #[inline(always)]
-    pub fn is_refcounted(&self) -> bool {
-        self.tag().wrapping_sub(T_STR) < 3
-    }
-
-    #[inline(always)]
     pub fn as_num(&self) -> Option<f64> {
         if self.is_num() {
             Some(self.num_unchecked())
@@ -285,34 +278,6 @@ impl Value {
             View::Obj(o) => !o.is_html_dda(),
             View::Sym(_) => true,
         }
-    }
-}
-
-impl Clone for Value {
-    #[inline(always)]
-    fn clone(&self) -> Value {
-        if self.tag() == T_STR {
-            unsafe {
-                let _ = ManuallyDrop::new((*(self as *const Value as *const JsStr)).clone());
-            }
-        }
-        Value(self.0)
-    }
-}
-
-impl Drop for Value {
-    #[inline(always)]
-    fn drop(&mut self) {
-        if self.tag() == T_STR {
-            self.drop_slow();
-        }
-    }
-}
-
-impl Value {
-    #[inline(never)]
-    fn drop_slow(&mut self) {
-        unsafe { std::ptr::drop_in_place(self as *mut Value as *mut JsStr) }
     }
 }
 

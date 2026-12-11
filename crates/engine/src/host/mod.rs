@@ -166,6 +166,7 @@ impl HostLoop {
             p.trace(t);
         }
         self.io.trace(t);
+        self.http_names.trace(t);
         for s in self.slots.values() {
             match s {
                 Slot::Promise(p, c) => {

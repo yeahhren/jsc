@@ -203,7 +203,7 @@ pub fn number_to_jsstr(n: f64) -> JsStr {
 }
 
 thread_local! {
-    static SMALL_INTS: Vec<JsStr> = (0..1024).map(fmt_int).collect();
+    static SMALL_INTS: Vec<JsStr> = (0..1024).map(|i| fmt_int(i).perm()).collect();
 }
 
 pub fn int_to_jsstr(v: i64) -> JsStr {
@@ -541,7 +541,7 @@ pub const TYPEOF_NAMES: [&str; 8] = ["undefined", "object", "boolean", "number",
 pub fn typeof_table() -> *const Value {
     thread_local! {
         static TABLE: &'static [Value] = Box::leak(
-            TYPEOF_NAMES.iter().map(|n| Value::Str(crate::string::JsStr::intern(&n.encode_utf16().collect::<Vec<u16>>()))).collect::<Vec<_>>().into_boxed_slice(),
+            TYPEOF_NAMES.iter().map(|n| Value::Str(crate::string::JsStr::intern(&n.encode_utf16().collect::<Vec<u16>>()).perm())).collect::<Vec<_>>().into_boxed_slice(),
         );
     }
     TABLE.with(|t| t.as_ptr())

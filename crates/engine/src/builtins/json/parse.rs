@@ -36,6 +36,16 @@ thread_local! {
     static KEY_CACHE: RefCell<Vec<Option<(Box<[u16]>, PropKey)>>> = RefCell::new((0..128).map(|_| None).collect());
 }
 
+pub(crate) fn trace_caches(t: &mut dyn crate::gc::trace::Tracer) {
+    let _ = KEY_CACHE.try_with(|c| {
+        if let Ok(c) = c.try_borrow() {
+            for (_, k) in c.iter().flatten() {
+                crate::gc::trace::Trace::trace(k, t);
+            }
+        }
+    });
+}
+
 fn cached_key<T: Unit>(units: &[T]) -> PropKey {
     let n = units.len();
     if n == 0 || n > 32 {
@@ -378,7 +388,7 @@ fn internalize(vm: &mut Vm, holder: &Obj, key: PropKey, reviver: &Value, rec: &R
                 revive_property(vm, o, PropKey::Index(i), reviver, child.unwrap_or(&Rec::none()))?;
             }
         } else {
-            let mut keys = Vec::new();
+            let mut keys = crate::gc::root::Rooted::new(Vec::<PropKey>::new());
             for k in vm.own_keys(o)? {
                 if !k.is_symbol() && vm.get_own_property(o, &k)?.is_some_and(|p| p.enumerable()) {
                     keys.push(k);
@@ -448,8 +458,10 @@ impl crate::gc::trace::Trace for Rec {
     fn trace(&self, t: &mut dyn crate::gc::trace::Tracer) {
         if let Some(d) = &self.0 {
             d.value.trace(t);
+            d.source.trace(t);
             d.elements.trace(t);
-            for (_, r) in d.entries.iter() {
+            for (k, r) in d.entries.iter() {
+                k.trace(t);
                 r.trace(t);
             }
         }

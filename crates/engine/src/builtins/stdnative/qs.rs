@@ -417,7 +417,7 @@ fn stringify(vm: &mut Vm, _: &Value, args: &[Value], _: Option<&Obj>) -> JsResul
     }
     let sep: Vec<u16> = arg(args, 1).as_str().map(|s| s.units().to_vec()).unwrap_or_else(|| vec![b'&' as u16]);
     let eq: Vec<u16> = arg(args, 2).as_str().map(|s| s.units().to_vec()).unwrap_or_else(|| vec![b'=' as u16]);
-    let mut keys: Vec<PropKey> = Vec::new();
+    let mut keys = crate::gc::root::Rooted::new(Vec::<PropKey>::new());
     for key in vm.own_keys(&obj)? {
         if key.is_symbol() {
             continue;

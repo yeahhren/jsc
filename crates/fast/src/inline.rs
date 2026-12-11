@@ -440,6 +440,7 @@ pub(super) fn extend_layout(base: &ScopeLayout, extra: usize) -> Rc<ScopeLayout>
         names.push(JsStr::from("$sr"));
         tdz.push(false);
     }
+    overture_engine::bytecode::perm_strs(&names);
     Rc::new(ScopeLayout { konst: base.konst.clone(), names, tdz, var_scope: base.var_scope })
 }
 
@@ -533,7 +534,7 @@ pub(super) fn copy_code(c: &FuncCode, ops: Vec<Op>, strs: Vec<JsStr>, layouts: V
 pub(super) fn copy_code_inl(c: &FuncCode, mut ops: Vec<Op>, strs: Vec<JsStr>, layouts: Vec<Rc<ScopeLayout>>, fn_layout: Rc<ScopeLayout>, newpc: &[usize], extra: Vec<InlRow>) -> FuncCode {
     elide_jumps(&mut ops);
     let inl = remap_inl(c, newpc, ops.len(), extra);
-    FuncCode {
+    let code = FuncCode {
         name: c.name.clone(),
         ops,
         strs,
@@ -566,7 +567,9 @@ pub(super) fn copy_code_inl(c: &FuncCode, mut ops: Vec<Op>, strs: Vec<JsStr>, la
         ctor_cap: Cell::new(0),
         hot: Cell::new(0),
         selfhost: c.selfhost,
-    }
+    };
+    code.perm_strs();
+    code
 }
 
 enum Rw {

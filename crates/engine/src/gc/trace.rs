@@ -213,6 +213,12 @@ impl Trace for Class {
             Class::BigInt(b) => b.trace(t),
             Class::String(s) => s.trace(t),
             Class::Symbol(s) => s.trace(t),
+            Class::RegExp(r) => r.source.trace(t),
+            Class::Namespace(n) => {
+                for (k, _) in n.names.iter() {
+                    k.trace(t);
+                }
+            }
             Class::Ordinary
             | Class::Array
             | Class::Error(_)
@@ -220,8 +226,6 @@ impl Trace for Class {
             | Class::Number(_)
             | Class::Date(_)
             | Class::Arguments
-            | Class::RegExp(_)
-            | Class::Namespace(_)
             | Class::ArrayBuffer(_) => {}
         }
     }
@@ -247,6 +251,7 @@ impl Trace for Closure {
 
 impl Trace for ClassField {
     fn trace(&self, t: &mut dyn Tracer) {
+        self.key.trace(t);
         self.init.trace(t);
     }
 }
@@ -325,6 +330,23 @@ impl<T: Trace + ?Sized> Trace for Box<T> {
     }
 }
 
+impl<T: Trace, S> Trace for std::collections::HashSet<T, S> {
+    fn trace(&self, t: &mut dyn Tracer) {
+        for x in self {
+            x.trace(t);
+        }
+    }
+}
+
+impl<K: Trace, V: Trace, S> Trace for std::collections::HashMap<K, V, S> {
+    fn trace(&self, t: &mut dyn Tracer) {
+        for (k, v) in self {
+            k.trace(t);
+            v.trace(t);
+        }
+    }
+}
+
 impl<T: Trace> Trace for std::collections::VecDeque<T> {
     fn trace(&self, t: &mut dyn Tracer) {
         for x in self {
@@ -352,7 +374,34 @@ impl<A: Trace, B: Trace, C: Trace, D: Trace> Trace for (A, B, C, D) {
 
 impl Trace for crate::string::JsStr {
     #[inline]
-    fn trace(&self, _t: &mut dyn Tracer) {}
+    fn trace(&self, t: &mut dyn Tracer) {
+        trace_word(t, self.word());
+    }
+}
+
+macro_rules! trace_leaf {
+    ($($t:ty),*) => {
+        $(impl Trace for $t {
+            #[inline]
+            fn trace(&self, _t: &mut dyn Tracer) {}
+        })*
+    };
+}
+
+trace_leaf!(bool, u8, u16, u32, u64, usize, i32, i64, f64);
+
+impl<T: Trace + ?Sized> Trace for std::mem::ManuallyDrop<T> {
+    #[inline]
+    fn trace(&self, t: &mut dyn Tracer) {
+        (**self).trace(t);
+    }
+}
+
+impl<T: Trace> Trace for std::cell::Cell<T> {
+    #[inline]
+    fn trace(&self, t: &mut dyn Tracer) {
+        unsafe { (*self.as_ptr()).trace(t) }
+    }
 }
 
 impl Trace for crate::elems::Elems {

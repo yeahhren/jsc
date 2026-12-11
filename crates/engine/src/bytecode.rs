@@ -241,8 +241,15 @@ pub struct ScopeLayout {
     pub var_scope: bool,
 }
 
+pub fn perm_strs(v: &[JsStr]) {
+    for s in v {
+        crate::gc::root::perm(s.word());
+    }
+}
+
 impl ScopeLayout {
     pub fn new(names: Vec<JsStr>, tdz: Vec<bool>, konst: Vec<u8>) -> Rc<ScopeLayout> {
+        perm_strs(&names);
         Rc::new(ScopeLayout { names, tdz, konst, var_scope: false })
     }
 
@@ -251,6 +258,7 @@ impl ScopeLayout {
     }
 
     pub fn function(names: Vec<JsStr>, tdz: Vec<bool>, konst: Vec<u8>) -> Rc<ScopeLayout> {
+        perm_strs(&names);
         Rc::new(ScopeLayout { names, tdz, konst, var_scope: true })
     }
 }
@@ -307,6 +315,21 @@ pub struct InlRow {
 }
 
 impl FuncCode {
+    pub fn perm_strs(&self) {
+        crate::gc::root::perm(self.name.word());
+        perm_strs(&self.strs);
+        for t in &self.templates {
+            perm_strs(&t.raw);
+            for c in t.cooked.iter().flatten() {
+                crate::gc::root::perm(c.word());
+            }
+        }
+        for l in &self.layouts {
+            perm_strs(&l.names);
+        }
+        perm_strs(&self.fn_layout.names);
+    }
+
     pub fn inl_at(&self, pc: usize) -> Option<&InlRow> {
         let i = self.inl.binary_search_by_key(&(pc as u32), |r| r.pc).ok()?;
         self.inl.get(i)

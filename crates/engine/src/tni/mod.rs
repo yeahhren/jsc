@@ -312,9 +312,7 @@ pub fn number(x: f64) -> Value {
 
 #[inline(always)]
 pub(crate) fn out(v: Value) -> u64 {
-    let b = v.to_bits();
-    std::mem::forget(v);
-    b
+    v.to_bits()
 }
 
 #[cold]

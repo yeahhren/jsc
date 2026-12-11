@@ -429,7 +429,7 @@ impl Elems {
     #[inline]
     pub fn set(&mut self, i: usize, v: Value) {
         self.adapt(&v);
-        drop(self.write(i, v));
+        self.write(i, v);
     }
 
     pub fn f64s(&self) -> Option<&[f64]> {

@@ -618,6 +618,7 @@ pub fn init(vm: &mut Vm, proto: &Obj) {
 impl Trace for MatchIter {
     fn trace(&self, t: &mut dyn Tracer) {
         self.matcher.trace(t);
+        self.input.trace(t);
     }
 }
 

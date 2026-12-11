@@ -217,6 +217,23 @@ pub fn compile_module(source: &str, origin: Rc<str>) -> CResult<ModuleCode> {
     };
     let code = c.module_function(&ret.program)?;
     let has_tla = code.ops.iter().any(|o| matches!(o, Op::Await | Op::GetAsyncIterator | Op::ForAwaitNext));
+    for s in a.requests.iter().chain(a.request_type.iter().flatten()).chain(a.ns_imports.iter().map(|x| &x.1)) {
+        crate::gc::root::perm(s.word());
+    }
+    for (x, y) in a.local_exports.iter() {
+        crate::gc::root::perm(x.word());
+        crate::gc::root::perm(y.word());
+    }
+    for n in a.named_imports.iter() {
+        crate::gc::root::perm(n.name.word());
+        crate::gc::root::perm(n.local.word());
+    }
+    for e in a.indirect_exports.iter() {
+        crate::gc::root::perm(e.export.word());
+        if let Some(n) = &e.name {
+            crate::gc::root::perm(n.word());
+        }
+    }
     Ok(ModuleCode {
         code,
         requests: a.requests,

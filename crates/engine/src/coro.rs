@@ -253,10 +253,7 @@ pub unsafe extern "C" fn ov_r_try(rec: *mut CoRec, k: u32) -> usize {
 #[no_mangle]
 pub unsafe extern "C" fn ov_r_val(rec: *mut CoRec, dst: *mut Value) {
     let v = std::mem::replace(&mut (*rec).val, Value::Undefined);
-    if dst.is_null() {
-        drop(v);
-    } else {
-        std::ptr::drop_in_place(dst);
+    if !dst.is_null() {
         std::ptr::write(dst, v);
     }
 }

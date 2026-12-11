@@ -128,6 +128,50 @@ impl<T: Trace + 'static> DerefMut for Rooted<T> {
     }
 }
 
+pub struct RootedIter<T: Trace + Clone + 'static> {
+    r: Rooted<Vec<T>>,
+    i: usize,
+}
+
+impl<T: Trace + Clone + 'static> Iterator for RootedIter<T> {
+    type Item = T;
+
+    fn next(&mut self) -> Option<T> {
+        let x = self.r.get(self.i).cloned();
+        self.i += 1;
+        x
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let n = self.r.len().saturating_sub(self.i);
+        (n, Some(n))
+    }
+}
+
+impl<T: Trace + Clone + 'static> IntoIterator for Rooted<Vec<T>> {
+    type Item = T;
+    type IntoIter = RootedIter<T>;
+
+    fn into_iter(self) -> RootedIter<T> {
+        RootedIter { r: self, i: 0 }
+    }
+}
+
+impl<'a, T: Trace + 'static> IntoIterator for &'a Rooted<Vec<T>> {
+    type Item = &'a T;
+    type IntoIter = std::slice::Iter<'a, T>;
+
+    fn into_iter(self) -> std::slice::Iter<'a, T> {
+        self.iter()
+    }
+}
+
+impl<T: Trace + 'static> Default for Rooted<Vec<T>> {
+    fn default() -> Self {
+        Rooted::new(Vec::new())
+    }
+}
+
 pub struct Held(*const ());
 
 impl Held {

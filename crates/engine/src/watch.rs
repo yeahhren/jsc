@@ -568,8 +568,12 @@ pub fn trace(t: &mut dyn Tracer) {
     REG.with(|r| {
         let r = r.borrow();
         for s in r.sets.iter().filter(|s| s.live) {
-            for (o, _) in &s.conds {
+            for (o, c) in &s.conds {
                 o.trace(t);
+                match c {
+                    Cond::Present(k, _) | Cond::Absent(k) | Cond::Equals(k, _) => k.trace(t),
+                    Cond::Proto(_) => {}
+                }
             }
         }
     });

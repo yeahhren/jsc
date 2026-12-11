@@ -493,10 +493,6 @@ unsafe fn pin_key(c: &mut PropCache, k: &Value) {
     if c.to == k.to_bits() as usize {
         return;
     }
-    if c.to != 0 {
-        drop(Value::from_bits(c.to as u64));
-    }
-    std::mem::forget(k.clone());
     crate::gc::root::perm(k.to_bits());
     c.to = k.to_bits() as usize;
 }
@@ -880,7 +876,7 @@ pub unsafe extern "C" fn ov_f_objspread(vm: *mut Vm, base: *mut Value, exc: *mut
         View::Obj(o) => (*vm).copy_data_properties(o, &*base.add(1), &[]),
         _ => Ok(()),
     };
-    drop(take(base.add(1)));
+    take(base.add(1));
     match r {
         Ok(()) => 0,
         Err(e) => {
@@ -926,7 +922,7 @@ pub unsafe extern "C" fn ov_f_getelem_ic(vm: *mut Vm, base: *mut Value, exc: *mu
     }
     if let (View::Obj(o), View::Str(k)) = ((&*base).view(), (&*base.add(1)).view()) {
         if let Some(v) = crate::objops::forin_hint(&*vm, o, k) {
-            drop(take(base.add(1)));
+            take(base.add(1));
             std::ptr::drop_in_place(base);
             std::ptr::write(base, v);
             return 0;
@@ -934,7 +930,7 @@ pub unsafe extern "C" fn ov_f_getelem_ic(vm: *mut Vm, base: *mut Value, exc: *mu
     }
     if let (View::Obj(_), View::Str(k)) = ((&*base).view(), (&*base.add(1)).view()) {
         if let Some(r) = crate::poly_ic::get_word(vm, &*base, k) {
-            drop(take(base.add(1)));
+            take(base.add(1));
             std::ptr::drop_in_place(base);
             std::ptr::write(base, Value::Undefined);
             return done(r, base, exc);
@@ -943,13 +939,13 @@ pub unsafe extern "C" fn ov_f_getelem_ic(vm: *mut Vm, base: *mut Value, exc: *mu
     if let (View::Obj(o), View::Str(k)) = ((&*base).view(), (&*base.add(1)).view()) {
         let key = PropKey::from_jsstr(k.clone());
         if let Some(v) = dict_chain_get(o, &key) {
-            drop(take(base.add(1)));
+            take(base.add(1));
             std::ptr::drop_in_place(base);
             std::ptr::write(base, v);
             return 0;
         }
         if let Some(r) = crate::poly_ic::get_key(vm, &*base, &key, Some(k)) {
-            drop(take(base.add(1)));
+            take(base.add(1));
             std::ptr::drop_in_place(base);
             std::ptr::write(base, Value::Undefined);
             return done(r, base, exc);
@@ -1010,7 +1006,7 @@ pub unsafe extern "C" fn ov_f_setelem_ic(vm: *mut Vm, ctx: *const FastCtx, base:
     if let (View::Obj(_), View::Str(k)) = ((&*base).view(), (&*base.add(1)).view()) {
         if let Some(r) = crate::poly_ic::set_word(vm, &*base, k, &*base.add(2)) {
             let v = take(base.add(2));
-            drop(take(base.add(1)));
+            take(base.add(1));
             std::ptr::drop_in_place(base);
             std::ptr::write(base, Value::Undefined);
             return done(r.map(|_| v), base, exc);
@@ -1020,14 +1016,14 @@ pub unsafe extern "C" fn ov_f_setelem_ic(vm: *mut Vm, ctx: *const FastCtx, base:
         let key = PropKey::from_jsstr(k.clone());
         if dict_store(o, &key, base.add(2)) {
             let v = take(base.add(2));
-            drop(take(base.add(1)));
+            take(base.add(1));
             std::ptr::drop_in_place(base);
             std::ptr::write(base, v);
             return 0;
         }
         if let Some(r) = crate::poly_ic::set_key(vm, &*base, &key, Some(k), &*base.add(2), code(ctx).strict) {
             let v = take(base.add(2));
-            drop(take(base.add(1)));
+            take(base.add(1));
             std::ptr::drop_in_place(base);
             std::ptr::write(base, Value::Undefined);
             return done(r.map(|_| v), base, exc);

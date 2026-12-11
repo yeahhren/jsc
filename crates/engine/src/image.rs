@@ -162,7 +162,7 @@ fn func_out(c: &FuncCode, t: &Text) -> WireFunc {
 }
 
 fn func_in(w: WireFunc, source: &Rc<str>, origin: &Rc<str>) -> Rc<FuncCode> {
-    Rc::new(FuncCode {
+    let code = Rc::new(FuncCode {
         name: JsStr::new(w.name),
         ops: w.ops,
         strs: w.strs.into_iter().map(|u| JsStr::new(u).atomize()).collect(),
@@ -199,7 +199,9 @@ fn func_in(w: WireFunc, source: &Rc<str>, origin: &Rc<str>) -> Rc<FuncCode> {
         ctor_cap: Cell::new(0),
         hot: Cell::new(0),
         selfhost: w.selfhost,
-    })
+    });
+    code.perm_strs();
+    code
 }
 
 fn pack_positions(p: &[(u32, u32, u32)]) -> Vec<(u32, u32, u32)> {

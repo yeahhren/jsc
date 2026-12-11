@@ -22,6 +22,21 @@ thread_local! {
     static NAMES: std::cell::UnsafeCell<[(usize, usize, std::mem::ManuallyDrop<Option<PropKey>>); NAME_SLOTS]> = const { std::cell::UnsafeCell::new([const { (0, 0, std::mem::ManuallyDrop::new(None)) }; NAME_SLOTS]) };
 }
 
+pub(crate) fn trace_caches(t: &mut dyn crate::gc::trace::Tracer) {
+    use crate::gc::trace::Trace;
+    let _ = ATOM_MEMO.try_with(|m| unsafe {
+        for e in (*m.get()).iter().flatten() {
+            e.0.trace(t);
+            e.1.trace(t);
+        }
+    });
+    let _ = NAMES.try_with(|n| unsafe {
+        for e in (*n.get()).iter() {
+            e.2.trace(t);
+        }
+    });
+}
+
 #[derive(Clone)]
 pub enum PropKey {
     Index(u32),
@@ -105,7 +120,9 @@ impl PropKey {
 
     pub fn name(s: &str) -> PropKey {
         if s.is_empty() || s.len() > 64 || !s.is_ascii() {
-            return PropKey::from_jsstr(JsStr::from(s));
+            let k = PropKey::from_jsstr(JsStr::from(s));
+            k.make_perm();
+            return k;
         }
         let p = s.as_ptr() as usize;
         let h = ((p >> 3) ^ (p >> 11) ^ s.len()) & (NAME_SLOTS - 1);
@@ -119,6 +136,7 @@ impl PropKey {
                 }
             }
             let k = PropKey::from_jsstr(JsStr::from(s));
+            k.make_perm();
             if let PropKey::Str(_) = &k {
                 std::mem::ManuallyDrop::drop(&mut e.2);
                 e.2 = std::mem::ManuallyDrop::new(Some(k.clone()));

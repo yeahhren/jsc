@@ -243,10 +243,10 @@ impl Vm {
                 return Ok(self.forin_obj(state));
             }
         }
-        let mut keys: Vec<JsStr> = Vec::new();
+        let mut keys = crate::gc::root::Rooted::new(Vec::<JsStr>::new());
         let obj = if v.is_nullish() { self.new_object() } else { self.to_object(v)? };
         if !v.is_nullish() {
-            let mut seen: rustc_hash::FxHashSet<PropKey> = rustc_hash::FxHashSet::default();
+            let mut seen = crate::gc::root::Rooted::new(rustc_hash::FxHashSet::<PropKey>::default());
             let mut cur = Some(obj.clone());
             while let Some(o) = cur {
                 let barren = {
@@ -274,7 +274,7 @@ impl Vm {
                 cur = self.get_prototype_of(&o)?;
             }
         }
-        let state = ForInState::new(obj, keys, None);
+        let state = ForInState::new(obj, keys.into_inner(), None);
         Ok(self.forin_obj(state))
     }
 
@@ -472,6 +472,10 @@ impl Vm {
 impl Trace for ForInState {
     fn trace(&self, t: &mut dyn Tracer) {
         self.obj.trace(t);
+        self.keys.trace(t);
+        if let Some(c) = &self.cached {
+            c.trace(t);
+        }
     }
 }
 

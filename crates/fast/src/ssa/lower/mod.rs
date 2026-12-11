@@ -306,39 +306,9 @@ impl<'a, 'b> Lower<'a, 'b> {
         self.b.ins().icmp_imm(IntCC::Equal, t, T_STR as i64)
     }
 
-    fn retain(&mut self, v: Value) {
-        let c = self.rc_test(v);
-        let yes = self.b.create_block();
-        let cont = self.b.create_block();
-        self.b.set_cold_block(yes);
-        self.b.ins().brif(c, yes, &[], cont, &[]);
-        self.b.switch_to_block(yes);
-        let p = self.b.ins().band_imm(v, PTR_MASK as i64);
-        heap::retain_ptr(&mut self.b, p);
-        self.b.ins().jump(cont, &[]);
-        self.b.switch_to_block(cont);
-    }
+    fn retain(&mut self, _v: Value) {}
 
-    fn release(&mut self, v: Value) {
-        let c = self.rc_test(v);
-        let yes = self.b.create_block();
-        let last = self.b.create_block();
-        let dec = self.b.create_block();
-        let cont = self.b.create_block();
-        self.b.set_cold_block(yes);
-        self.b.set_cold_block(last);
-        self.b.ins().brif(c, yes, &[], cont, &[]);
-        self.b.switch_to_block(yes);
-        let p = self.b.ins().band_imm(v, PTR_MASK as i64);
-        heap::release_ptr(&mut self.b, p, last, dec, cont);
-        self.b.switch_to_block(last);
-        let tmp = self.tmp;
-        let a0 = self.addr(tmp, 0);
-        self.st(v, a0, 0);
-        self.call("ov_f_drop", &[a0]);
-        self.b.ins().jump(cont, &[]);
-        self.b.switch_to_block(cont);
-    }
+    fn release(&mut self, _v: Value) {}
 
     fn obj_ptr(&mut self, w: Value) -> Value {
         let vm = self.vm;

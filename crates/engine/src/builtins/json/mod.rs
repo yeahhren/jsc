@@ -1,4 +1,4 @@
-mod parse;
+pub(crate) mod parse;
 pub mod raw;
 pub(crate) mod stringify;
 

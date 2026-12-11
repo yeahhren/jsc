@@ -581,6 +581,7 @@ pub unsafe fn mega_put(op: Op, pk: usize, khash: u64, key: &PropKey, e: &Ent) {
 
 unsafe fn site<'a>(c: &mut PropCache, key: &PropKey) -> &'a mut Site {
     if c.poly == 0 {
+        key.make_perm();
         let s = Box::new(Site {
             n: 0,
             ents: [EMPTY_ENT; POLY],
@@ -970,6 +971,28 @@ thread_local! {
     static WORDS: Cell<*mut WordEnt> = const { Cell::new(std::ptr::null_mut()) };
 }
 
+pub(crate) fn trace_caches(t: &mut dyn crate::gc::trace::Tracer) {
+    use crate::gc::trace::Trace;
+    let _ = WORDS.try_with(|m| {
+        let p = m.get();
+        if p.is_null() {
+            return;
+        }
+        for i in 0..1usize << WORD_BITS {
+            unsafe { (*p.add(i)).key.trace(t) };
+        }
+    });
+    let _ = MEGA.try_with(|m| {
+        let p = m.get();
+        if p.is_null() {
+            return;
+        }
+        for i in 0..1usize << MEGA_BITS {
+            unsafe { (*p.add(i)).key.trace(t) };
+        }
+    });
+}
+
 fn word_table() -> *mut WordEnt {
     WORDS.with(|m| {
         let p = m.get();
@@ -1186,6 +1209,7 @@ pub unsafe fn instance_of(vm: *mut Vm, v: &Value, target: &Value) -> Option<bool
     let keys = KEYS.with(|k| {
         if k.get().is_null() {
             let a = PropKey::Sym((*vm).sym.has_instance.clone());
+            a.make_perm();
             let c = PropKey::name("prototype");
             let (b, d) = (key_hash(&a), key_hash(&c));
             k.set(Box::into_raw(Box::new((a, b, c, d))));

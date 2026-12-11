@@ -596,7 +596,7 @@ impl<'s> Compiler<'s> {
             Some(s) if !st.is_script => s.layout(),
             _ => ScopeLayout::empty(),
         };
-        Rc::new(FuncCode {
+        let code = Rc::new(FuncCode {
             name: st.name.clone(),
             this_slot: slot("%this"),
             new_target_slot: slot("%newtarget"),
@@ -629,6 +629,8 @@ impl<'s> Compiler<'s> {
             ctor_cap: std::cell::Cell::new(0),
             hot: std::cell::Cell::new(0),
             selfhost: self.selfhost,
-        })
+        });
+        code.perm_strs();
+        code
     }
 }

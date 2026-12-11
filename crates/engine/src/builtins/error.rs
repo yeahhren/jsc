@@ -145,6 +145,8 @@ fn trace_frames(o: &Obj) -> Option<String> {
 fn init_stack(vm: &mut Vm) {
     let value_key = crate::symbol::Symbol::private(JsStr::from("stack"));
     let trace_key = crate::symbol::Symbol::private(JsStr::from("stack trace"));
+    crate::gc::root::perm(value_key.word());
+    crate::gc::root::perm(trace_key.word());
     let (vk, tk) = (value_key.clone(), trace_key.clone());
     let getter = vm.native_fn("", 0, move |vm, this, _, _| {
         let View::Obj(o) = this.view() else {

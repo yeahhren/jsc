@@ -42,6 +42,9 @@ impl Trace for Intrinsics {
             o.trace(t);
         }
         self.promise.trace(t);
+        if let crate::builtins::LegacyRegExp::Matched { input, .. } = &self.legacy_regexp {
+            input.trace(t);
+        }
         if let Some((g, s, a, b)) = &self.error_stack {
             g.trace(t);
             s.trace(t);
@@ -67,7 +70,8 @@ impl Trace for RealmState {
     fn trace(&self, t: &mut dyn Tracer) {
         self.global.trace(t);
         self.intr.trace(t);
-        for b in self.global_lex.values() {
+        for (k, b) in self.global_lex.iter() {
+            k.trace(t);
             b.trace(t);
         }
     }
@@ -78,10 +82,12 @@ pub fn trace_vm(vm: &Vm, t: &mut dyn Tracer, minor: bool) {
     vm.global.trace(t);
     vm.intr.trace(t);
     vm.sym.trace(t);
-    for s in vm.symbol_registry.values() {
+    for (k, s) in vm.symbol_registry.iter() {
+        k.trace(t);
         s.trace(t);
     }
-    for b in vm.global_lex.values() {
+    for (k, b) in vm.global_lex.iter() {
+        k.trace(t);
         b.trace(t);
     }
     for r in vm.realms.iter().flatten() {
@@ -105,4 +111,11 @@ pub fn trace_vm(vm: &Vm, t: &mut dyn Tracer, minor: bool) {
         m.trace(t);
     }
     crate::watch::trace(t);
+}
+
+pub fn trace_caches(t: &mut dyn Tracer) {
+    crate::string::trace_caches(t);
+    crate::property::trace_caches(t);
+    crate::poly_ic::trace_caches(t);
+    crate::builtins::json::parse::trace_caches(t);
 }

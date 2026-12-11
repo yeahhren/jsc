@@ -211,4 +211,10 @@ pub fn init(vm: &mut Vm) {
     case::init(vm, &proto);
 }
 
-crate::host_leaf!(StringIter);
+impl crate::gc::trace::Trace for StringIter {
+    fn trace(&self, t: &mut dyn crate::gc::trace::Tracer) {
+        crate::gc::trace::Trace::trace(&self.s, t);
+    }
+}
+
+crate::host_traced!(StringIter);

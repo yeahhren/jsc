@@ -192,6 +192,7 @@ unsafe fn trace_cell_minor(p: usize, t: &mut dyn Tracer) {
             trace_env_data(&*cell.as_ptr(), t);
         }
         K_SYM => crate::symbol::trace_cell(p, t),
+        K_STR => crate::string::trace_cell(p, t),
         _ => {}
     }
 }
@@ -208,6 +209,7 @@ unsafe fn trace_cell(p: usize, t: &mut dyn Tracer) {
             trace_env_data(&*cell.as_ptr(), t);
         }
         K_SYM => crate::symbol::trace_cell(p, t),
+        K_STR => crate::string::trace_cell(p, t),
         _ => {}
     }
 }
@@ -224,6 +226,7 @@ unsafe fn finalize(p: usize) {
         K_ENV => std::ptr::drop_in_place(p as *mut RefCell<EnvData>),
         K_SYM => crate::symbol::finalize_cell(p),
         K_BIG => crate::bigint::finalize_cell(p),
+        K_STR => crate::string::finalize_cell(p),
         _ => {}
     }
     (*h).set_flag(F_DEAD);
@@ -361,6 +364,7 @@ unsafe fn trace_vm_roots(vm: &Vm, t: &mut dyn Tracer, minor: bool) {
     crate::aot::trace_roots(t);
     super::root::trace(t);
     super::root::trace_perm(t, minor);
+    super::roots::trace_caches(t);
 }
 
 unsafe fn handle_roots(w: u64, f: &mut dyn FnMut(usize)) {
@@ -409,6 +413,7 @@ pub unsafe fn minor(vm: &mut Vm) {
         trace_cell_minor(p, &mut m);
     }
     let t_trace = t0.elapsed().as_micros() as u64;
+    crate::string::purge_atoms(true);
     crate::fast::clear_dead_call_caches(&|p| {
         let h = header(p);
         !(*h).has(F_OLD | F_MARK)
@@ -737,6 +742,7 @@ unsafe fn finish_marking(vm: &mut Vm) {
         }
     }
     c.ephem.clear();
+    crate::string::purge_atoms(false);
     crate::fast::clear_dead_call_caches(&|p| {
         let h = header(p);
         (*h).has(F_OLD) && !(*h).has(F_MARK)

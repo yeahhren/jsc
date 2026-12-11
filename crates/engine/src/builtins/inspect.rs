@@ -342,13 +342,13 @@ fn format_property(vm: &mut Vm, ctx: &mut Ctx, o: &Obj, key: &PropKey, level: us
     format!("{}: {value_text}", format_key(key))
 }
 
-fn visible_keys(vm: &mut Vm, o: &Obj, skip_indices: bool) -> Vec<PropKey> {
+fn visible_keys(vm: &mut Vm, o: &Obj, skip_indices: bool) -> crate::gc::root::Rooted<Vec<PropKey>> {
     let keys = vm.own_keys(o).unwrap_or_default();
     let hidden = show_hidden();
-    keys.into_iter()
+    crate::gc::root::Rooted::new(keys.into_iter()
         .filter(|k| !(skip_indices && matches!(k, PropKey::Index(_))))
         .filter(|k| o.get_own(k).is_some_and(|p| hidden || p.enumerable()))
-        .collect()
+        .collect())
 }
 
 fn custom_inspect(vm: &mut Vm, o: &Obj, level: usize) -> Option<String> {

@@ -97,9 +97,7 @@ pub struct PromiseData {
 
 #[inline(always)]
 fn into_bits(v: Value) -> u64 {
-    let b = v.to_bits();
-    std::mem::forget(v);
-    b
+    v.to_bits()
 }
 
 #[inline(always)]
@@ -296,8 +294,6 @@ impl Drop for PromiseData {
     fn drop(&mut self) {
         if self.is_pending() {
             drop(self.take());
-        } else {
-            drop(unsafe { Value::from_bits(self.a()) });
         }
     }
 }

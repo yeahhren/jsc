@@ -310,6 +310,7 @@ fn setup(vm: &mut Vm, _: &Value, args: &[Value], _: Option<&Obj>) -> JsResult<Va
     if name == "kCapture" {
         if let View::Sym(s) = arg(args, 1).view() {
             let k = PropKey::Sym(s.clone());
+            k.make_perm();
             CAPTURE.with(|c| *c.borrow_mut() = (vm as *const Vm as usize, Some(k)));
         }
         return Ok(Value::Undefined);

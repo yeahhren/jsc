@@ -145,7 +145,7 @@ pub fn literal(vm: &mut Vm, p: JsStr, f: JsStr) -> JsResult<Value> {
                 if l.len() >= 1024 {
                     l.clear();
                 }
-                l.insert(key, (p, f, c.program, c.flags));
+                l.insert(key, (p.perm(), f.perm(), c.program, c.flags));
             });
         }
     }

@@ -14,7 +14,7 @@ use overture_engine::value::{EMPTY_BITS, T_OBJ, T_SPECIAL, T_STR, T_SYM, UNDEFIN
 use std::sync::{Arc, Mutex};
 
 const TEMP: GPRReg = GPRInfo::NON_PRESERVED_NON_ARGUMENT_GPR0;
-const HEAP_TAGS: i32 = 1;
+const HEAP_TAGS: i32 = 0;
 const SYM_REL: i32 = (T_SYM - T_STR) as i32;
 
 #[derive(Clone, Copy)]

@@ -181,6 +181,7 @@ impl UrlData {
 impl crate::gc::trace::Trace for UrlData {
     fn trace(&self, t: &mut dyn crate::gc::trace::Tracer) {
         self.sp.trace(t);
+        self.href.trace(t);
     }
 }
 crate::host_traced!(UrlData);
