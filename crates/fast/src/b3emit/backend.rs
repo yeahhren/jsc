@@ -163,6 +163,24 @@ impl RelocationLowering for Lowering {
     }
 }
 
+pub(crate) fn symbol_address_into(jit: &mut dyn AirMasm, syms: &Arc<Mutex<Syms>>, sym: u32, dest: overture_air::reg::GPRReg) -> bool {
+    let (is_jit, name) = match syms.lock() {
+        Ok(s) => (s.jit, s.names.get(sym as usize).cloned()),
+        Err(_) => return false,
+    };
+    if is_jit {
+        let Some(addr) = name.and_then(|n| jit_symbols().get(n.as_str()).copied()) else { return false };
+        jit.move_imm_ptr(overture_air::masm::TrustedImmPtr(addr), dest);
+        return true;
+    }
+    let symbol = encode_symbol(RelocTarget::Name(sym));
+    let site = label_to_asm(jit.move_pc_relative_address(dest));
+    jit.add_link_task(Arc::new(move |linker: &mut dyn Linker| {
+        linker.link_relocation_to_symbol(site, RelocationKind::AddressNear, symbol, 0);
+    }));
+    true
+}
+
 const JUMP_TABLE_SPACE: u32 = 2;
 const DATA_SYMBOL_BIT: u32 = 1 << 31;
 
@@ -251,7 +269,7 @@ pub fn pipeline_options(target: Target) -> PipelineOptions {
 
 impl Session {
     pub fn new(target: Target) -> Session {
-        let syms = Arc::new(Mutex::new(Syms::default()));
+        let syms = Arc::new(Mutex::new(Syms { jit: target == Target::Jit, ..Syms::default() }));
         let shared = Arc::new(Mutex::new(Shared::default()));
         let mut policy = Policy::default();
         policy.opt_level = opt_level();

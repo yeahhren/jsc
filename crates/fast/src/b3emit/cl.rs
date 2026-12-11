@@ -10,6 +10,7 @@ pub struct Syms {
     pub names: Vec<String>,
     pub insts: usize,
     pub pcs: Vec<(overture_air::masm::Label, u32)>,
+    pub jit: bool,
 }
 
 impl Syms {
@@ -216,11 +217,22 @@ pub mod ir {
     pub struct MemFlagsData {
         pub readonly: bool,
         pub can_move: bool,
+        pub heap: Option<(u64, u64)>,
     }
     pub type MemFlags = MemFlagsData;
     impl MemFlagsData {
         pub const fn new() -> Self {
-            MemFlagsData { readonly: false, can_move: false }
+            MemFlagsData { readonly: false, can_move: false, heap: None }
+        }
+        pub const fn with_heap(mut self, begin: u64, end: u64) -> Self {
+            self.heap = Some((begin, end));
+            self
+        }
+        pub fn range(&self) -> overture_b3::HeapRange {
+            match self.heap {
+                Some((b, e)) => overture_b3::HeapRange::new(b, e),
+                None => overture_b3::HeapRange::top(),
+            }
         }
         pub const fn trusted() -> Self {
             MemFlagsData::new()
@@ -602,12 +614,12 @@ pub mod ir {
         fn uload32(mut self, flags: MemFlagsData, p: Value, off: impl Into<Offset32>) -> Value {
             self.fb().load(Type::I64, Type::I32, flags, p, off.into().0)
         }
-        fn store(mut self, _flags: MemFlagsData, v: Value, p: Value, off: impl Into<Offset32>) -> Inst {
-            self.fb().store(v, p, off.into().0)
+        fn store(mut self, flags: MemFlagsData, v: Value, p: Value, off: impl Into<Offset32>) -> Inst {
+            self.fb().store_with(flags, v, p, off.into().0)
         }
-        fn istore8(mut self, _flags: MemFlagsData, v: Value, p: Value, off: impl Into<Offset32>) -> Inst {
+        fn istore8(mut self, flags: MemFlagsData, v: Value, p: Value, off: impl Into<Offset32>) -> Inst {
             let n = self.fb().ireduce(Type::I8, v);
-            self.fb().store(n, p, off.into().0)
+            self.fb().store_with(flags, n, p, off.into().0)
         }
         fn stack_addr(mut self, _ty: Type, ss: StackSlot, off: impl Into<Offset32>) -> Value {
             self.fb().stack_addr(ss, off.into().0)
@@ -703,6 +715,7 @@ pub mod frontend {
         globals: Vec<u32>,
         root: BlockId,
         entry: Option<Block>,
+        b01: std::collections::HashSet<Value>,
     }
 
     pub(crate) fn bty(t: Type) -> BType {
@@ -735,7 +748,21 @@ pub mod frontend {
                 globals: Vec::new(),
                 root,
                 entry: None,
+                b01: std::collections::HashSet::new(),
             }
+        }
+
+        fn is_b01(&self, v: Value) -> bool {
+            self.b01.contains(&v)
+        }
+
+        fn mark_b01(&mut self, v: Value) -> Value {
+            self.b01.insert(v);
+            v
+        }
+
+        fn bool_op(op: Opcode) -> bool {
+            matches!(op, Opcode::BitAnd | Opcode::BitOr | Opcode::BitXor)
         }
 
         pub fn ins<'a>(&'a mut self) -> Ins<'a, 'b> {
@@ -840,7 +867,11 @@ pub mod frontend {
         pub fn iconst(&mut self, ty: Type, x: i64) -> Value {
             let id = self.kty(ty, x);
             let bits = if ty == Type::I64 { x } else { x & ty.mask() };
-            self.out(id, ty, InstructionData::UnaryImm { imm: Imm64::from(bits) })
+            let v = self.out(id, ty, InstructionData::UnaryImm { imm: Imm64::from(bits) });
+            if ty == Type::I8 && (bits == 0 || bits == 1) {
+                self.mark_b01(v);
+            }
+            v
         }
 
         pub fn f64const(&mut self, x: Ieee64) -> Value {
@@ -862,8 +893,13 @@ pub mod frontend {
             let narrow_signed = ty.narrow() && matches!(op, Opcode::Div | Opcode::Mod);
             let (x, y) = if narrow_signed { (self.sext_narrow(ty, x), self.sext_narrow(ty, y)) } else { (x, y) };
             let r = self.raw(op, bty(ty), &[x, y]);
-            let r = if matches!(op, Opcode::BitAnd | Opcode::ZShr | Opcode::UDiv | Opcode::UMod) { r } else { self.canon(ty, r) };
-            self.out(r, ty, InstructionData::Other)
+            let bools = ty == Type::I8 && Self::bool_op(op) && self.is_b01(a) && self.is_b01(b);
+            let r = if bools || matches!(op, Opcode::BitAnd | Opcode::ZShr | Opcode::UDiv | Opcode::UMod) { r } else { self.canon(ty, r) };
+            let v = self.out(r, ty, InstructionData::Other);
+            if bools {
+                self.mark_b01(v);
+            }
+            v
         }
 
         fn coerce(&mut self, v: ValueId, from: Type, to: Type) -> ValueId {
@@ -884,8 +920,13 @@ pub mod frontend {
             let narrow_signed = ty.narrow() && matches!(op, Opcode::Div | Opcode::Mod);
             let (x, k) = if narrow_signed { (self.sext_narrow(ty, x), self.sext_narrow(ty, k)) } else { (x, k) };
             let r = self.raw(op, bty(ty), &[x, k]);
-            let r = if matches!(op, Opcode::BitAnd | Opcode::ZShr) { r } else { self.canon(ty, r) };
-            self.out(r, ty, InstructionData::Other)
+            let bools = ty == Type::I8 && Self::bool_op(op) && self.is_b01(a) && (imm & 0xff == 0 || imm & 0xff == 1);
+            let r = if bools || matches!(op, Opcode::BitAnd | Opcode::ZShr) { r } else { self.canon(ty, r) };
+            let v = self.out(r, ty, InstructionData::Other);
+            if bools {
+                self.mark_b01(v);
+            }
+            v
         }
 
         pub fn shift(&mut self, op: Opcode, a: Value, b: Value) -> Value {
@@ -961,7 +1002,8 @@ pub mod frontend {
                 y = self.sext_narrow(ty, y);
             }
             let r = self.raw(op, BType::Int32, &[x, y]);
-            self.out(r, Type::I8, InstructionData::Other)
+            let v = self.out(r, Type::I8, InstructionData::Other);
+            self.mark_b01(v)
         }
 
         pub fn icmp_imm(&mut self, cc: condcodes::IntCC, a: Value, imm: i64) -> Value {
@@ -974,7 +1016,8 @@ pub mod frontend {
                 k = self.sext_narrow(ty, k);
             }
             let r = self.raw(op, BType::Int32, &[x, k]);
-            self.out(r, Type::I8, InstructionData::Other)
+            let v = self.out(r, Type::I8, InstructionData::Other);
+            self.mark_b01(v)
         }
 
         pub fn fcmp(&mut self, cc: condcodes::FloatCC, a: Value, b: Value) -> Value {
@@ -1016,7 +1059,8 @@ pub mod frontend {
                     self.raw(Opcode::Equal, i, &[c, z])
                 }
             };
-            self.out(r, Type::I8, InstructionData::Other)
+            let v = self.out(r, Type::I8, InstructionData::Other);
+            self.mark_b01(v)
         }
 
         pub fn uextend(&mut self, ty: Type, x: Value) -> Value {
@@ -1093,7 +1137,94 @@ pub mod frontend {
             self.out(r, ty, InstructionData::Other)
         }
 
+        fn fcvt_to_sint_sat_late(&mut self, ty: Type, x: Value) -> Value {
+            use overture_air::masm::{MacroAssembler, RelationalCondition, TrustedImm32, TrustedImm64};
+            use overture_b3::stackmap::{ConstrainedValue, StackmapGenerationParams, StackmapGenerator};
+            use overture_b3::value_rep::{ValueRep, ValueRepKind};
+            let v = self.id(x);
+            let o = self.origin;
+            let wide = ty != Type::I32;
+            let sym = self.syms.lock().unwrap().intern(if wide { "ov_b3_f2i" } else { "ov_b3_f2i32" });
+            let syms = self.syms.clone();
+            let pp = self.proc.add_patchpoint(if wide { BType::Int64 } else { BType::Int32 }, o);
+            {
+                let sm = self.proc.value_mut(pp).stackmap_mut().unwrap();
+                let p = sm.patchpoint.as_mut().unwrap();
+                p.effects = Effects::none();
+                p.result_constraints = vec![ValueRep::new(ValueRepKind::SomeRegister)];
+                p.num_gp_scratch_registers = wide as u8;
+                let g: StackmapGenerator = Arc::new(move |jit: &mut dyn MacroAssembler, params: &mut StackmapGenerationParams<'_>| {
+                    let dest = params.get(0).get_reg().to_air().gpr();
+                    let src = params.get(1).get_reg().to_air().fpr();
+                    let slow = if wide {
+                        let k = params.gp_scratch(0).to_air().gpr();
+                        jit.truncate_double_to_int64(src, dest);
+                        jit.move_i64_r(TrustedImm64(i64::MIN), k);
+                        jit.branch64_rc_r_r(RelationalCondition::Equal, dest, k)
+                    } else {
+                        jit.truncate_double_to_int32(src, dest);
+                        jit.branch32_rc_r_i32(RelationalCondition::Equal, dest, TrustedImm32(i32::MIN))
+                    };
+                    let done = jit.label();
+                    let syms = syms.clone();
+                    params.add_late_path(move |jit: &mut dyn MacroAssembler, _ctx| {
+                        slow.link(jit);
+                        late_c_call(jit, &syms, sym, src.into(), Some((dest, wide)));
+                        let back = jit.jump();
+                        back.link_to(done, jit);
+                    });
+                });
+                sm.generator = Some(g);
+            }
+            self.proc.append_stackmap_child(pp, ConstrainedValue::new(v, ValueRep::new(ValueRepKind::SomeRegister)));
+            let b = self.blk();
+            self.proc.append(b, pp);
+            let r = match ty {
+                Type::I64 | Type::I32 => pp,
+                _ => self.raw(Opcode::Trunc, BType::Int32, &[pp]),
+            };
+            self.out(r, ty, InstructionData::Other)
+        }
+
+        pub fn test8_late_call(&mut self, p: Value, off: i32, mask: u8, f: FuncRef) -> bool {
+            use overture_air::masm::{Address, MacroAssembler, ResultCondition, TrustedImm32};
+            use overture_b3::stackmap::{ConstrainedValue, StackmapGenerationParams, StackmapGenerator};
+            use overture_b3::value_rep::{ValueRep, ValueRepKind};
+            if !cfg!(target_arch = "x86_64") || self.funcs[f.0 as usize].sig.params.len() != 1 {
+                return false;
+            }
+            let sym = self.funcs[f.0 as usize].sym;
+            let syms = self.syms.clone();
+            let ptr = self.id(p);
+            let o = self.origin;
+            let pp = self.proc.add_patchpoint(BType::Void, o);
+            {
+                let sm = self.proc.value_mut(pp).stackmap_mut().unwrap();
+                let g: StackmapGenerator = Arc::new(move |jit: &mut dyn MacroAssembler, params: &mut StackmapGenerationParams<'_>| {
+                    let base = params.get(0).get_reg().to_air().gpr();
+                    let slow = jit.branch_test8_res_a_i32(ResultCondition::NonZero, Address { base, offset: off }, TrustedImm32(mask as i32));
+                    let done = jit.label();
+                    let syms = syms.clone();
+                    params.add_late_path(move |jit: &mut dyn MacroAssembler, _ctx| {
+                        slow.link(jit);
+                        late_c_call(jit, &syms, sym, base.into(), None);
+                        let back = jit.jump();
+                        back.link_to(done, jit);
+                    });
+                });
+                sm.generator = Some(g);
+            }
+            self.proc.append_stackmap_child(pp, ConstrainedValue::new(ptr, ValueRep::new(ValueRepKind::SomeRegister)));
+            let b = self.blk();
+            self.proc.append(b, pp);
+            self.push_inst(InstructionData::Other, Vec::new());
+            true
+        }
+
         pub fn fcvt_to_sint_sat(&mut self, ty: Type, x: Value) -> Value {
+            if cfg!(target_arch = "x86_64") {
+                return self.fcvt_to_sint_sat_late(ty, x);
+            }
             let v = self.id(x);
             let i64t = BType::Int64;
             let var = self.proc.add_variable(i64t);
@@ -1244,20 +1375,34 @@ pub mod frontend {
             (rv, ov)
         }
 
-        pub fn load(&mut self, ty: Type, mem: Type, _flags: MemFlagsData, p: Value, off: i32) -> Value {
+        pub fn load(&mut self, ty: Type, mem: Type, flags: MemFlagsData, p: Value, off: i32) -> Value {
             let ptr = self.id(p);
             let b = self.blk();
             let o = self.origin;
-            let r = match mem {
-                Type::I8 => self.proc.append_load(b, Opcode::Load8Z, BType::Int32, o, ptr, off),
-                Type::I16 => self.proc.append_load(b, Opcode::Load16Z, BType::Int32, o, ptr, off),
-                _ => self.proc.append_load(b, Opcode::Load, bty(mem), o, ptr, off),
+            let (op, t) = match mem {
+                Type::I8 => (Opcode::Load8Z, BType::Int32),
+                Type::I16 => (Opcode::Load16Z, BType::Int32),
+                _ => (Opcode::Load, bty(mem)),
             };
+            let r = self.proc.add_load(op, t, o, ptr, off, flags.range());
+            if let Some(m) = self.proc.value_mut(r).memory_mut() {
+                if flags.readonly {
+                    m.reads_mutability = overture_b3::Mutability::Immutable;
+                }
+                if flags.can_move {
+                    m.control_dependent = false;
+                }
+            }
+            let r = self.proc.append(b, r);
             let r = if ty == Type::I64 && mem != Type::I64 { self.raw(Opcode::ZExt32, BType::Int64, &[r]) } else { r };
             self.out(r, ty, InstructionData::Other)
         }
 
         pub fn store(&mut self, v: Value, p: Value, off: i32) -> Inst {
+            self.store_with(MemFlagsData::new(), v, p, off)
+        }
+
+        pub fn store_with(&mut self, flags: MemFlagsData, v: Value, p: Value, off: i32) -> Inst {
             let ty = self.ty(v);
             let (x, ptr) = (self.id(v), self.id(p));
             let b = self.blk();
@@ -1267,7 +1412,8 @@ pub mod frontend {
                 Type::I16 => Opcode::Store16,
                 _ => Opcode::Store,
             };
-            self.proc.append_store(b, op, o, x, ptr, off);
+            let s = self.proc.add_store(op, o, x, ptr, off, flags.range());
+            self.proc.append(b, s);
             self.push_inst(InstructionData::Other, Vec::new())
         }
 
@@ -1649,6 +1795,48 @@ pub mod frontend {
             let t = FrequentedBlock::new(self.blocks[entry.0 as usize].id);
             self.proc.append_jump(root, o, t);
         }
+    }
+
+    fn late_c_call(jit: &mut dyn overture_air::masm::MacroAssembler, syms: &Arc<Mutex<Syms>>, sym: u32, arg: overture_air::reg::Reg, ret: Option<(overture_air::reg::GPRReg, bool)>) {
+        use overture_air::masm::{Address, TrustedImm32};
+        use overture_air::reg::{x86, FPRReg, GPRInfo, GPRReg, Reg as AReg, STACK_POINTER_REGISTER};
+        use overture_air::width::Width;
+        let gprs: &[GPRReg] = if cfg!(windows) {
+            &[x86::EAX, x86::ECX, x86::EDX, x86::R8, x86::R9, x86::R10, x86::R11]
+        } else {
+            &[x86::EAX, x86::ECX, x86::EDX, x86::ESI, x86::EDI, x86::R8, x86::R9, x86::R10, x86::R11]
+        };
+        let fprs: u8 = if cfg!(windows) { 6 } else { 16 };
+        let mut saves: Vec<AReg> = gprs.iter().filter(|r| ret.is_none_or(|(d, _)| d != **r)).map(|r| AReg::from(*r)).collect();
+        saves.extend((0..fprs).map(|i| AReg::from(FPRReg(i))));
+        let shadow: i32 = if cfg!(windows) { 32 } else { 0 };
+        let area = shadow + ((saves.len() as i32 * 8 + 15) & !15);
+        let slot = |i: usize| Address { base: STACK_POINTER_REGISTER, offset: shadow + 8 * i as i32 };
+        jit.sub_ptr_imm(TrustedImm32(area), STACK_POINTER_REGISTER);
+        for (i, r) in saves.iter().enumerate() {
+            jit.store_width(Width::W64, *r, slot(i));
+        }
+        if arg.is_fpr() {
+            if arg.fpr() != FPRReg(0) {
+                jit.move_double_reg(arg.fpr(), FPRReg(0));
+            }
+        } else if arg.gpr() != GPRInfo::ARGUMENT_GPRS[0] {
+            jit.move_reg(arg.gpr(), GPRInfo::ARGUMENT_GPRS[0]);
+        }
+        if crate::b3emit::backend::symbol_address_into(jit, syms, sym, x86::EAX) {
+            jit.call_reg(x86::EAX);
+        } else {
+            jit.breakpoint();
+        }
+        match ret {
+            Some((dest, true)) => jit.move_reg(x86::EAX, dest),
+            Some((dest, false)) => jit.zero_extend32_to_word_r_r(x86::EAX, dest),
+            None => {}
+        }
+        for (i, r) in saves.iter().enumerate() {
+            jit.load_width(Width::W64, slot(i), *r);
+        }
+        jit.add_ptr_imm(TrustedImm32(area), STACK_POINTER_REGISTER);
     }
 
     pub enum ArgLoc {

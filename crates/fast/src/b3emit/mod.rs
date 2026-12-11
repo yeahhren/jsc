@@ -1410,7 +1410,11 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.obj_ptr(w)
     }
     fn gc_barrier(&mut self, cell: Value) {
-        let fl = self.b.ins().load(types::I8, TRUSTED, cell, -12);
+        let r = self.hrefs["ov_f_barrier"];
+        if self.b.test8_late_call(cell, -12, (overture_engine::gc::handle::F_OLD | overture_engine::gc::handle::F_REMEMBERED) as u8, r) {
+            return;
+        }
+        let fl =self.b.ins().load(types::I8, TRUSTED, cell, -12);
         let t = self.b.ins().band_imm(fl, (overture_engine::gc::handle::F_OLD | overture_engine::gc::handle::F_REMEMBERED) as i64);
         let slow = self.blk();
         let done = self.blk();
@@ -3624,6 +3628,10 @@ impl<'a, 'b> Emitter<'a, 'b> {
     }
 
     fn spec_guard(&mut self, ok: Value, resume: usize) {
+        if self.pure_self.is_some() {
+            self.b.trap_unless(ok, TrapCode::unwrap_user(6));
+            return;
+        }
         let cont = self.blk();
         self.cold_on();
         let bail = self.blk();
