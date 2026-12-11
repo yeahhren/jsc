@@ -66,7 +66,9 @@ Overture itself is licensed under MIT OR Apache-2.0. Code derived from LGPL-lice
 | crates/backend/b3/src/phases/eliminate_dead_code.rs | Source/JavaScriptCore/b3/B3EliminateDeadCode.cpp | Apple Inc. | BSD-2-Clause |
 | crates/backend/b3/src/phases/fix_ssa.rs | Source/JavaScriptCore/b3/B3FixSSA.cpp, B3SSACalculator.h, B3VariableLiveness.h, Source/JavaScriptCore/dfg/DFGSSACalculator.cpp | Apple Inc. | BSD-2-Clause |
 | crates/backend/b3/src/phases/hoist_loop_invariant_values.rs | Source/JavaScriptCore/b3/B3HoistLoopInvariantValues.cpp, B3EnsureLoopPreHeaders.cpp | Apple Inc. and Oven, Inc. | BSD-2-Clause |
+| crates/backend/b3/src/phases/infer_switches.rs | Source/JavaScriptCore/b3/B3InferSwitches.cpp | Apple Inc. and Oven, Inc. | BSD-2-Clause |
 | crates/backend/b3/src/phases/lower_relocatable_values.rs | Source/JavaScriptCore/b3/B3LowerRelocatableValues.cpp | Oven, Inc. | BSD-2-Clause |
+| crates/backend/b3/src/phases/optimize_associative_expression_trees.rs | Source/JavaScriptCore/b3/B3OptimizeAssociativeExpressionTrees.cpp | Apple Inc. | BSD-2-Clause |
 | crates/backend/b3/src/phases/mod.rs | Source/JavaScriptCore/b3/B3Generate.cpp | Apple Inc. | BSD-2-Clause |
 | crates/backend/b3/src/phases/move_constants.rs | Source/JavaScriptCore/b3/B3MoveConstants.cpp | Apple Inc. | BSD-2-Clause |
 | crates/backend/b3/src/phases/pure_cse.rs | Source/JavaScriptCore/b3/B3PureCSE.cpp, B3PureCSE.h, B3LegalizeMemoryOffsets.cpp, B3MemoryValue.cpp | Apple Inc. | BSD-2-Clause |
