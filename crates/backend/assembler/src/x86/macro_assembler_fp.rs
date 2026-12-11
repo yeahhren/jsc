@@ -6,7 +6,13 @@ use super::macro_assembler::{
     StatusCondition, DoubleConditionBitInvert, DoubleConditionBits,
 };
 use super::registers::{RegisterID, XMMRegisterID};
-use crate::abstract_masm::{Jump, JumpList, TrustedImm32, TrustedImm64};
+use crate::abstract_masm::{Jump, JumpList, TrustedImm32, TrustedImm64, TrustedImmPtr};
+
+#[repr(C, align(16))]
+struct Align16<T>(T);
+
+static NEGATIVE_ZERO_DOUBLE_CONSTANTS: Align16<[f64; 2]> = Align16([-0.0, -0.0]);
+static NEGATIVE_ZERO_FLOAT_CONSTANTS: Align16<[f32; 4]> = Align16([-0.0, -0.0, -0.0, -0.0]);
 
 type R = RegisterID;
 type F = XMMRegisterID;
@@ -140,31 +146,67 @@ impl MacroAssemblerX86_64 {
     }
 
     pub fn abs_double_ff(&mut self, src: F, dst: F) {
-        debug_assert!(src != dst);
-        self.move_qr(TrustedImm64(0x7fff_ffff_ffff_ffff), Self::SCRATCH_REGISTER);
-        self.move64_to_double_rf(Self::SCRATCH_REGISTER, dst);
-        self.and_double_ff(src, dst);
+        if self.supports_avx() {
+            self.assembler.vpsllq_i8rr(1, src, dst);
+            self.assembler.vpsrlq_i8rr(1, dst, dst);
+        } else {
+            self.move_double_ff(src, dst);
+            self.assembler.psllq_i8r(1, dst);
+            self.assembler.psrlq_i8r(1, dst);
+        }
     }
 
     pub fn abs_float_ff(&mut self, src: F, dst: F) {
-        debug_assert!(src != dst);
-        self.move_ir(TrustedImm32(0x7fff_ffff), Self::SCRATCH_REGISTER);
-        self.move32_to_float_rf(Self::SCRATCH_REGISTER, dst);
-        self.and_float_ff(src, dst);
+        if self.supports_avx() {
+            self.assembler.vpslld_i8rr(1, src, dst);
+            self.assembler.vpsrld_i8rr(1, dst, dst);
+        } else {
+            self.move_double_ff(src, dst);
+            self.assembler.pslld_i8r(1, dst);
+            self.assembler.psrld_i8r(1, dst);
+        }
+    }
+
+    pub fn makes_constants_in_registers(&self) -> bool {
+        self.records_process_addresses
     }
 
     pub fn negate_double_ff(&mut self, src: F, dst: F) {
-        debug_assert!(src != dst);
-        self.move_qr(TrustedImm64(i64::MIN), Self::SCRATCH_REGISTER);
-        self.move64_to_double_rf(Self::SCRATCH_REGISTER, dst);
-        self.xor_double_ff(src, dst);
+        if self.makes_constants_in_registers() {
+            debug_assert!(src != Self::FP_TEMP_REGISTER && dst != Self::FP_TEMP_REGISTER);
+            self.move64_to_double_qf(TrustedImm64((-0.0f64).to_bits() as i64), Self::FP_TEMP_REGISTER);
+            self.xor_double_fff(Self::FP_TEMP_REGISTER, src, dst);
+            return;
+        }
+        let scratch = self.scratch_register();
+        self.move_pr(TrustedImmPtr::from_ptr(NEGATIVE_ZERO_DOUBLE_CONSTANTS.0.as_ptr()), scratch);
+        if self.supports_avx() {
+            self.assembler.vxorpd_mrr(0, scratch, src, dst);
+        } else {
+            if src != dst {
+                self.move_double_ff(src, dst);
+            }
+            self.assembler.xorpd_mr(0, scratch, dst);
+        }
     }
 
     pub fn negate_float_ff(&mut self, src: F, dst: F) {
-        debug_assert!(src != dst);
-        self.move_ir(TrustedImm32(i32::MIN), Self::SCRATCH_REGISTER);
-        self.move32_to_float_rf(Self::SCRATCH_REGISTER, dst);
-        self.xor_float_ff(src, dst);
+        if self.makes_constants_in_registers() {
+            debug_assert!(src != Self::FP_TEMP_REGISTER && dst != Self::FP_TEMP_REGISTER);
+            self.move32_to_float_if(TrustedImm32((-0.0f32).to_bits() as i32), Self::FP_TEMP_REGISTER);
+            self.xor_float_fff(Self::FP_TEMP_REGISTER, src, dst);
+            return;
+        }
+        let scratch = self.scratch_register();
+        self.move_pr(TrustedImmPtr::from_ptr(NEGATIVE_ZERO_FLOAT_CONSTANTS.0.as_ptr()), scratch);
+        if self.supports_avx() {
+            self.assembler.vxorps_mrr(0, scratch, src, dst);
+        } else {
+            if src != dst {
+                self.move_double_ff(src, dst);
+            }
+            self.assembler.xorps_mr(0, scratch, dst);
+        }
     }
 
     fn round_double(&mut self, src: F, dst: F, rounding: RoundingType) {

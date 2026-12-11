@@ -3,6 +3,9 @@
 #![allow(non_upper_case_globals)]
 
 use super::registers::{RegisterID, XMMRegisterID};
+use super::jump_shortening::{
+    collect_x86_linked_jumps, shorten_x86_jumps, X86EmittedJump, X86JumpKind, X86JumpShift, X86JumpShortener, X86LinkedJump, X86ShortReturn,
+};
 use crate::buffer::{AssemblerBuffer, AssemblerLabel};
 use crate::common::can_sign_extend_8_32;
 use crate::executable::perform_jit_memcpy;
@@ -340,11 +343,27 @@ pub struct X86Assembler {
     buffer: AssemblerBuffer,
     index_of_last_watchpoint: i32,
     index_of_tail_of_last_watchpoint: i32,
+    records_jumps: bool,
+    start_of_rare_code: u32,
+    emitted_jumps: Vec<X86EmittedJump>,
+    jumps_to_next_instruction: Vec<u32>,
+    linked_jumps: Vec<X86LinkedJump>,
+    short_returns: Vec<X86ShortReturn>,
 }
 
 impl X86Assembler {
     pub fn new() -> Self {
-        X86Assembler { buffer: AssemblerBuffer::new(), index_of_last_watchpoint: i32::MIN, index_of_tail_of_last_watchpoint: i32::MIN }
+        X86Assembler {
+            buffer: AssemblerBuffer::new(),
+            index_of_last_watchpoint: i32::MIN,
+            index_of_tail_of_last_watchpoint: i32::MIN,
+            records_jumps: false,
+            start_of_rare_code: u32::MAX,
+            emitted_jumps: Vec::new(),
+            jumps_to_next_instruction: Vec::new(),
+            linked_jumps: Vec::new(),
+            short_returns: Vec::new(),
+        }
     }
 
     pub fn buffer(&self) -> &AssemblerBuffer {
@@ -1683,7 +1702,8 @@ impl X86Assembler {
 
     pub fn jmp(&mut self) -> AssemblerLabel {
         self.put(OP_JMP_rel32);
-        self.immediate_rel32()
+        let end = self.immediate_rel32();
+        self.did_emit_jump(end, X86JumpKind::Unconditional, 0)
     }
 
     pub fn jmp_r(&mut self, dst: R) -> AssemblerLabel {
@@ -1702,7 +1722,8 @@ impl X86Assembler {
     pub fn j_cc(&mut self, cond: Condition) -> AssemblerLabel {
         self.put(OP_2BYTE_ESCAPE);
         self.put(OP2_JCC_rel32 + cond as u8);
-        self.immediate_rel32()
+        let end = self.immediate_rel32();
+        self.did_emit_jump(end, X86JumpKind::Conditional, cond as u8)
     }
 
     pub fn jne(&mut self) -> AssemblerLabel {
@@ -3002,6 +3023,64 @@ impl X86Assembler {
         debug_assert!(from.is_set() && to.is_set());
         let rel = to.offset() as i32 - from.offset() as i32;
         self.buffer.write_i32(from.offset() as usize - 4, rel);
+        if from.offset() == to.offset() && self.records_jumps {
+            self.jumps_to_next_instruction.push(from.offset());
+        }
+    }
+
+    pub fn set_records_jumps(&mut self, records_jumps: bool) {
+        assert!(self.code_size() == 0);
+        self.records_jumps = records_jumps;
+    }
+
+    pub fn records_jumps(&self) -> bool {
+        self.records_jumps
+    }
+
+    pub fn set_start_of_rare_code(&mut self, offset: u32) {
+        self.start_of_rare_code = offset;
+    }
+
+    pub const MAX_SHORT_RETURN_LENGTH: u32 = X86JumpShortener::long_jump_length(X86JumpKind::Unconditional) as u32;
+
+    pub fn note_short_return_ending_here(&mut self, length: u32) {
+        assert!(length != 0 && length <= Self::MAX_SHORT_RETURN_LENGTH && length as usize <= self.code_size());
+        let start = self.code_size() as u32 - length;
+        assert!(self.short_returns.last().is_none_or(|last| last.start < start));
+        self.short_returns.push(X86ShortReturn { start, length });
+    }
+
+    pub fn assign_jump_kinds(&mut self) {
+        assert!(self.records_jumps);
+        let size = self.code_size();
+        collect_x86_linked_jumps(&self.buffer.data()[..size], &self.emitted_jumps, &mut self.jumps_to_next_instruction, &mut self.linked_jumps);
+    }
+
+    pub fn shorten_jumps(&mut self) -> Vec<X86JumpShift> {
+        assert!(self.records_jumps);
+        let mut shifts = Vec::new();
+        let size = self.code_size();
+        let short_returns = std::mem::take(&mut self.short_returns);
+        let new_size = shorten_x86_jumps(&mut self.buffer.data_mut()[..size], &mut self.linked_jumps, &mut shifts, self.start_of_rare_code, &short_returns);
+        self.buffer.set_code_size(new_size);
+        self.index_of_last_watchpoint = i32::MIN;
+        self.index_of_tail_of_last_watchpoint = i32::MIN;
+        shifts
+    }
+
+    pub fn take_linked_jumps(&mut self) -> Vec<X86LinkedJump> {
+        std::mem::take(&mut self.linked_jumps)
+    }
+
+    pub fn take_emitted_jumps(&mut self) -> Vec<X86EmittedJump> {
+        std::mem::take(&mut self.emitted_jumps)
+    }
+
+    fn did_emit_jump(&mut self, end: AssemblerLabel, kind: X86JumpKind, condition: u8) -> AssemblerLabel {
+        if self.records_jumps {
+            self.emitted_jumps.push(X86EmittedJump { from: end.offset(), kind, condition });
+        }
+        end
     }
 
     pub fn read_rel32_target(code: &[u8], from: AssemblerLabel) -> u32 {

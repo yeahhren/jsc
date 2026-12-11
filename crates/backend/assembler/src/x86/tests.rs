@@ -147,3 +147,20 @@ fn object_mode_records_relocations() {
     assert_eq!(out.relocations[2].kind, ObjectRelocationKind::X86Rel32);
     assert_eq!(*out.bytes.last().unwrap(), 0xc3);
 }
+
+#[test]
+fn shortens_forward_and_backward_jumps() {
+    use crate::link_buffer::LinkableMacroAssembler;
+    let mut m = masm();
+    m.set_shortens_jumps(true);
+    let top = m.label();
+    let forward = m.jump();
+    m.nop();
+    forward.link(&mut m);
+    let backward = m.branch32_rr(RelationalCondition::Equal, R::Eax, R::Ecx);
+    backward.link_to(top, &mut m);
+    let linked = m.take_linked_code();
+    assert_eq!(&linked.bytes[..3], &[0xeb, 0x01, 0x90]);
+    assert_eq!(&linked.bytes[3..], &[0x39, 0xc8, 0x74, 0xf9]);
+    assert_eq!(linked.shifts, vec![(5, 3), (14, 7)]);
+}

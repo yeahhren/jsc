@@ -146,6 +146,8 @@ pub struct MacroAssemblerX86_64 {
     pub assembler: X86Assembler,
     pub features: CpuFeatures,
     allow_scratch_register: bool,
+    pub records_process_addresses: bool,
+    shortens_jumps: bool,
 }
 
 impl Default for MacroAssemblerX86_64 {
@@ -178,7 +180,16 @@ impl MacroAssemblerX86_64 {
     }
 
     pub fn with_features(features: CpuFeatures) -> Self {
-        MacroAssemblerX86_64 { assembler: X86Assembler::new(), features, allow_scratch_register: true }
+        MacroAssemblerX86_64 { assembler: X86Assembler::new(), features, allow_scratch_register: true, records_process_addresses: false, shortens_jumps: false }
+    }
+
+    pub fn set_shortens_jumps(&mut self, shortens_jumps: bool) {
+        self.shortens_jumps = shortens_jumps;
+        self.assembler.set_records_jumps(shortens_jumps);
+    }
+
+    pub fn shortens_jumps(&self) -> bool {
+        self.shortens_jumps
     }
 
     pub fn scratch_register(&self) -> R {
@@ -3247,7 +3258,12 @@ impl MacroAssemblerX86_64 {
 
 impl crate::link_buffer::LinkableMacroAssembler for MacroAssemblerX86_64 {
     fn take_linked_code(&mut self) -> crate::link_buffer::LinkedCode {
-        crate::link_buffer::LinkedCode { bytes: self.assembler.take_code(), shifts: Vec::new() }
+        let mut shifts = Vec::new();
+        if self.shortens_jumps {
+            self.assembler.assign_jump_kinds();
+            shifts = self.assembler.shorten_jumps().into_iter().map(|s| (s.from, s.shift)).collect();
+        }
+        crate::link_buffer::LinkedCode { bytes: self.assembler.take_code(), shifts }
     }
 
     unsafe fn link_jump_raw(code: *mut u8, jump: Jump, target: *const u8) {
