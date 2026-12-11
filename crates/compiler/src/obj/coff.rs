@@ -1,14 +1,16 @@
-use super::{Object, RelocKind, Target};
+use super::{align, Arch, Object, RelocKind, Sec, Sym};
 use anyhow::{bail, Result};
 use std::collections::HashMap;
 
 const MACHINE_AMD64: u16 = 0x8664;
 const REL_ADDR64: u16 = 0x0001;
+const REL_ADDR32: u16 = 0x0002;
 const REL_ADDR32NB: u16 = 0x0003;
 const REL_REL32: u16 = 0x0004;
 const SCN_TEXT: u32 = 0x6050_0020;
-const SCN_RDATA: u32 = 0x4050_0040;
+const SCN_RDATA: u32 = 0x4000_0040;
 const SCN_XDATA: u32 = 0x4030_0040;
+const SCN_DATA: u32 = 0xc000_0040;
 const SCN_NRELOC_OVFL: u32 = 0x0100_0000;
 const CLASS_EXTERNAL: u8 = 2;
 const CLASS_STATIC: u8 = 3;
@@ -73,10 +75,8 @@ impl Symbols {
     }
 }
 
-fn align(v: &mut Vec<u8>, to: usize, fill: u8) {
-    while v.len() % to != 0 {
-        v.push(fill);
-    }
+fn align_flag(a: u32) -> u32 {
+    (a.clamp(1, 8192).trailing_zeros() + 1) << 20
 }
 
 fn section_aux(sec: &Section) -> [u8; 18] {
@@ -87,22 +87,13 @@ fn section_aux(sec: &Section) -> [u8; 18] {
 }
 
 pub fn write(obj: &Object) -> Result<Vec<u8>> {
-    let mut text = Section { name: ".text", flags: SCN_TEXT, data: Vec::new(), relocs: Vec::new() };
-    let mut rdata = Section { name: ".rdata", flags: SCN_RDATA, data: Vec::new(), relocs: Vec::new() };
+    if obj.arch != Arch::X64 {
+        bail!("the COFF writer supports x64 only");
+    }
+    let mut lay = obj.layout()?;
     let mut xdata = Section { name: ".xdata", flags: SCN_XDATA, data: Vec::new(), relocs: Vec::new() };
     let pdata = Section { name: ".pdata", flags: SCN_XDATA, data: Vec::new(), relocs: Vec::new() };
-    let mut starts = Vec::with_capacity(obj.funcs.len());
-    for f in &obj.funcs {
-        align(&mut text.data, 16, 0xcc);
-        starts.push(text.data.len() as u32);
-        text.data.extend_from_slice(&f.code);
-    }
-    let mut blob_at = Vec::with_capacity(obj.rdata.len());
-    for b in &obj.rdata {
-        align(&mut rdata.data, b.align.max(1) as usize, 0);
-        blob_at.push(rdata.data.len() as u32);
-        rdata.data.extend_from_slice(&b.bytes);
-    }
+    let starts = lay.starts.clone();
     let mut unwinds: Vec<(usize, u32)> = Vec::new();
     for (i, f) in obj.funcs.iter().enumerate() {
         if let Some(info) = f.frame.as_ref().and_then(overture_fast::b3emit::unwind::win64) {
@@ -111,8 +102,37 @@ pub fn write(obj: &Object) -> Result<Vec<u8>> {
             xdata.data.extend_from_slice(&info);
         }
     }
-    let mut sections: Vec<Section> = vec![text];
-    let rdata_idx = if rdata.data.is_empty() { None } else { sections.push(rdata); Some(sections.len() - 1) };
+    let fixups = std::mem::take(&mut lay.fixups);
+    let mut text_relocs = Vec::with_capacity(fixups.len());
+    let mut used = [true, false, false];
+    for fx in &fixups {
+        match fx.sym {
+            Sym::Sec(Sec::Rdata) => used[1] = true,
+            Sym::Sec(Sec::Data) => used[2] = true,
+            _ => {}
+        }
+        let ty = match fx.kind {
+            RelocKind::Abs64 => REL_ADDR64,
+            RelocKind::Abs32 => REL_ADDR32,
+            RelocKind::Rel32 | RelocKind::Branch32 => REL_REL32,
+            k => bail!("relocation {k:?} is not valid in a COFF x64 object"),
+        };
+        lay.put(fx.at, fx.kind, fx.addend);
+        text_relocs.push((fx.at, fx.sym, ty));
+    }
+    let mut sections: Vec<Section> = vec![Section { name: ".text", flags: SCN_TEXT, data: std::mem::take(&mut lay.text), relocs: Vec::new() }];
+    let rdata_idx = if used[1] || !lay.rdata.is_empty() {
+        sections.push(Section { name: ".rdata", flags: SCN_RDATA | align_flag(lay.rdata_align), data: std::mem::take(&mut lay.rdata), relocs: Vec::new() });
+        Some(sections.len() - 1)
+    } else {
+        None
+    };
+    let data_idx = if used[2] || !lay.data.is_empty() {
+        sections.push(Section { name: ".data", flags: SCN_DATA | align_flag(lay.data_align), data: std::mem::take(&mut lay.data), relocs: Vec::new() });
+        Some(sections.len() - 1)
+    } else {
+        None
+    };
     let unwind_idx = if unwinds.is_empty() {
         None
     } else {
@@ -125,44 +145,19 @@ pub fn write(obj: &Object) -> Result<Vec<u8>> {
     for (n, s) in sections.iter().enumerate() {
         sec_sym.push(syms.add(s.name, 0, n as i16 + 1, 0, CLASS_STATIC, Some([0; 18])));
     }
-    let mut fn_sym = Vec::with_capacity(obj.funcs.len());
     for (i, f) in obj.funcs.iter().enumerate() {
         let class = if f.global { CLASS_EXTERNAL } else { CLASS_STATIC };
         let idx = syms.add(&f.name, starts[i], 1, TYPE_FUNCTION, class, None);
         syms.by_name.insert(f.name.clone(), idx);
-        fn_sym.push(idx);
     }
-    for (i, f) in obj.funcs.iter().enumerate() {
-        let base = starts[i];
-        for r in &f.relocs {
-            let at = base + r.offset;
-            let (sym, addend) = match &r.target {
-                Target::Symbol(name) => (syms.external(name), r.addend),
-                Target::Rdata(b) => match (rdata_idx, blob_at.get(*b)) {
-                    (Some(ri), Some(off)) => (sec_sym[ri], *off as i64 + r.addend),
-                    _ => bail!("relocation against missing data in {}", f.name),
-                },
-                Target::Text(to) => (sec_sym[0], (base + to) as i64 + r.addend),
-            };
-            let p = at as usize;
-            let ty = match r.kind {
-                RelocKind::Abs64 => {
-                    if p + 8 > sections[0].data.len() {
-                        bail!("relocation outside {}", f.name);
-                    }
-                    sections[0].data[p..p + 8].copy_from_slice(&addend.to_le_bytes());
-                    REL_ADDR64
-                }
-                RelocKind::Rel32 => {
-                    if p + 4 > sections[0].data.len() {
-                        bail!("relocation outside {}", f.name);
-                    }
-                    sections[0].data[p..p + 4].copy_from_slice(&(addend as i32).to_le_bytes());
-                    REL_REL32
-                }
-            };
-            sections[0].relocs.push((at, sym, ty));
-        }
+    for (at, sym, ty) in text_relocs {
+        let idx = match sym {
+            Sym::Named(n) => syms.external(n),
+            Sym::Sec(Sec::Text) => sec_sym[0],
+            Sym::Sec(Sec::Rdata) => sec_sym[rdata_idx.unwrap()],
+            Sym::Sec(Sec::Data) => sec_sym[data_idx.unwrap()],
+        };
+        sections[0].relocs.push((at, idx, ty));
     }
     if let Some(xi) = unwind_idx {
         let pi = xi + 1;

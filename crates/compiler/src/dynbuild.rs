@@ -164,7 +164,8 @@ pub fn native_object(root: &Rc<FuncCode>, image: &[u8], inline_targets: &[Vec<us
     let align = module.isa().function_alignment().minimum as u64;
     let t_ir = Instant::now();
     overture_base::progress::phase("codegen", "functions", jobs.len() as u64);
-    let mut b3obj = crate::obj::Object::default();
+    let b3fmt = if b3 { Some(crate::obj::format_for(module.isa().triple())?) } else { None };
+    let mut b3obj = crate::obj::Object::new(b3fmt.map_or(crate::obj::Arch::X64, |f| f.1));
     let results: Vec<JobDone> = if b3 {
         let done: Vec<B3Done> = if par {
             let image: &'static [u8] = Box::leak(image.to_vec().into_boxed_slice());
@@ -218,7 +219,7 @@ pub fn native_object(root: &Rc<FuncCode>, image: &[u8], inline_targets: &[Vec<us
                     let rows = code.rows.iter().map(|(off, pc)| overture_engine::stackmap::Row { off: *off, pc: *pc }).collect();
                     crate::fast::pcmap::record(fid, crate::fast::pcmap::Unit { size: code.bytes.len(), rows });
                 }
-                b3obj.add_b3(&name, code);
+                b3obj.add_b3(&name, code)?;
             }
             res.push(JobDone { ok, compiled: Vec::new() });
         }
@@ -527,8 +528,8 @@ pub fn native_object(root: &Rc<FuncCode>, image: &[u8], inline_targets: &[Vec<us
     }
     let main = module.finish().emit().map_err(|e| anyhow!("object emission failed: {e}"))?;
     let mut extra = Vec::new();
-    if !b3obj.is_empty() {
-        extra.push(b3obj.write(crate::obj::host_format()?)?);
+    if let (false, Some((format, _))) = (b3obj.is_empty(), b3fmt) {
+        extra.push(b3obj.write(format)?);
     }
     Ok((main, extra))
 }
