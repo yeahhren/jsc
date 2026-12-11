@@ -38,7 +38,11 @@ struct Handle {
     meta: Cell<u32>,
     data: Cell<*const u8>,
     owner: Cell<usize>,
+    inline: std::mem::MaybeUninit<[u8; INLINE]>,
 }
+
+const INLINE: usize = 24;
+const M_INLINE: u32 = 16;
 
 pub const LEN_OFF: i32 = 8;
 pub const META_OFF: i32 = 12;
@@ -298,11 +302,20 @@ impl JsStr {
 
     fn fresh(len: usize, cap: usize, wide: bool) -> (JsStr, *mut u8) {
         let w = wide as usize;
+        let meta = if wide { M_WIDE } else { 0 };
+        if cap << w <= INLINE {
+            let ptr = new_handle(Handle { rc: Cell::new(1), len: len as u32, meta: Cell::new(meta | M_INLINE), data: Cell::new(std::ptr::null()), owner: Cell::new(0), inline: std::mem::MaybeUninit::uninit() });
+            let hp = (ptr.as_ptr() as u64 & PTR_MASK) as *mut Handle;
+            unsafe {
+                let d = std::ptr::addr_of_mut!((*hp).inline) as *mut u8;
+                (*hp).data.set(d);
+                return (JsStr { ptr }, d);
+            }
+        }
         let buf = alloc_buf(cap << w);
         let d = buf_data(buf.as_ptr());
         unsafe { buf.as_ref().used.set((len << w) as u32) };
-        let meta = if wide { M_WIDE } else { 0 };
-        let s = JsStr { ptr: new_handle(Handle { rc: Cell::new(1), len: len as u32, meta: Cell::new(meta), data: Cell::new(d), owner: Cell::new(buf.as_ptr() as usize) }) };
+        let s = JsStr { ptr: new_handle(Handle { rc: Cell::new(1), len: len as u32, meta: Cell::new(meta), data: Cell::new(d), owner: Cell::new(buf.as_ptr() as usize), inline: std::mem::MaybeUninit::uninit() }) };
         (s, d)
     }
 
@@ -391,7 +404,7 @@ impl JsStr {
         std::mem::forget(l);
         std::mem::forget(r);
         let meta = M_ROPE | if wide { M_WIDE } else { 0 };
-        JsStr { ptr: new_handle(Handle { rc: Cell::new(1), len: total as u32, meta: Cell::new(meta), data: Cell::new(la as *const u8), owner: Cell::new(ra) }) }
+        JsStr { ptr: new_handle(Handle { rc: Cell::new(1), len: total as u32, meta: Cell::new(meta), data: Cell::new(la as *const u8), owner: Cell::new(ra), inline: std::mem::MaybeUninit::uninit() }) }
     }
 
     #[cold]
@@ -463,7 +476,7 @@ impl JsStr {
         let total = self.len() + other.len();
         let w = wide as usize;
         let sh = self.h();
-        if self.is_wide() == wide && !self.is_rope() {
+        if self.is_wide() == wide && sh.meta.get() & (M_ROPE | M_INLINE) == 0 {
             let buf = sh.owner.get() as *const Header;
             unsafe {
                 let b = &*buf;
@@ -474,7 +487,7 @@ impl JsStr {
                     b.used.set((off + (total << w)) as u32);
                     b.rc.set(b.rc.get() + 1);
                     let meta = if wide { M_WIDE } else { 0 };
-                    return JsStr { ptr: new_handle(Handle { rc: Cell::new(1), len: total as u32, meta: Cell::new(meta), data: Cell::new(sh.data.get()), owner: Cell::new(buf as usize) }) };
+                    return JsStr { ptr: new_handle(Handle { rc: Cell::new(1), len: total as u32, meta: Cell::new(meta), data: Cell::new(sh.data.get()), owner: Cell::new(buf as usize), inline: std::mem::MaybeUninit::uninit() }) };
                 }
             }
         }
@@ -496,10 +509,10 @@ impl JsStr {
             return self.clone();
         }
         let r = self.repr();
-        if n < VIEW_MIN {
+        let h = self.h();
+        if n < VIEW_MIN || h.meta.get() & M_INLINE != 0 {
             return Self::from_repr(r.sub(start, end));
         }
-        let h = self.h();
         let w = r.is_wide() as usize;
         let buf = h.owner.get() as *const Header;
         unsafe {
@@ -510,7 +523,7 @@ impl JsStr {
             assert!(end <= self.len());
             b.rc.set(b.rc.get() + 1);
             let meta = h.meta.get() & M_WIDE;
-            JsStr { ptr: new_handle(Handle { rc: Cell::new(1), len: n as u32, meta: Cell::new(meta), data: Cell::new(h.data.get().add(start << w)), owner: Cell::new(buf as usize) }) }
+            JsStr { ptr: new_handle(Handle { rc: Cell::new(1), len: n as u32, meta: Cell::new(meta), data: Cell::new(h.data.get().add(start << w)), owner: Cell::new(buf as usize), inline: std::mem::MaybeUninit::uninit() }) }
         }
     }
 
@@ -818,7 +831,7 @@ unsafe fn destroy(p: usize) {
                     ch.rc.set(n);
                 }
             }
-        } else {
+        } else if m & M_INLINE == 0 {
             release_buf(b as *const Header);
         }
         match stack.pop() {
