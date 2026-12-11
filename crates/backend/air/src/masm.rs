@@ -362,6 +362,20 @@ impl JumpList {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub struct DataLabelPtr {
+    pub offset: u32,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub struct Call {
+    pub offset: u32,
+    pub flags: u8,
+}
+
+pub use overture_assembler::link_buffer::{LinkTask, Linker};
+pub use overture_assembler::relocation::{RelocationKind, Symbol};
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub struct CpuFeatureSet {
     pub avx: bool,
     pub lse: bool,
@@ -416,4 +430,28 @@ pub trait MacroAssembler: MacroAssemblerOps {
     fn push_reg(&mut self, reg: RegisterID);
     fn pop_reg(&mut self, reg: RegisterID);
     fn breakpoint(&mut self);
+    fn move_with_patch_ptr(&mut self, initial: TrustedImmPtr, dest: RegisterID) -> DataLabelPtr;
+    fn move_pc_relative_address(&mut self, dest: RegisterID) -> Label;
+    fn near_call(&mut self) -> Call;
+    fn near_tail_call(&mut self) -> Call;
+    fn far_jump_reg(&mut self, target: RegisterID);
+    fn far_jump_base_index(&mut self, target: BaseIndex);
+    fn add_link_task(&mut self, task: LinkTask);
+    fn truncate_double_to_int32(&mut self, src: FPRegisterID, dest: RegisterID);
+    fn truncate_double_to_int64(&mut self, src: FPRegisterID, dest: RegisterID);
+    fn truncate_float_to_int32(&mut self, src: FPRegisterID, dest: RegisterID);
+    fn truncate_float_to_int64(&mut self, src: FPRegisterID, dest: RegisterID);
+    fn branch_truncate_double_to_int32(&mut self, src: FPRegisterID, dest: RegisterID, branch_if_failed: bool) -> Jump;
+}
+
+pub fn data_label_ptr_to_asm(label: DataLabelPtr) -> overture_assembler::DataLabelPtr {
+    overture_assembler::DataLabelPtr { label: overture_assembler::buffer::AssemblerLabel::new(label.offset) }
+}
+
+pub fn call_to_asm(call: Call) -> overture_assembler::Call {
+    overture_assembler::Call::new(overture_assembler::buffer::AssemblerLabel::new(call.offset), call.flags)
+}
+
+pub fn label_to_asm(label: Label) -> overture_assembler::Label {
+    overture_assembler::Label { label: overture_assembler::buffer::AssemblerLabel::new(label.offset) }
 }

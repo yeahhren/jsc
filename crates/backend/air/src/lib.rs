@@ -40,6 +40,7 @@ pub mod lower_entry_switch;
 pub mod lower_stack_args;
 pub mod masm;
 pub mod masm_impl;
+pub mod masm_impl_base;
 pub mod merge_identical_blocks;
 pub mod natural_loops;
 pub mod opcode;

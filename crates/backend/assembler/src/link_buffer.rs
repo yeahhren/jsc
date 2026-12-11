@@ -33,8 +33,39 @@ impl LinkedCode {
     }
 }
 
+pub trait Linker {
+    fn is_object(&self) -> bool;
+    fn code_address(&self) -> usize;
+    fn code_size(&self) -> usize;
+    fn offset_of(&self, label: Label) -> u32;
+    fn location_of(&self, label: Label) -> usize;
+    fn link_call_to_address(&mut self, call: Call, target: usize);
+    fn link_call_to_symbol(&mut self, call: Call, symbol: Symbol, addend: i64);
+    fn link_jump_to_symbol(&mut self, jump: Jump, symbol: Symbol, addend: i64);
+    fn patch(&mut self, label: DataLabelPtr, value: usize);
+    fn patch_with_label(&mut self, label: DataLabelPtr, value: Label);
+    fn patch_with_symbol(&mut self, label: DataLabelPtr, symbol: Symbol, addend: i64);
+    fn link_relocation_to_symbol(&mut self, site: Label, kind: RelocationKind, symbol: Symbol, addend: i64);
+    fn link_relocation(&mut self, site: Label, kind: RelocationKind, target: Label) -> bool;
+}
+
+pub type LinkTask = std::sync::Arc<dyn Fn(&mut dyn Linker) + Send + Sync>;
+
+#[derive(Clone, Default)]
+pub struct LinkTasks(pub Vec<LinkTask>);
+
+impl std::fmt::Debug for LinkTasks {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "LinkTasks({})", self.0.len())
+    }
+}
+
 pub trait LinkableMacroAssembler {
     fn take_linked_code(&mut self) -> LinkedCode;
+
+    fn take_link_tasks(&mut self) -> Vec<LinkTask> {
+        Vec::new()
+    }
 
     unsafe fn link_jump_raw(code: *mut u8, jump: Jump, target: *const u8);
 
@@ -92,7 +123,8 @@ impl<M: LinkableMacroAssembler> LinkBuffer<M> {
         let dest = &mut writable[offset..offset + linked.bytes.len()];
         dest.copy_from_slice(&linked.bytes);
         let code = dest.as_mut_ptr();
-        Ok(Self::from_parts(code, linked, Mode::Jit))
+        let tasks = masm.take_link_tasks();
+        Ok(Self::from_parts(code, linked, Mode::Jit).run_link_tasks(tasks))
     }
 
     pub unsafe fn new_into(masm: &mut M, dest: *mut u8, capacity: usize) -> Result<Self, LinkFailure> {
@@ -101,10 +133,23 @@ impl<M: LinkableMacroAssembler> LinkBuffer<M> {
             return Err(LinkFailure::OutOfMemory);
         }
         std::ptr::copy_nonoverlapping(linked.bytes.as_ptr(), dest, linked.bytes.len());
-        Ok(Self::from_parts(dest, linked, Mode::Jit))
+        let tasks = masm.take_link_tasks();
+        Ok(Self::from_parts(dest, linked, Mode::Jit).run_link_tasks(tasks))
+    }
+
+    fn run_link_tasks(mut self, tasks: Vec<LinkTask>) -> Self {
+        for task in tasks {
+            task(&mut self);
+        }
+        self
     }
 
     pub fn new_object(masm: &mut M) -> Self {
+        let tasks = masm.take_link_tasks();
+        Self::new_object_without_tasks(masm).run_link_tasks(tasks)
+    }
+
+    fn new_object_without_tasks(masm: &mut M) -> Self {
         let mut linked = masm.take_linked_code();
         let mut storage = std::mem::take(&mut linked.bytes);
         let code = storage.as_mut_ptr();
@@ -398,5 +443,59 @@ impl<M: LinkableMacroAssembler> LinkBuffer<M> {
             }
             Mode::Jit => panic!("finalize_object on a JIT LinkBuffer"),
         }
+    }
+}
+
+impl<M: LinkableMacroAssembler> Linker for LinkBuffer<M> {
+    fn is_object(&self) -> bool {
+        LinkBuffer::is_object(self)
+    }
+
+    fn code_address(&self) -> usize {
+        self.code as usize
+    }
+
+    fn code_size(&self) -> usize {
+        self.size
+    }
+
+    fn offset_of(&self, label: Label) -> u32 {
+        LinkBuffer::offset_of(self, label)
+    }
+
+    fn location_of(&self, label: Label) -> usize {
+        self.location(label.label) as usize
+    }
+
+    fn link_call_to_address(&mut self, call: Call, target: usize) {
+        LinkBuffer::link_call(self, call, CodePtr::from_ptr(target as *const u8))
+    }
+
+    fn link_call_to_symbol(&mut self, call: Call, symbol: Symbol, addend: i64) {
+        LinkBuffer::link_call_to_symbol(self, call, symbol, addend)
+    }
+
+    fn link_jump_to_symbol(&mut self, jump: Jump, symbol: Symbol, addend: i64) {
+        LinkBuffer::link_jump_to_symbol(self, jump, symbol, addend)
+    }
+
+    fn patch(&mut self, label: DataLabelPtr, value: usize) {
+        LinkBuffer::patch(self, label, value)
+    }
+
+    fn patch_with_label(&mut self, label: DataLabelPtr, value: Label) {
+        LinkBuffer::patch_with_label(self, label, value)
+    }
+
+    fn patch_with_symbol(&mut self, label: DataLabelPtr, symbol: Symbol, addend: i64) {
+        LinkBuffer::patch_with_symbol(self, label, symbol, addend)
+    }
+
+    fn link_relocation_to_symbol(&mut self, site: Label, kind: RelocationKind, symbol: Symbol, addend: i64) {
+        LinkBuffer::link_relocation_to_symbol(self, site, kind, symbol, addend)
+    }
+
+    fn link_relocation(&mut self, site: Label, kind: RelocationKind, target: Label) -> bool {
+        LinkBuffer::link(self, site, kind, target)
     }
 }
