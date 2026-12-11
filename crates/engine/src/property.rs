@@ -112,7 +112,7 @@ impl PropKey {
             let e = &mut (*t.get())[h];
             if e.0 == p && e.1 == s.len() {
                 if let Some(PropKey::Str(k)) = &*e.2 {
-                    if k.units().iter().zip(s.bytes()).all(|(a, b)| *a == b as u16) && k.len() == s.len() {
+                    if k.len() == s.len() && k.repr().eq_str(s) {
                         return PropKey::Str(k.clone());
                     }
                 }
