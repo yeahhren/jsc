@@ -1,13 +1,16 @@
 // Ported from JavaScriptCore b3/air/AirValidate.cpp, BSD-2-Clause, Copyright Apple Inc.
 
-use crate::arg::{is_any_use, ArgKind};
+use crate::arg::{is_any_use, ArgKind, Role};
+use crate::frame_states::find_frame_state_violation;
+use crate::masm::SimdLane;
+use crate::reuse_condition_flags::{is_flag_preserving_move, sets_flags_to_result};
 use crate::basic_block::BlockId;
 use crate::code::Code;
 use crate::inst::Inst;
 use crate::liveness::Liveness;
 use crate::opcode::{defines_flags, preserves_flags, uses_flags, Opcode};
 use crate::tmp::Tmp;
-use crate::width::Width;
+use crate::width::{Bank, Width};
 use std::collections::HashSet;
 
 pub struct ValidationFailure {
@@ -60,6 +63,9 @@ impl Validater<'_> {
                     }
                 }
                 validate!(self, inst.is_valid_form(code.target_features()), "At {inst:?} in #{}", block.index());
+                if inst.kind.opcode == Opcode::Patch {
+                    validate!(self, has_current_forms(code, inst), "At {inst:?} in #{}", block.index());
+                }
                 if inst_index == block.size() - 1 {
                     validate!(self, inst.is_terminal(), "At {inst:?} in #{}", block.index());
                 } else {
@@ -67,7 +73,7 @@ impl Validater<'_> {
                 }
                 let mut bad_width = false;
                 inst.for_each_arg_ref(|_, role, _, width| {
-                    if code.uses_simd() || !is_any_use(role) || width <= Width::W64 || inst.kind.opcode == Opcode::LoadPair64 {
+                    if code.proc().policy().upstream.allows_simd || code.uses_simd() || !is_any_use(role) || width <= Width::W64 || inst.kind.opcode == Opcode::LoadPair64 {
                         return;
                     }
                     bad_width = true;
@@ -75,7 +81,12 @@ impl Validater<'_> {
                 validate!(self, !bad_width, "At {inst:?} in #{}", block.index());
                 match inst.kind.opcode {
                     Opcode::EntrySwitch => {
-                        validate!(self, block.num_successors() == code.num_prologue_generators(), "At {inst:?} in #{}", block.index())
+                        validate!(self, block.num_successors() == code.proc().num_entrypoints(), "At {inst:?} in #{}", block.index())
+                    }
+                    Opcode::VectorExtendLow | Opcode::VectorExtendHigh => {
+                        let size = element_byte_size(inst.args[0].simd_info().lane);
+                        validate!(self, size <= 8, "At {inst:?} in #{}", block.index());
+                        validate!(self, size >= 2, "At {inst:?} in #{}", block.index());
                     }
                     Opcode::Shuffle => validate!(self, !inst.kind.effects, "At {inst:?} in #{}", block.index()),
                     Opcode::ExtractRegister64 => {
@@ -108,6 +119,11 @@ impl Validater<'_> {
         if let Some(inst) = find_misplaced_block_entry_clobber(code) {
             validate!(self, false, "A clobber at block entry has to be the first instruction of a block that is not an entrypoint: {inst:?}");
         }
+        if code.policy().frame.emits_frame && code.frame_layout().is_planned {
+            if let Some(violation) = find_frame_state_violation(code) {
+                validate!(self, false, "Frame state violation of kind {:?} at #{} index {}", violation.kind, code.block(violation.block).index(), violation.inst_index);
+            }
+        }
         Ok(())
     }
 }
@@ -122,9 +138,50 @@ pub fn validate(code: &Code) {
     }
 }
 
-fn flags_after(are_defined: bool, inst: &Inst) -> bool {
+fn element_byte_size(lane: SimdLane) -> u32 {
+    match lane {
+        SimdLane::I8x16 => 1,
+        SimdLane::I16x8 => 2,
+        SimdLane::I32x4 | SimdLane::F32x4 => 4,
+        SimdLane::I64x2 | SimdLane::F64x2 => 8,
+        SimdLane::V128 => 16,
+    }
+}
+
+fn encode_form(role: Role, bank: Bank, width: Width) -> u8 {
+    let width_code = match width {
+        Width::W8 => 1,
+        Width::W16 => 2,
+        Width::W32 => 3,
+        Width::W64 => 4,
+        Width::W128 => 5,
+    };
+    role as u8 | (bank as u8) << 4 | width_code << 5
+}
+
+pub fn has_current_forms(code: &Code, inst: &Inst) -> bool {
+    let Some(kept) = code.forms_of_patch(inst.origin) else {
+        return true;
+    };
+    if !kept.are_fixed || kept.forms_after_special.is_empty() {
+        return true;
+    }
+    let mut is_current = true;
+    inst.for_each_arg_index(&mut |index, role, bank, width| {
+        if index == 0 {
+            return;
+        }
+        match kept.forms_after_special.get(index - 1) {
+            Some(&form) => is_current &= form == encode_form(role, bank, width),
+            None => is_current = false,
+        }
+    });
+    is_current
+}
+
+fn flags_after(code: &Code, are_defined: bool, inst: &Inst) -> bool {
     let opcode = inst.kind.opcode;
-    defines_flags(opcode) || (are_defined && preserves_flags(opcode))
+    defines_flags(opcode) || sets_flags_to_result(code, inst) || (are_defined && (preserves_flags(opcode) || is_flag_preserving_move(inst)))
 }
 
 pub fn find_use_of_undefined_flags(code: &Code) -> Option<&Inst> {
@@ -148,7 +205,7 @@ pub fn find_use_of_undefined_flags(code: &Code) -> Option<&Inst> {
     while let Some(b) = worklist.pop() {
         let mut d = defined_at_head.contains(&b);
         for inst in &code.block(b).insts {
-            d = flags_after(d, inst);
+            d = flags_after(code, d, inst);
         }
         if d {
             continue;
@@ -165,7 +222,7 @@ pub fn find_use_of_undefined_flags(code: &Code) -> Option<&Inst> {
             if uses_flags(inst.kind.opcode) && !d {
                 return Some(inst);
             }
-            d = flags_after(d, inst);
+            d = flags_after(code, d, inst);
         }
     }
     None

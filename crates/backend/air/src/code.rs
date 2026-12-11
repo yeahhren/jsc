@@ -737,6 +737,10 @@ impl Code {
         self.stack_check_generator.clone()
     }
 
+    pub fn forms_of_patch(&self, origin: Origin) -> Option<&FormsOfPatch> {
+        self.forms_of_patches.get(&origin)
+    }
+
     pub fn forms_of_patches(&mut self) -> &mut HashMap<Origin, FormsOfPatch> {
         &mut self.forms_of_patches
     }
