@@ -730,6 +730,69 @@ impl<'a> LowerMacros<'a> {
         self.changed = true;
     }
 
+    fn append_jump_through_offset_table(&mut self, cases: &[SwitchCase], fall_through: FrequentedBlock, before: BlockId, index: ValueId, table_size: usize) {
+        let origin = self.origin;
+        let jump_table = self.proc.add_jump_table(table_size);
+        let table = self.proc.add_jump_table_address(origin, jump_table);
+        self.proc.append(before, table);
+        let amount = self.app_int(before, Type::Int32, 2);
+        let shifted = self.app(before, Shl, &[index, amount]);
+        let address = self.app_typed(before, Add, pointer_type(), &[shifted, table]);
+        let load = self.proc.add_load(Load, Type::Int32, origin, address, 0, crate::heap::HeapRange::top());
+        {
+            let memory = self.proc.value_mut(load).memory_mut().unwrap();
+            memory.control_dependent = false;
+            memory.reads_mutability = Mutability::Immutable;
+        }
+        self.proc.append(before, load);
+        let extended = self.app(before, SExt32, &[load]);
+        let target = self.app_typed(before, Add, pointer_type(), &[table, extended]);
+
+        let patchpoint = self.proc.add_patchpoint(Type::Void, origin);
+        self.proc.value_mut(patchpoint).set_kind_unsafely(cloning_forbidden(Patchpoint));
+        let first_value = cases[0].case_value;
+        let handled: Vec<usize> = cases.iter().map(|c| (c.case_value - first_value) as usize).collect();
+        let record = self.proc.jump_table(jump_table as usize).target_offsets.clone();
+        {
+            let mut clobbered = crate::value_rep::RegisterSet::new();
+            clobbered.add(crate::value_rep::Reg::from_air(overture_air::reg::Reg::from(overture_air::reg::x86::R11)), Width::W64);
+            let stackmap = self.proc.value_mut(patchpoint).stackmap_mut().unwrap();
+            stackmap.runs_without_frame = true;
+            stackmap.clobber(&clobbered);
+            let data = stackmap.patchpoint.as_mut().unwrap();
+            data.effects = Effects::none();
+            data.effects.terminal = true;
+            let generator: crate::stackmap::StackmapGenerator =
+                std::sync::Arc::new(move |jit: &mut dyn overture_air::masm::MacroAssembler, params: &mut crate::stackmap::StackmapGenerationParams<'_>| {
+                    let target = params.get(0).get_reg().to_air().gpr();
+                    jit.far_jump_reg(target);
+                    let labels = params.successor_labels();
+                    let record = record.clone();
+                    let handled = handled.clone();
+                    params.add_late_path(move |jit, _| {
+                        let labels: Vec<overture_air::masm::Label> = labels.iter().map(|l| l.get()).collect();
+                        let record = record.clone();
+                        let handled = handled.clone();
+                        jit.add_link_task(std::sync::Arc::new(move |linker: &mut dyn overture_air::masm::Linker| {
+                            let mut offsets = record.lock().unwrap();
+                            let fall_through = linker.offset_of(overture_air::masm::label_to_asm(*labels.last().unwrap()));
+                            offsets.iter_mut().for_each(|o| *o = fall_through);
+                            for (label_index, &entry) in handled.iter().enumerate() {
+                                offsets[entry] = linker.offset_of(overture_air::masm::label_to_asm(labels[label_index]));
+                            }
+                        }));
+                    });
+                });
+            stackmap.generator = Some(generator);
+        }
+        self.proc.append_stackmap_child(patchpoint, crate::stackmap::ConstrainedValue::new(target, crate::value_rep::ValueRep::new(crate::value_rep::ValueRepKind::SomeRegister)));
+        self.proc.append(before, patchpoint);
+
+        let mut successors: Vec<FrequentedBlock> = cases.iter().map(|c| c.target).collect();
+        successors.push(fall_through);
+        self.set_successors(before, &successors);
+    }
+
     fn describe_value_table_arm(&self, target: BlockId) -> Option<ValueTableArm> {
         let proc = &*self.proc;
         let last = proc.block(target).last();
@@ -1168,6 +1231,10 @@ impl<'a> LowerMacros<'a> {
                         index = self.app(before, ZExt32, &[index]);
                     }
                     if self.try_build_value_table(&cases[start..end], fall_through, before, index, table_size) {
+                        return;
+                    }
+                    if uses_jump_tables && self.proc.policy().addressing.is_position_independent {
+                        self.append_jump_through_offset_table(&cases[start..end], fall_through, before, index, table_size);
                         return;
                     }
                 }

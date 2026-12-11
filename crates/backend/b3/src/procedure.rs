@@ -130,7 +130,7 @@ pub struct DataSectionRecord {
 
 #[derive(Clone, Debug, Default)]
 pub struct JumpTableRecord {
-    pub target_offsets: Vec<u32>,
+    pub target_offsets: Arc<std::sync::Mutex<Vec<u32>>>,
 }
 
 pub struct Procedure {
@@ -670,7 +670,7 @@ impl Procedure {
     }
     pub fn add_jump_table(&mut self, number_of_entries: usize) -> u32 {
         assert!(self.policy.addressing.is_position_independent);
-        self.jump_tables.push(JumpTableRecord { target_offsets: vec![0; number_of_entries] });
+        self.jump_tables.push(JumpTableRecord { target_offsets: Arc::new(std::sync::Mutex::new(vec![0; number_of_entries])) });
         self.jump_tables.len() as u32 - 1
     }
     pub fn add_jump_table_address(&mut self, origin: Origin, jump_table: u32) -> ValueId {
@@ -680,6 +680,9 @@ impl Procedure {
     }
     pub fn number_of_jump_tables(&self) -> usize {
         self.jump_tables.len()
+    }
+    pub fn jump_table(&self, index: usize) -> &JumpTableRecord {
+        &self.jump_tables[index]
     }
     pub fn jump_table_mut(&mut self, index: usize) -> &mut JumpTableRecord {
         &mut self.jump_tables[index]
