@@ -3,7 +3,7 @@ use anyhow::{anyhow, Result};
 use overture_air::code::Code;
 use overture_air::generate::PipelineOptions;
 use overture_air::generation_context::GenerationContext;
-use overture_air::masm::{Label, MacroAssembler as AirMasm, TrustedImm32, TrustedImmPtr};
+use overture_air::masm::{label_to_asm, Label, Linker, MacroAssembler as AirMasm, RelocationKind, Symbol, TrustedImm32};
 use overture_air::masm_impl::label_from_air;
 use overture_air::reg::{RegisterAtOffsetList, FRAME_POINTER_REGISTER, STACK_POINTER_REGISTER};
 use overture_assembler::executable::ExecutableMemory;
@@ -19,8 +19,6 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, OnceLock};
 
-const SENTINEL: usize = 0x7fbe_ad00_0000_0000;
-
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Target {
     Jit,
@@ -31,12 +29,6 @@ pub enum Target {
 pub enum RelocTarget {
     Name(u32),
     Data(u32),
-}
-
-struct Rec {
-    label: Label,
-    target: RelocTarget,
-    addend: i64,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -67,7 +59,7 @@ struct Marks {
 
 #[derive(Default)]
 struct Shared {
-    records: Vec<Rec>,
+    tables: Vec<(Label, u32)>,
     data: Vec<(u32, Vec<u8>)>,
 }
 
@@ -75,6 +67,7 @@ pub struct ObjReloc {
     pub offset: u32,
     pub target: RelocTarget,
     pub addend: i64,
+    pub pc_relative: bool,
 }
 
 pub struct ObjCode {
@@ -144,27 +137,92 @@ impl RelocationLowering for Lowering {
                 }
                 Target::Object => RelocTarget::Name(sym.index),
             },
+            space if space == JUMP_TABLE_SPACE => {
+                let table = sym.index;
+                let shared = self.shared.clone();
+                let g: StackmapGenerator = Arc::new(move |jit: &mut dyn AirMasm, params: &mut StackmapGenerationParams<'_>| {
+                    let r = params.get(0).get_reg().to_air().gpr();
+                    let site = jit.move_pc_relative_address(r);
+                    if let Ok(mut s) = shared.lock() {
+                        s.tables.push((site, table));
+                    }
+                });
+                return address_patchpoint(proc, ins, index, origin, g);
+            }
             _ => return None,
         };
-        let pp = proc.add_patchpoint(BType::Int64, origin);
-        {
-            let sm = proc.value_mut(pp).stackmap_mut()?;
-            let p = sm.patchpoint.as_mut()?;
-            p.effects = Effects::none();
-            p.result_constraints = vec![ValueRep::new(ValueRepKind::SomeRegister)];
-            let shared = self.shared.clone();
-            let g: StackmapGenerator = Arc::new(move |jit: &mut dyn AirMasm, params: &mut StackmapGenerationParams<'_>| {
-                let r = params.get(0).get_reg().to_air().gpr();
-                jit.move_imm_ptr(TrustedImmPtr(SENTINEL), r);
-                let label = jit.label();
-                if let Ok(mut s) = shared.lock() {
-                    s.records.push(Rec { label, target, addend });
-                }
-            });
-            sm.generator = Some(g);
-        }
-        Some(ins.insert_value(index, pp))
+        let symbol = encode_symbol(target);
+        let g: StackmapGenerator = Arc::new(move |jit: &mut dyn AirMasm, params: &mut StackmapGenerationParams<'_>| {
+            let r = params.get(0).get_reg().to_air().gpr();
+            let site = label_to_asm(jit.move_pc_relative_address(r));
+            jit.add_link_task(Arc::new(move |linker: &mut dyn Linker| {
+                linker.link_relocation_to_symbol(site, RelocationKind::AddressNear, symbol, addend);
+            }));
+        });
+        address_patchpoint(proc, ins, index, origin, g)
     }
+}
+
+const JUMP_TABLE_SPACE: u32 = 2;
+const DATA_SYMBOL_BIT: u32 = 1 << 31;
+
+fn encode_symbol(target: RelocTarget) -> Symbol {
+    match target {
+        RelocTarget::Name(k) => Symbol(k),
+        RelocTarget::Data(d) => Symbol(DATA_SYMBOL_BIT | d),
+    }
+}
+
+fn decode_symbol(symbol: Symbol) -> RelocTarget {
+    if symbol.0 & DATA_SYMBOL_BIT != 0 {
+        RelocTarget::Data(symbol.0 & !DATA_SYMBOL_BIT)
+    } else {
+        RelocTarget::Name(symbol.0)
+    }
+}
+
+fn address_patchpoint(proc: &mut Procedure, ins: &mut InsertionSet, index: usize, origin: overture_b3::Origin, g: StackmapGenerator) -> Option<ValueId> {
+    let pp = proc.add_patchpoint(BType::Int64, origin);
+    {
+        let sm = proc.value_mut(pp).stackmap_mut()?;
+        let p = sm.patchpoint.as_mut()?;
+        p.effects = Effects::none();
+        p.result_constraints = vec![ValueRep::new(ValueRepKind::SomeRegister)];
+        sm.generator = Some(g);
+    }
+    Some(ins.insert_value(index, pp))
+}
+
+fn jump_table_bytes(proc: &Procedure) -> usize {
+    (0..proc.number_of_jump_tables()).map(|i| proc.jump_table(i).target_offsets.lock().map(|o| o.len() * 4 + 4).unwrap_or(0)).sum()
+}
+
+fn place_jump_tables(proc: &Procedure, tables: &[(u32, u32)], code_size: usize, mut write: impl FnMut(usize, &[u8])) -> usize {
+    let mut end = code_size;
+    let mut placed: HashMap<u32, usize> = HashMap::new();
+    for &(site, table) in tables {
+        let at = match placed.get(&table) {
+            Some(at) => *at,
+            None => {
+                let at = end.div_ceil(4) * 4;
+                if at > end {
+                    write(end, &vec![0xcc; at - end]);
+                }
+                let offsets = proc.jump_table(table as usize).target_offsets.lock().map(|o| o.clone()).unwrap_or_default();
+                let mut bytes = Vec::with_capacity(offsets.len() * 4);
+                for o in offsets {
+                    bytes.extend_from_slice(&((o as i64 - at as i64) as i32).to_le_bytes());
+                }
+                write(at, &bytes);
+                end = at + bytes.len();
+                placed.insert(table, at);
+                at
+            }
+        };
+        let next = site as usize + 7;
+        write(next - 4, &((at as i64 - next as i64) as i32).to_le_bytes());
+    }
+    end
 }
 
 fn opaque(proc: &mut Procedure, ins: &mut InsertionSet, index: usize, origin: overture_b3::Origin, addr: i64) -> ValueId {
@@ -188,7 +246,7 @@ pub fn opt_level() -> u32 {
 
 pub fn pipeline_options(target: Target) -> PipelineOptions {
     let _ = target;
-    PipelineOptions { opt_level: opt_level().max(1), ..Default::default() }
+    PipelineOptions { opt_level: opt_level(), ..Default::default() }
 }
 
 impl Session {
@@ -199,7 +257,8 @@ impl Session {
         policy.opt_level = opt_level();
         policy.addressing.is_position_independent = true;
         policy.addressing.data_section_space = 1;
-        policy.addressing.jump_table_space = 2;
+        policy.addressing.jump_table_space = JUMP_TABLE_SPACE;
+        policy.uses_jump_tables = true;
         policy.addressing.relocation_lowering = Some(Arc::new(Lowering { target, syms: syms.clone(), shared: shared.clone() }));
         let mut proc = Procedure::with_policy(policy);
         proc.set_opt_level(opt_level());
@@ -214,7 +273,7 @@ impl Session {
         self.proc.reset_reachability();
         self.proc.reset_reachability();
         let options = pipeline_options(self.target);
-        if options.allocate_registers.is_none() {
+        if options.opt_level > 0 && options.allocate_registers.is_none() {
             return Err(anyhow!("the Air pipeline has no register allocator yet"));
         }
         let code = overture_b3::generate::prepare_for_generation(&mut self.proc, &options);
@@ -267,24 +326,28 @@ impl Session {
         let lb = LinkBuffer::new_object(masm);
         let shared = std::mem::take(&mut *self.shared.lock().map_err(|_| anyhow!("poisoned"))?);
         let off = |l: Label| lb.offset_of(label_from_air(l));
-        let mut relocs = Vec::with_capacity(shared.records.len());
-        for r in &shared.records {
-            relocs.push(ObjReloc { offset: off(r.label) - 8, target: r.target, addend: r.addend });
-        }
+        let tables: Vec<(u32, u32)> = shared.tables.iter().map(|(l, t)| (off(*l), *t)).collect();
         let frame = frame.map(|f| f.resolve(&off));
         let pcs = self.syms.lock().map(|s| s.pcs.clone()).unwrap_or_default();
         let rows: Vec<(u32, u32)> = pcs.iter().map(|(l, pc)| (off(*l), *pc)).collect();
         let rc = lb.finalize_object();
-        if !rc.relocations.is_empty() {
-            return Err(anyhow!("unexpected assembler relocations in b3 output"));
+        let mut relocs = Vec::with_capacity(rc.relocations.len());
+        for r in &rc.relocations {
+            let pc_relative = match r.kind {
+                ObjectRelocationKind::X86RipRelative32 | ObjectRelocationKind::X86Rel32 => true,
+                ObjectRelocationKind::X86Abs64 | ObjectRelocationKind::Abs64 => false,
+                k => return Err(anyhow!("unsupported relocation {k:?} in b3 output")),
+            };
+            relocs.push(ObjReloc { offset: r.offset, target: decode_symbol(r.symbol), addend: r.addend, pc_relative });
         }
         let mut bytes = rc.bytes;
-        for r in relocs.iter() {
-            let o = r.offset as usize;
-            if o + 8 <= bytes.len() {
-                bytes[o..o + 8].copy_from_slice(&0u64.to_le_bytes());
+        let code_size = bytes.len();
+        place_jump_tables(&self.proc, &tables, code_size, |at, data| {
+            if bytes.len() < at + data.len() {
+                bytes.resize(at + data.len(), 0);
             }
-        }
+            bytes[at..at + data.len()].copy_from_slice(data);
+        });
         let mut local_abs = Vec::with_capacity(rc.local_fixups.len());
         for f in &rc.local_fixups {
             match f.kind {
@@ -298,24 +361,39 @@ impl Session {
 
     pub fn finish_jit<M: AirMasm + LinkableMacroAssembler>(self, masm: &mut M, frame: Option<FrameLabels>) -> Result<JitCode> {
         let est = AirMasm::label_ignoring_watchpoints(masm).offset as usize;
-        let room = est + 64 + 256;
+        let room = est + 64 + 256 + jump_table_bytes(&self.proc);
         let page = overture_assembler::executable::page_size();
         let mut mem = ExecutableMemory::allocate(room.div_ceil(page) * page).ok_or_else(|| anyhow!("out of executable memory"))?;
         let lb = LinkBuffer::new_jit(masm, &mut mem, 0).map_err(|e| anyhow!("link failed: {e:?}"))?;
+        let shared = std::mem::take(&mut *self.shared.lock().map_err(|_| anyhow!("poisoned"))?);
         let off = |l: Label| lb.offset_of(label_from_air(l));
+        let tables: Vec<(u32, u32)> = shared.tables.iter().map(|(l, t)| (off(*l), *t)).collect();
         let pcs = self.syms.lock().map(|s| s.pcs.clone()).unwrap_or_default();
         let rows: Vec<(u32, u32)> = pcs.iter().map(|(l, pc)| (off(*l), *pc)).collect();
         let frame = frame.map(|f| f.resolve(&off));
         let size = lb.size();
         let start = lb.code() as usize;
         let _ = lb.finalize_code();
+        let base = mem.start() as usize;
+        let end = match mem.writable() {
+            Some(w) => {
+                let origin = start - base;
+                place_jump_tables(&self.proc, &tables, size, |at, data| {
+                    let from = origin + at;
+                    if from + data.len() <= w.len() {
+                        w[from..from + data.len()].copy_from_slice(data);
+                    }
+                })
+            }
+            None => size,
+        };
         if let Some(f) = &frame {
-            install_unwind(&mut mem, start, size, f);
+            install_unwind(&mut mem, start, size, end, f);
         }
         if !mem.make_executable() {
             return Err(anyhow!("cannot make code executable"));
         }
-        overture_assembler::executable::flush_instruction_cache(start as *const u8, size);
+        overture_assembler::executable::flush_instruction_cache(start as *const u8, end);
         std::mem::forget(mem);
         Ok(JitCode { start, size, rows })
     }
@@ -337,7 +415,7 @@ impl FrameLabels {
 }
 
 #[cfg(windows)]
-fn install_unwind(mem: &mut ExecutableMemory, start: usize, size: usize, frame: &Frame) {
+fn install_unwind(mem: &mut ExecutableMemory, start: usize, size: usize, end: usize, frame: &Frame) {
     #[repr(C)]
     struct RuntimeFunction {
         begin: u32,
@@ -350,7 +428,7 @@ fn install_unwind(mem: &mut ExecutableMemory, start: usize, size: usize, frame: 
     }
     let Some(info) = super::unwind::win64(frame) else { return };
     let base = mem.start() as usize;
-    let at = (start - base + size).div_ceil(4) * 4;
+    let at = (start - base + end).div_ceil(4) * 4;
     let Some(w) = mem.writable() else { return };
     if at + info.len() > w.len() {
         return;
@@ -363,4 +441,4 @@ fn install_unwind(mem: &mut ExecutableMemory, start: usize, size: usize, frame: 
 }
 
 #[cfg(not(windows))]
-fn install_unwind(_mem: &mut ExecutableMemory, _start: usize, _size: usize, _frame: &Frame) {}
+fn install_unwind(_mem: &mut ExecutableMemory, _start: usize, _size: usize, _end: usize, _frame: &Frame) {}

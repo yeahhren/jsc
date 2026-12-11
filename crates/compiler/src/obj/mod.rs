@@ -66,7 +66,8 @@ impl Object {
                     None => continue,
                 },
             };
-            relocs.push(Reloc { offset: r.offset, kind: RelocKind::Abs64, target, addend: r.addend });
+            let kind = if r.pc_relative { RelocKind::Rel32 } else { RelocKind::Abs64 };
+            relocs.push(Reloc { offset: r.offset, kind, target, addend: r.addend });
         }
         for (at, to) in &code.local_abs {
             relocs.push(Reloc { offset: *at, kind: RelocKind::Abs64, target: Target::Text(*to), addend: 0 });
