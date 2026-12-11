@@ -82,11 +82,11 @@ fn join(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
     let mut out: Vec<u16> = Vec::new();
     for k in 0..len {
         if k > 0 {
-            out.extend_from_slice(&sep.units());
+            out.extend(sep.repr().iter());
         }
         let e = get_element(&v, k as f64);
         if !e.is_undefined() {
-            out.extend_from_slice(&vm.to_string(&e)?.units());
+            out.extend(vm.to_string(&e)?.repr().iter());
         }
     }
     Ok(Value::Str(JsStr::new(out)))

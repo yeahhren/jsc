@@ -121,7 +121,7 @@ fn same(stored: &Value, k: &Value, bits: u64) -> bool {
                 if a.len() != b.len() || (a.is_atom() && b.is_atom()) {
                     return false;
                 }
-                a.units() == b.units()
+                a == b
             }
             _ => false,
         },

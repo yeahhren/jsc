@@ -178,8 +178,8 @@ fn shape_mode(vm: &mut Vm, this: &Value, eo: &Obj) -> JsResult<bool> {
 }
 
 pub fn str_key(s: &crate::string::JsStr) -> PropKey {
-    match s.units().first() {
-        Some(c) if (48..=57).contains(c) => PropKey::from_jsstr(s.clone()),
+    match (!s.is_empty()).then(|| s.at(0)) {
+        Some(c) if (48..=57).contains(&c) => PropKey::from_jsstr(s.clone()),
         _ => PropKey::Str(s.clone()),
     }
 }

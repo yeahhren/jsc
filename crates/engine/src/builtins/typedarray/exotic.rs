@@ -10,7 +10,10 @@ use crate::value::{JsResult, Value};
 use crate::vm::Vm;
 
 pub fn canonical_numeric(s: &JsStr) -> Option<f64> {
-    let first = *s.units().first()?;
+    if s.is_empty() {
+        return None;
+    }
+    let first = s.at(0);
     let plausible = (b'0' as u16..=b'9' as u16).contains(&first)
         || first == b'-' as u16
         || first == b'I' as u16

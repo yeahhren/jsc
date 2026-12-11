@@ -395,8 +395,7 @@ fn fast_replace(vm: &mut Vm, rx: &Obj, s: &JsStr, c: &Compiled, replace: &Value,
     legacy::record(vm, rx, s, &found[found.len() - stride..]);
     let functional = replace.is_callable();
     let dollar = template.repr().iter().any(|u| u == b'$' as u16);
-    let wide = if dollar && !functional { Some(s.units()) } else { None };
-    let tpl = if dollar { Some(template.units()) } else { None };
+    let tpl = if dollar && !functional { Some(template.units()) } else { None };
     let mut out = StrBuf::with_capacity(len);
     let mut next = 0usize;
     for m in found.chunks(stride) {
@@ -419,11 +418,12 @@ fn fast_replace(vm: &mut Vm, rx: &Obj, s: &JsStr, c: &Compiled, replace: &Value,
             }
         } else if position >= next {
             out.push_repr(units.sub(next, position));
-            if let (Some(w), Some(t)) = (&wide, &tpl) {
+            if let Some(t) = &tpl {
                 let captures = captures_of(s, m);
                 let groups = groups_value(vm, c, s, m);
                 let named = if groups.is_undefined() { groups } else { Value::Obj(vm.to_object(&groups)?) };
-                let r = get_substitution(vm, &w[position..end], w, position, &captures, &named, t)?;
+                let matched: Vec<u16> = units.sub(position, end).iter().collect();
+                let r = get_substitution(vm, &matched, units, position, &captures, &named, t)?;
                 out.push_units(&r);
             } else {
                 out.push_str(template);

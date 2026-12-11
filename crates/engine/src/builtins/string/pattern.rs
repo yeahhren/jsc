@@ -12,7 +12,7 @@ pub const MAX_STRING_LENGTH: usize = 536870888;
 pub fn get_substitution(
     vm: &mut Vm,
     matched: &[u16],
-    subject: &[u16],
+    subject: crate::string::Repr<'_>,
     position: usize,
     captures: &[Value],
     named: &Value,
@@ -42,12 +42,12 @@ pub fn get_substitution(
                 i += 2;
             }
             x if x == b'`' as u16 => {
-                out.extend_from_slice(&subject[..position]);
+                out.extend(subject.sub(0, position.min(subject.len())).iter());
                 i += 2;
             }
             x if x == b'\'' as u16 => {
                 let tail = (position + matched.len()).min(subject.len());
-                out.extend_from_slice(&subject[tail..]);
+                out.extend(subject.sub(tail, subject.len()).iter());
                 i += 2;
             }
             x if (b'0' as u16..=b'9' as u16).contains(&x) => {
@@ -179,6 +179,7 @@ fn replace_impl(vm: &mut Vm, this: &Value, args: &[Value], all: bool) -> JsResul
         return Ok(Value::Str(s));
     }
     let simple = !functional && !template.repr().iter().any(|u| u == b'$' as u16);
+    let (nu, tu) = if simple || functional { (Default::default(), Default::default()) } else { (needle.units(), template.units()) };
     let mut out = StrBuf::new();
     let mut end_of_last = 0;
     for p in positions {
@@ -193,7 +194,7 @@ fn replace_impl(vm: &mut Vm, this: &Value, args: &[Value], all: bool) -> JsResul
         } else if simple {
             out.push_str(&template);
         } else {
-            let r = get_substitution(vm, &needle.units(), &s.units(), p, &[], &Value::Undefined, &template.units())?;
+            let r = get_substitution(vm, &nu, s.repr(), p, &[], &Value::Undefined, &tu)?;
             out.push_units(&r);
         }
         if out.len() > MAX_STRING_LENGTH {

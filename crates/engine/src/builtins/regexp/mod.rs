@@ -440,11 +440,11 @@ fn fast_run(vm: &mut Vm, o: &Obj, input: &JsStr, caps: &mut Vec<usize>) -> Optio
         }
         start = n as usize;
     }
-    let units = input.units();
+    let r = input.repr();
     if use_last && flags.is_unicode() {
-        start = unicode_start(&units, start);
+        start = unicode_start_r(r, start);
     }
-    let hit = program.exec(&units, start, flags.sticky, caps);
+    let hit = program.exec_repr(r, start, flags.sticky, caps);
     if use_last {
         *d.props.val_at_mut(0)?.num_mut()? = if hit { caps[1] as f64 } else { 0.0 };
     }
@@ -567,7 +567,7 @@ pub fn expand_replacement(
         return Ok(vm.to_string(&r)?.units().to_vec());
     }
     let named = if named.is_undefined() { Value::Undefined } else { Value::Obj(vm.to_object(named)?) };
-    get_substitution(vm, &matched.units(), &input.units(), position, captures, &named, &template.units())
+    get_substitution(vm, &matched.units(), input.repr(), position, captures, &named, &template.units())
 }
 
 pub fn init(vm: &mut Vm) {
