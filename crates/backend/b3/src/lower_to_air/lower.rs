@@ -310,9 +310,8 @@ impl<'a> LowerToAir<'a> {
                 self.append(A::Move, &[Tmp::from(GPRInfo::CALL_FRAME_REGISTER).into(), d]);
             }
             SlotBase => {
-                let slot = self.proc.value(me).slot();
-                let address = self.effective_addr(me, 0, crate::types::Width::W64);
-                let _ = slot;
+                let slot = self.air_slot(self.proc.value(me).slot());
+                let address = Arg::stack_id(slot, false, 0);
                 let d = self.ta(me);
                 self.append(A::Lea64, &[address, d]);
             }
@@ -654,35 +653,105 @@ impl<'a> LowerToAir<'a> {
     }
 
     fn lower_ccall(&mut self) {
+        use overture_air::ccalling_convention::{build_ccall, c_call_argument_register_count, c_call_argument_register_width, c_call_result, c_call_result_count, compute_ccalling_convention};
+        use overture_air::emit_shuffle::{create_shuffle, ShufflePair};
         let me = self.value;
-        let ty = self.ty(me);
-        let special_ptr = self.code.c_call_special();
-        let mut args = vec![Arg::special(special_ptr)];
-        let callee = self.ch(me, 0);
-        let callee_arg = self.imm_or_tmp(callee);
-        args.push(callee_arg);
-        let mut results = Vec::new();
-        if ty != Type::Void {
-            let tmps = if ty.is_tuple() { self.tmps_for_tuple(me) } else { vec![self.tmp(me)] };
-            let types = if ty.is_tuple() { self.proc.tuple_for_type(ty).to_vec() } else { vec![ty] };
-            for (i, t) in types.into_iter().enumerate() {
-                args.push(tmps[i].into());
-                results.push((air_bank(t), type_width(t)));
+        let origin = air_origin(me);
+        let defer_to_after_reg_alloc = self.is_rare && self.code.opt_level() >= 2;
+        if defer_to_after_reg_alloc {
+            let mut args = vec![Arg::special(self.code.c_call_special())];
+            let callee = self.ch(me, 0);
+            let callee_tmp = self.tmp(callee);
+            args.push(callee_tmp.into());
+            if self.ty(me) != Type::Void {
+                self.for_each_imm_or_tmp(me, |_, arg, _, _| args.push(arg));
             }
+            for i in 1..self.num_children(me) {
+                let child = self.ch(me, i);
+                args.push(self.imm_or_tmp(child));
+            }
+            self.push(Inst::with_vec(AirKind::new(A::ColdCCall), origin, args));
+            return;
         }
-        let mut arguments = Vec::new();
+        let mut destinations = compute_ccalling_convention(self.code, origin);
+        let result_count = c_call_result_count(self.code, origin);
+        let mut result_dsts: Vec<Arg> = Vec::new();
+        if self.ty(me) != Type::Void {
+            self.for_each_imm_or_tmp(me, |_, arg, _, _| result_dsts.push(arg));
+        }
+        let mut shuffle_pairs = Vec::new();
+        let mut has_register_source = false;
+        let mut destination_index = 1;
         for i in 1..self.num_children(me) {
             let child = self.ch(me, i);
-            let t = self.ty(child);
-            let a = self.imm_or_tmp(child);
-            args.push(a);
-            arguments.push((air_bank(t), type_width(t)));
+            let src = self.imm_or_tmp(child);
+            let child_ty = super::air_procedure_type(self.ty(child));
+            let width = c_call_argument_register_width(child_ty);
+            for _ in 0..c_call_argument_register_count(child_ty) {
+                let pair = ShufflePair::new(src.clone(), destinations[destination_index].clone(), width);
+                destination_index += 1;
+                has_register_source |= pair.src().is_reg();
+                shuffle_pairs.push(pair);
+            }
         }
-        let _ = (special_ptr, results, arguments);
-        let effects = self.proc.value(me).effects();
-        let mut kind = AirKind::new(A::Patch);
-        kind.effects = effects.terminal || effects.exits_sideways || effects.writes.is_set() || effects.fence;
-        let inst = Inst::with_vec(kind, air_origin(me), args);
-        self.push(inst);
+        if has_register_source {
+            self.code.proc_mut().set_uses_shuffle(true);
+            self.push(create_shuffle(origin, &shuffle_pairs));
+        } else {
+            for pair in &shuffle_pairs {
+                if pair.dst().is_memory() {
+                    for inst in pair.insts(self.code, origin) {
+                        self.push(inst);
+                    }
+                }
+            }
+            for pair in &shuffle_pairs {
+                if !pair.dst().is_memory() {
+                    for inst in pair.insts(self.code, origin) {
+                        self.push(inst);
+                    }
+                }
+            }
+        }
+        let callee = self.ch(me, 0);
+        destinations[0] = self.tmp(callee).into();
+        let result_dst0 = if result_count >= 1 { result_dsts[0].clone() } else { Arg::default() };
+        let result_dst1 = if result_count >= 2 { result_dsts[1].clone() } else { Arg::default() };
+        let call = build_ccall(self.code, origin, &destinations);
+        self.push(call);
+        match self.ty(me) {
+            Type::Void => {}
+            Type::Tuple(_) => {
+                let r0 = c_call_result(self.code, origin, 0);
+                let r1 = c_call_result(self.code, origin, 1);
+                self.append(A::Move, &[r0.into(), result_dst0]);
+                self.append(A::Move, &[r1.into(), result_dst1]);
+            }
+            Type::Float => {
+                let r = c_call_result(self.code, origin, 0);
+                self.append(A::MoveFloat, &[r.into(), result_dst0]);
+            }
+            Type::Double => {
+                let r = c_call_result(self.code, origin, 0);
+                self.append(A::MoveDouble, &[r.into(), result_dst0]);
+            }
+            Type::Int32 => {
+                let mut r = c_call_result(self.code, origin, 0);
+                if self.code.policy().registers.zero_extended.contains(r.reg(), overture_air::reg::IGNORE_VECTORS) {
+                    let wide = self.code.new_tmp(overture_air::width::GP);
+                    self.append(A::Move, &[r.into(), wide.into()]);
+                    r = wide;
+                }
+                self.append(A::Move32, &[r.into(), result_dst0]);
+            }
+            Type::Int64 => {
+                let r = c_call_result(self.code, origin, 0);
+                self.append(A::Move, &[r.into(), result_dst0]);
+            }
+            Type::V128 => {
+                let r = c_call_result(self.code, origin, 0);
+                self.append(A::MoveVector, &[r.into(), result_dst0]);
+            }
+        }
     }
 }

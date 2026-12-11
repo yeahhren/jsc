@@ -30,6 +30,10 @@ use std::sync::Arc;
 pub(crate) const IS_X86: bool = cfg!(target_arch = "x86_64");
 pub(crate) const IS_ARM64: bool = cfg!(target_arch = "aarch64");
 
+pub(crate) fn air_procedure_type(ty: crate::types::Type) -> overture_air::procedure::Type {
+    crate::air_procedure::air_type(ty)
+}
+
 pub fn air_origin(value: ValueId) -> AirOrigin {
     AirOrigin(value.0 as usize + 1)
 }
