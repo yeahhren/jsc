@@ -373,6 +373,7 @@ pub fn native_object(root: &Rc<FuncCode>, image: &[u8], inline_targets: &[Vec<us
     define_stackmap(&mut module, &variants)?;
     let mut d = DataDescription::new();
     d.define(vec![0u8; site_rows.len() * crate::fast::SITE_COLS * 8].into_boxed_slice());
+    d.set_align(8);
     for (i, row) in site_rows.iter().enumerate() {
         for (k, id) in row.iter().enumerate() {
             if let Some(id) = id {
