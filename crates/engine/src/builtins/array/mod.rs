@@ -5,7 +5,7 @@ mod runsort;
 mod search;
 mod sort;
 
-pub use iter::{create_array_iterator, pair_fast, pair_pristine, recycle_iter, step_fast, step_values, Kind as ArrayIterKind};
+pub use iter::{close_indexed, create_array_iterator, index_step, indexed_forof, next_fast as array_iter_next_fast, pair_fast, pair_pristine, recycle_iter, step_fast, step_values, Kind as ArrayIterKind};
 
 use crate::value::View;
 use super::link_constructor;

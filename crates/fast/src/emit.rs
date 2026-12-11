@@ -5504,12 +5504,16 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 if let Some(d) = self.pair_pattern(pc, n) {
                     self.emit_forof_pair(pc, *t, n, a, d);
                 }
+                let cont = self.blk();
+                let gen = self.blk();
+                let out = self.pos(n);
+                self.emit_forof_index(a, out, cont, gen);
+                self.b.switch_to_block(gen);
                 let (vm, exc) = (self.vm, self.exc());
                 let st = self.call("ov_f_forof_next", &[vm, a, exc]).unwrap();
                 let done = self.b.ins().icmp_imm(IntCC::Equal, st, 2);
                 let donep = self.blk();
                 let chk = self.blk();
-                let cont = self.blk();
                 self.b.ins().brif(done, donep, &[], chk, &[]);
                 self.b.switch_to_block(chk);
                 self.b.ins().brif(st, self.unwind, &[], cont, &[]);
@@ -6328,6 +6332,21 @@ impl<'a, 'b> Emitter<'a, 'b> {
             }
             Op::Yield | Op::Await | Op::GeneratorStart if self.resumable => self.emit_suspend(pc),
             Op::YieldDelegate if self.resumable && self.code.kind == overture_engine::object::ClosureKind::Generator => self.emit_delegate(pc),
+            Op::GetIterator if synth.is_none() && matches!(self.code.ops.get(pc + 1), Some(Op::ForOfNext(_))) => {
+                self.materialize_all();
+                let n = self.stack.len();
+                let v = self.pos(n - 1);
+                let vm = self.vm;
+                let r = self.call("ov_f_forof_arr", &[vm, v]).unwrap();
+                let gen = self.blk();
+                let join = self.blk();
+                self.b.ins().brif(r, join, &[], gen, &[]);
+                self.b.switch_to_block(gen);
+                let (pops, pushes) = crate::plan::generic_effect(op).unwrap_or((1, 2));
+                self.emit_generic(pc, pops, pushes);
+                self.b.ins().jump(join, &[]);
+                self.b.switch_to_block(join);
+            }
             Op::GetIterator if synth.is_none() => {
                 self.emit_destr(pc);
                 let (pops, pushes) = crate::plan::generic_effect(op).unwrap_or((1, 2));

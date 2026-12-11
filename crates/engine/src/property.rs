@@ -442,9 +442,15 @@ thread_local! {
         .add_always(&PropKey::name("index"))
         .add_always(&PropKey::name("input"))
         .add_always(&PropKey::name("groups"));
+    static ITER_SHAPE: &'static Shape = Shape::root().add_always(&PropKey::name("value")).add_always(&PropKey::name("done"));
 }
 
 impl PropMap {
+    pub fn init_iter_result(&mut self, value: Value, done: bool) {
+        let props = [Prop::data(value, ALL), Prop::data(Value::Bool(done), ALL)];
+        ITER_SHAPE.with(|s| self.init_shaped(s, props));
+    }
+
     pub fn init_array(&mut self, elems: Vec<Value>, len: f64) {
         self.shape = Some(ARRAY_SHAPE.with(|s| *s));
         self.vals.push(Prop::data(Value::Num(len), WRITABLE));

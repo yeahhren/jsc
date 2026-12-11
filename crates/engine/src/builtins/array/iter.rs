@@ -182,6 +182,86 @@ pub fn step_fast(_vm: &mut Vm, iter: &Value, next_fn: &Value) -> Option<JsResult
     .map(Ok)
 }
 
+pub unsafe extern "C" fn next_fast(vm: *mut Vm, this: *const Value, _args: *const Value, _argc: u32, out: *mut Value) -> u32 {
+    let r = host_state::<ArrayIter, _>(&*this, |s| {
+        let Some(t) = s.target else { return Some(None) };
+        if !matches!(s.kind, Kind::Values) {
+            return None;
+        }
+        let i = s.index;
+        let hit = {
+            let d = t.borrow();
+            if !matches!(d.class, Class::Array) {
+                return None;
+            }
+            if i >= d.props.array_len()? as f64 {
+                None
+            } else {
+                Some(d.props.elems().get(i as usize)?)
+            }
+        };
+        match hit {
+            None => s.target = None,
+            Some(_) => s.index = i + 1.0,
+        }
+        Some(hit)
+    })
+    .flatten();
+    let vm = &mut *vm;
+    match r {
+        None => 2,
+        Some(None) => {
+            std::ptr::write(out, vm.create_iter_result(Value::Undefined, true));
+            0
+        }
+        Some(Some(v)) => {
+            std::ptr::write(out, vm.create_iter_result(v, false));
+            0
+        }
+    }
+}
+
+pub fn indexed_forof(vm: &Vm, a: &Obj) -> bool {
+    {
+        let d = a.borrow();
+        if !matches!(d.class, Class::Array) || !d.proto.as_ref().is_some_and(|p| p.ptr_eq(&vm.intr.array_proto)) {
+            return false;
+        }
+        if d.props.named_count() != 1 && d.props.get(&PropKey::Sym(vm.sym.iterator.clone())).is_some() {
+            return false;
+        }
+    }
+    pair_pristine(vm)
+}
+
+pub fn index_step(vm: &mut Vm, idx: &mut Value, arr: &Value) -> JsResult<Option<Value>> {
+    let View::Obj(a) = arr.view() else { return Ok(None) };
+    let a = *a;
+    let i = idx.as_num().unwrap_or(f64::INFINITY);
+    let len = length_of(vm, &a)?;
+    if i >= len {
+        return Ok(None);
+    }
+    *idx = if i < i32::MAX as f64 { Value::int(i as i32 + 1) } else { Value::Num(i + 1.0) };
+    get_index(vm, &a, i).map(Some)
+}
+
+pub fn close_indexed(vm: &mut Vm, idx: &Value, arr: &Value, silent: bool) -> JsResult<()> {
+    if pair_pristine(vm) {
+        return Ok(());
+    }
+    let View::Obj(a) = arr.view() else { return Ok(()) };
+    let it = create_array_iterator(vm, *a, Kind::Values);
+    let i = idx.as_num().unwrap_or(0.0);
+    host_state::<ArrayIter, _>(&it, |s| s.index = i);
+    if silent {
+        vm.iterator_close_silent(&it);
+        Ok(())
+    } else {
+        vm.iterator_close(&it)
+    }
+}
+
 thread_local! {
     static PAIR_AT: std::cell::Cell<[usize; 6]> = const { std::cell::Cell::new([0; 6]) };
 }

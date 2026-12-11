@@ -845,13 +845,19 @@ pub unsafe extern "C" fn ov_f_hofelem(vm: *mut Vm, base: *mut Value) -> u32 {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn ov_f_forof_next(vm: *mut Vm, base: *mut Value, exc: *mut Value) -> u32 {
-    let vm = &mut *vm;
-    if let Some(v) = crate::builtins::array::step_values(vm, &*base, &*base.add(1)) {
-        std::ptr::write(base.add(2), v);
+pub unsafe extern "C" fn ov_f_forof_arr(vm: *mut Vm, base: *mut Value) -> u32 {
+    let View::Obj(a) = (&*base).view() else { return 0 };
+    if !crate::builtins::array::indexed_forof(&*vm, a) {
         return 0;
     }
-    let stepped = match crate::generator::step_fast(vm, &*base, &*base.add(1)).or_else(|| crate::builtins::array::step_fast(vm, &*base, &*base.add(1))) {
+    let arr = std::ptr::read(base);
+    std::ptr::write(base, Value::int(0));
+    std::ptr::write(base.add(1), arr);
+    1
+}
+
+unsafe fn generic_step(vm: &mut Vm, base: *mut Value) -> JsResult<Option<Value>> {
+    match crate::generator::step_fast(vm, &*base, &*base.add(1)).or_else(|| crate::builtins::array::step_fast(vm, &*base, &*base.add(1))) {
         Some(r) => r,
         None if matches!((&*base.add(1)).view(), View::Obj(f) if crate::builtins::collections::is_collection_next(vm, f)) => {
             match crate::builtins::collections::iter_step(vm, &*base) {
@@ -866,6 +872,26 @@ pub unsafe extern "C" fn ov_f_forof_next(vm: *mut Vm, base: *mut Value, exc: *mu
             let rec = crate::iter::IterRecord { iter: (*base).clone(), next: (*base.add(1)).clone() };
             vm.iterator_step(&rec)
         }
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ov_f_forof_next(vm: *mut Vm, base: *mut Value, exc: *mut Value) -> u32 {
+    let vm = &mut *vm;
+    let stepped = if (&*base).is_num() {
+        let r = crate::builtins::array::index_step(vm, &mut *base, &*base.add(1));
+        if let Ok(None) = r {
+            std::ptr::write(base, Value::Undefined);
+            std::ptr::drop_in_place(base.add(1));
+            std::ptr::write(base.add(1), Value::Undefined);
+            return 2;
+        }
+        r
+    } else if let Some(v) = crate::builtins::array::step_values(vm, &*base, &*base.add(1)) {
+        std::ptr::write(base.add(2), v);
+        return 0;
+    } else {
+        generic_step(vm, base)
     };
     match stepped {
         Ok(Some(v)) => {
@@ -987,6 +1013,7 @@ pub fn symbols() -> Vec<(&'static str, usize)> {
         ("ov_f_hofelem", ov_f_hofelem as *const () as usize),
         ("ov_f_forof_next", ov_f_forof_next as *const () as usize),
         ("ov_f_forof_pair", ov_f_forof_pair as *const () as usize),
+        ("ov_f_forof_arr", ov_f_forof_arr as *const () as usize),
         ("ov_f_destr", ov_f_destr as *const () as usize),
         ("ov_f_pack2", ov_f_pack2 as *const () as usize),
         ("ov_f_vecloop", ov_f_vecloop as *const () as usize),

@@ -1502,6 +1502,57 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.emit_getelem_slow(n, a, ab, borrowed, slow, join, false);
     }
 
+    pub(super) fn emit_forof_index(&mut self, a: Value, out: Value, cont: ir::Block, slow: ir::Block) {
+        let Some(l) = self.layout else {
+            self.b.ins().jump(slow, &[]);
+            return;
+        };
+        let w0 = self.load_word(a);
+        let isint = self.is_int_word(w0);
+        let c0 = self.blk();
+        self.br(isint, c0, slow);
+        self.b.switch_to_block(c0);
+        let i = self.int_word_value(w0);
+        let arr = self.b.ins().iadd_imm(a, VSZ as i64);
+        let o = self.load_obj(arr);
+        let len = self.b.ins().load(types::I64, TRUSTED, o, l.elems_len as i32);
+        let inr = self.b.ins().icmp(IntCC::UnsignedLessThan, i, len);
+        let small = self.b.ins().icmp_imm(IntCC::SignedLessThan, i, i32::MAX as i64);
+        let ok = self.b.ins().band(inr, small);
+        let c1 = self.blk();
+        self.br(ok, c1, slow);
+        self.b.switch_to_block(c1);
+        let ep = self.b.ins().load(types::I64, TRUSTED, o, l.elems_ptr as i32);
+        let kind = self.b.ins().load(types::I8, TRUSTED, o, l.elems_kind as i32);
+        let valb = self.blk();
+        let typed = self.blk();
+        let bump = self.blk();
+        self.b.ins().brif(kind, typed, &[], valb, &[]);
+        self.b.switch_to_block(valb);
+        let off = self.b.ins().imul_imm(i, VSZ as i64);
+        let el = self.b.ins().iadd(ep, off);
+        let vt = self.load_tag(el);
+        let rd = self.blk();
+        let isobj = self.tag_cmp(vt, 7);
+        let chk = self.blk();
+        self.b.ins().brif(isobj, rd, &[], chk, &[]);
+        self.b.switch_to_block(chk);
+        let vok = self.value_ok(vt, el);
+        self.br(vok, rd, slow);
+        self.b.switch_to_block(rd);
+        let w = self.b.ins().load(types::I64, TRUSTED, el, 0);
+        self.inc_if_heap(vt, w);
+        self.b.ins().store(TRUSTED, w, out, 0);
+        self.b.ins().jump(bump, &[]);
+        self.b.switch_to_block(typed);
+        self.typed_read(i, ep, kind, out, slow, bump, false);
+        self.b.switch_to_block(bump);
+        let i1 = self.b.ins().iadd_imm(i, 1);
+        let i1 = self.b.ins().ireduce(types::I32, i1);
+        self.box_i32(a, i1);
+        self.b.ins().jump(cont, &[]);
+    }
+
     fn forin_get(&mut self, l: &Layout, o: Value, n: usize, a: Value, slow: ir::Block, join: ir::Block, wn: bool) {
         use overture_engine::fast::VM_FORIN_HINT;
         let vm = self.vm;

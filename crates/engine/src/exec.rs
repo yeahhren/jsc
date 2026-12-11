@@ -941,7 +941,12 @@ pub fn step_slow(vm: &mut Vm, f: &mut Frame, code: &crate::bytecode::FuncCode) -
         }
         Op::ForOfNext(t) => {
             let n = f.stack.len();
-            let fast = crate::builtins::array::step_fast(vm, &f.stack[n - 2], &f.stack[n - 1]);
+            let fast = if f.stack[n - 2].is_num() {
+                let arr = f.stack[n - 1].clone();
+                Some(crate::builtins::array::index_step(vm, &mut f.stack[n - 2], &arr))
+            } else {
+                crate::builtins::array::step_fast(vm, &f.stack[n - 2], &f.stack[n - 1])
+            };
             let stepped = match fast {
                 Some(r) => r?,
                 None => {
@@ -962,17 +967,21 @@ pub fn step_slow(vm: &mut Vm, f: &mut Frame, code: &crate::bytecode::FuncCode) -
             }
         }
         Op::IterClose => {
-            f.pop();
+            let next = f.pop();
             let iter = f.pop();
-            if !matches!(iter.view(), View::Undefined) {
+            if iter.is_num() {
+                crate::builtins::array::close_indexed(vm, &iter, &next, false)?;
+            } else if !matches!(iter.view(), View::Undefined) {
                 vm.iterator_close(&iter)?;
             }
         }
         Op::IterCloseSilent => {
             let exc = f.pop();
-            f.pop();
+            let next = f.pop();
             let iter = f.pop();
-            if !matches!(iter.view(), View::Undefined) {
+            if iter.is_num() {
+                crate::builtins::array::close_indexed(vm, &iter, &next, !exc.is_empty())?;
+            } else if !matches!(iter.view(), View::Undefined) {
                 if exc.is_empty() {
                     vm.iterator_close(&iter)?;
                 } else {

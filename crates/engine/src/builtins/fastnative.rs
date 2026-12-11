@@ -678,6 +678,9 @@ fn register_hofs(vm: &mut Vm) {
 }
 
 pub fn install(vm: &mut Vm) {
+    if let Some(p) = vm.intr.protos.get("ArrayIterator.prototype").cloned() {
+        mark(&p, "next", super::array::array_iter_next_fast);
+    }
     let strings = vm.intr.string_proto.clone();
     let arrays = vm.intr.array_proto.clone();
     let table: [(&str, Fast); 6] = [

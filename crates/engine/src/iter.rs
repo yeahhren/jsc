@@ -78,8 +78,7 @@ impl Vm {
 
     pub fn create_iter_result(&mut self, value: Value, done: bool) -> Value {
         let o = self.new_object();
-        o.set_raw("value", value, crate::property::ALL);
-        o.set_raw("done", Value::Bool(done), crate::property::ALL);
+        o.borrow_mut().props.init_iter_result(value, done);
         Value::Obj(o)
     }
 
