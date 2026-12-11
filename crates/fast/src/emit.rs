@@ -2840,6 +2840,53 @@ impl<'a, 'b> Emitter<'a, 'b> {
             && !self.stack.is_empty()
     }
 
+    fn plain_next(&self, q: usize) -> bool {
+        q < self.code.ops.len() && !self.plan.leaders[q] && self.plan.depth[q] >= 0 && !self.blocks.contains_key(&q) && !self.gmap.contains_key(&q)
+    }
+
+    fn typeof_is_next(&self, pc: usize) -> bool {
+        self.plain_next(pc + 1)
+            && self.plain_next(pc + 2)
+            && matches!(self.code.ops[pc + 1], Op::Str(_))
+            && matches!(self.code.ops[pc + 2], Op::StrictEq | Op::StrictNe)
+            && !self.stack.is_empty()
+    }
+
+    fn emit_typeof_is(&mut self, pc: usize) {
+        let Op::Str(idx) = self.code.ops[pc + 1] else { unreachable!() };
+        let ne = matches!(self.code.ops[pc + 2], Op::StrictNe);
+        let lit = self.code.strs[idx as usize].units();
+        let is = |s: &str| lit.len() == s.len() && lit.iter().zip(s.bytes()).all(|(u, b)| *u == b as u16);
+        let i = self.stack.len() - 1;
+        let r = match self.stack[i] {
+            Opd::Num(_) | Opd::Int(_) => {
+                let k = is("number") as i64;
+                self.b.ins().iconst(types::I8, k)
+            }
+            Opd::Bool(_) => {
+                let k = is("boolean") as i64;
+                self.b.ins().iconst(types::I8, k)
+            }
+            o => {
+                let (a, owned) = match o {
+                    Opd::Ref(_, src) => (src, false),
+                    _ => (self.pos(i), true),
+                };
+                let (vm, ctx, k) = (self.vm, self.ctx, self.iconst32(idx as i64));
+                let r = self.call("ov_f_typeof_is", &[vm, ctx, k, a]).unwrap();
+                let r8 = self.b.ins().ireduce(types::I8, r);
+                if owned {
+                    self.drop_at(a);
+                    self.store_tag(a, 0);
+                }
+                r8
+            }
+        };
+        let r = if ne { self.b.ins().bxor_imm_u(r, 1) } else { r };
+        self.stack[i] = Opd::Bool(r);
+        self.skip_to = Some(pc + 2);
+    }
+
     fn emit_str_eq(&mut self, pc: usize, idx: u32) {
         let ne = matches!(self.code.ops[pc + 1], Op::StrictNe);
         let i = self.stack.len() - 1;
@@ -6232,6 +6279,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 };
                 self.binary_dispatch(true, Some(cc), None, code);
             }
+            Op::Typeof if synth.is_none() && self.typeof_is_next(pc) => self.emit_typeof_is(pc),
             Op::Neg | Op::Plus | Op::BitNot | Op::Typeof | Op::Inc | Op::Dec | Op::ToNumeric => self.unary(op),
             Op::ToPropertyKeyOf | Op::ToPropertyKey if matches!(self.stack.last(), Some(Opd::Num(_))) => {}
             Op::Not => {

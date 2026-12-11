@@ -97,6 +97,13 @@ pub unsafe extern "C" fn ov_f_streq_k(ctx: *const FastCtx, idx: u32, a: *const V
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn ov_f_typeof_is(vm: *mut Vm, ctx: *const FastCtx, idx: u32, a: *const Value) -> u32 {
+    let t = (*vm).typeof_value(&*a);
+    let s = code(ctx).strs[idx as usize].units();
+    (s.len() == t.len() && s.iter().zip(t.bytes()).all(|(u, b)| *u == b as u16)) as u32
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn ov_f_binop(vm: *mut Vm, op: u32, a: *mut Value, b: *mut Value, dst: *mut Value, exc: *mut Value) -> u32 {
     if op == 0 {
         if let (View::Str(x), View::Str(y)) = ((&*a).view(), (&*b).view()) {
@@ -1230,6 +1237,7 @@ fn symbols_core() -> Vec<(&'static str, usize)> {
     vec![
         ("ov_f_op", ov_f_op as *const () as usize),
         ("ov_f_streq_k", ov_f_streq_k as *const () as usize),
+        ("ov_f_typeof_is", ov_f_typeof_is as *const () as usize),
         ("ov_f_op_env", ov_f_op_env as *const () as usize),
         ("ov_f_bind_twice", ov_f_bind_twice as *const () as usize),
         ("ov_f_restargs", ov_f_restargs as *const () as usize),

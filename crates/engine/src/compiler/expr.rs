@@ -193,8 +193,16 @@ impl<'s> Compiler<'s> {
             Expression::UnaryExpression(u) => self.unary(u)?,
             Expression::UpdateExpression(u) => self.update(u)?,
             Expression::BinaryExpression(b) => {
-                self.expr(&b.left)?;
-                self.expr(&b.right)?;
+                let swap = matches!(b.operator, BinaryOperator::StrictEquality | BinaryOperator::StrictInequality)
+                    && matches!(b.left, Expression::StringLiteral(_))
+                    && !matches!(b.right, Expression::StringLiteral(_));
+                if swap {
+                    self.expr(&b.right)?;
+                    self.expr(&b.left)?;
+                } else {
+                    self.expr(&b.left)?;
+                    self.expr(&b.right)?;
+                }
                 self.emit(binary_op(b.operator));
             }
             Expression::PrivateInExpression(p) => {

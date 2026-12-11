@@ -82,3 +82,21 @@ const big = "x".repeat(5000);
 let bc = 0;
 for (let r = 0; r < 200; r++) if (big + "" === "x".repeat(5000)) bc++;
 console.log("long", bc);
+
+function yoda(a) {
+  let s = "";
+  if ("boolean" === typeof a || "number" === typeof a) s += "P";
+  if ("object" !== typeof a) s += "o";
+  if ("function" === typeof a) s += "F";
+  if ("x" === a) s += "X";
+  if ("" !== a) s += "e";
+  return s;
+}
+const yd = [];
+for (let r = 0; r < 300; r++) for (const x of [1, true, "x", "", null, () => 0, {}, undefined, 2n]) { const v = yoda(x); if (r === 299) yd.push(v); }
+console.log("yoda", yd.join(" "));
+
+const order = [];
+function side(v) { order.push(v); return v; }
+for (let r = 0; r < 3; r++) if ("a" === side("a") && side("b") !== "a") order.push("ok");
+console.log("order", order.join(","));
