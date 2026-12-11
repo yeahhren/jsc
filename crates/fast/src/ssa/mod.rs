@@ -84,19 +84,23 @@ pub fn build_graph(fc: &FuncCode, plan: &crate::plan::Plan, sites: &SiteAddrs, o
     passes::types::infer(&mut g);
     passes::types::specialize(&mut g);
     passes::types::infer(&mut g);
-    if overture_base::options().ssa_dfg_constant_folding && dfg::constant_folding::run(&mut g) {
-        passes::types::infer(&mut g);
+    dfg::run_phases(&mut g);
+    if verify {
+        ir::verify::verify(&g).map_err(|e| anyhow!("verify after dfg: {e}"))?;
     }
     passes::types::strip_int_states(&mut g);
     let gvn = overture_base::options().ssa_gvn;
-    if gvn {
-        passes::gvn::run(&mut g);
-    }
+    let cse = |g: &mut ir::Graph| {
+        if gvn && overture_base::options().ssa_dfg_cse {
+            dfg::cse::run(g);
+        } else if gvn {
+            passes::gvn::run(g);
+        }
+    };
+    cse(&mut g);
     if overture_base::options().ssa_licm {
         passes::licm::run(&mut g);
-        if gvn {
-            passes::gvn::run(&mut g);
-        }
+        cse(&mut g);
     }
     passes::types::infer(&mut g);
     if passes::types::relax_int_checks(&mut g) {

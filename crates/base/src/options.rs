@@ -147,6 +147,10 @@ define_options! {
     b3_exit_count_for_flag: usize = 16, "b3.exit-flag", "Exits through one b3 OSR exit before the function is sent to its generic path on entry";
     ssa_dfg_int_range: bool = false, "ssa.dfg-int-range", "Run the ported DFG integer range optimization on the ssa graph";
     ssa_dfg_constant_folding: bool = true, "ssa.dfg-fold", "Run the ported DFG abstract-interpreter constant folding on the ssa graph";
+    ssa_dfg_fold_branches: bool = true, "ssa.dfg-fold-branches", "Let DFG constant folding prove branch directions, skip infeasible edges and drop the dead side";
+    ssa_dfg_cfg_simplification: bool = true, "ssa.dfg-cfg", "Run the ported DFG CFG simplification (merge straight-line blocks, turn same-target branches into jumps)";
+    ssa_dfg_strength_reduction: bool = true, "ssa.dfg-strength", "Run the ported DFG strength reduction (arithmetic identities, reciprocal division, negated branches)";
+    ssa_dfg_cse: bool = true, "ssa.dfg-cse", "Use the ported DFG global CSE with clobberize heaps instead of the ssa gvn";
     ssa_int: bool = true, "ssa.int", "Speculate integral add, sub and mul in the ssa tier and keep integral values in integer registers";
     ssa_live: bool = true, "ssa.live", "Drop locals that are dead in bytecode from ssa phis and exit states";
     ssa_unreached: bool = true, "ssa.unreached", "Exit and reprofile at call sites that never ran when entering the ssa tier via osr";

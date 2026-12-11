@@ -505,6 +505,28 @@ impl<'g> IntegerRangeOptimizationPhase<'g> {
         })
     }
 
+    fn known_range(&self, n: NodeId) -> Option<(i32, i32)> {
+        if !self.tracked(n) {
+            return None;
+        }
+        let (lo, hi) = self.range_for(n);
+        if lo == i32::MIN || hi == i32::MAX {
+            return None;
+        }
+        Some((lo, hi))
+    }
+
+    fn ranges_stay_in_bounds(&self, n: NodeId, c: u8) -> bool {
+        let node = self.g.node(n);
+        let (Some((l0, l1)), Some((r0, r1))) = (self.known_range(node.kids[0].node()), self.known_range(node.kids[1].node())) else { return false };
+        let op = |a: i32, b: i32| match c {
+            0 => a.checked_add(b),
+            1 => a.checked_sub(b),
+            _ => a.checked_mul(b),
+        };
+        [(l0, r0), (l1, r0), (l0, r1), (l1, r1)].iter().all(|&(a, b)| op(a, b).is_some())
+    }
+
     fn kill(map: &mut RelationshipMap, node: NodeId) {
         map.remove(&node);
         for rels in map.values_mut() {
@@ -644,34 +666,74 @@ impl<'g> IntegerRangeOptimizationPhase<'g> {
                     self.set(Relationship::safe_create(n, z, RelKind::GreaterThan, -1), 1);
                 }
             }
+            Kind::CharCodeAt => {
+                if let Some(z) = self.zero {
+                    self.set(Relationship::safe_create(n, z, RelKind::GreaterThan, -1), 1);
+                    self.set(Relationship::safe_create(n, z, RelKind::LessThan, u16::MAX as i32 + 1), 1);
+                }
+            }
+            Kind::NumBinop(6) => {
+                let Some(z) = self.zero else { return };
+                for e in node.kids.clone() {
+                    if let Some(k) = self.consts.int32(e.node()) {
+                        if k >= 0 {
+                            self.set(Relationship::safe_create(n, z, RelKind::GreaterThan, -1), 1);
+                            self.set(Relationship::safe_create(n, z, RelKind::LessThan, k.saturating_add(1)), 1);
+                        }
+                    }
+                }
+            }
             _ => {}
         }
     }
 
-    fn branch_relationship(&self, cond: NodeId, taken: bool) -> Option<Relationship> {
+    fn extract_relationship(&self, compare: NodeId) -> Option<Relationship> {
+        let Kind::NumCmp(op) = *self.g.kind(compare) else { return None };
+        let (a, b) = (self.g.node(compare).kids[0].node(), self.g.node(compare).kids[1].node());
+        if !self.tracked(a) || !self.tracked(b) {
+            return None;
+        }
+        let (kind, offset) = match op {
+            4 => (RelKind::LessThan, 0),
+            5 => (RelKind::LessThan, 1),
+            6 => (RelKind::GreaterThan, 0),
+            7 => (RelKind::GreaterThan, -1),
+            0 | 2 => (RelKind::Equal, 0),
+            1 | 3 => (RelKind::NotEqual, 0),
+            _ => return None,
+        };
+        Relationship::safe_create(a, b, kind, offset)
+    }
+
+    fn branch_relationships(&self, cond: NodeId) -> (Vec<Relationship>, Vec<Relationship>) {
+        let mut for_true = Vec::new();
+        let mut for_false = Vec::new();
         let mut c = cond;
         if self.g.kind(c) == &Kind::Truthy {
             c = self.g.node(c).kids[0].node();
         }
-        let Kind::NumCmp(op) = *self.g.kind(c) else { return None };
-        let (a, b) = (self.g.node(c).kids[0].node(), self.g.node(c).kids[1].node());
-        if !self.tracked(a) || !self.tracked(b) {
-            return None;
+        let mut invert = false;
+        if self.g.kind(c) == &Kind::Not {
+            c = self.g.node(c).kids[0].node();
+            invert = true;
         }
-        let (kind, offset) = match (op, taken) {
-            (4, true) => (RelKind::LessThan, 0),
-            (4, false) => (RelKind::GreaterThan, -1),
-            (5, true) => (RelKind::LessThan, 1),
-            (5, false) => (RelKind::GreaterThan, 0),
-            (6, true) => (RelKind::GreaterThan, 0),
-            (6, false) => (RelKind::LessThan, 1),
-            (7, true) => (RelKind::GreaterThan, -1),
-            (7, false) => (RelKind::LessThan, 0),
-            (0 | 2, true) | (1 | 3, false) => (RelKind::Equal, 0),
-            (0 | 2, false) | (1 | 3, true) => (RelKind::NotEqual, 0),
-            _ => return None,
-        };
-        Relationship::safe_create(a, b, kind, offset)
+        if matches!(self.g.kind(c), Kind::NumCmp(_)) {
+            if let Some(r) = self.extract_relationship(c) {
+                for_true.push(r);
+                if let Some(i) = r.inverse() {
+                    for_false.push(i);
+                }
+            }
+        } else if self.tracked(c) {
+            if let Some(z) = self.zero {
+                for_true.extend(Relationship::safe_create(c, z, RelKind::NotEqual, 0));
+                for_false.extend(Relationship::safe_create(c, z, RelKind::Equal, 0));
+            }
+        }
+        if invert {
+            std::mem::swap(&mut for_true, &mut for_false);
+        }
+        (for_true, for_false)
     }
 
     fn merge_to(&mut self, map: RelationshipMap, target: BlockId) -> bool {
@@ -734,15 +796,22 @@ impl<'g> IntegerRangeOptimizationPhase<'g> {
         changed
     }
 
-    fn edge_map(&mut self, b: BlockId, target: BlockId, args: &[crate::ssa::ir::Edge], extra: Option<Relationship>) -> RelationshipMap {
+    fn edge_map(&mut self, target: BlockId, args: &[crate::ssa::ir::Edge], extra: &[Relationship]) -> RelationshipMap {
         let mut map = self.relationships.clone();
-        Self::set_relationship(&mut map, &self.consts, &mut self.work, extra, 1);
+        for r in extra {
+            Self::set_relationship(&mut map, &self.consts, &mut self.work, Some(*r), 1);
+        }
         let params = self.g.blocks[target.idx()].params.clone();
-        let _ = b;
-        for (p, a) in params.iter().zip(args) {
-            Self::kill(&mut map, *p);
-            if self.tracked(*p) && self.tracked(a.node()) {
-                Self::set_equivalence(&mut map, &self.consts, &mut self.work, a.node(), *p);
+        let upsilons: Vec<(NodeId, NodeId)> = params.iter().zip(args).map(|(p, a)| (*p, a.node())).filter(|(p, a)| p != a).collect();
+        for &(p, _) in &upsilons {
+            Self::kill(&mut map, p);
+        }
+        for &(p, a) in &upsilons {
+            if upsilons.iter().any(|(q, _)| *q == a) {
+                continue;
+            }
+            if self.tracked(p) && self.tracked(a) {
+                Self::set_equivalence(&mut map, &self.consts, &mut self.work, a, p);
             }
         }
         map
@@ -757,14 +826,13 @@ impl<'g> IntegerRangeOptimizationPhase<'g> {
         let mut out = Vec::new();
         match &term {
             Term::Jump(t) => {
-                let m = self.edge_map(b, t.block, &t.args, None);
+                let m = self.edge_map(t.block, &t.args, &[]);
                 out.push((t.block, m));
             }
             Term::Branch { cond, t, f } => {
-                let rt = self.branch_relationship(cond.node(), true);
-                let rf = self.branch_relationship(cond.node(), false);
-                let mt = self.edge_map(b, t.block, &t.args, rt);
-                let mf = self.edge_map(b, f.block, &f.args, rf);
+                let (rt, rf) = self.branch_relationships(cond.node());
+                let mt = self.edge_map(t.block, &t.args, &rt);
+                let mf = self.edge_map(f.block, &f.args, &rf);
                 out.push((t.block, mt));
                 out.push((f.block, mf));
             }
@@ -803,11 +871,13 @@ impl<'g> IntegerRangeOptimizationPhase<'g> {
             }
             self.relationships = self.relationships_at_head.get(&b).cloned().unwrap_or_default();
             for &n in &self.g.blocks[b.idx()].insts.clone() {
-                if let (Kind::NumBinop(0 | 1), Some(_)) = (&self.g.node(n).kind, self.g.node(n).fs) {
-                    if let Some((x, offset)) = self.arith_const(n) {
-                        if self.add_stays_in_range(x, offset) {
-                            bounded.insert(n);
-                        }
+                if let (Kind::NumBinop(c @ 0..=2), Some(_)) = (self.g.node(n).kind.clone(), self.g.node(n).fs) {
+                    let in_bounds = match self.arith_const(n) {
+                        Some((x, offset)) if c <= 1 => self.add_stays_in_range(x, offset),
+                        _ => false,
+                    };
+                    if in_bounds || self.ranges_stay_in_bounds(n, c) {
+                        bounded.insert(n);
                     }
                 }
                 self.execute_node(n);
