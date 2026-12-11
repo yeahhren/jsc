@@ -2718,7 +2718,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         }
         let pc = self.cur_pc;
         let trust = match (kind, cmp_cc) {
-            (Some(Kind::Add), _) => self.want_num(pc),
+            (Some(Kind::Add), _) => false,
             (Some(_), _) => true,
             _ => false,
         };
