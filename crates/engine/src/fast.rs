@@ -923,8 +923,8 @@ pub unsafe extern "C" fn ov_f_createargs(vm: *mut Vm, ctx: *const FastCtx, args:
 #[no_mangle]
 pub unsafe extern "C" fn ov_f_restargs(vm: *mut Vm, args: *const Value, argc: u32, from: u32, dst: *mut Value) {
     let from = from as usize;
-    let rest: Vec<Value> = if argc as usize > from { std::slice::from_raw_parts(args.add(from), argc as usize - from).to_vec() } else { Vec::new() };
-    std::ptr::write(dst, Value::Obj((*vm).new_array(rest)));
+    let n = (argc as usize).saturating_sub(from);
+    std::ptr::write(dst, Value::Obj((*vm).new_array_with(n, |i| (*args.add(from + i)).clone())));
 }
 
 #[no_mangle]

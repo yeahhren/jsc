@@ -32,6 +32,7 @@ pub struct Space {
     pub starts: usize,
     pub regions: Vec<Region>,
     pub holes: Vec<Vec<(u32, u32)>>,
+    pub lranges: Vec<Vec<(u32, u32)>>,
     pub free: Vec<u32>,
     pub recycle: Vec<u32>,
     pub touched: Vec<u32>,
@@ -56,6 +57,7 @@ pub static SPACE: Global<Space> = Global::new(Space {
     starts: 0,
     regions: Vec::new(),
     holes: Vec::new(),
+    lranges: Vec::new(),
     free: Vec::new(),
     recycle: Vec::new(),
     touched: Vec::new(),
@@ -108,6 +110,7 @@ pub unsafe fn init(young_mb: usize) {
     s.regions = vec![Region { kind: R_FREE, flags: 0, top: 0, live: 0, sweep: 0 }; n];
     s.committed = vec![false; n];
     s.holes = (0..n).map(|_| Vec::new()).collect();
+    s.lranges = (0..n).map(|_| Vec::new()).collect();
     s.free = (0..n as u32).rev().collect();
     s.young_budget = (young_mb << 20).max(2 * REGION);
     s.ready = true;
@@ -200,6 +203,7 @@ pub unsafe fn release_region(i: u32) {
     *r = Region { kind: R_FREE, flags: 0, top: 0, live: 0, sweep: 0 };
     s.used_regions -= 1;
     s.holes[i as usize].clear();
+    s.lranges[i as usize].clear();
     if s.buf_region == i {
         s.buf_region = u32::MAX;
         s.cur = 0;
@@ -223,6 +227,14 @@ pub unsafe fn close_alloc() {
         s.regions[s.buf_region as usize].top = (s.cur - start) as u32;
     } else if s.cur < s.lim {
         filler(s.cur, s.lim - s.cur);
+        if s.lim - s.cur >= MIN_HOLE {
+            let ri = s.buf_region as usize;
+            s.holes[ri].push(((s.cur - start) as u32, (s.lim - start) as u32));
+            if s.regions[ri].flags & RF_QUEUED == 0 {
+                s.regions[ri].flags |= RF_QUEUED;
+                s.recycle.push(ri as u32);
+            }
+        }
     }
     s.young_bytes += s.cur - s.buf_start;
     if s.cur > s.buf_start {
@@ -432,7 +444,15 @@ pub unsafe fn lazy_dead(p: usize, h: &Header) -> bool {
         return false;
     }
     let r = s.regions[i];
-    r.flags & RF_LAZY != 0 && p - HEADER - region_start(i) >= r.sweep as usize && !h.has(super::handle::F_OLD)
+    if r.flags & RF_LAZY == 0 || h.has(super::handle::F_OLD) {
+        return false;
+    }
+    let o = (p - HEADER - region_start(i)) as u32;
+    s.lranges[i].iter().any(|&(a, b)| o >= a && o < b)
+}
+
+pub fn tail_owned(ri: u32) -> bool {
+    unsafe { (&*SPACE.get()).holes[ri as usize].iter().any(|&(_, b)| b as usize == REGION) }
 }
 
 pub fn find_cell(a: usize) -> Option<usize> {

@@ -9,6 +9,7 @@ use std::collections::HashMap;
 
 const RO: MemFlagsData = MemFlagsData::trusted().with_readonly(true).with_can_move(true);
 const PROP: usize = 16;
+const ARR_INLINE_MAX: usize = 16;
 
 #[derive(Default)]
 pub(crate) struct AllocState {
@@ -341,15 +342,37 @@ impl<'a, 'b> Emitter<'a, 'b> {
         true
     }
 
+    fn array_lit_count(&self, pc: usize) -> usize {
+        let Some(&d) = self.plan.depth.get(pc) else { return 0 };
+        if d < 0 {
+            return 0;
+        }
+        let mut k = 0usize;
+        let end = self.code.ops.len().min(pc + 1 + 512);
+        for q in pc + 1..end {
+            let dq = self.plan.depth[q];
+            if dq <= d || self.plan.leaders[q] {
+                break;
+            }
+            match &self.code.ops[q] {
+                Op::ArrayPush if dq == d + 2 => k += 1,
+                Op::ArrayHole | Op::ArraySpread => return 0,
+                _ => {}
+            }
+        }
+        k
+    }
+
     pub(super) fn emit_new_array(&mut self) -> bool {
         let Some(l) = self.alloc_layout() else { return false };
-        if l.vm_array_proto == 0 {
+        if l.vm_array_proto == 0 || l.elems_inl == 0 {
             return false;
         }
+        let k = self.array_lit_count(self.cur_pc).min(ARR_INLINE_MAX);
         let p = self.stack.len();
         self.stack.push(Opd::Mem);
         let dst = self.pos(p);
-        let q = self.alloc_cell(overture_engine::gc::handle::K_OBJ, Self::obj_total(&l, 1));
+        let q = self.alloc_cell(overture_engine::gc::handle::K_OBJ, Self::obj_total(&l, 1) + k * 8);
         let g = self.ia_base();
         for w in 0..(l.obj_base as usize + PROP) / 8 {
             let off = w * 8;
@@ -365,6 +388,16 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.ins().store(TRUSTED, proto, q, l.proto as i32);
         let inl = self.b.ins().iadd_imm_s(q, l.obj_inline as i64);
         self.b.ins().store(TRUSTED, inl, q, l.vals_ptr as i32);
+        if k > 0 {
+            let eb = self.b.ins().iadd_imm_s(q, l.obj_inline as i64 + PROP as i64);
+            self.b.ins().store(TRUSTED, eb, q, l.elems_ptr as i32);
+            let cap = self.b.ins().iconst(types::I64, (k * 8) as i64);
+            self.b.ins().store(TRUSTED, cap, q, l.elems_cap as i32);
+            let kb = self.b.ins().iconst(types::I8, overture_engine::elems::BOOL as i64);
+            self.b.ins().store(TRUSTED, kb, q, l.elems_kind as i32);
+            let one = self.b.ins().iconst(types::I8, 1);
+            self.b.ins().store(TRUSTED, one, q, l.elems_inl as i32);
+        }
         let w = self.obj_word(q);
         self.b.ins().store(TRUSTED, w, dst, 0);
         true

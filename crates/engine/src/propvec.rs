@@ -137,6 +137,28 @@ impl IntoIterator for PVec {
     }
 }
 
+#[inline(always)]
+pub fn word_needs_drop(w: u64) -> bool {
+    let t = w >> 48;
+    t >= crate::value::T_STR && t != crate::value::T_OBJ
+}
+
+impl PVec {
+    #[inline]
+    pub unsafe fn release(&mut self) {
+        if self.inl {
+            for i in 0..self.len {
+                let p = self.ptr.add(i);
+                if word_needs_drop(*(p as *const u64)) {
+                    std::ptr::drop_in_place(p);
+                }
+            }
+        } else if self.cap > 0 {
+            drop(Vec::from_raw_parts(self.ptr, self.len, self.cap));
+        }
+    }
+}
+
 impl Drop for PVec {
     fn drop(&mut self) {
         unsafe {

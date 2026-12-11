@@ -68,6 +68,7 @@ pub struct Layout {
     pub str_data: u32,
     pub str_wide: u32,
     pub str_rope: u32,
+    pub elems_inl: u32,
 }
 
 pub const SIZE: usize = std::mem::size_of::<Layout>();
@@ -432,6 +433,7 @@ pub fn measure() -> Option<Layout> {
         str_data: st[2],
         str_wide: st[5],
         str_rope: st[6],
+        elems_inl: rel(elems_off) + elems.inl_offset() as u32,
     };
     if l.rc_hdr != 0 {
         return None;

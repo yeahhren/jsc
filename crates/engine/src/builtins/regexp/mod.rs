@@ -307,6 +307,15 @@ fn build_match(vm: &mut Vm, c: &Compiled, input: &JsStr, caps: &[usize]) -> JsRe
 
 pub(super) fn build_match_parts(vm: &mut Vm, program: &Program, flags: &Flags, input: &JsStr, caps: &[usize]) -> JsResult<Value> {
     let count = program.group_count;
+    if !flags.has_indices && program.names.is_empty() && count > 0 && count <= crate::elems::INLINE_MAX {
+        let a = Obj::array_inline(Some(vm.intr.array_proto.clone()), 4, count);
+        let d = unsafe { &mut *a.0.data.as_ptr() };
+        d.props.init_match_keep(count, Value::Num(caps[0] as f64), Value::Str(input.clone()), Value::Undefined);
+        for g in 0..count {
+            d.props.elems_mut().push(capture_value(input, caps, g));
+        }
+        return Ok(Value::Obj(a));
+    }
     let mut items: Vec<Value> = Vec::with_capacity(count);
     for g in 0..count {
         items.push(capture_value(input, caps, g));

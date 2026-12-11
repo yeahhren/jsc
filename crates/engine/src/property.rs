@@ -467,6 +467,29 @@ impl PropMap {
         self.elems = Elems::from_values(elems);
     }
 
+    #[inline]
+    pub unsafe fn release_fast(&mut self) -> bool {
+        if self.dict.is_some() {
+            return false;
+        }
+        self.vals.release();
+        self.elems.release();
+        true
+    }
+
+    pub fn init_array_keep(&mut self, len: f64) {
+        self.shape = Some(ARRAY_SHAPE.with(|s| *s));
+        self.vals.push(Prop::data(Value::Num(len), WRITABLE));
+    }
+
+    pub fn init_match_keep(&mut self, len: usize, index: Value, input: Value, groups: Value) {
+        self.shape = Some(MATCH_SHAPE.with(|s| *s));
+        self.vals.push(Prop::data(Value::Num(len as f64), WRITABLE));
+        self.vals.push(Prop::data(index, ALL));
+        self.vals.push(Prop::data(input, ALL));
+        self.vals.push(Prop::data(groups, ALL));
+    }
+
     pub fn init_match(&mut self, elems: Vec<Value>, index: Value, input: Value, groups: Value) {
         self.shape = Some(MATCH_SHAPE.with(|s| *s));
         self.vals.push(Prop::data(Value::Num(elems.len() as f64), WRITABLE));
@@ -484,17 +507,22 @@ impl PropMap {
     }
 
     pub fn array_push(&mut self, v: Value) -> bool {
+        self.array_push_or(v).is_none()
+    }
+
+    #[inline]
+    pub fn array_push_or(&mut self, v: Value) -> Option<Value> {
         if self.sparse || self.dict.is_some() {
-            return false;
+            return Some(v);
         }
         let len = self.elems.len();
         match self.vals.first_mut() {
             Some(p) if p.flags & WRITABLE != 0 && p.num().is_some_and(|n| n as usize == len) => {
                 *p.num_mut().unwrap() += 1.0;
                 self.elems.push(v);
-                true
+                None
             }
-            _ => false,
+            _ => Some(v),
         }
     }
 

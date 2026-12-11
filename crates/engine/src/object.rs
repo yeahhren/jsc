@@ -221,6 +221,21 @@ impl Obj {
         Obj(cell)
     }
 
+    pub fn array_inline(proto: Option<Obj>, props_n: usize, elems_n: usize) -> Obj {
+        let mut props = PropMap::default();
+        props.extensible = true;
+        props.plain = true;
+        props.named = true;
+        props.array = true;
+        let bytes = elems_n * 8;
+        let (cell, extra) = crate::objref::ObjRef::with_inline_extra(ObjCell { data: RefCell::new(ObjData { proto, props, class: Class::Array }) }, props_n, bytes);
+        unsafe {
+            let d = &mut *cell.data.as_ptr();
+            d.props.elems_mut().attach_inline(extra, bytes);
+        }
+        Obj(cell)
+    }
+
     #[inline]
     pub fn new_function(proto: Option<Obj>, kind: FuncKind) -> Obj {
         Obj::new_function_inline(proto, kind, 3)

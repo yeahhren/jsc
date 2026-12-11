@@ -209,7 +209,12 @@ unsafe fn trace_cell(p: usize, t: &mut dyn Tracer) {
 unsafe fn finalize(p: usize) {
     let h = header(p);
     match (*h).kind() {
-        K_OBJ => std::ptr::drop_in_place(p as *mut ObjCell),
+        K_OBJ => {
+            let d = (*(p as *mut ObjCell)).data.as_ptr();
+            if !(matches!((*d).class, crate::object::Class::Ordinary | crate::object::Class::Array) && (*d).props.release_fast()) {
+                std::ptr::drop_in_place(p as *mut ObjCell);
+            }
+        }
         K_ENV => std::ptr::drop_in_place(p as *mut RefCell<EnvData>),
         _ => {}
     }
@@ -411,6 +416,9 @@ unsafe fn finish_young(surv: &[usize], eager: bool) -> usize {
     let sp = &mut *SPACE.get();
     for &(a, b) in sp.young.iter() {
         space::clear_starts(a, b);
+        let ri = region_index(a);
+        let base = region_start(ri);
+        sp.lranges[ri].push(((a - base) as u32, (b - base) as u32));
     }
     sp.young.clear();
     let mut promoted = 0usize;
@@ -443,9 +451,11 @@ unsafe fn finish_young(surv: &[usize], eager: bool) -> usize {
         if r.kind == R_FREE {
             continue;
         }
-        r.flags = (r.flags | RF_LAZY) & !RF_QUEUED;
-        r.sweep = 0;
-        sp.holes[ri as usize].clear();
+        if sp.lranges[ri as usize].is_empty() {
+            r.flags &= !RF_LAZY;
+            continue;
+        }
+        r.flags |= RF_LAZY;
         sp.lazy.push(ri);
     }
     sp.touched = touched;
@@ -466,64 +476,121 @@ unsafe fn finish_young(surv: &[usize], eager: bool) -> usize {
 pub(crate) unsafe fn complete_lazy(ri: u32, rebuild: bool) {
     let sp = &mut *SPACE.get();
     let start = region_start(ri as usize);
-    let top = sp.regions[ri as usize].top as usize;
-    let mut off = sp.regions[ri as usize].sweep as usize;
-    while off < top {
-        let h = (start + off) as *mut Header;
-        let size = (*h).size as usize;
-        if !(*h).has(F_DEAD | F_OLD) {
-            finalize(start + off + HEADER);
-        }
-        off += size;
-    }
+    let ranges = std::mem::take(&mut sp.lranges[ri as usize]);
     sp.regions[ri as usize].flags &= !RF_LAZY;
-    if rebuild && rebuild_holes(ri) == 0 && sp.buf_region != ri {
+    let mut covered = 0usize;
+    let mut any_live = false;
+    let mut found: Vec<(u32, u32)> = Vec::new();
+    for &(a, b) in ranges.iter() {
+        let (mut off, end) = (a as usize, b as usize);
+        covered += end - off;
+        let mut run = usize::MAX;
+        while off < end {
+            let h = (start + off) as *mut Header;
+            let size = (*h).size as usize;
+            if (*h).has(F_DEAD) || !(*h).has(F_OLD) {
+                if !(*h).has(F_DEAD) {
+                    finalize(start + off + HEADER);
+                }
+                if run == usize::MAX {
+                    run = off;
+                }
+            } else {
+                any_live = true;
+                if run != usize::MAX {
+                    filler(start + run, off - run);
+                    if off - run >= MIN_HOLE {
+                        found.push((run as u32, off as u32));
+                    }
+                    run = usize::MAX;
+                }
+            }
+            off += size;
+        }
+        if run != usize::MAX {
+            filler(start + run, end - run);
+            if end - run >= MIN_HOLE {
+                found.push((run as u32, end as u32));
+            }
+        }
+    }
+    if !rebuild {
+        return;
+    }
+    let top = sp.regions[ri as usize].top as usize;
+    if !any_live && covered > 0 && covered == top && sp.buf_region != ri {
         release_region(ri);
+        return;
+    }
+    if REGION - top >= MIN_HOLE && !space::tail_owned(ri) {
+        found.push((top as u32, REGION as u32));
+    }
+    if found.is_empty() {
+        return;
+    }
+    sp.holes[ri as usize].extend(found);
+    let r = &mut sp.regions[ri as usize];
+    if r.flags & RF_QUEUED == 0 {
+        r.flags |= RF_QUEUED;
+        sp.recycle.push(ri);
     }
 }
 
 pub(crate) unsafe fn lazy_next(ri: u32, want: usize) -> Option<(usize, usize, bool)> {
     let sp = &mut *SPACE.get();
     let start = region_start(ri as usize);
-    let top = sp.regions[ri as usize].top as usize;
-    let mut off = sp.regions[ri as usize].sweep as usize;
     let need = want.max(LAZY_CHUNK);
     let small = want.max(MIN_HOLE);
-    let mut run = usize::MAX;
-    while off < top {
-        let h = (start + off) as *mut Header;
-        let size = (*h).size as usize;
-        if (*h).has(F_DEAD) || !(*h).has(F_OLD) {
-            if !(*h).has(F_DEAD) {
-                finalize(start + off + HEADER);
-            }
-            if run == usize::MAX {
-                run = off;
-            }
-            off += size;
-            if off - run >= need {
-                sp.regions[ri as usize].sweep = off as u32;
-                return Some((start + run, start + off, false));
-            }
-        } else {
-            if run != usize::MAX {
-                if off - run >= small {
-                    sp.regions[ri as usize].sweep = off as u32;
+    while let Some(&(a, b)) = sp.lranges[ri as usize].last() {
+        let (mut off, end) = (a as usize, b as usize);
+        let mut run = usize::MAX;
+        while off < end {
+            let h = (start + off) as *mut Header;
+            let size = (*h).size as usize;
+            if (*h).has(F_DEAD) || !(*h).has(F_OLD) {
+                if !(*h).has(F_DEAD) {
+                    finalize(start + off + HEADER);
+                }
+                if run == usize::MAX {
+                    run = off;
+                }
+                off += size;
+                if off - run >= need {
+                    *sp.lranges[ri as usize].last_mut().unwrap() = (off as u32, end as u32);
                     return Some((start + run, start + off, false));
                 }
-                space::filler(start + run, off - run);
-                run = usize::MAX;
+            } else {
+                if run != usize::MAX {
+                    if off - run >= small {
+                        *sp.lranges[ri as usize].last_mut().unwrap() = (off as u32, end as u32);
+                        return Some((start + run, start + off, false));
+                    }
+                    filler(start + run, off - run);
+                    run = usize::MAX;
+                }
+                off += size;
             }
-            off += size;
+        }
+        sp.lranges[ri as usize].pop();
+        if run != usize::MAX {
+            if end == sp.regions[ri as usize].top as usize && !space::tail_owned(ri) {
+                sp.regions[ri as usize].top = run as u32;
+                if REGION - run >= want {
+                    return Some((start + run, start + REGION, true));
+                }
+                continue;
+            }
+            if end - run >= small {
+                return Some((start + run, start + end, false));
+            }
+            filler(start + run, end - run);
         }
     }
-    let tail = if run == usize::MAX { top } else { run };
     let r = &mut sp.regions[ri as usize];
     r.flags &= !RF_LAZY;
-    r.top = tail as u32;
-    r.sweep = tail as u32;
-    if REGION - tail >= want {
-        return Some((start + tail, start + REGION, true));
+    let top = r.top as usize;
+    if REGION - top >= want && !space::tail_owned(ri) {
+        return Some((start + top, start + REGION, true));
     }
     None
 }
@@ -949,8 +1016,12 @@ pub fn poll(vm: &mut Vm) {
             }
             if c.phase == P_IDLE && heap_size() >= c.old_limit {
                 start_major(vm);
-            } else if c.phase != P_IDLE {
-                step_paced(vm);
+            } else {
+                let mut n = 0;
+                while c.phase != P_IDLE && n < 8 {
+                    step_paced(vm);
+                    n += 1;
+                }
             }
             return;
         }

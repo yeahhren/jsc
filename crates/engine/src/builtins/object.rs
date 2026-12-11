@@ -120,7 +120,7 @@ fn enumerable_own_fast(vm: &mut Vm, o: &Obj, kind: &Kind) -> Option<Vec<Value>> 
         Kind::Entries => {
             let vals: Vec<Value> = d.props.string_vals().map(|p| p.val().cloned().unwrap_or(Value::Undefined)).collect();
             drop(d);
-            keys.iter().zip(vals).map(|(k, v)| Value::Obj(vm.new_array(vec![Value::Str(k.clone()), v]))).collect()
+            keys.iter().zip(vals).map(|(k, v)| Value::Obj(vm.new_pair(Value::Str(k.clone()), v))).collect()
         }
     })
 }
@@ -184,7 +184,7 @@ fn enumerable_own(vm: &mut Vm, o: &Obj, kind: Kind) -> JsResult<Vec<Value>> {
             Kind::Values => out.push(vm.get(o, &key)?),
             Kind::Entries => {
                 let v = vm.get(o, &key)?;
-                out.push(Value::Obj(vm.new_array(vec![k, v])));
+                out.push(Value::Obj(vm.new_pair(k, v)));
             }
         }
     }

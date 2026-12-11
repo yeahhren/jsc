@@ -841,6 +841,12 @@ pub unsafe extern "C" fn ov_f_newarray(vm: *mut Vm, dst: *mut Value) {
 
 #[no_mangle]
 pub unsafe extern "C" fn ov_f_newarray_n(vm: *mut Vm, n: u32, nums: u32, dst: *mut Value) {
+    if n as usize <= crate::elems::INLINE_MAX {
+        let a = Obj::array_inline(Some((*vm).intr.array_proto.clone()), 1, n as usize);
+        (*a.0.data.as_ptr()).props.init_array_keep(0.0);
+        std::ptr::write(dst, Value::Obj(a));
+        return;
+    }
     let a = (*vm).new_array(Vec::new());
     {
         let mut d = a.borrow_mut();
@@ -1198,7 +1204,7 @@ pub unsafe extern "C" fn ov_f_pack2(vm: *mut Vm, src: *mut Value, dst: *mut Valu
     let b = std::ptr::read(src.add(1));
     std::ptr::write(src, Value::Undefined);
     std::ptr::write(src.add(1), Value::Undefined);
-    let arr = (*vm).new_array(vec![a, b]);
+    let arr = (*vm).new_pair(a, b);
     std::ptr::write(dst, Value::Obj(arr));
 }
 

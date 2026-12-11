@@ -381,7 +381,7 @@ fn reduce_start(vm: &mut Vm, a: &[Value]) -> JsResult<Value> {
     let mut k = 0.0;
     while k < len {
         if let Some(v) = h.present(vm, k)? {
-            let pair = vm.new_array(vec![v, super::number(k + 1.0)]);
+            let pair = vm.new_pair(v, super::number(k + 1.0));
             return Ok(Value::Obj(pair));
         }
         k += 1.0;

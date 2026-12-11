@@ -175,9 +175,7 @@ impl Vm {
     }
 
     pub fn array_append(&mut self, arr: &Obj, v: Value) {
-        if arr.borrow_mut().props.array_push(v.clone()) {
-            return;
-        }
+        let Some(v) = arr.borrow_mut().props.array_push_or(v) else { return };
         let len = self.array_len(arr);
         let mut d = arr.borrow_mut();
         d.props.insert(PropKey::Index(len), Prop::data(v, ALL));

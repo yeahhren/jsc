@@ -9,6 +9,7 @@ pub const INT: u8 = 3;
 pub const HOLE_INT: i32 = i32::MIN;
 pub const HOLE_BITS: u64 = 0x7FF0_0000_DEAD_BEEF;
 pub const HOLE_BOOL: u8 = 2;
+pub const INLINE_MAX: usize = 16;
 
 pub enum Packed {
     I(Vec<i32>),
@@ -21,17 +22,74 @@ pub struct Elems {
     cap: usize,
     len: usize,
     kind: u8,
+    inl: bool,
     lo: std::cell::Cell<u32>,
 }
 
 impl Default for Elems {
     fn default() -> Elems {
-        Elems { ptr: 8 as *mut u8, cap: 0, len: 0, kind: VAL, lo: std::cell::Cell::new(0) }
+        Elems { ptr: 8 as *mut u8, cap: 0, len: 0, kind: VAL, inl: false, lo: std::cell::Cell::new(0) }
+    }
+}
+
+#[inline(always)]
+fn kind_size(k: u8) -> usize {
+    match k {
+        VAL | DBL => 8,
+        INT => 4,
+        _ => 1,
+    }
+}
+
+#[inline(always)]
+fn kind_of(v: &Value) -> u8 {
+    match v.view() {
+        View::Num(n) => {
+            if as_i32(n).is_some() {
+                INT
+            } else {
+                DBL
+            }
+        }
+        View::Bool(_) => BOOL,
+        _ => VAL,
+    }
+}
+
+impl Elems {
+    #[inline]
+    pub unsafe fn release(&mut self) {
+        if self.inl {
+            if self.kind == VAL {
+                for i in 0..self.len {
+                    let p = (self.ptr as *mut Value).add(i);
+                    if crate::propvec::word_needs_drop((*p).to_bits()) {
+                        std::ptr::drop_in_place(p);
+                    }
+                }
+            }
+        } else if self.cap > 0 {
+            if self.kind == VAL {
+                for i in 0..self.len {
+                    let p = (self.ptr as *mut Value).add(i);
+                    if crate::propvec::word_needs_drop((*p).to_bits()) {
+                        std::ptr::drop_in_place(p);
+                    }
+                }
+            }
+            std::alloc::dealloc(self.ptr, std::alloc::Layout::from_size_align_unchecked(self.cap * kind_size(self.kind), kind_size(self.kind)));
+        }
     }
 }
 
 impl Drop for Elems {
     fn drop(&mut self) {
+        if self.inl {
+            if self.kind == VAL {
+                unsafe { std::ptr::drop_in_place(std::ptr::slice_from_raw_parts_mut(self.ptr as *mut Value, self.len)) };
+            }
+            return;
+        }
         match self.kind {
             VAL => drop(self.take_vec::<Value>()),
             DBL => drop(self.take_vec::<f64>()),
@@ -71,7 +129,38 @@ impl Elems {
         )
     }
 
+    pub fn inl_offset(&self) -> usize {
+        std::ptr::addr_of!(self.inl) as usize - self as *const Elems as usize
+    }
+
+    pub unsafe fn attach_inline(&mut self, buf: *mut u8, bytes: usize) {
+        if self.len != 0 || self.cap != 0 || self.inl || bytes < 8 {
+            return;
+        }
+        self.ptr = buf;
+        self.kind = BOOL;
+        self.cap = bytes;
+        self.inl = true;
+    }
+
+    #[inline]
+    pub fn is_inline(&self) -> bool {
+        self.inl
+    }
+
     fn take_vec<T>(&mut self) -> Vec<T> {
+        if self.inl {
+            let mut v: Vec<T> = Vec::with_capacity(self.cap.max(self.len).max(1));
+            unsafe {
+                std::ptr::copy_nonoverlapping(self.ptr as *const T, v.as_mut_ptr(), self.len);
+                v.set_len(self.len);
+            }
+            self.inl = false;
+            self.ptr = 8 as *mut u8;
+            self.cap = 0;
+            self.len = 0;
+            return v;
+        }
         let v = unsafe { Vec::from_raw_parts(self.ptr as *mut T, self.len, self.cap) };
         self.ptr = 8 as *mut u8;
         self.cap = 0;
@@ -259,17 +348,13 @@ impl Elems {
     #[inline]
     fn adapt(&mut self, v: &Value) {
         if self.len == 0 && self.cap == 0 {
-            self.kind = match v.view() {
-                View::Num(n) => {
-                    if as_i32(n).is_some() {
-                        INT
-                    } else {
-                        DBL
-                    }
-                }
-                View::Bool(_) => BOOL,
-                _ => VAL,
-            };
+            self.kind = kind_of(v);
+        } else if self.len == 0 && self.inl {
+            let k = kind_of(v);
+            if k != self.kind {
+                self.cap = self.cap * kind_size(self.kind) / kind_size(k);
+                self.kind = k;
+            }
         } else if !self.fits(v) {
             self.conform(v);
         }
@@ -522,6 +607,37 @@ impl Elems {
     #[inline]
     pub fn push(&mut self, v: Value) {
         self.adapt(&v);
+        if self.len < self.cap {
+            let i = self.len;
+            unsafe {
+                match self.kind {
+                    VAL => {
+                        self.touch(i);
+                        std::ptr::write((self.ptr as *mut Value).add(i), v);
+                    }
+                    DBL => {
+                        *(self.ptr as *mut f64).add(i) = match v.view() {
+                            View::Num(n) => canon(n),
+                            _ => f64::from_bits(HOLE_BITS),
+                        }
+                    }
+                    INT => {
+                        *(self.ptr as *mut i32).add(i) = match v.view() {
+                            View::Num(n) => as_i32(n).unwrap_or(HOLE_INT),
+                            _ => HOLE_INT,
+                        }
+                    }
+                    _ => {
+                        *self.ptr.add(i) = match v.view() {
+                            View::Bool(b) => *b as u8,
+                            _ => HOLE_BOOL,
+                        }
+                    }
+                }
+            }
+            self.len = i + 1;
+            return;
+        }
         match self.kind {
             VAL => {
                 self.touch(self.len);

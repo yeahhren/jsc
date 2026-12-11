@@ -304,6 +304,24 @@ impl Vm {
         Obj::new(Some(self.intr.object_proto.clone()), Class::Ordinary)
     }
 
+    pub fn new_array_with(&self, n: usize, mut f: impl FnMut(usize) -> Value) -> Obj {
+        if n == 0 || n > crate::elems::INLINE_MAX {
+            return self.new_array((0..n).map(f).collect());
+        }
+        let arr = Obj::array_inline(Some(self.intr.array_proto.clone()), 1, n);
+        let d = unsafe { &mut *arr.0.data.as_ptr() };
+        d.props.init_array_keep(n as f64);
+        for i in 0..n {
+            d.props.elems_mut().push(f(i));
+        }
+        arr
+    }
+
+    pub fn new_pair(&self, a: Value, b: Value) -> Obj {
+        let mut it = [a, b].into_iter();
+        self.new_array_with(2, |_| it.next().unwrap_or(Value::Undefined))
+    }
+
     pub fn new_array(&self, items: Vec<Value>) -> Obj {
         let arr = Obj::new(Some(self.intr.array_proto.clone()), Class::Array);
         let len = items.len() as f64;

@@ -57,7 +57,7 @@ fn next(vm: &mut Vm, this: &Value) -> JsResult<Value> {
         Kind::Values => get_index(vm, &target, index)?,
         Kind::Entries => {
             let v = get_index(vm, &target, index)?;
-            Value::Obj(vm.new_array(vec![Value::Num(index), v]))
+            Value::Obj(vm.new_pair(Value::Num(index), v))
         }
     };
     Ok(vm.create_iter_result(result, false))

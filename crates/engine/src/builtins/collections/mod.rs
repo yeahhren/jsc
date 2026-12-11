@@ -178,8 +178,8 @@ pub fn iter_step(vm: &mut Vm, this: &Value) -> Option<Option<Value>> {
         (IterKind::Keys, _) => k,
         (IterKind::Values, true) => v,
         (IterKind::Values, false) => k,
-        (IterKind::Entries, true) => Value::Obj(vm.new_array(vec![k, v])),
-        (IterKind::Entries, false) => Value::Obj(vm.new_array(vec![k.clone(), k])),
+        (IterKind::Entries, true) => Value::Obj(vm.new_pair(k, v)),
+        (IterKind::Entries, false) => Value::Obj(vm.new_pair(k.clone(), k)),
     }))
 }
 
