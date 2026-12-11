@@ -233,6 +233,27 @@ pub unsafe fn install(code: *const FuncCode, f: FastFn, calls: &[*mut CallCache]
     }
 }
 
+pub unsafe fn uninstall(code: *const FuncCode, from: usize, llint: usize, quick: usize, count: i32, calls: &[*mut CallCache]) -> bool {
+    let Some(h) = hot_of(code) else { return false };
+    if crate::coro::resumable(&*code) || llint == 0 {
+        return false;
+    }
+    if (*code).fast.get().map(|p| p as usize) != Some(from) {
+        return false;
+    }
+    h.gen = h.gen.wrapping_add(1);
+    h.tier2 = quick;
+    h.state = STATE_COUNTING;
+    h.count = count.max(1);
+    (*code).fast.set(Some(std::mem::transmute::<usize, FastFn>(llint)));
+    for c in calls {
+        if (**c).ff == from {
+            (**c).ff = llint;
+        }
+    }
+    true
+}
+
 pub fn mark_failed(code: *const FuncCode) {
     unsafe {
         if let Some(h) = hot_of(code) {

@@ -43,11 +43,13 @@ struct Attempt {
 enum Work {
     Quick(Vec<Attempt>),
     Ssa(Vec<Attempt>),
+    Land(Attempt, usize, u32),
 }
 
 enum Output {
     Quick(usize),
     Ssa(usize),
+    Land(usize, usize),
 }
 
 struct Job {
@@ -251,7 +253,7 @@ impl Worker {
             let fc = unsafe { &*(a.fc as *const FuncCode) };
             let r = overture_base::crash::guarded(AssertUnwindSafe(|| {
                 let mut j = crate::ssa::Jit { module: &mut self.module, ctx: &mut self.ctx, fbc: &mut self.fbc, helpers: &self.helpers, cc: self.cc, frontend: self.frontend, counter: &mut self.counter };
-                crate::ssa::compile_jit(&mut j, fc, &a.sites, owner, None, None)
+                crate::ssa::compile_jit(&mut j, fc, &a.sites, owner, None, None, 0)
             }));
             match r {
                 Ok(Ok(f)) => return (Ok(Output::Ssa(f)), Some(a.sites.fb.clone())),
@@ -275,7 +277,7 @@ impl Worker {
         let pc = *pc;
         let r = overture_base::crash::guarded(AssertUnwindSafe(|| {
             let mut j = crate::ssa::Jit { module: &mut self.module, ctx: &mut self.ctx, fbc: &mut self.fbc, helpers: &self.helpers, cc: self.cc, frontend: self.frontend, counter: &mut self.counter };
-            crate::ssa::compile_jit(&mut j, fc, &a.sites, owner, Some(pc), remap.as_ref())
+            crate::ssa::compile_jit(&mut j, fc, &a.sites, owner, Some(pc), remap.as_ref(), 0)
         }));
         match r {
             Ok(Ok(f)) => Some(f),
@@ -289,6 +291,23 @@ impl Worker {
                 self.ctx = self.module.make_context();
                 self.fbc = FunctionBuilderContext::new();
                 None
+            }
+        }
+    }
+
+    fn run_land(&mut self, a: Attempt, owner: usize, cell: usize, pc: u32) -> (std::result::Result<Output, String>, Option<Arc<Feedback>>) {
+        let fc = unsafe { &*(a.fc as *const FuncCode) };
+        let r = overture_base::crash::guarded(AssertUnwindSafe(|| {
+            let mut j = crate::ssa::Jit { module: &mut self.module, ctx: &mut self.ctx, fbc: &mut self.fbc, helpers: &self.helpers, cc: self.cc, frontend: self.frontend, counter: &mut self.counter };
+            crate::ssa::compile_jit(&mut j, fc, &a.sites, owner, Some(pc as usize), None, cell)
+        }));
+        match r {
+            Ok(Ok(f)) => (Ok(Output::Land(f, cell)), None),
+            Ok(Err(e)) => (Err(e.to_string()), None),
+            Err(_) => {
+                self.ctx = self.module.make_context();
+                self.fbc = FunctionBuilderContext::new();
+                (Err("ssa codegen panicked".to_string()), None)
             }
         }
     }
@@ -325,6 +344,7 @@ fn worker_loop(q: Arc<Queue>, tx: Sender<Done>) {
         let (result, fb) = match (&mut w, work) {
             (Some(w), Work::Quick(attempts)) => w.run(attempts, code, &cancel),
             (Some(w), Work::Ssa(attempts)) => w.run_ssa(attempts, code, &cancel),
+            (Some(w), Work::Land(a, cell, pc)) => w.run_land(a, code, cell, pc),
             (None, _) => (Err("tier init failed".to_string()), None),
         };
         if verbose() {
@@ -729,6 +749,11 @@ impl Main {
     fn finish(&mut self, d: Done) {
         self.retire(d.code, d.id);
         let code = d.code as *const FuncCode;
+        if let (Ok(Output::Land(f, cell)), Some(pc)) = (&d.result, d.osr_pc) {
+            let ocb = crate::ssa::reopt::take_ocb(*f);
+            crate::ssa::land::install_entry(*cell, pc as u32, *f, ocb);
+            return;
+        }
         if d.gen != unsafe { overture_engine::tier::gen_of(code) } {
             if verbose() {
                 overture_base::log::debug("tier", format_args!("tier: dropped stale result for {:#x}", d.code));
@@ -744,22 +769,35 @@ impl Main {
             overture_base::log::debug("tier", format_args!("tier: installed {:#x}{} {:?} after submit", d.code, if d.osr_pc.is_some() { " osr" } else { "" }, d.born.elapsed()));
         }
         match (d.result, d.osr_pc) {
-            (Ok(Output::Quick(f) | Output::Ssa(f)), Some(pc)) => unsafe { overture_engine::tier::install_osr(code, f, pc as u32) },
+            (Ok(Output::Land(..)), _) => {}
+            (Ok(Output::Quick(f) | Output::Ssa(f)), Some(pc)) => {
+                crate::ssa::reopt::set_optimization_threshold_based_on_compilation_result(d.code, Some(f), true);
+                unsafe { overture_engine::tier::install_osr(code, f, pc as u32) }
+            }
             (Ok(Output::Quick(f)), None) => {
                 let calls = self.all_call_caches();
+                let llint = unsafe { (*code).fast.get().map(|p| p as usize).unwrap_or(0) };
                 unsafe { overture_engine::tier::install(code, std::mem::transmute::<usize, FastFn>(f), &calls) };
                 if crate::ssa::wanted(unsafe { &*code }) {
+                    crate::ssa::reopt::did_install_baseline(d.code, llint, f);
                     self.submit_as(code, None, true);
                 }
             }
             (Ok(Output::Ssa(f)), None) => {
                 let calls = self.all_call_caches();
                 unsafe { overture_engine::tier::install(code, std::mem::transmute::<usize, FastFn>(f), &calls) };
+                crate::ssa::reopt::set_optimization_threshold_based_on_compilation_result(d.code, Some(f), false);
             }
             (Err(_), Some(_)) => {}
             (Err(e), None) if d.ssa => {
                 if verbose() {
                     overture_base::log::debug("tier", format_args!("ssa: {:#x} stays on quick code: {e}", d.code));
+                }
+                crate::ssa::reopt::set_optimization_threshold_based_on_compilation_result(d.code, None, false);
+                if let Some(quick) = crate::ssa::reopt::rewarming(d.code) {
+                    crate::ssa::reopt::end_rewarming(d.code);
+                    let calls = self.all_call_caches();
+                    unsafe { overture_engine::tier::install(code, std::mem::transmute::<usize, FastFn>(quick), &calls) };
                 }
             }
             (Err(_), None) => overture_engine::tier::mark_failed(code),
@@ -835,13 +873,98 @@ fn hook(code: *const FuncCode, pc: i32, normal: bool) {
         if pc >= 0 {
             main.submit(code, Some(pc as usize));
         }
-        if normal {
+        if normal && crate::ssa::reopt::rewarming(code as usize).is_some() {
+            match crate::ssa::reopt::check_if_optimization_threshold_reached(code as usize) {
+                Ok(()) => ok = main.submit_as(code, None, true),
+                Err(count) => unsafe {
+                    if let Some(h) = overture_engine::tier::hot_of(code) {
+                        h.state = overture_engine::tier::STATE_COUNTING;
+                        h.count = count;
+                    }
+                },
+            }
+        } else if normal {
             ok = main.submit(code, None);
         }
         if !ok {
             overture_engine::tier::mark_failed(code);
         }
     });
+}
+
+struct Lazy(Worker);
+
+unsafe impl Send for Lazy {}
+
+static LAZY: Mutex<Option<Lazy>> = Mutex::new(None);
+
+pub fn compile_landing(c: &crate::ssa::land::Cell) -> Option<usize> {
+    let mut g = LAZY.lock().unwrap_or_else(|e| e.into_inner());
+    let a = c.addr.load(Ordering::Acquire);
+    if a != 0 {
+        return Some(a);
+    }
+    if g.is_none() {
+        *g = Some(Lazy(Worker::new().ok()?));
+    }
+    let w = &mut g.as_mut()?.0;
+    let t0 = Instant::now();
+    let fc = unsafe { &*(c.fc as *const FuncCode) };
+    let pcs = crate::ssa::land::wanted_pcs(c);
+    let n = pcs.len();
+    let r = overture_base::crash::guarded(AssertUnwindSafe(|| {
+        let mut j = crate::ssa::Jit { module: &mut w.module, ctx: &mut w.ctx, fbc: &mut w.fbc, helpers: &w.helpers, cc: w.cc, frontend: w.frontend, counter: &mut w.counter };
+        crate::ssa::place_landing(&mut j, fc, &c.sites, c.owner, pcs.clone(), c as *const crate::ssa::land::Cell as usize)
+    }));
+    let addr = match r {
+        Ok(Ok(a)) => a,
+        _ => {
+            w.ctx = w.module.make_context();
+            w.fbc = FunctionBuilderContext::new();
+            return None;
+        }
+    };
+    crate::ssa::land::publish(c, pcs, addr);
+    if verbose() {
+        overture_base::log::debug("tier", format_args!("ssa: landing for {} ({n} entries) in {:?}", fc.name.to_string(), t0.elapsed()));
+    }
+    Some(addr)
+}
+
+pub fn request_land_entry(cell: usize, owner: usize, pc: u32) -> bool {
+    MAIN.with(|m| {
+        let Ok(mut g) = m.try_borrow_mut() else { return false };
+        let Some(main) = g.as_mut() else { return false };
+        if !main.spawn() {
+            return false;
+        }
+        let Some(q) = main.queue.clone() else { return false };
+        let c = unsafe { &*(cell as *const crate::ssa::land::Cell) };
+        let code = owner as *const FuncCode;
+        let id = main.next_id;
+        main.next_id += 1;
+        let gen = unsafe { overture_engine::tier::gen_of(code) };
+        let cancel = Arc::new(AtomicBool::new(false));
+        let flight = main.flights.entry(owner).or_insert_with(|| Flight { heat: Arc::new(AtomicU32::new(overture_engine::tier::threshold() as u32)), jobs: Vec::new() });
+        flight.jobs.push((id, cancel.clone()));
+        let heat = flight.heat.clone();
+        let name = if verbose() { c.key.fc.to_string() } else { String::new() };
+        let a = Attempt { fc: c.fc, sites: c.sites.clone(), osr: Some((pc as usize, None)) };
+        let ok = q.push(Job { id, code: owner, osr_pc: Some(pc as usize), gen, cancel, heat, born: Instant::now(), name, work: Work::Land(a, cell, pc) });
+        if !ok {
+            main.retire(owner, id);
+        }
+        ok
+    })
+}
+
+pub fn reinstall_baseline(code: *const FuncCode, from: usize, llint: usize, quick: usize, count: i32) -> bool {
+    MAIN.with(|m| {
+        let Ok(g) = m.try_borrow() else { return false };
+        let Some(main) = g.as_ref() else { return false };
+        let calls = main.all_call_caches();
+        unsafe { overture_engine::tier::uninstall(code, from, llint, quick, count, &calls) }
+    })
 }
 
 pub unsafe fn init(root: &Rc<FuncCode>, site_table: *const usize, targets: &[u8]) {

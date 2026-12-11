@@ -196,6 +196,7 @@ pub struct Emitter<'a, 'b> {
     try_env: HashMap<usize, Variable>,
     synth: Option<Op>,
     landing: Option<Vec<usize>>,
+    land_cell: Option<usize>,
     land_pc: Value,
     env_ss: StackSlot,
     spec: bool,
@@ -415,6 +416,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             try_env: HashMap::new(),
             synth: None,
             landing: None,
+            land_cell: None,
             land_pc: dummy,
             env_ss,
             spec: false,
@@ -2470,9 +2472,10 @@ impl<'a, 'b> Emitter<'a, 'b> {
             let exc = self.exc();
             let ctx = self.ctx;
             let osr = self.osr_ok();
-            let pcv = self.iconst32(if osr { t as i64 } else { -1 });
+            let land = self.land_cell.filter(|_| osr);
+            let pcv = self.iconst32(if osr && land.is_none() { t as i64 } else { -1 });
             let st = self.call("ov_f_tick", &[vm, exc, ctx, pcv]).unwrap();
-            if osr {
+            if osr && land.is_none() {
                 let is2 = self.b.ins().icmp_imm(IntCC::Equal, st, 2);
                 let ob = self.blk();
                 let cb = self.blk();
@@ -2485,6 +2488,24 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.unwind = self.unwind_exit;
             self.check(st);
             self.unwind = handler;
+            if let Some(cell) = land {
+                let mut sig = Signature::new(self.cc);
+                sig.params.push(AbiParam::new(types::I64));
+                sig.params.push(AbiParam::new(types::I32));
+                sig.returns.push(AbiParam::new(types::I64));
+                let sr = self.b.import_signature(sig);
+                let fp = self.b.ins().iconst(types::I64, crate::ssa::land::ov_ssa_land_tick as *const () as i64);
+                let cv = self.b.ins().iconst(types::I64, cell as i64);
+                let tv = self.iconst32(t as i64);
+                let call = self.b.ins().call_indirect(sr, fp, &[cv, tv]);
+                let f = self.b.inst_results(call)[0];
+                let ob = self.blk();
+                let cb = self.blk();
+                self.b.ins().brif(f, ob, &[], cb, &[]);
+                self.b.switch_to_block(ob);
+                self.emit_osr_exit_to(Some(f));
+                self.b.switch_to_block(cb);
+            }
             let r = self.iconst32(1024);
             self.b.def_var(self.budget, r);
             self.b.ins().jump(blk, &[]);
@@ -3227,8 +3248,11 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.ctx_code = Some(p);
     }
 
-    pub fn set_landing(&mut self, pcs: Vec<usize>) {
+    pub fn set_landing(&mut self, pcs: Vec<usize>, cell: usize) {
         self.landing = Some(pcs);
+        if cell != 0 && overture_base::options().ssa_osr {
+            self.land_cell = Some(cell);
+        }
     }
 
     fn emit_landing_entry(&mut self) {
@@ -3326,7 +3350,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.num_arity.is_none()
             && !self.env_mode
             && self.plan.snap_at.is_empty()
-            && self.hot_site.is_some()
+            && (self.hot_site.is_some() || self.land_cell.is_some())
             && self.osr_ss.is_some()
             && self.pure_self.is_none()
             && self.osr_pc.is_none()
@@ -3335,6 +3359,10 @@ impl<'a, 'b> Emitter<'a, 'b> {
     }
 
     fn emit_osr_exit(&mut self) {
+        self.emit_osr_exit_to(None);
+    }
+
+    fn emit_osr_exit_to(&mut self, target: Option<Value>) {
         let saved = self.stack.clone();
         self.materialize_all();
         self.sync_ints();
@@ -3355,8 +3383,13 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.b.ins().store(TRUSTED, x, xs, (k * 8) as i32);
         }
         self.gen_cleanup();
-        let hot = self.b.ins().symbol_value(types::I64, self.hot_site.unwrap());
-        let fnp = self.b.ins().load(types::I64, TRUSTED, hot, overture_engine::tier::HOT_OSR);
+        let fnp = match target {
+            Some(f) => f,
+            None => {
+                let hot = self.b.ins().symbol_value(types::I64, self.hot_site.unwrap());
+                self.b.ins().load(types::I64, TRUSTED, hot, overture_engine::tier::HOT_OSR)
+            }
+        };
         let sig = self.b.import_signature(osr_sig(self.cc));
         let frame = self.addr(0);
         let (vm, ctx, args, argc, out) = (self.vm, self.ctx, self.args, self.argc, self.out);

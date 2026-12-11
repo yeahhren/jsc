@@ -440,7 +440,7 @@ impl<'a, 'b> Lower<'a, 'b> {
 
     pub(super) fn poly_miss(&mut self, n: NodeId) {
         let pc = self.g.nodes[n.idx()].pc;
-        self.count_exit(pc, pc | crate::ssa::build::POLY_MISS);
+        self.note_exit(pc, crate::ssa::exit_profile::ExitKind::BadCache);
     }
 
     fn bool_word(&mut self, v: bool) -> Value {

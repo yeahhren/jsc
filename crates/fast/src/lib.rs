@@ -320,7 +320,7 @@ pub enum Mode {
     Osr { pc: usize, map: Option<emit::OsrMap> },
     Num { arity: usize, pure_target: Option<FuncId> },
     Pure { arity: usize, this_id: FuncId },
-    Landing { pcs: Vec<usize> },
+    Landing { pcs: Vec<usize>, cell: usize },
 }
 
 pub fn eligible(code: &FuncCode) -> bool {
@@ -385,6 +385,7 @@ pub struct SiteData {
     pub split: bool,
 }
 
+#[derive(Clone)]
 pub struct SiteAddrs {
     pub calls: Vec<usize>,
     pub globals: Vec<usize>,
@@ -728,8 +729,8 @@ pub fn define<M: Module>(
                 }
                 em.run(frontend);
             }
-            Mode::Landing { pcs } => {
-                em.set_landing(std::mem::take(pcs));
+            Mode::Landing { pcs, cell } => {
+                em.set_landing(std::mem::take(pcs), *cell);
                 em.run(frontend);
             }
             Mode::Pure { this_id, .. } => {
@@ -757,7 +758,7 @@ pub fn define<M: Module>(
         }
         return Ok(false);
     }
-    if matches!(sites, Some(Sites::Addrs(_))) && ctx.func.dfg.num_insts() > overture_base::options().tier_max_insts {
+    if matches!(sites, Some(Sites::Addrs(_))) && !matches!(mode, Mode::Landing { .. }) && ctx.func.dfg.num_insts() > overture_base::options().tier_max_insts {
         if overture_base::log::enabled(overture_base::log::Level::Debug, "tier") {
             overture_base::log::debug("tier", format_args!("define {}: {} insts over budget", code.name.to_string(), ctx.func.dfg.num_insts()));
         }

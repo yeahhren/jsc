@@ -143,8 +143,15 @@ define_options! {
     ssa_int: bool = true, "ssa.int", "Speculate integral add, sub and mul in the ssa tier and keep integral values in integer registers";
     ssa_live: bool = true, "ssa.live", "Drop locals that are dead in bytecode from ssa phis and exit states";
     ssa_unreached: bool = true, "ssa.unreached", "Exit and reprofile at call sites that never ran when entering the ssa tier via osr";
-    ssa_exit_limit: usize = 100, "ssa.exit-limit", "Exits of one ssa check before its function is recompiled without that speculation";
-    ssa_max_jettisons: usize = 4, "ssa.max-jettisons", "Recompiles after failed speculation before a function stays on quick code";
+    ssa_osr_exit_count_for_reoptimization: usize = 100, "ssa.reopt-exits", "Exits of ssa code before it is thrown away and recompiled, doubled per earlier recompile";
+    ssa_osr_exit_count_for_reoptimization_from_loop: usize = 5, "ssa.reopt-exits-loop", "Exits of ssa code that is stuck in a loop before it is recompiled, doubled per earlier recompile";
+    ssa_reoptimization_retry_counter_max: usize = 18, "ssa.reopt-retry-max", "Most recompiles counted for the exponential back-off of ssa thresholds";
+    ssa_threshold_for_optimize_after_warm_up: usize = 1000, "ssa.warm-up", "Calls and loop ticks of quick code before an ssa recompile";
+    ssa_threshold_for_optimize_after_long_warm_up: usize = 1000, "ssa.long-warm-up", "Calls and loop ticks after an ssa exit before a loop counts as stuck";
+    ssa_threshold_for_optimize_soon: usize = 1000, "ssa.soon", "Calls and loop ticks before an ssa compile that was asked for soon";
+    ssa_max_counts_between_checkpoints: usize = 1000, "ssa.checkpoint", "Most calls and loop ticks between two ssa threshold checks";
+    ssa_loop_tick: usize = 100, "ssa.loop-tick", "Count added to the ssa recompile counter per 1024 loop iterations of landing code";
+    ssa_high_cost_bytecode: usize = 10000, "ssa.high-cost", "Bytecode length from which ssa threshold checks are spaced further apart";
     ssa_spec: bool = true, "ssa.spec", "Let the ssa tier speculate on profile hints";
     ssa_landing_test: bool = false, "ssa.landing-test", "Run hot functions through the generic landing entry instead of quick code (testing)";
 

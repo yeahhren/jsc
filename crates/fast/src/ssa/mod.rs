@@ -20,10 +20,12 @@ pub struct Jit<'a> {
 }
 
 pub mod build;
-pub mod deny;
+pub mod exit_profile;
 pub mod ir;
+pub mod land;
 pub mod lower;
 pub mod passes;
+pub mod reopt;
 
 pub fn wanted(code: &FuncCode) -> bool {
     let o = overture_base::options();
@@ -61,10 +63,10 @@ fn state_pcs(g: &ir::Graph) -> Vec<usize> {
     pcs
 }
 
-pub fn build_graph(fc: &FuncCode, plan: &crate::plan::Plan, sites: &SiteAddrs, osr: Option<usize>, deny: std::collections::HashSet<u32>) -> Result<ir::Graph> {
+pub fn build_graph(fc: &FuncCode, plan: &crate::plan::Plan, sites: &SiteAddrs, osr: Option<usize>, exits: exit_profile::QueryableExitProfile) -> Result<ir::Graph> {
     let name = fc.name.to_string();
     let verify = overture_base::options().ssa_verify;
-    let mut g = build::build(fc, plan, sites, osr, deny).map_err(|e| anyhow!(e))?;
+    let mut g = build::build(fc, plan, sites, osr, exits).map_err(|e| anyhow!(e))?;
     if dump_on("build", &name) {
         eprintln!("{}", ir::print::print(&g, &format!("{name} after build")));
     }
@@ -116,10 +118,9 @@ fn define_ssa(
     j: &mut Jit,
     g: &ir::Graph,
     plan: &crate::plan::Plan,
-    land: FuncId,
+    land: *mut land::Cell,
     ctx_code: Option<usize>,
-    owner: usize,
-    nops: usize,
+    ocb: *mut reopt::OptimizedCodeBlock,
     fb: std::sync::Arc<crate::Feedback>,
     remap: Option<&emit::OsrMap>,
 ) -> Result<FuncId> {
@@ -139,19 +140,17 @@ fn define_ssa(
         lay.remap = Some((mem, num));
     }
     {
-        let mut b = FunctionBuilder::new(&mut j.ctx.func, j.fbc);
+        let b = FunctionBuilder::new(&mut j.ctx.func, j.fbc);
         let mut hrefs = HashMap::new();
         for (name, fid) in j.helpers.iter() {
             hrefs.insert(*name, j.module.declare_func_in_func(*fid, b.func));
         }
-        let lref = j.module.declare_func_in_func(land, b.func);
-        let mut lw = lower::Lower::new(b, g, &lay, hrefs, lref, ctx_code, fb);
-        if owner != 0 && overture_base::options().ssa_exit_limit > 0 {
-            let counts: &'static mut [u32] = Box::leak(vec![0u32; nops.max(1)].into_boxed_slice());
-            lw.counts = Some((owner, counts.as_mut_ptr() as usize));
-        }
+        let mut lw = lower::Lower::new(b, g, &lay, hrefs, land as usize, ctx_code, fb);
+        lw.ocb = ocb as usize;
         lw.run();
+        let exits = std::mem::take(&mut lw.exit_sites);
         lw.b.finalize(frontend);
+        unsafe { (*ocb).set_exits(exits) };
     }
     if overture_base::options().dumps("ir") {
         eprintln!("{}", j.ctx.func.display());
@@ -206,7 +205,7 @@ fn register(j: &mut Jit, id: FuncId, owner: usize, pos: &FuncCode, osr: bool) ->
     start
 }
 
-pub fn define_landing(j: &mut Jit, fc: &FuncCode, sites: &SiteAddrs, pcs: Vec<usize>) -> Result<FuncId> {
+pub fn define_landing(j: &mut Jit, fc: &FuncCode, sites: &SiteAddrs, pcs: Vec<usize>, cell: usize) -> Result<FuncId> {
     *j.counter += 1;
     let id = j.module.declare_function(&format!("ov_land_{}", j.counter), Linkage::Local, &emit::landing_sig(j.cc))?;
     let wrapped = Sites::Addrs(sites);
@@ -221,12 +220,18 @@ pub fn define_landing(j: &mut Jit, fc: &FuncCode, sites: &SiteAddrs, pcs: Vec<us
         j.frontend,
         Some(&wrapped),
         &[],
-        crate::Mode::Landing { pcs },
+        crate::Mode::Landing { pcs, cell },
     )?;
     if !ok {
         return Err(anyhow!("landing not definable"));
     }
     Ok(id)
+}
+
+pub fn place_landing(j: &mut Jit, fc: &FuncCode, sites: &SiteAddrs, owner: usize, pcs: Vec<usize>, cell: usize) -> Result<usize> {
+    let land = define_landing(j, fc, sites, pcs, cell)?;
+    j.module.finalize_definitions()?;
+    Ok(register(j, land, owner, fc, true))
 }
 
 fn define_trampoline(j: &mut Jit, landing: FuncId) -> Result<FuncId> {
@@ -263,28 +268,31 @@ pub fn compile_jit(
     owner: usize,
     osr: Option<usize>,
     remap: Option<&emit::OsrMap>,
+    entry_cell: usize,
 ) -> Result<usize> {
     let o = overture_base::options();
     if o.ssa_landing_test && !o.ssa_enabled {
         let mut pcs = loop_heads(fc);
         pcs.push(0);
-        let land = define_landing(j, fc, sites, pcs)?;
+        let land = define_landing(j, fc, sites, pcs, 0)?;
         let tr = define_trampoline(j, land)?;
         j.module.finalize_definitions()?;
         register(j, land, owner, fc, true);
         return Ok(register(j, tr, owner, fc, false));
     }
-    if deny::banned(owner) {
-        return Err(anyhow!("speculation failed too often"));
-    }
     let plan = crate::plan::build_with(fc, &sites.hints).ok_or_else(|| anyhow!("no plan"))?;
-    if osr.is_some() && crate::plan::build(fc).is_none_or(|p| p.num_class != plan.num_class) {
+    if osr.is_some() && entry_cell == 0 && crate::plan::build(fc).is_none_or(|p| p.num_class != plan.num_class) {
         return Err(anyhow!("osr layout mismatch"));
     }
-    let g = build_graph(fc, &plan, sites, osr, deny::denied(owner))?;
+    if plan.env_mode && crate::layout().is_none() {
+        return Err(anyhow!("landing not definable"));
+    }
+    let g = build_graph(fc, &plan, sites, osr, exit_profile::QueryableExitProfile::initialize(owner))?;
     let pcs = state_pcs(&g);
-    let land = define_landing(j, fc, sites, pcs.clone())?;
-    let id = define_ssa(j, &g, &plan, land, sites.code_ptr, owner, fc.ops.len(), sites.fb.clone(), remap)?;
+    let key = land::Key { fc: fc as *const FuncCode as usize, num: plan.num_class.clone(), env: plan.env_mode };
+    let cell = land::cell(owner, fc as *const FuncCode as usize, sites.clone(), pcs.clone(), key);
+    let ocb = reopt::OptimizedCodeBlock::create(owner, osr.is_some(), osr.filter(|_| entry_cell != 0).map(|p| (entry_cell, p as u32)));
+    let id = define_ssa(j, &g, &plan, cell, sites.code_ptr, ocb, sites.fb.clone(), remap)?;
     if overture_base::log::enabled(overture_base::log::Level::Debug, "ssa") {
         let live = g.nodes.iter().filter(|n| !n.dead).count();
         overture_base::log::debug(
@@ -299,10 +307,11 @@ pub fn compile_jit(
         );
     }
     j.module.finalize_definitions()?;
-    let la = register(j, land, owner, fc, true);
     let sa = register(j, id, owner, fc, osr.is_some());
+    reopt::did_compile(sa, ocb);
     if overture_base::log::enabled(overture_base::log::Level::Debug, "ssa") {
-        overture_base::log::debug("ssa", format_args!("placed {} ssa={sa:#x} landing={la:#x}", fc.name.to_string()));
+        let shared = unsafe { (*cell).addr.load(std::sync::atomic::Ordering::Relaxed) };
+        overture_base::log::debug("ssa", format_args!("placed {} ssa={sa:#x} landing={shared:#x}", fc.name.to_string()));
     }
     Ok(sa)
 }

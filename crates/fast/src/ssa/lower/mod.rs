@@ -76,7 +76,7 @@ pub struct Lower<'a, 'b> {
     g: &'a Graph,
     lay: &'a Layout,
     hrefs: HashMap<&'static str, FuncRef>,
-    landing: FuncRef,
+    landing: usize,
     ctx_code: Option<usize>,
     vm: Value,
     ctx: Value,
@@ -89,7 +89,8 @@ pub struct Lower<'a, 'b> {
     exc: StackSlot,
     tmp: StackSlot,
     frame: StackSlot,
-    pub counts: Option<(usize, usize)>,
+    pub ocb: usize,
+    pub exit_sites: Vec<(u32, crate::ssa::exit_profile::ExitKind)>,
     osr_frame: Option<Value>,
     osr_xfer: Option<Value>,
     xfer: StackSlot,
@@ -126,7 +127,7 @@ impl<'a, 'b> Lower<'a, 'b> {
         g: &'a Graph,
         lay: &'a Layout,
         hrefs: HashMap<&'static str, FuncRef>,
-        landing: FuncRef,
+        landing: usize,
         ctx_code: Option<usize>,
         fb: std::sync::Arc<crate::Feedback>,
     ) -> Self {
@@ -183,7 +184,8 @@ impl<'a, 'b> Lower<'a, 'b> {
             exc,
             tmp,
             frame,
-            counts: None,
+            ocb: 0,
+            exit_sites: Vec::new(),
             osr_frame: None,
             osr_xfer: None,
             xfer,
@@ -1269,8 +1271,26 @@ impl<'a, 'b> Lower<'a, 'b> {
         self.gen_cleanup();
         let pc = self.i32c(s.pc as i64);
         let (vm, ctx0, args, argc, out) = (self.vm, self.ctx0, self.args, self.argc, self.out);
-        let lr = self.landing;
-        let c = self.b.ins().call(lr, &[vm, ctx0, args, argc, out, fa, xa, pc]);
+        let cell = self.i64c(self.landing as i64);
+        let la = self.b.ins().load(types::I64, T, cell, 0);
+        let lazy = self.b.create_block();
+        let go = self.b.create_block();
+        self.b.append_block_param(go, types::I64);
+        self.b.set_cold_block(lazy);
+        self.b.ins().brif(la, go, &[ir::BlockArg::Value(la)], lazy, &[]);
+        self.b.switch_to_block(lazy);
+        let mut lsig = ir::Signature::new(self.b.func.signature.call_conv);
+        lsig.params.push(ir::AbiParam::new(types::I64));
+        lsig.returns.push(ir::AbiParam::new(types::I64));
+        let lsr = self.b.import_signature(lsig);
+        let lfp = self.i64c(crate::ssa::land::ov_ssa_land as *const () as i64);
+        let lc = self.b.ins().call_indirect(lsr, lfp, &[cell]);
+        let lr = self.b.inst_results(lc)[0];
+        self.b.ins().jump(go, &[ir::BlockArg::Value(lr)]);
+        self.b.switch_to_block(go);
+        let target = self.b.block_params(go)[0];
+        let sr = self.b.import_signature(crate::emit::landing_sig(self.b.func.signature.call_conv));
+        let c = self.b.ins().call_indirect(sr, target, &[vm, ctx0, args, argc, out, fa, xa, pc]);
         let r = self.b.inst_results(c)[0];
         self.b.ins().return_(&[r]);
     }
@@ -1334,41 +1354,27 @@ impl<'a, 'b> Lower<'a, 'b> {
         self.b.ins().brif(cond, bad, &[], cont, &[]);
         self.b.switch_to_block(bad);
         if node.kind != Kind::ForcePoint {
-            let int = matches!(node.kind, Kind::CheckInt | Kind::NumBinop(_));
-            self.count_exit(node.pc, if int { node.pc | crate::ssa::build::INT_DENY } else { node.pc });
+            let kind = exit_kind_of(&node.kind);
+            self.note_exit(node.pc, kind);
         }
         self.exit(f, &held);
         self.b.switch_to_block(cont);
     }
 
-    fn count_exit(&mut self, pc: u32, key: u32) {
-        let Some((owner, counts)) = self.counts else { return };
-        let limit = overture_base::options().ssa_exit_limit as i64;
-        let a = self.i64c((counts + pc as usize * 4) as i64);
-        let c = self.b.ins().load(types::I32, T, a, 0);
-        let c1 = self.b.ins().iadd_imm(c, 1);
-        self.b.ins().store(T, c1, a, 0);
-        let hit = self.b.ins().icmp_imm(IntCC::Equal, c1, limit);
-        let call = self.b.create_block();
-        let done = self.b.create_block();
-        self.b.ins().brif(hit, call, &[], done, &[]);
-        self.b.switch_to_block(call);
-        self.deny_call(owner, key);
-        self.b.ins().jump(done, &[]);
-        self.b.switch_to_block(done);
-    }
-
-    fn deny_call(&mut self, owner: usize, pc: u32) {
+    fn note_exit(&mut self, pc: u32, kind: crate::ssa::exit_profile::ExitKind) {
+        if self.ocb == 0 {
+            return;
+        }
+        let ix = self.exit_sites.len();
+        self.exit_sites.push((pc, kind));
         let mut sig = ir::Signature::new(self.b.func.signature.call_conv);
         sig.params.push(ir::AbiParam::new(types::I64));
         sig.params.push(ir::AbiParam::new(types::I32));
-        sig.params.push(ir::AbiParam::new(types::I32));
         let sr = self.b.import_signature(sig);
-        let fp = self.i64c(crate::ssa::deny::ov_ssa_deny as *const () as i64);
-        let ow = self.i64c(owner as i64);
-        let pcv = self.i32c(pc as i64);
-        let osr = self.i32c(self.g.osr.is_some() as i64);
-        self.b.ins().call_indirect(sr, fp, &[ow, pcv, osr]);
+        let fp = self.i64c(crate::ssa::reopt::ov_ssa_exit as *const () as i64);
+        let o = self.i64c(self.ocb as i64);
+        let iv = self.i32c(ix as i64);
+        self.b.ins().call_indirect(sr, fp, &[o, iv]);
     }
 
     fn optr(&mut self, e: Edge) -> Value {
@@ -2571,9 +2577,7 @@ impl<'a, 'b> Lower<'a, 'b> {
                 None
             }
             Kind::Reprofile => {
-                if let Some((owner, _)) = self.counts {
-                    self.deny_call(owner, node.pc | crate::ssa::build::REACHED);
-                }
+                self.note_exit(node.pc, crate::ssa::exit_profile::ExitKind::InadequateCoverage);
                 None
             }
             Kind::ForcePoint => {
@@ -2918,5 +2922,18 @@ impl<'a, 'b> Lower<'a, 'b> {
             self.term(bid);
         }
         self.b.seal_all_blocks();
+    }
+}
+
+fn exit_kind_of(k: &Kind) -> crate::ssa::exit_profile::ExitKind {
+    use crate::ssa::exit_profile::ExitKind as E;
+    match k {
+        Kind::CheckInt | Kind::NumBinop(_) => E::Overflow,
+        Kind::CheckShape { .. } | Kind::PutByOffset { .. } | Kind::LoadGlobal { .. } | Kind::CheckGuard(..) => E::BadCache,
+        Kind::CheckCallee(_) => E::BadConstantValue,
+        Kind::CheckNotEmpty => E::TDZFailure,
+        Kind::GetLength => E::BadIndexingType,
+        Kind::LoadElem | Kind::LoadElemObj => E::OutOfBounds,
+        _ => E::BadType,
     }
 }

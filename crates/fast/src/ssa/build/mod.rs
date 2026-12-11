@@ -1,3 +1,4 @@
+use crate::ssa::exit_profile::ExitKind;
 use super::ir::*;
 use crate::plan::{local_of, Plan, FN_SID, HINT_NUM};
 use crate::SiteAddrs;
@@ -28,7 +29,7 @@ pub struct Builder<'a> {
     inline_props: bool,
     props_base: bool,
     spec: bool,
-    deny: HashSet<u32>,
+    exits: crate::ssa::exit_profile::QueryableExitProfile,
     nospec_locals: HashSet<usize>,
     live: Vec<Vec<u64>>,
 }
@@ -72,9 +73,6 @@ pub fn literal_width(code: &FuncCode, plan: &Plan, pc: usize) -> usize {
     n.min(64)
 }
 
-pub const REACHED: u32 = 1 << 31;
-pub const INT_DENY: u32 = 1 << 30;
-pub const POLY_MISS: u32 = 1 << 29;
 
 fn live_in(code: &FuncCode, plan: &Plan) -> Vec<Vec<u64>> {
     let n = code.ops.len();
@@ -145,7 +143,7 @@ fn live_in(code: &FuncCode, plan: &Plan) -> Vec<Vec<u64>> {
     live
 }
 
-pub fn build(code: &FuncCode, plan: &Plan, sites: &SiteAddrs, osr: Option<usize>, deny: HashSet<u32>) -> R<Graph> {
+pub fn build(code: &FuncCode, plan: &Plan, sites: &SiteAddrs, osr: Option<usize>, exits: crate::ssa::exit_profile::QueryableExitProfile) -> R<Graph> {
     if plan.env_mode {
         return unsupported("env mode");
     }
@@ -195,9 +193,9 @@ pub fn build(code: &FuncCode, plan: &Plan, sites: &SiteAddrs, osr: Option<usize>
         spec: overture_base::options().ssa_spec,
         nospec_locals: HashSet::new(),
         live: if overture_base::options().ssa_live { live_in(code, plan) } else { Vec::new() },
-        deny,
+        exits,
     };
-    for &dp in b.deny.iter() {
+    for dp in b.exits.pcs(&[ExitKind::Overflow, ExitKind::InadequateCoverage]) {
         let dp = dp as usize;
         if let Some(Op::GetVar(h, s) | Op::SetVar(h, s) | Op::InitVar(h, s)) = code.ops.get(dp) {
             if let Some(l) = local_of(plan, dp, *h, *s) {
@@ -271,7 +269,7 @@ impl<'a> Builder<'a> {
         let throws = kind.may_throw() && kind != Kind::Tick;
         let int_spec = self.spec
             && overture_base::options().ssa_int
-            && !self.deny.contains(&(pc as u32 | INT_DENY))
+            && !self.exits.has_exit_site_at(pc as u32, ExitKind::Overflow)
             && matches!(kind, Kind::Binop(0..=2) | Kind::NumBinop(0..=2) | Kind::Unop(5) | Kind::Unop(6));
         let exits = kind.exits() || int_spec;
         let operands = if int_spec && !kind.exits() { kids.clone() } else { Vec::new() };
@@ -364,7 +362,7 @@ impl<'a> Builder<'a> {
         self.stack.clear();
         if let Some(opc) = self.g.osr {
             let opc = opc as usize;
-            self.spec = overture_base::options().ssa_spec && !self.deny.contains(&(opc as u32));
+            self.spec = overture_base::options().ssa_spec && !self.denied(opc as u32);
             if opc >= n || !plan.leaders[opc] || plan.depth[opc] < 0 || plan.try_at.get(opc).copied().flatten().is_some() {
                 return unsupported("osr pc");
             }
@@ -377,7 +375,7 @@ impl<'a> Builder<'a> {
                 self.push(v);
             }
             if let Some(da) = plan.entry_da.get(&opc).cloned() {
-                let ints = overture_base::options().ssa_int && !self.deny.contains(&(opc as u32 | INT_DENY));
+                let ints = overture_base::options().ssa_int && !self.exits.has_exit_site_at(opc as u32, ExitKind::Overflow);
                 for l in 0..self.nl {
                     if self.spec_local(l) && self.live_at(opc, l) && da.get(l / 64).is_some_and(|w| w >> (l % 64) & 1 == 1) {
                         let v = self.locals[l];
@@ -638,9 +636,13 @@ impl<'a> Builder<'a> {
         site != 0 && crate::ssa::lower::poly::shape_count(self.sites.fb.peek_prop(site as usize), self.sites.fb.poly(site as usize)) > 1
     }
 
+    fn denied(&self, pc: u32) -> bool {
+        self.exits.has_any_exit_site_at(pc, &[ExitKind::Overflow, ExitKind::InadequateCoverage])
+    }
+
     fn unreached(&self, pc: usize, site: u64) -> bool {
         let o = overture_base::options();
-        if self.g.osr.is_none() || !o.ssa_unreached || o.ssa_exit_limit == 0 || site == 0 || self.deny.contains(&(pc as u32 | REACHED)) {
+        if self.g.osr.is_none() || !o.ssa_unreached || site == 0 || self.exits.has_exit_site_at(pc as u32, ExitKind::InadequateCoverage) {
             return false;
         }
         let c = self.sites.fb.call(site as usize);
@@ -671,7 +673,7 @@ impl<'a> Builder<'a> {
             }
             let vpc = self.g.nodes[vn.idx()].pc;
             if let Kind::GetEnvVar(h, s, false) = self.g.nodes[vn.idx()].kind {
-                if !self.deny.contains(&vpc) {
+                if !self.denied(vpc) {
                     self.g.nodes[vn.idx()].kind = Kind::GetEnvVar(h, s, true);
                     self.g.nodes[vn.idx()].ty = SpecType::NUMBER;
                     let addr = self.g.nodes[vn.idx()].kids[0].node();
@@ -683,7 +685,7 @@ impl<'a> Builder<'a> {
         }
         let int = overture_base::options().ssa_int
             && self.spec
-            && !self.deny.contains(&(pc as u32 | INT_DENY))
+            && !self.exits.has_exit_site_at(pc as u32, ExitKind::Overflow)
             && matches!(self.g.kind(vn), Kind::Arg(_) | Kind::OsrLoad(_));
         let r = Edge::of(self.emit(pc, if int { Kind::CheckInt } else { Kind::CheckNum }, vec![v]));
         for e in self.locals.iter_mut().chain(self.stack.iter_mut()) {
@@ -775,7 +777,7 @@ impl<'a> Builder<'a> {
         let code = self.code;
         let plan = self.plan;
         let op = &code.ops[pc];
-        let denied = self.deny.contains(&(pc as u32));
+        let denied = self.denied(pc as u32);
         self.inline_props = self.props_base && !denied;
         self.spec = overture_base::options().ssa_spec && !denied;
         self.force_point(pc, op);
