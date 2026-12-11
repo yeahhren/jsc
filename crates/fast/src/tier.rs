@@ -207,6 +207,9 @@ impl Worker {
     }
 
     fn build(&mut self, fc: &FuncCode, sites: &SiteAddrs, mode: crate::Mode, owner: usize) -> Result<usize> {
+        if overture_base::options().jit_backend == "b3" {
+            return build_b3(fc, sites, mode, owner);
+        }
         self.counter += 1;
         let osr = matches!(mode, crate::Mode::Osr { .. });
         let sig = match &mode {
@@ -333,6 +336,29 @@ impl Worker {
         }
         (Err(last), None)
     }
+}
+
+fn build_b3(fc: &FuncCode, sites: &SiteAddrs, mode: crate::Mode, owner: usize) -> Result<usize> {
+    use crate::b3emit::backend::Target;
+    use crate::b3emit::define as b3;
+    let osr = matches!(mode, crate::Mode::Osr { .. });
+    let m = match mode {
+        crate::Mode::Fast => b3::Mode::Fast,
+        crate::Mode::Osr { pc, map } => b3::Mode::Osr { pc, map },
+        crate::Mode::Landing { pcs, cell } => b3::Mode::Landing { pcs, cell },
+        _ => return Err(anyhow!("mode not supported by the b3 tier")),
+    };
+    let wrapped = b3::Sites::Addrs(sites);
+    let built = b3::define(Target::Jit, fc, Some(&wrapped), &[], m)?.ok_or_else(|| anyhow!("not definable"))?;
+    let code = b3::compile_jit(built)?;
+    if crate::pcmap::enabled() {
+        let rows = code.rows.iter().map(|(off, pc)| overture_engine::stackmap::Row { off: *off, pc: *pc }).collect();
+        overture_engine::stackmap::register_at(code.start, code.size, owner as *const FuncCode, fc as *const FuncCode, osr, overture_engine::stackmap::Table::Owned(rows));
+    }
+    if verbose() {
+        overture_base::log::debug("tier", format_args!("b3 define {}: {} bytes", fc.name.to_string(), code.size));
+    }
+    Ok(code.start)
 }
 
 fn worker_loop(q: Arc<Queue>, tx: Sender<Done>) {

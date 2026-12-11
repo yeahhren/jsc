@@ -7,6 +7,7 @@ pub mod jit;
 pub mod link;
 pub mod lower;
 pub mod mir;
+pub mod obj;
 pub mod opt;
 pub mod rtabi;
 pub mod types;

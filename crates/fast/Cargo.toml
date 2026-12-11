@@ -16,6 +16,12 @@ cranelift-jit = "0.138.1"
 cranelift-module = "0.138.1"
 cranelift-native = "0.138.1"
 overture-engine = { path = "../engine", default-features = false }
+overture-b3 = { path = "../backend/b3" }
+overture-air = { path = "../backend/air" }
+overture-assembler = { path = "../backend/assembler" }
+
+[features]
+b3-host = []
 
 [dev-dependencies]
 overture-engine = { path = "../engine", default-features = false, features = ["compile"] }

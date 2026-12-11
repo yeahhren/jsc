@@ -1,0 +1,1684 @@
+use overture_b3::block::{FrequencyClass, FrequentedBlock};
+use overture_b3::relocatable::RelocationSymbol;
+use overture_b3::{BlockId, Effects, Origin, Procedure, Reg, StackSlotId, Type as BType, ValueId, VariableId};
+use std::sync::{Arc, Mutex};
+
+pub const SYM_SPACE: u32 = 3;
+
+#[derive(Default)]
+pub struct Syms {
+    pub names: Vec<String>,
+    pub insts: usize,
+    pub pcs: Vec<(overture_air::masm::Label, u32)>,
+}
+
+impl Syms {
+    pub fn intern(&mut self, name: &str) -> u32 {
+        if let Some(i) = self.names.iter().position(|n| n == name) {
+            return i as u32;
+        }
+        self.names.push(name.to_string());
+        self.names.len() as u32 - 1
+    }
+}
+
+pub mod entity {
+    pub trait EntityRef: Copy {
+        fn new(i: usize) -> Self;
+        fn index(self) -> usize;
+    }
+}
+
+pub mod isa {
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub enum CallConv {
+        SystemV,
+        WindowsFastcall,
+    }
+
+    impl CallConv {
+        pub fn host() -> CallConv {
+            if cfg!(windows) {
+                CallConv::WindowsFastcall
+            } else {
+                CallConv::SystemV
+            }
+        }
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    pub struct TargetFrontendConfig {
+        pub default_call_conv: CallConv,
+    }
+
+    impl TargetFrontendConfig {
+        pub fn host() -> Self {
+            TargetFrontendConfig { default_call_conv: CallConv::host() }
+        }
+    }
+}
+
+pub mod ir {
+    use super::entity::EntityRef;
+    use super::isa::CallConv;
+
+    macro_rules! entity {
+        ($n:ident) => {
+            #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
+            pub struct $n(pub(crate) u32);
+            impl EntityRef for $n {
+                fn new(i: usize) -> Self {
+                    $n(i as u32)
+                }
+                fn index(self) -> usize {
+                    self.0 as usize
+                }
+            }
+            impl $n {
+                pub fn from_u32(x: u32) -> Self {
+                    $n(x)
+                }
+                pub fn as_u32(self) -> u32 {
+                    self.0
+                }
+            }
+        };
+    }
+
+    entity!(Value);
+    entity!(Block);
+    entity!(Inst);
+    entity!(StackSlot);
+    entity!(FuncRef);
+    entity!(GlobalValue);
+    entity!(SigRef);
+
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+    pub enum Type {
+        I8,
+        I16,
+        I32,
+        I64,
+        F32,
+        F64,
+    }
+
+    impl Type {
+        pub fn bits(self) -> u32 {
+            match self {
+                Type::I8 => 8,
+                Type::I16 => 16,
+                Type::I32 | Type::F32 => 32,
+                Type::I64 | Type::F64 => 64,
+            }
+        }
+        pub fn bytes(self) -> u32 {
+            self.bits() / 8
+        }
+        pub fn is_int(self) -> bool {
+            matches!(self, Type::I8 | Type::I16 | Type::I32 | Type::I64)
+        }
+        pub fn is_float(self) -> bool {
+            !self.is_int()
+        }
+        pub fn narrow(self) -> bool {
+            matches!(self, Type::I8 | Type::I16)
+        }
+        pub fn mask(self) -> i64 {
+            match self {
+                Type::I8 => 0xff,
+                Type::I16 => 0xffff,
+                Type::I32 | Type::F32 => 0xffff_ffff,
+                _ => -1,
+            }
+        }
+    }
+
+    pub mod types {
+        pub use super::Type;
+        pub const I8: Type = Type::I8;
+        pub const I16: Type = Type::I16;
+        pub const I32: Type = Type::I32;
+        pub const I64: Type = Type::I64;
+        pub const F32: Type = Type::F32;
+        pub const F64: Type = Type::F64;
+    }
+
+    pub mod condcodes {
+        #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+        pub enum IntCC {
+            Equal,
+            NotEqual,
+            SignedLessThan,
+            SignedGreaterThanOrEqual,
+            SignedGreaterThan,
+            SignedLessThanOrEqual,
+            UnsignedLessThan,
+            UnsignedGreaterThanOrEqual,
+            UnsignedGreaterThan,
+            UnsignedLessThanOrEqual,
+        }
+
+        #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+        pub enum FloatCC {
+            Ordered,
+            Unordered,
+            Equal,
+            NotEqual,
+            OrderedNotEqual,
+            UnorderedOrEqual,
+            LessThan,
+            LessThanOrEqual,
+            GreaterThan,
+            GreaterThanOrEqual,
+            UnorderedOrLessThan,
+            UnorderedOrLessThanOrEqual,
+            UnorderedOrGreaterThan,
+            UnorderedOrGreaterThanOrEqual,
+        }
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub struct Imm64(i64);
+    impl Imm64 {
+        pub fn bits(self) -> i64 {
+            self.0
+        }
+    }
+    impl From<i64> for Imm64 {
+        fn from(x: i64) -> Self {
+            Imm64(x)
+        }
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub struct Ieee64(u64);
+    impl Ieee64 {
+        pub fn bits(self) -> u64 {
+            self.0
+        }
+    }
+    impl From<f64> for Ieee64 {
+        fn from(x: f64) -> Self {
+            Ieee64(x.to_bits())
+        }
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub struct Offset32(pub i32);
+    impl From<i32> for Offset32 {
+        fn from(x: i32) -> Self {
+            Offset32(x)
+        }
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+    pub struct MemFlagsData {
+        pub readonly: bool,
+        pub can_move: bool,
+    }
+    pub type MemFlags = MemFlagsData;
+    impl MemFlagsData {
+        pub const fn new() -> Self {
+            MemFlagsData { readonly: false, can_move: false }
+        }
+        pub const fn trusted() -> Self {
+            MemFlagsData::new()
+        }
+        pub const fn with_readonly(mut self, v: bool) -> Self {
+            self.readonly = v;
+            self
+        }
+        pub const fn with_can_move(mut self, v: bool) -> Self {
+            self.can_move = v;
+            self
+        }
+        pub const fn with_notrap(self) -> Self {
+            self
+        }
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub struct TrapCode(pub u8);
+    impl TrapCode {
+        pub const fn unwrap_user(x: u8) -> TrapCode {
+            TrapCode(x)
+        }
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub enum StackSlotKind {
+        ExplicitSlot,
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    pub struct StackSlotData {
+        pub size: u32,
+        pub align_shift: u8,
+    }
+    impl StackSlotData {
+        pub fn new(_kind: StackSlotKind, size: u32, align_shift: u8) -> Self {
+            StackSlotData { size, align_shift }
+        }
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub struct AbiParam {
+        pub value_type: Type,
+    }
+    impl AbiParam {
+        pub fn new(value_type: Type) -> Self {
+            AbiParam { value_type }
+        }
+    }
+
+    #[derive(Clone, PartialEq, Eq, Debug)]
+    pub struct Signature {
+        pub params: Vec<AbiParam>,
+        pub returns: Vec<AbiParam>,
+        pub call_conv: CallConv,
+    }
+    impl Signature {
+        pub fn new(call_conv: CallConv) -> Self {
+            Signature { params: Vec::new(), returns: Vec::new(), call_conv }
+        }
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub enum BlockArg {
+        Value(Value),
+    }
+    impl From<Value> for BlockArg {
+        fn from(v: Value) -> Self {
+            BlockArg::Value(v)
+        }
+    }
+    impl BlockArg {
+        pub fn value(self) -> Value {
+            match self {
+                BlockArg::Value(v) => v,
+            }
+        }
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub struct SourceLoc(pub u32);
+    impl SourceLoc {
+        pub fn new(x: u32) -> Self {
+            SourceLoc(x)
+        }
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub enum Opcode {
+        Call,
+        CallIndirect,
+        Return,
+        Other,
+    }
+    impl Opcode {
+        pub fn is_call(self) -> bool {
+            matches!(self, Opcode::Call | Opcode::CallIndirect)
+        }
+        pub fn is_return(self) -> bool {
+            self == Opcode::Return
+        }
+    }
+
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    pub enum InstructionData {
+        UnaryImm { imm: Imm64 },
+        UnaryIeee64 { imm: Ieee64 },
+        Call { func_ref: FuncRef },
+        CallIndirect { sig_ref: SigRef },
+        Return,
+        Other,
+    }
+    impl InstructionData {
+        pub fn opcode(&self) -> Opcode {
+            match self {
+                InstructionData::Call { .. } => Opcode::Call,
+                InstructionData::CallIndirect { .. } => Opcode::CallIndirect,
+                InstructionData::Return => Opcode::Return,
+                _ => Opcode::Other,
+            }
+        }
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub enum ValueDef {
+        Result(Inst, usize),
+        Param(Block, usize),
+    }
+
+    pub struct Insts(pub(crate) Vec<InstructionData>);
+    impl std::ops::Index<Inst> for Insts {
+        type Output = InstructionData;
+        fn index(&self, i: Inst) -> &InstructionData {
+            &self.0[i.0 as usize]
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    pub(crate) struct ValInfo {
+        pub id: overture_b3::ValueId,
+        pub ty: Type,
+        pub def: ValueDef,
+    }
+
+    pub struct DataFlowGraph {
+        pub(crate) vals: Vec<ValInfo>,
+        pub insts: Insts,
+        pub(crate) results: Vec<Vec<Value>>,
+    }
+    impl DataFlowGraph {
+        pub fn value_type(&self, v: Value) -> Type {
+            self.vals[v.0 as usize].ty
+        }
+        pub fn value_def(&self, v: Value) -> ValueDef {
+            self.vals[v.0 as usize].def
+        }
+        pub fn num_insts(&self) -> usize {
+            self.insts.0.len()
+        }
+        pub fn inst_results(&self, i: Inst) -> &[Value] {
+            &self.results[i.0 as usize]
+        }
+    }
+
+    pub struct Layout {
+        pub(crate) inserted: Vec<bool>,
+    }
+    impl Layout {
+        pub fn is_block_inserted(&self, b: Block) -> bool {
+            self.inserted.get(b.0 as usize).copied().unwrap_or(false)
+        }
+    }
+
+    pub struct Function {
+        pub dfg: DataFlowGraph,
+        pub layout: Layout,
+        pub signature: Signature,
+    }
+
+    pub trait InstBuilder<'b>: Sized {
+        fn fb(&mut self) -> &mut super::frontend::FunctionBuilder<'b>;
+
+        fn iconst(mut self, ty: Type, imm: impl Into<Imm64>) -> Value {
+            self.fb().iconst(ty, imm.into().bits())
+        }
+        fn f64const(mut self, x: impl Into<Ieee64>) -> Value {
+            self.fb().f64const(x.into())
+        }
+        fn f32const(mut self, x: f32) -> Value {
+            self.fb().f32const(x)
+        }
+        fn iadd(mut self, a: Value, b: Value) -> Value {
+            self.fb().ibin(overture_b3::Opcode::Add, a, b)
+        }
+        fn isub(mut self, a: Value, b: Value) -> Value {
+            self.fb().ibin(overture_b3::Opcode::Sub, a, b)
+        }
+        fn imul(mut self, a: Value, b: Value) -> Value {
+            self.fb().ibin(overture_b3::Opcode::Mul, a, b)
+        }
+        fn band(mut self, a: Value, b: Value) -> Value {
+            self.fb().ibin(overture_b3::Opcode::BitAnd, a, b)
+        }
+        fn bor(mut self, a: Value, b: Value) -> Value {
+            self.fb().ibin(overture_b3::Opcode::BitOr, a, b)
+        }
+        fn bxor(mut self, a: Value, b: Value) -> Value {
+            self.fb().ibin(overture_b3::Opcode::BitXor, a, b)
+        }
+        fn srem(mut self, a: Value, b: Value) -> Value {
+            self.fb().ibin(overture_b3::Opcode::Mod, a, b)
+        }
+        fn sdiv(mut self, a: Value, b: Value) -> Value {
+            self.fb().ibin(overture_b3::Opcode::Div, a, b)
+        }
+        fn udiv(mut self, a: Value, b: Value) -> Value {
+            self.fb().ibin(overture_b3::Opcode::UDiv, a, b)
+        }
+        fn urem(mut self, a: Value, b: Value) -> Value {
+            self.fb().ibin(overture_b3::Opcode::UMod, a, b)
+        }
+        fn ishl(mut self, a: Value, b: Value) -> Value {
+            self.fb().shift(overture_b3::Opcode::Shl, a, b)
+        }
+        fn ushr(mut self, a: Value, b: Value) -> Value {
+            self.fb().shift(overture_b3::Opcode::ZShr, a, b)
+        }
+        fn sshr(mut self, a: Value, b: Value) -> Value {
+            self.fb().shift(overture_b3::Opcode::SShr, a, b)
+        }
+        fn umin(mut self, a: Value, b: Value) -> Value {
+            self.fb().umin(a, b)
+        }
+        fn iadd_imm(mut self, a: Value, imm: impl Into<Imm64>) -> Value {
+            self.fb().ibin_imm(overture_b3::Opcode::Add, a, imm.into().bits())
+        }
+        fn iadd_imm_s(mut self, a: Value, imm: i64) -> Value {
+            self.fb().ibin_imm(overture_b3::Opcode::Add, a, imm)
+        }
+        fn imul_imm(mut self, a: Value, imm: impl Into<Imm64>) -> Value {
+            self.fb().ibin_imm(overture_b3::Opcode::Mul, a, imm.into().bits())
+        }
+        fn imul_imm_s(mut self, a: Value, imm: i64) -> Value {
+            self.fb().ibin_imm(overture_b3::Opcode::Mul, a, imm)
+        }
+        fn band_imm(mut self, a: Value, imm: impl Into<Imm64>) -> Value {
+            self.fb().ibin_imm(overture_b3::Opcode::BitAnd, a, imm.into().bits())
+        }
+        fn band_imm_s(mut self, a: Value, imm: i64) -> Value {
+            self.fb().ibin_imm(overture_b3::Opcode::BitAnd, a, imm)
+        }
+        fn bor_imm(mut self, a: Value, imm: impl Into<Imm64>) -> Value {
+            self.fb().ibin_imm(overture_b3::Opcode::BitOr, a, imm.into().bits())
+        }
+        fn bor_imm_s(mut self, a: Value, imm: i64) -> Value {
+            self.fb().ibin_imm(overture_b3::Opcode::BitOr, a, imm)
+        }
+        fn bxor_imm(mut self, a: Value, imm: impl Into<Imm64>) -> Value {
+            self.fb().ibin_imm(overture_b3::Opcode::BitXor, a, imm.into().bits())
+        }
+        fn bxor_imm_u(mut self, a: Value, imm: u64) -> Value {
+            self.fb().ibin_imm(overture_b3::Opcode::BitXor, a, imm as i64)
+        }
+        fn ishl_imm(mut self, a: Value, imm: impl Into<Imm64>) -> Value {
+            self.fb().shift_imm(overture_b3::Opcode::Shl, a, imm.into().bits())
+        }
+        fn ishl_imm_u(mut self, a: Value, imm: u64) -> Value {
+            self.fb().shift_imm(overture_b3::Opcode::Shl, a, imm as i64)
+        }
+        fn ushr_imm(mut self, a: Value, imm: impl Into<Imm64>) -> Value {
+            self.fb().shift_imm(overture_b3::Opcode::ZShr, a, imm.into().bits())
+        }
+        fn ushr_imm_s(mut self, a: Value, imm: i64) -> Value {
+            self.fb().shift_imm(overture_b3::Opcode::ZShr, a, imm)
+        }
+        fn sshr_imm(mut self, a: Value, imm: impl Into<Imm64>) -> Value {
+            self.fb().shift_imm(overture_b3::Opcode::SShr, a, imm.into().bits())
+        }
+        fn rotl_imm(mut self, a: Value, imm: impl Into<Imm64>) -> Value {
+            self.fb().shift_imm(overture_b3::Opcode::RotL, a, imm.into().bits())
+        }
+        fn icmp(mut self, cc: condcodes::IntCC, a: Value, b: Value) -> Value {
+            self.fb().icmp(cc, a, b)
+        }
+        fn icmp_imm(mut self, cc: condcodes::IntCC, a: Value, imm: impl Into<Imm64>) -> Value {
+            self.fb().icmp_imm(cc, a, imm.into().bits())
+        }
+        fn icmp_imm_s(mut self, cc: condcodes::IntCC, a: Value, imm: i64) -> Value {
+            self.fb().icmp_imm(cc, a, imm)
+        }
+        fn fcmp(mut self, cc: condcodes::FloatCC, a: Value, b: Value) -> Value {
+            self.fb().fcmp(cc, a, b)
+        }
+        fn uextend(mut self, ty: Type, x: Value) -> Value {
+            self.fb().uextend(ty, x)
+        }
+        fn sextend(mut self, ty: Type, x: Value) -> Value {
+            self.fb().sextend(ty, x)
+        }
+        fn ireduce(mut self, ty: Type, x: Value) -> Value {
+            self.fb().ireduce(ty, x)
+        }
+        fn bitcast(mut self, ty: Type, _flags: MemFlagsData, x: Value) -> Value {
+            self.fb().bitcast(ty, x)
+        }
+        fn fcvt_from_sint(mut self, ty: Type, x: Value) -> Value {
+            self.fb().fcvt_from_sint(ty, x)
+        }
+        fn fcvt_from_uint(mut self, ty: Type, x: Value) -> Value {
+            self.fb().fcvt_from_uint(ty, x)
+        }
+        fn fcvt_to_sint_sat(mut self, ty: Type, x: Value) -> Value {
+            self.fb().fcvt_to_sint_sat(ty, x)
+        }
+        fn fpromote(mut self, _ty: Type, x: Value) -> Value {
+            self.fb().unary(overture_b3::Opcode::FloatToDouble, Type::F64, x)
+        }
+        fn fdemote(mut self, _ty: Type, x: Value) -> Value {
+            self.fb().unary(overture_b3::Opcode::DoubleToFloat, Type::F32, x)
+        }
+        fn fadd(mut self, a: Value, b: Value) -> Value {
+            self.fb().fbin(overture_b3::Opcode::Add, a, b)
+        }
+        fn fsub(mut self, a: Value, b: Value) -> Value {
+            self.fb().fbin(overture_b3::Opcode::Sub, a, b)
+        }
+        fn fmul(mut self, a: Value, b: Value) -> Value {
+            self.fb().fbin(overture_b3::Opcode::Mul, a, b)
+        }
+        fn fdiv(mut self, a: Value, b: Value) -> Value {
+            self.fb().fbin(overture_b3::Opcode::Div, a, b)
+        }
+        fn fmin(mut self, a: Value, b: Value) -> Value {
+            self.fb().fbin(overture_b3::Opcode::FMin, a, b)
+        }
+        fn fmax(mut self, a: Value, b: Value) -> Value {
+            self.fb().fbin(overture_b3::Opcode::FMax, a, b)
+        }
+        fn fabs(mut self, x: Value) -> Value {
+            self.fb().funary(overture_b3::Opcode::Abs, x)
+        }
+        fn fneg(mut self, x: Value) -> Value {
+            self.fb().funary(overture_b3::Opcode::Neg, x)
+        }
+        fn sqrt(mut self, x: Value) -> Value {
+            self.fb().funary(overture_b3::Opcode::Sqrt, x)
+        }
+        fn floor(mut self, x: Value) -> Value {
+            self.fb().funary(overture_b3::Opcode::Floor, x)
+        }
+        fn ceil(mut self, x: Value) -> Value {
+            self.fb().funary(overture_b3::Opcode::Ceil, x)
+        }
+        fn trunc(mut self, x: Value) -> Value {
+            self.fb().funary(overture_b3::Opcode::FTrunc, x)
+        }
+        fn fcopysign(mut self, a: Value, b: Value) -> Value {
+            self.fb().fcopysign(a, b)
+        }
+        fn select(mut self, c: Value, a: Value, b: Value) -> Value {
+            self.fb().select(c, a, b)
+        }
+        fn bswap(mut self, x: Value) -> Value {
+            self.fb().bswap(x)
+        }
+        fn smul_overflow(mut self, a: Value, b: Value) -> (Value, Value) {
+            self.fb().smul_overflow(a, b)
+        }
+        fn load(mut self, ty: Type, flags: MemFlagsData, p: Value, off: impl Into<Offset32>) -> Value {
+            self.fb().load(ty, ty, flags, p, off.into().0)
+        }
+        fn uload8(mut self, ty: Type, flags: MemFlagsData, p: Value, off: impl Into<Offset32>) -> Value {
+            self.fb().load(ty, Type::I8, flags, p, off.into().0)
+        }
+        fn uload16(mut self, ty: Type, flags: MemFlagsData, p: Value, off: impl Into<Offset32>) -> Value {
+            self.fb().load(ty, Type::I16, flags, p, off.into().0)
+        }
+        fn uload32(mut self, flags: MemFlagsData, p: Value, off: impl Into<Offset32>) -> Value {
+            self.fb().load(Type::I64, Type::I32, flags, p, off.into().0)
+        }
+        fn store(mut self, _flags: MemFlagsData, v: Value, p: Value, off: impl Into<Offset32>) -> Inst {
+            self.fb().store(v, p, off.into().0)
+        }
+        fn istore8(mut self, _flags: MemFlagsData, v: Value, p: Value, off: impl Into<Offset32>) -> Inst {
+            let n = self.fb().ireduce(Type::I8, v);
+            self.fb().store(n, p, off.into().0)
+        }
+        fn stack_addr(mut self, _ty: Type, ss: StackSlot, off: impl Into<Offset32>) -> Value {
+            self.fb().stack_addr(ss, off.into().0)
+        }
+        fn stack_store(mut self, _ty: Type, v: Value, ss: StackSlot, off: impl Into<Offset32>) -> Inst {
+            let p = self.fb().stack_addr(ss, 0);
+            self.fb().store(v, p, off.into().0)
+        }
+        fn stack_load(mut self, ty: Type, ss: StackSlot, off: impl Into<Offset32>) -> Value {
+            let p = self.fb().stack_addr(ss, 0);
+            self.fb().load(ty, ty, MemFlagsData::new(), p, off.into().0)
+        }
+        fn symbol_value(mut self, _ty: Type, gv: GlobalValue) -> Value {
+            self.fb().symbol_value(gv)
+        }
+        fn func_addr(mut self, _ty: Type, f: FuncRef) -> Value {
+            self.fb().func_addr(f)
+        }
+        fn get_stack_pointer(mut self, _ty: Type) -> Value {
+            self.fb().stack_pointer()
+        }
+        fn call(mut self, f: FuncRef, args: &[Value]) -> Inst {
+            self.fb().call(f, args)
+        }
+        fn call_indirect(mut self, sig: SigRef, callee: Value, args: &[Value]) -> Inst {
+            self.fb().call_indirect(sig, callee, args)
+        }
+        fn jump(mut self, b: Block, args: &[BlockArg]) -> Inst {
+            self.fb().jump(b, args)
+        }
+        fn brif(mut self, c: Value, t: Block, ta: &[BlockArg], f: Block, fa: &[BlockArg]) -> Inst {
+            self.fb().brif(c, t, ta, f, fa)
+        }
+        fn return_(mut self, vals: &[Value]) -> Inst {
+            self.fb().ret(vals)
+        }
+        fn trap(mut self, code: TrapCode) -> Inst {
+            self.fb().trap(code)
+        }
+    }
+
+}
+
+pub mod frontend {
+    use super::ir::*;
+    use overture_b3::Opcode;
+    use super::*;
+
+    #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, PartialOrd, Ord)]
+    pub struct Variable(u32);
+
+    impl super::entity::EntityRef for Variable {
+        fn new(i: usize) -> Self {
+            Variable(i as u32)
+        }
+        fn index(self) -> usize {
+            self.0 as usize
+        }
+    }
+
+    pub struct Ins<'a, 'b>(&'a mut FunctionBuilder<'b>);
+
+    impl<'a, 'b> InstBuilder<'b> for Ins<'a, 'b> {
+        fn fb(&mut self) -> &mut FunctionBuilder<'b> {
+            self.0
+        }
+    }
+
+    struct BlockInfo {
+        id: BlockId,
+        params: Vec<(VariableId, ValueId)>,
+        values: Vec<Value>,
+        placed: usize,
+        cold: bool,
+    }
+
+    struct ExtFunc {
+        sym: u32,
+        sig: Signature,
+    }
+
+    pub struct FunctionBuilder<'b> {
+        pub func: Function,
+        pub proc: &'b mut Procedure,
+        syms: Arc<Mutex<Syms>>,
+        cur: Option<Block>,
+        origin: Origin,
+        blocks: Vec<BlockInfo>,
+        vars: Vec<(VariableId, Type)>,
+        slots: Vec<StackSlotId>,
+        funcs: Vec<ExtFunc>,
+        sigs: Vec<Signature>,
+        globals: Vec<u32>,
+        root: BlockId,
+        entry: Option<Block>,
+    }
+
+    pub(crate) fn bty(t: Type) -> BType {
+        match t {
+            Type::I8 | Type::I16 | Type::I32 => BType::Int32,
+            Type::I64 => BType::Int64,
+            Type::F32 => BType::Float,
+            Type::F64 => BType::Double,
+        }
+    }
+
+    impl<'b> FunctionBuilder<'b> {
+        pub fn new(proc: &'b mut Procedure, signature: Signature, syms: Arc<Mutex<Syms>>) -> Self {
+            let root = proc.add_block(1.0);
+            FunctionBuilder {
+                func: Function {
+                    dfg: DataFlowGraph { vals: Vec::new(), insts: Insts(Vec::new()), results: Vec::new() },
+                    layout: Layout { inserted: Vec::new() },
+                    signature,
+                },
+                proc,
+                syms,
+                cur: None,
+                origin: Origin::default(),
+                blocks: Vec::new(),
+                vars: Vec::new(),
+                slots: Vec::new(),
+                funcs: Vec::new(),
+                sigs: Vec::new(),
+                globals: Vec::new(),
+                root,
+                entry: None,
+            }
+        }
+
+        pub fn ins<'a>(&'a mut self) -> Ins<'a, 'b> {
+            Ins(self)
+        }
+
+        pub fn declare_func(&mut self, name: &str, sig: Signature) -> FuncRef {
+            let sym = self.syms.lock().unwrap().intern(name);
+            self.funcs.push(ExtFunc { sym, sig });
+            FuncRef(self.funcs.len() as u32 - 1)
+        }
+
+        pub fn declare_data(&mut self, name: &str) -> GlobalValue {
+            let sym = self.syms.lock().unwrap().intern(name);
+            self.globals.push(sym);
+            GlobalValue(self.globals.len() as u32 - 1)
+        }
+
+        pub fn num_values(&self) -> usize {
+            self.proc.num_value_slots()
+        }
+
+        fn blk(&self) -> BlockId {
+            let b = self.cur.expect("no current block");
+            self.blocks[b.0 as usize].id
+        }
+
+        fn ty(&self, v: Value) -> Type {
+            self.func.dfg.vals[v.0 as usize].ty
+        }
+
+        fn id(&self, v: Value) -> ValueId {
+            self.func.dfg.vals[v.0 as usize].id
+        }
+
+        fn push_inst(&mut self, data: InstructionData, results: Vec<Value>) -> Inst {
+            self.func.dfg.insts.0.push(data);
+            self.func.dfg.results.push(results);
+            Inst(self.func.dfg.insts.0.len() as u32 - 1)
+        }
+
+        fn new_val(&mut self, id: ValueId, ty: Type, def: ValueDef) -> Value {
+            self.func.dfg.vals.push(ValInfo { id, ty, def });
+            Value(self.func.dfg.vals.len() as u32 - 1)
+        }
+
+        fn out(&mut self, id: ValueId, ty: Type, data: InstructionData) -> Value {
+            let n = self.func.dfg.insts.0.len() as u32;
+            let v = self.new_val(id, ty, ValueDef::Result(Inst(n), 0));
+            self.push_inst(data, vec![v]);
+            v
+        }
+
+        fn raw(&mut self, op: Opcode, ty: BType, ch: &[ValueId]) -> ValueId {
+            let b = self.blk();
+            let o = self.origin;
+            self.proc.append_typed(b, op, ty, o, ch)
+        }
+
+        fn k32(&mut self, x: i32) -> ValueId {
+            let b = self.blk();
+            let o = self.origin;
+            self.proc.append_const32(b, o, x)
+        }
+
+        fn k64(&mut self, x: i64) -> ValueId {
+            let b = self.blk();
+            let o = self.origin;
+            self.proc.append_const64(b, o, x)
+        }
+
+        fn kd(&mut self, x: f64) -> ValueId {
+            let b = self.blk();
+            let o = self.origin;
+            self.proc.append_const_double(b, o, x)
+        }
+
+        fn kty(&mut self, ty: Type, x: i64) -> ValueId {
+            match ty {
+                Type::I64 => self.k64(x),
+                _ => self.k32((x & ty.mask()) as i32),
+            }
+        }
+
+        fn canon(&mut self, ty: Type, x: ValueId) -> ValueId {
+            if ty.narrow() {
+                let m = self.k32(ty.mask() as i32);
+                self.raw(Opcode::BitAnd, BType::Int32, &[x, m])
+            } else {
+                x
+            }
+        }
+
+        fn sext_narrow(&mut self, ty: Type, x: ValueId) -> ValueId {
+            match ty {
+                Type::I8 => self.raw(Opcode::SExt8, BType::Int32, &[x]),
+                Type::I16 => self.raw(Opcode::SExt16, BType::Int32, &[x]),
+                _ => x,
+            }
+        }
+
+        pub fn iconst(&mut self, ty: Type, x: i64) -> Value {
+            let id = self.kty(ty, x);
+            let bits = if ty == Type::I64 { x } else { x & ty.mask() };
+            self.out(id, ty, InstructionData::UnaryImm { imm: Imm64::from(bits) })
+        }
+
+        pub fn f64const(&mut self, x: Ieee64) -> Value {
+            let id = self.kd(f64::from_bits(x.bits()));
+            self.out(id, Type::F64, InstructionData::UnaryIeee64 { imm: x })
+        }
+
+        pub fn f32const(&mut self, x: f32) -> Value {
+            let b = self.blk();
+            let o = self.origin;
+            let id = self.proc.append_const_float(b, o, x);
+            self.out(id, Type::F32, InstructionData::Other)
+        }
+
+        pub fn ibin(&mut self, op: Opcode, a: Value, b: Value) -> Value {
+            let ty = self.ty(a);
+            let (x, y) = (self.id(a), self.id(b));
+            let y = self.coerce(y, self.ty(b), ty);
+            let narrow_signed = ty.narrow() && matches!(op, Opcode::Div | Opcode::Mod);
+            let (x, y) = if narrow_signed { (self.sext_narrow(ty, x), self.sext_narrow(ty, y)) } else { (x, y) };
+            let r = self.raw(op, bty(ty), &[x, y]);
+            let r = if matches!(op, Opcode::BitAnd | Opcode::ZShr | Opcode::UDiv | Opcode::UMod) { r } else { self.canon(ty, r) };
+            self.out(r, ty, InstructionData::Other)
+        }
+
+        fn coerce(&mut self, v: ValueId, from: Type, to: Type) -> ValueId {
+            match (from, to) {
+                (Type::I64, Type::I8 | Type::I16 | Type::I32) => {
+                    let t = self.raw(Opcode::Trunc, BType::Int32, &[v]);
+                    self.canon(to, t)
+                }
+                (Type::I8 | Type::I16 | Type::I32, Type::I64) => self.raw(Opcode::ZExt32, BType::Int64, &[v]),
+                _ => v,
+            }
+        }
+
+        pub fn ibin_imm(&mut self, op: Opcode, a: Value, imm: i64) -> Value {
+            let ty = self.ty(a);
+            let k = self.kty(ty, imm);
+            let x = self.id(a);
+            let narrow_signed = ty.narrow() && matches!(op, Opcode::Div | Opcode::Mod);
+            let (x, k) = if narrow_signed { (self.sext_narrow(ty, x), self.sext_narrow(ty, k)) } else { (x, k) };
+            let r = self.raw(op, bty(ty), &[x, k]);
+            let r = if matches!(op, Opcode::BitAnd | Opcode::ZShr) { r } else { self.canon(ty, r) };
+            self.out(r, ty, InstructionData::Other)
+        }
+
+        pub fn shift(&mut self, op: Opcode, a: Value, b: Value) -> Value {
+            let ty = self.ty(a);
+            let mut amt = self.id(b);
+            if self.ty(b) == Type::I64 {
+                amt = self.raw(Opcode::Trunc, BType::Int32, &[amt]);
+            }
+            if ty.narrow() {
+                let m = self.k32(ty.bits() as i32 - 1);
+                amt = self.raw(Opcode::BitAnd, BType::Int32, &[amt, m]);
+            }
+            self.shift_with(op, ty, a, amt)
+        }
+
+        pub fn shift_imm(&mut self, op: Opcode, a: Value, imm: i64) -> Value {
+            let ty = self.ty(a);
+            let amt = self.k32((imm & (ty.bits() as i64 - 1)) as i32);
+            self.shift_with(op, ty, a, amt)
+        }
+
+        fn shift_with(&mut self, op: Opcode, ty: Type, a: Value, amt: ValueId) -> Value {
+            let mut x = self.id(a);
+            if ty.narrow() && op == Opcode::SShr {
+                x = self.sext_narrow(ty, x);
+            }
+            let r = if ty.narrow() && matches!(op, Opcode::RotL | Opcode::RotR) {
+                let bits = self.k32(ty.bits() as i32);
+                let inv = self.raw(Opcode::Sub, BType::Int32, &[bits, amt]);
+                let (l, r) = if op == Opcode::RotL { (amt, inv) } else { (inv, amt) };
+                let hi = self.raw(Opcode::Shl, BType::Int32, &[x, l]);
+                let lo = self.raw(Opcode::ZShr, BType::Int32, &[x, r]);
+                self.raw(Opcode::BitOr, BType::Int32, &[hi, lo])
+            } else {
+                self.raw(op, bty(ty), &[x, amt])
+            };
+            let r = if op == Opcode::ZShr { r } else { self.canon(ty, r) };
+            self.out(r, ty, InstructionData::Other)
+        }
+
+        pub fn umin(&mut self, a: Value, b: Value) -> Value {
+            let ty = self.ty(a);
+            let (x, y) = (self.id(a), self.id(b));
+            let c = self.raw(Opcode::Below, BType::Int32, &[x, y]);
+            let r = self.raw(Opcode::Select, bty(ty), &[c, x, y]);
+            self.out(r, ty, InstructionData::Other)
+        }
+
+        fn cmp_op(cc: condcodes::IntCC) -> (Opcode, bool) {
+            use condcodes::IntCC::*;
+            match cc {
+                Equal => (Opcode::Equal, false),
+                NotEqual => (Opcode::NotEqual, false),
+                SignedLessThan => (Opcode::LessThan, true),
+                SignedGreaterThanOrEqual => (Opcode::GreaterEqual, true),
+                SignedGreaterThan => (Opcode::GreaterThan, true),
+                SignedLessThanOrEqual => (Opcode::LessEqual, true),
+                UnsignedLessThan => (Opcode::Below, false),
+                UnsignedGreaterThanOrEqual => (Opcode::AboveEqual, false),
+                UnsignedGreaterThan => (Opcode::Above, false),
+                UnsignedLessThanOrEqual => (Opcode::BelowEqual, false),
+            }
+        }
+
+        pub fn icmp(&mut self, cc: condcodes::IntCC, a: Value, b: Value) -> Value {
+            let ty = self.ty(a);
+            let (op, signed) = Self::cmp_op(cc);
+            let mut x = self.id(a);
+            let y = self.id(b);
+            let mut y = self.coerce(y, self.ty(b), ty);
+            if signed && ty.narrow() {
+                x = self.sext_narrow(ty, x);
+                y = self.sext_narrow(ty, y);
+            }
+            let r = self.raw(op, BType::Int32, &[x, y]);
+            self.out(r, Type::I8, InstructionData::Other)
+        }
+
+        pub fn icmp_imm(&mut self, cc: condcodes::IntCC, a: Value, imm: i64) -> Value {
+            let ty = self.ty(a);
+            let (op, signed) = Self::cmp_op(cc);
+            let mut x = self.id(a);
+            let mut k = self.kty(ty, imm);
+            if signed && ty.narrow() {
+                x = self.sext_narrow(ty, x);
+                k = self.sext_narrow(ty, k);
+            }
+            let r = self.raw(op, BType::Int32, &[x, k]);
+            self.out(r, Type::I8, InstructionData::Other)
+        }
+
+        pub fn fcmp(&mut self, cc: condcodes::FloatCC, a: Value, b: Value) -> Value {
+            use condcodes::FloatCC::*;
+            let (x, y) = (self.id(a), self.id(b));
+            let i = BType::Int32;
+            let r = match cc {
+                Equal => self.raw(Opcode::Equal, i, &[x, y]),
+                NotEqual => self.raw(Opcode::NotEqual, i, &[x, y]),
+                LessThan => self.raw(Opcode::LessThan, i, &[x, y]),
+                LessThanOrEqual => self.raw(Opcode::LessEqual, i, &[x, y]),
+                GreaterThan => self.raw(Opcode::GreaterThan, i, &[x, y]),
+                GreaterThanOrEqual => self.raw(Opcode::GreaterEqual, i, &[x, y]),
+                UnorderedOrEqual => self.raw(Opcode::EqualOrUnordered, i, &[x, y]),
+                OrderedNotEqual => {
+                    let l = self.raw(Opcode::LessThan, i, &[x, y]);
+                    let g = self.raw(Opcode::GreaterThan, i, &[x, y]);
+                    self.raw(Opcode::BitOr, i, &[l, g])
+                }
+                Ordered => {
+                    let l = self.raw(Opcode::Equal, i, &[x, x]);
+                    let g = self.raw(Opcode::Equal, i, &[y, y]);
+                    self.raw(Opcode::BitAnd, i, &[l, g])
+                }
+                Unordered => {
+                    let l = self.raw(Opcode::NotEqual, i, &[x, x]);
+                    let g = self.raw(Opcode::NotEqual, i, &[y, y]);
+                    self.raw(Opcode::BitOr, i, &[l, g])
+                }
+                UnorderedOrLessThan | UnorderedOrLessThanOrEqual | UnorderedOrGreaterThan | UnorderedOrGreaterThanOrEqual => {
+                    let op = match cc {
+                        UnorderedOrLessThan => Opcode::GreaterEqual,
+                        UnorderedOrLessThanOrEqual => Opcode::GreaterThan,
+                        UnorderedOrGreaterThan => Opcode::LessEqual,
+                        _ => Opcode::LessThan,
+                    };
+                    let c = self.raw(op, i, &[x, y]);
+                    let z = self.k32(0);
+                    self.raw(Opcode::Equal, i, &[c, z])
+                }
+            };
+            self.out(r, Type::I8, InstructionData::Other)
+        }
+
+        pub fn uextend(&mut self, ty: Type, x: Value) -> Value {
+            let from = self.ty(x);
+            let v = self.id(x);
+            let r = if ty == Type::I64 && from != Type::I64 { self.raw(Opcode::ZExt32, BType::Int64, &[v]) } else { v };
+            self.out(r, ty, InstructionData::Other)
+        }
+
+        pub fn sextend(&mut self, ty: Type, x: Value) -> Value {
+            let from = self.ty(x);
+            let v = self.id(x);
+            let r = match (from, ty) {
+                (Type::I32, Type::I64) => self.raw(Opcode::SExt32, BType::Int64, &[v]),
+                (Type::I8, Type::I64) => self.raw(Opcode::SExt8To64, BType::Int64, &[v]),
+                (Type::I16, Type::I64) => self.raw(Opcode::SExt16To64, BType::Int64, &[v]),
+                (Type::I8, Type::I32) => self.raw(Opcode::SExt8, BType::Int32, &[v]),
+                (Type::I16, Type::I32) => self.raw(Opcode::SExt16, BType::Int32, &[v]),
+                (Type::I8, Type::I16) => {
+                    let s = self.raw(Opcode::SExt8, BType::Int32, &[v]);
+                    self.canon(Type::I16, s)
+                }
+                _ => v,
+            };
+            self.out(r, ty, InstructionData::Other)
+        }
+
+        pub fn ireduce(&mut self, ty: Type, x: Value) -> Value {
+            let from = self.ty(x);
+            let v = self.id(x);
+            let r = if from == Type::I64 { self.raw(Opcode::Trunc, BType::Int32, &[v]) } else { v };
+            let r = if ty.bits() < from.bits() { self.canon(ty, r) } else { r };
+            self.out(r, ty, InstructionData::Other)
+        }
+
+        pub fn bitcast(&mut self, ty: Type, x: Value) -> Value {
+            let from = self.ty(x);
+            let v = self.id(x);
+            let r = if from.is_float() != ty.is_float() { self.raw(Opcode::BitwiseCast, bty(ty), &[v]) } else { v };
+            self.out(r, ty, InstructionData::Other)
+        }
+
+        pub fn fcvt_from_sint(&mut self, ty: Type, x: Value) -> Value {
+            let from = self.ty(x);
+            let mut v = self.id(x);
+            if from.narrow() {
+                v = self.sext_narrow(from, v);
+            }
+            let op = if ty == Type::F32 { Opcode::IToF } else { Opcode::IToD };
+            let r = self.raw(op, bty(ty), &[v]);
+            self.out(r, ty, InstructionData::Other)
+        }
+
+        pub fn fcvt_from_uint(&mut self, ty: Type, x: Value) -> Value {
+            let from = self.ty(x);
+            let v = self.id(x);
+            let op = if ty == Type::F32 { Opcode::IToF } else { Opcode::IToD };
+            let r = if from == Type::I64 {
+                let one = self.k64(1);
+                let h = self.k32(1);
+                let half = self.raw(Opcode::ZShr, BType::Int64, &[v, h]);
+                let low = self.raw(Opcode::BitAnd, BType::Int64, &[v, one]);
+                let odd = self.raw(Opcode::BitOr, BType::Int64, &[half, low]);
+                let big = self.raw(op, bty(ty), &[odd]);
+                let twice = self.raw(Opcode::Add, bty(ty), &[big, big]);
+                let small = self.raw(op, bty(ty), &[v]);
+                let z = self.k64(0);
+                let neg = self.raw(Opcode::LessThan, BType::Int32, &[v, z]);
+                self.raw(Opcode::Select, bty(ty), &[neg, twice, small])
+            } else {
+                let w = self.raw(Opcode::ZExt32, BType::Int64, &[v]);
+                self.raw(op, bty(ty), &[w])
+            };
+            self.out(r, ty, InstructionData::Other)
+        }
+
+        pub fn fcvt_to_sint_sat(&mut self, ty: Type, x: Value) -> Value {
+            let v = self.id(x);
+            let i64t = BType::Int64;
+            let var = self.proc.add_variable(i64t);
+            let t = self.raw(Opcode::FTrunc, BType::Double, &[v]);
+            let a = self.raw(Opcode::Abs, BType::Double, &[t]);
+            let lim = self.kd(if ty == Type::I32 { 2147483648.0 } else { 2251799813685248.0 });
+            let ok = self.raw(Opcode::LessThan, BType::Int32, &[a, lim]);
+            let magic = self.kd(6755399441055744.0);
+            let s = self.raw(Opcode::Add, BType::Double, &[t, magic]);
+            let bits = self.raw(Opcode::BitwiseCast, i64t, &[s]);
+            let mb = self.k64(0x4338000000000000);
+            let fast = self.raw(Opcode::Sub, i64t, &[bits, mb]);
+            let o = self.origin;
+            let set = self.proc.add_set(o, var, fast);
+            let b = self.blk();
+            self.proc.append(b, set);
+            let slow = self.create_block();
+            self.set_cold_block(slow);
+            let join = self.create_block();
+            let (sid, jid) = (self.blocks[slow.0 as usize].id, self.blocks[join.0 as usize].id);
+            self.proc.append_branch(b, o, ok, FrequentedBlock::new(jid), FrequentedBlock::with(sid, FrequencyClass::Rare));
+            self.switch_to_block(slow);
+            let sym = self.syms.lock().unwrap().intern(if ty == Type::I32 { "ov_b3_f2i32" } else { "ov_b3_f2i" });
+            let callee = self.sym_addr(sym);
+            let c = self.proc.add_ccall(i64t, o, Effects::none(), &[callee, v]);
+            let sb = self.blk();
+            self.proc.append(sb, c);
+            let set = self.proc.add_set(o, var, c);
+            self.proc.append(sb, set);
+            self.proc.append_jump(sb, o, FrequentedBlock::new(jid));
+            self.switch_to_block(join);
+            let jb = self.blk();
+            let g = self.proc.add_get(o, var);
+            self.proc.append(jb, g);
+            let r = if ty == Type::I64 { g } else { self.raw(Opcode::Trunc, BType::Int32, &[g]) };
+            self.out(r, ty, InstructionData::Other)
+        }
+
+        pub fn unary(&mut self, op: Opcode, ty: Type, x: Value) -> Value {
+            let v = self.id(x);
+            let r = self.raw(op, bty(ty), &[v]);
+            self.out(r, ty, InstructionData::Other)
+        }
+
+        pub fn funary(&mut self, op: Opcode, x: Value) -> Value {
+            let ty = self.ty(x);
+            self.unary(op, ty, x)
+        }
+
+        pub fn fbin(&mut self, op: Opcode, a: Value, b: Value) -> Value {
+            let ty = self.ty(a);
+            let (x, y) = (self.id(a), self.id(b));
+            let r = self.raw(op, bty(ty), &[x, y]);
+            self.out(r, ty, InstructionData::Other)
+        }
+
+        pub fn fcopysign(&mut self, a: Value, b: Value) -> Value {
+            let ty = self.ty(a);
+            let it = if ty == Type::F32 { BType::Int32 } else { BType::Int64 };
+            let (x, y) = (self.id(a), self.id(b));
+            let xi = self.raw(Opcode::BitwiseCast, it, &[x]);
+            let yi = self.raw(Opcode::BitwiseCast, it, &[y]);
+            let (sign, rest) = if ty == Type::F32 { (self.k32(i32::MIN), self.k32(i32::MAX)) } else { (self.k64(i64::MIN), self.k64(i64::MAX)) };
+            let m = self.raw(Opcode::BitAnd, it, &[xi, rest]);
+            let s = self.raw(Opcode::BitAnd, it, &[yi, sign]);
+            let o = self.raw(Opcode::BitOr, it, &[m, s]);
+            let r = self.raw(Opcode::BitwiseCast, bty(ty), &[o]);
+            self.out(r, ty, InstructionData::Other)
+        }
+
+        pub fn select(&mut self, c: Value, a: Value, b: Value) -> Value {
+            let ty = self.ty(a);
+            let (c, x, y) = (self.id(c), self.id(a), self.id(b));
+            let r = self.raw(Opcode::Select, bty(ty), &[c, x, y]);
+            self.out(r, ty, InstructionData::Other)
+        }
+
+        pub fn bswap(&mut self, x: Value) -> Value {
+            let ty = self.ty(x);
+            let v = self.id(x);
+            let n = ty.bytes() as i32;
+            let t = bty(ty);
+            let mut acc: Option<ValueId> = None;
+            for i in 0..n {
+                let sh = self.k32(i * 8);
+                let byte = self.raw(Opcode::ZShr, t, &[v, sh]);
+                let m = self.kty(if ty == Type::I64 { Type::I64 } else { Type::I32 }, 0xff);
+                let byte = self.raw(Opcode::BitAnd, t, &[byte, m]);
+                let back = self.k32((n - 1 - i) * 8);
+                let placed = self.raw(Opcode::Shl, t, &[byte, back]);
+                acc = Some(match acc {
+                    None => placed,
+                    Some(a) => self.raw(Opcode::BitOr, t, &[a, placed]),
+                });
+            }
+            let r = acc.unwrap_or(v);
+            self.out(r, ty, InstructionData::Other)
+        }
+
+        pub fn smul_overflow(&mut self, a: Value, b: Value) -> (Value, Value) {
+            let ty = self.ty(a);
+            let (x, y) = (self.id(a), self.id(b));
+            let (r, of) = if ty == Type::I64 {
+                let r = self.raw(Opcode::Mul, BType::Int64, &[x, y]);
+                let hi = self.raw(Opcode::MulHigh, BType::Int64, &[x, y]);
+                let k = self.k32(63);
+                let sg = self.raw(Opcode::SShr, BType::Int64, &[r, k]);
+                (r, self.raw(Opcode::NotEqual, BType::Int32, &[hi, sg]))
+            } else {
+                let wx = self.raw(Opcode::SExt32, BType::Int64, &[x]);
+                let wy = self.raw(Opcode::SExt32, BType::Int64, &[y]);
+                let w = self.raw(Opcode::Mul, BType::Int64, &[wx, wy]);
+                let r = self.raw(Opcode::Trunc, BType::Int32, &[w]);
+                let back = self.raw(Opcode::SExt32, BType::Int64, &[r]);
+                (r, self.raw(Opcode::NotEqual, BType::Int32, &[w, back]))
+            };
+            let n = self.func.dfg.insts.0.len() as u32;
+            let rv = self.new_val(r, ty, ValueDef::Result(Inst(n), 0));
+            let ov = self.new_val(of, Type::I8, ValueDef::Result(Inst(n), 1));
+            self.push_inst(InstructionData::Other, vec![rv, ov]);
+            (rv, ov)
+        }
+
+        pub fn load(&mut self, ty: Type, mem: Type, _flags: MemFlagsData, p: Value, off: i32) -> Value {
+            let ptr = self.id(p);
+            let b = self.blk();
+            let o = self.origin;
+            let r = match mem {
+                Type::I8 => self.proc.append_load(b, Opcode::Load8Z, BType::Int32, o, ptr, off),
+                Type::I16 => self.proc.append_load(b, Opcode::Load16Z, BType::Int32, o, ptr, off),
+                _ => self.proc.append_load(b, Opcode::Load, bty(mem), o, ptr, off),
+            };
+            let r = if ty == Type::I64 && mem != Type::I64 { self.raw(Opcode::ZExt32, BType::Int64, &[r]) } else { r };
+            self.out(r, ty, InstructionData::Other)
+        }
+
+        pub fn store(&mut self, v: Value, p: Value, off: i32) -> Inst {
+            let ty = self.ty(v);
+            let (x, ptr) = (self.id(v), self.id(p));
+            let b = self.blk();
+            let o = self.origin;
+            let op = match ty {
+                Type::I8 => Opcode::Store8,
+                Type::I16 => Opcode::Store16,
+                _ => Opcode::Store,
+            };
+            self.proc.append_store(b, op, o, x, ptr, off);
+            self.push_inst(InstructionData::Other, Vec::new())
+        }
+
+        pub fn stack_addr(&mut self, ss: StackSlot, off: i32) -> Value {
+            let slot = self.slots[ss.0 as usize];
+            let b = self.blk();
+            let o = self.origin;
+            let base = self.proc.add_slot_base(o, slot);
+            let base = self.proc.append(b, base);
+            let r = if off == 0 {
+                base
+            } else {
+                let k = self.k64(off as i64);
+                self.raw(Opcode::Add, BType::Int64, &[base, k])
+            };
+            self.out(r, Type::I64, InstructionData::Other)
+        }
+
+        fn sym_addr(&mut self, sym: u32) -> ValueId {
+            let b = self.blk();
+            let o = self.origin;
+            let r = self.proc.add_relocatable(o, RelocationSymbol { space: SYM_SPACE, index: sym }, 0);
+            self.proc.append(b, r)
+        }
+
+        pub fn symbol_value(&mut self, gv: GlobalValue) -> Value {
+            let s = self.globals[gv.0 as usize];
+            let r = self.sym_addr(s);
+            self.out(r, Type::I64, InstructionData::Other)
+        }
+
+        pub fn func_addr(&mut self, f: FuncRef) -> Value {
+            let s = self.funcs[f.0 as usize].sym;
+            let r = self.sym_addr(s);
+            self.out(r, Type::I64, InstructionData::Other)
+        }
+
+        pub fn stack_pointer(&mut self) -> Value {
+            let b = self.blk();
+            let o = self.origin;
+            let fp = self.proc.add_frame_pointer(o);
+            let r = self.proc.append(b, fp);
+            self.out(r, Type::I64, InstructionData::Other)
+        }
+
+        fn emit_call(&mut self, callee: ValueId, sig: &Signature, args: &[Value], data: InstructionData) -> Inst {
+            let ret = sig.returns.first().map(|r| r.value_type);
+            let mut ch = vec![callee];
+            for (i, a) in args.iter().enumerate() {
+                let mut v = self.id(*a);
+                if let Some(p) = sig.params.get(i) {
+                    v = self.coerce(v, self.ty(*a), p.value_type);
+                }
+                ch.push(v);
+            }
+            let b = self.blk();
+            let o = self.origin;
+            let c = self.proc.add_ccall(ret.map(bty).unwrap_or(BType::Void), o, Effects::for_call(), &ch);
+            let c = self.proc.append(b, c);
+            let n = self.func.dfg.insts.0.len() as u32;
+            let results = match ret {
+                Some(t) => {
+                    let r = self.canon(t, c);
+                    vec![self.new_val(r, t, ValueDef::Result(Inst(n), 0))]
+                }
+                None => Vec::new(),
+            };
+            self.push_inst(data, results)
+        }
+
+        pub fn call(&mut self, f: FuncRef, args: &[Value]) -> Inst {
+            let sym = self.funcs[f.0 as usize].sym;
+            let sig = self.funcs[f.0 as usize].sig.clone();
+            let callee = self.sym_addr(sym);
+            self.emit_call(callee, &sig, args, InstructionData::Call { func_ref: f })
+        }
+
+        pub fn call_indirect(&mut self, s: SigRef, callee: Value, args: &[Value]) -> Inst {
+            let sig = self.sigs[s.0 as usize].clone();
+            let c = self.id(callee);
+            self.emit_call(c, &sig, args, InstructionData::CallIndirect { sig_ref: s })
+        }
+
+        fn edge(&mut self, b: Block, args: &[BlockArg]) {
+            let o = self.origin;
+            let cb = self.blk();
+            let params: Vec<(VariableId, ValueId)> = self.blocks[b.0 as usize].params.clone();
+            let ptys: Vec<Type> = self.blocks[b.0 as usize].values.iter().map(|v| self.ty(*v)).collect();
+            for (i, a) in args.iter().enumerate() {
+                let v = a.value();
+                let x = self.id(v);
+                let x = self.coerce(x, self.ty(v), ptys[i]);
+                let s = self.proc.add_set(o, params[i].0, x);
+                self.proc.append(cb, s);
+            }
+        }
+
+        fn target(&self, b: Block) -> FrequentedBlock {
+            let bi = &self.blocks[b.0 as usize];
+            if bi.cold {
+                FrequentedBlock::with(bi.id, FrequencyClass::Rare)
+            } else {
+                FrequentedBlock::new(bi.id)
+            }
+        }
+
+        pub fn jump(&mut self, b: Block, args: &[BlockArg]) -> Inst {
+            self.edge(b, args);
+            let cb = self.blk();
+            let o = self.origin;
+            let t = self.target(b);
+            self.proc.append_jump(cb, o, t);
+            self.push_inst(InstructionData::Other, Vec::new())
+        }
+
+        pub fn brif(&mut self, c: Value, t: Block, ta: &[BlockArg], f: Block, fa: &[BlockArg]) -> Inst {
+            let cond = self.id(c);
+            let cb = self.cur.unwrap();
+            if t == f && ta != fa {
+                let a = self.create_block();
+                let b = self.create_block();
+                let o = self.origin;
+                let (aa, bb) = (self.target(a), self.target(b));
+                let blk = self.blocks[cb.0 as usize].id;
+                self.proc.append_branch(blk, o, cond, aa, bb);
+                self.switch_to_block(a);
+                self.jump(t, ta);
+                self.switch_to_block(b);
+                self.jump(t, fa);
+                self.cur = Some(cb);
+                return self.push_inst(InstructionData::Other, Vec::new());
+            }
+            self.edge(t, ta);
+            if f != t {
+                self.edge(f, fa);
+            }
+            let o = self.origin;
+            let (tt, ff) = (self.target(t), self.target(f));
+            let blk = self.blocks[cb.0 as usize].id;
+            self.proc.append_branch(blk, o, cond, tt, ff);
+            self.push_inst(InstructionData::Other, Vec::new())
+        }
+
+        pub fn ret(&mut self, vals: &[Value]) -> Inst {
+            let cb = self.blk();
+            let o = self.origin;
+            let v = match vals.first() {
+                Some(v) => {
+                    let want = self.func.signature.returns.first().map(|r| r.value_type);
+                    let x = self.id(*v);
+                    Some(match want {
+                        Some(t) => self.coerce(x, self.ty(*v), t),
+                        None => x,
+                    })
+                }
+                None => None,
+            };
+            self.proc.append_return(cb, o, v);
+            self.push_inst(InstructionData::Return, Vec::new())
+        }
+
+        pub fn trap(&mut self, _code: TrapCode) -> Inst {
+            let cb = self.blk();
+            let o = self.origin;
+            self.proc.append_typed(cb, Opcode::Oops, BType::Void, o, &[]);
+            self.push_inst(InstructionData::Other, Vec::new())
+        }
+
+        pub fn create_block(&mut self) -> Block {
+            let id = self.proc.add_block(1.0);
+            self.blocks.push(BlockInfo { id, params: Vec::new(), values: Vec::new(), placed: 0, cold: false });
+            self.func.layout.inserted.push(false);
+            Block(self.blocks.len() as u32 - 1)
+        }
+
+        pub fn set_cold_block(&mut self, b: Block) {
+            let id = self.blocks[b.0 as usize].id;
+            self.blocks[b.0 as usize].cold = true;
+            self.proc.block_mut(id).frequency = 0.0;
+        }
+
+        pub fn current_block(&self) -> Option<Block> {
+            self.cur
+        }
+
+        pub fn switch_to_block(&mut self, b: Block) {
+            self.cur = Some(b);
+            if !self.func.layout.inserted[b.0 as usize] {
+                self.func.layout.inserted[b.0 as usize] = true;
+                self.place_params(b);
+            }
+        }
+
+        fn place_params(&mut self, b: Block) {
+            let bi = &self.blocks[b.0 as usize];
+            let id = bi.id;
+            let todo: Vec<ValueId> = bi.params[bi.placed..].iter().map(|p| p.1).collect();
+            let start = bi.placed;
+            for (k, g) in todo.into_iter().enumerate() {
+                self.proc.value_mut(g).owner = Some(id);
+                self.proc.block_mut(id).values.insert(start + k, g);
+            }
+            let bi = &mut self.blocks[b.0 as usize];
+            bi.placed = bi.params.len();
+        }
+
+        pub fn append_block_param(&mut self, b: Block, ty: Type) -> Value {
+            let var = self.proc.add_variable(bty(ty));
+            let g = self.proc.add_get(Origin::default(), var);
+            let idx = self.blocks[b.0 as usize].params.len();
+            self.blocks[b.0 as usize].params.push((var, g));
+            let v = self.new_val(g, ty, ValueDef::Param(b, idx));
+            self.blocks[b.0 as usize].values.push(v);
+            if self.func.layout.inserted[b.0 as usize] {
+                self.place_params(b);
+            }
+            v
+        }
+
+        pub fn block_params(&self, b: Block) -> &[Value] {
+            &self.blocks[b.0 as usize].values
+        }
+
+        pub fn append_block_params_for_function_params(&mut self, b: Block) {
+            let tys: Vec<Type> = self.func.signature.params.iter().map(|p| p.value_type).collect();
+            for t in tys {
+                self.append_block_param(b, t);
+            }
+            self.entry = Some(b);
+        }
+
+        pub fn declare_var(&mut self, ty: Type) -> Variable {
+            let id = self.proc.add_variable(bty(ty));
+            self.vars.push((id, ty));
+            Variable(self.vars.len() as u32 - 1)
+        }
+
+        pub fn def_var(&mut self, var: Variable, x: Value) {
+            let (id, ty) = self.vars[var.0 as usize];
+            let v = self.id(x);
+            let v = self.coerce(v, self.ty(x), ty);
+            let cb = self.blk();
+            let o = self.origin;
+            let s = self.proc.add_set(o, id, v);
+            self.proc.append(cb, s);
+        }
+
+        pub fn use_var(&mut self, var: Variable) -> Value {
+            let (id, ty) = self.vars[var.0 as usize];
+            let cb = self.blk();
+            let o = self.origin;
+            let g = self.proc.add_get(o, id);
+            let g = self.proc.append(cb, g);
+            self.out(g, ty, InstructionData::Other)
+        }
+
+        pub fn inst_results(&self, i: Inst) -> &[Value] {
+            self.func.dfg.inst_results(i)
+        }
+
+        pub fn import_signature(&mut self, sig: Signature) -> SigRef {
+            self.sigs.push(sig);
+            SigRef(self.sigs.len() as u32 - 1)
+        }
+
+        pub fn create_sized_stack_slot(&mut self, data: StackSlotData) -> StackSlot {
+            let id = self.proc.add_stack_slot(data.size.max(8) as u64);
+            self.slots.push(id);
+            StackSlot(self.slots.len() as u32 - 1)
+        }
+
+        pub fn set_srcloc(&mut self, loc: SourceLoc) {
+            self.origin = Origin::new(loc.0 as u64 + 1);
+            if self.cur.is_none() || !crate::pcmap::enabled() {
+                return;
+            }
+            let b = self.blk();
+            let pp = self.proc.add_patchpoint(BType::Void, self.origin);
+            if let Some(sm) = self.proc.value_mut(pp).stackmap_mut() {
+                if let Some(p) = sm.patchpoint.as_mut() {
+                    let mut e = Effects::none();
+                    e.writes_pinned = true;
+                    e.reads_pinned = true;
+                    p.effects = e;
+                }
+                let syms = self.syms.clone();
+                let pc = loc.0;
+                sm.generator = Some(Arc::new(move |jit: &mut dyn overture_air::masm::MacroAssembler, _p: &mut overture_b3::stackmap::StackmapGenerationParams<'_>| {
+                    let l = jit.label();
+                    if let Ok(mut s) = syms.lock() {
+                        s.pcs.push((l, pc));
+                    }
+                }));
+            }
+            self.proc.append(b, pp);
+        }
+
+        pub fn seal_all_blocks(&mut self) {}
+
+        pub fn finalize(&mut self, _frontend: super::isa::TargetFrontendConfig) {
+            if let Ok(mut s) = self.syms.lock() {
+                s.insts = self.func.dfg.insts.0.len();
+            }
+            for i in 0..self.blocks.len() {
+                if !self.func.layout.inserted[i] {
+                    let gets: Vec<ValueId> = self.blocks[i].params.iter().map(|p| p.1).collect();
+                    for g in gets {
+                        if self.proc.value(g).owner.is_none() {
+                            self.proc.delete_value(g);
+                        }
+                    }
+                }
+            }
+            let Some(entry) = self.entry else { return };
+            let root = self.root;
+            let o = Origin::default();
+            let params: Vec<(VariableId, ValueId)> = self.blocks[entry.0 as usize].params.clone();
+            let tys: Vec<Type> = self.func.signature.params.iter().map(|p| p.value_type).collect();
+            let locs = arg_locations(&tys);
+            for (i, loc) in locs.into_iter().enumerate() {
+                let ty = tys[i];
+                let v = match loc {
+                    ArgLoc::Gpr(r) => {
+                        let a = self.proc.add_argument_reg(o, Reg::gpr(r));
+                        let a = self.proc.append(root, a);
+                        if ty == Type::I64 {
+                            a
+                        } else {
+                            let t = self.proc.append_typed(root, Opcode::Trunc, BType::Int32, o, &[a]);
+                            if ty.narrow() {
+                                let m = self.proc.append_const32(root, o, ty.mask() as i32);
+                                self.proc.append_typed(root, Opcode::BitAnd, BType::Int32, o, &[t, m])
+                            } else {
+                                t
+                            }
+                        }
+                    }
+                    ArgLoc::Fpr(r) => {
+                        let a = self.proc.add_argument_reg(o, Reg::fpr(r));
+                        let a = self.proc.append(root, a);
+                        if ty == Type::F32 {
+                            self.proc.append_typed(root, Opcode::DoubleToFloat, BType::Float, o, &[a])
+                        } else {
+                            a
+                        }
+                    }
+                    ArgLoc::Stack(off) => {
+                        let fp = self.proc.add_frame_pointer(o);
+                        let fp = self.proc.append(root, fp);
+                        let mem = if ty.narrow() { Type::I32 } else { ty };
+                        let l = self.proc.append_load(root, Opcode::Load, bty(mem), o, fp, off);
+                        if ty.narrow() {
+                            let m = self.proc.append_const32(root, o, ty.mask() as i32);
+                            self.proc.append_typed(root, Opcode::BitAnd, BType::Int32, o, &[l, m])
+                        } else {
+                            l
+                        }
+                    }
+                };
+                let s = self.proc.add_set(o, params[i].0, v);
+                self.proc.append(root, s);
+            }
+            let t = FrequentedBlock::new(self.blocks[entry.0 as usize].id);
+            self.proc.append_jump(root, o, t);
+        }
+    }
+
+    pub enum ArgLoc {
+        Gpr(u8),
+        Fpr(u8),
+        Stack(i32),
+    }
+
+    pub fn arg_locations(tys: &[Type]) -> Vec<ArgLoc> {
+        let mut out = Vec::with_capacity(tys.len());
+        if cfg!(windows) {
+            const G: [u8; 4] = [1, 2, 8, 9];
+            for (i, t) in tys.iter().enumerate() {
+                out.push(if i < 4 {
+                    if t.is_float() {
+                        ArgLoc::Fpr(i as u8)
+                    } else {
+                        ArgLoc::Gpr(G[i])
+                    }
+                } else {
+                    ArgLoc::Stack(16 + 8 * i as i32)
+                });
+            }
+        } else {
+            const G: [u8; 6] = [7, 6, 2, 1, 8, 9];
+            let (mut gi, mut fi, mut si) = (0usize, 0u8, 0i32);
+            for t in tys {
+                if t.is_float() && fi < 8 {
+                    out.push(ArgLoc::Fpr(fi));
+                    fi += 1;
+                } else if !t.is_float() && gi < 6 {
+                    out.push(ArgLoc::Gpr(G[gi]));
+                    gi += 1;
+                } else {
+                    out.push(ArgLoc::Stack(16 + 8 * si));
+                    si += 1;
+                }
+            }
+        }
+        out
+    }
+
+    pub struct Switch {
+        entries: Vec<(u128, Block)>,
+    }
+
+    impl Default for Switch {
+        fn default() -> Self {
+            Self::new()
+        }
+    }
+
+    impl Switch {
+        pub fn new() -> Self {
+            Switch { entries: Vec::new() }
+        }
+
+        pub fn set_entry(&mut self, k: u128, b: Block) {
+            self.entries.push((k, b));
+        }
+
+        pub fn emit(self, fb: &mut FunctionBuilder, val: Value, default: Block) {
+            let x = fb.id(val);
+            let cb = fb.blk();
+            let o = fb.origin;
+            fb.proc.append_switch(cb, o, x);
+            for (k, b) in &self.entries {
+                let t = fb.target(*b);
+                fb.proc.switch_append_case(cb, *k as i64, t);
+            }
+            let d = fb.target(default);
+            fb.proc.switch_set_fall_through(cb, d);
+            fb.push_inst(InstructionData::Other, Vec::new());
+        }
+    }
+}

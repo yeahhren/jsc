@@ -1,4 +1,5 @@
 pub mod argelim;
+pub mod b3emit;
 pub mod emit;
 pub mod facts;
 pub mod pcmap;

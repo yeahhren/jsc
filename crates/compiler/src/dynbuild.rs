@@ -10,8 +10,10 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::Instant;
 
-pub fn native_object(root: &Rc<FuncCode>, image: &[u8], inline_targets: &[Vec<usize>], cold: &[bool], split: &[bool], opts: &CompileOptions) -> Result<Vec<u8>> {
+pub fn native_object(root: &Rc<FuncCode>, image: &[u8], inline_targets: &[Vec<usize>], cold: &[bool], split: &[bool], opts: &CompileOptions) -> Result<(Vec<u8>, Vec<Vec<u8>>)> {
     let _memo = crate::fast::plan::CaptureMemo::enter();
+    let b3 = overture_base::options().build_backend == "b3";
+    let flink = if b3 { Linkage::Import } else { Linkage::Local };
     let isa = make_isa(&IsaOptions {
         triple: opts.target.clone(),
         opt_speed: opts.optimize,
@@ -102,7 +104,7 @@ pub fn native_object(root: &Rc<FuncCode>, image: &[u8], inline_targets: &[Vec<us
     let mut fids = Vec::with_capacity(all.len());
     let mut arities: Vec<Option<usize>> = Vec::with_capacity(all.len());
     for (i, ok) in definable.iter().enumerate() {
-        fids.push(if *ok { Some(module.declare_function(&format!("overture_fast_{i}"), Linkage::Local, &crate::fast::emit::fast_sig(cc))?) } else { None });
+        fids.push(if *ok { Some(module.declare_function(&format!("overture_fast_{i}"), flink, &crate::fast::emit::fast_sig(cc))?) } else { None });
         arities.push(if *ok && !cold.get(i).copied().unwrap_or(false) { crate::fast::numeric_arity(&all[i]) } else { None });
     }
     if overture_base::options().dumps("names") {
@@ -127,20 +129,20 @@ pub fn native_object(root: &Rc<FuncCode>, image: &[u8], inline_targets: &[Vec<us
         };
         let targets: Vec<_> = inline_targets[i].iter().map(|t| fids[*t].ok_or_else(|| anyhow!("inline target not definable"))).collect::<Result<_>>()?;
         let (calls, globals, props) = crate::fast::site_counts(code);
-        let calls = site_data(&mut module, "call", i, calls, crate::fast::CALL_STRIDE)?;
-        let globals = site_data(&mut module, "global", i, globals, crate::fast::GLOBAL_STRIDE)?;
-        let props = site_data(&mut module, "prop", i, props, crate::fast::PROP_STRIDE)?;
-        let flag = site_data(&mut module, "flag", i, 1, 8)?;
-        let hot = site_data(&mut module, "hot", i, 1, overture_engine::tier::HOT_SIZE)?;
-        let prof = site_data(&mut module, "prof", i, code.ops.len() * 2, 1)?;
+        let calls = site_data(&mut module, b3, "call", i, calls, crate::fast::CALL_STRIDE)?;
+        let globals = site_data(&mut module, b3, "global", i, globals, crate::fast::GLOBAL_STRIDE)?;
+        let props = site_data(&mut module, b3, "prop", i, props, crate::fast::PROP_STRIDE)?;
+        let flag = site_data(&mut module, b3, "flag", i, 1, 8)?;
+        let hot = site_data(&mut module, b3, "hot", i, 1, overture_engine::tier::HOT_SIZE)?;
+        let prof = site_data(&mut module, b3, "prof", i, code.ops.len() * 2, 1)?;
         site_rows.push([calls, globals, props, hot, prof]);
         let mut pure = None;
         let mut num = None;
         if let Some(k) = arities[i].filter(|_| !compact[i]) {
             if crate::fast::pure_arity(code) == Some(k) {
-                pure = Some((k, module.declare_function(&format!("ov_pure_{i}"), Linkage::Local, &crate::fast::emit::pure_sig(cc, k))?));
+                pure = Some((k, module.declare_function(&format!("ov_pure_{i}"), flink, &crate::fast::emit::pure_sig(cc, k))?));
             }
-            num = Some((k, module.declare_function(&format!("ov_num_{i}"), Linkage::Local, &crate::fast::emit::num_sig(cc, k))?));
+            num = Some((k, module.declare_function(&format!("ov_num_{i}"), flink, &crate::fast::emit::num_sig(cc, k))?));
         }
         if sizes {
             kinds.insert(fid, (i, 1));
@@ -162,7 +164,17 @@ pub fn native_object(root: &Rc<FuncCode>, image: &[u8], inline_targets: &[Vec<us
     let align = module.isa().function_alignment().minimum as u64;
     let t_ir = Instant::now();
     overture_base::progress::phase("codegen", "functions", jobs.len() as u64);
-    let results: Vec<JobDone> = if par {
+    let mut b3obj = crate::obj::Object::default();
+    let results: Vec<JobDone> = if b3 {
+        let mut res = Vec::with_capacity(jobs.len());
+        for job in &jobs {
+            let pred = preds[job.i].clone().map(Rc::new);
+            let ok = b3_job(&all[job.i], job, &inline_targets[job.i], pred, have_shapes, &mut b3obj)?;
+            res.push(JobDone { ok, compiled: Vec::new() });
+            overture_base::progress::advance(1);
+        }
+        res
+    } else if par {
         let image: &'static [u8] = Box::leak(image.to_vec().into_boxed_slice());
         let decls = module.declarations();
         let isa = module.isa();
@@ -463,7 +475,75 @@ pub fn native_object(root: &Rc<FuncCode>, image: &[u8], inline_targets: &[Vec<us
     if sizes {
         eprintln!("data: image={} keys={} prime={} facts={} prelude={} options={}", image.len(), keys.len(), prime.len(), fb.len(), pb.len(), baked.len());
     }
-    module.finish().emit().map_err(|e| anyhow!("object emission failed: {e}"))
+    let main = module.finish().emit().map_err(|e| anyhow!("object emission failed: {e}"))?;
+    let mut extra = Vec::new();
+    if !b3obj.is_empty() {
+        extra.push(b3obj.write(crate::obj::host_format()?)?);
+    }
+    Ok((main, extra))
+}
+
+fn b3_job(code: &FuncCode, job: &Job, targets: &[usize], pred: Option<Rc<crate::fast::predict::FnPred>>, have_shapes: bool, obj: &mut crate::obj::Object) -> Result<[bool; 3]> {
+    use crate::fast::b3emit::backend::Target;
+    use crate::fast::b3emit::define as b3;
+    let i = job.i;
+    let name = |k: &str, d: Option<cranelift_module::DataId>| d.map(|_| format!("ov_{k}_cache_{i}"));
+    let [calls, globals, props, flag, hot, prof] = job.sites;
+    let sd = b3::Packed {
+        calls: name("call", calls),
+        globals: name("global", globals),
+        props: name("prop", props),
+        flag: name("flag", flag),
+        hot: name("hot", hot),
+        prof: name("prof", prof),
+        shapes: have_shapes.then(|| "ov_shape_table".to_string()),
+        pred,
+        compact: job.compact,
+        split: job.split,
+    };
+    let sites = b3::Sites::Packed(&sd);
+    let targets: Vec<String> = targets.iter().map(|t| format!("overture_fast_{t}")).collect();
+    let cc = crate::fast::b3emit::cl::isa::CallConv::host();
+    let mut emit = |fname: String, fid: cranelift_module::FuncId, built: b3::Built| -> Result<bool> {
+        let ok = built.ok;
+        let code = b3::compile_object(built)?;
+        if crate::fast::pcmap::enabled() {
+            let rows = code.rows.iter().map(|(off, pc)| overture_engine::stackmap::Row { off: *off, pc: *pc }).collect();
+            crate::fast::pcmap::record(fid, crate::fast::pcmap::Unit { size: code.bytes.len(), rows });
+        }
+        obj.add_b3(&fname, code);
+        Ok(ok)
+    };
+    let fast = match b3::define(Target::Object, code, Some(&sites), &targets, b3::Mode::Fast)? {
+        Some(b) => emit(format!("overture_fast_{i}"), job.fid, b)?,
+        None => false,
+    };
+    let mut pure = false;
+    let mut num = false;
+    if let Some((k, pid)) = job.pure {
+        let fname = format!("ov_pure_{i}");
+        let built = if fast { b3::define(Target::Object, code, Some(&sites), &targets, b3::Mode::Pure { arity: k, this: fname.clone() })? } else { None };
+        pure = match built {
+            Some(b) => emit(fname, pid, b)?,
+            None => {
+                let sig = b3::signature(&b3::Mode::Pure { arity: k, this: String::new() }, cc);
+                emit(fname, pid, b3::Built { session: b3::trap_stub(Target::Object, sig), ok: false })?
+            }
+        };
+    }
+    if let Some((k, nid)) = job.num {
+        let fname = format!("ov_num_{i}");
+        let pure_target = pure.then(|| format!("ov_pure_{i}"));
+        let built = if fast { b3::define(Target::Object, code, Some(&sites), &targets, b3::Mode::Num { arity: k, pure_target })? } else { None };
+        num = match built {
+            Some(b) => emit(fname, nid, b)?,
+            None => {
+                let sig = b3::signature(&b3::Mode::Num { arity: k, pure_target: None }, cc);
+                emit(fname, nid, b3::Built { session: b3::trap_stub(Target::Object, sig), ok: false })?
+            }
+        };
+    }
+    Ok([fast, pure, num])
 }
 
 type Compiled = (cranelift_module::FuncId, Vec<u8>, Vec<cranelift_module::ModuleReloc>, Option<crate::fast::pcmap::Unit>);
@@ -865,11 +945,11 @@ fn define_stackmap<M: Module>(module: &mut M, variants: &[(usize, cranelift_modu
     Ok(())
 }
 
-fn site_data<M: Module>(module: &mut M, kind: &str, func: usize, n: usize, size: usize) -> Result<Option<cranelift_module::DataId>> {
+fn site_data<M: Module>(module: &mut M, export: bool, kind: &str, func: usize, n: usize, size: usize) -> Result<Option<cranelift_module::DataId>> {
     if n == 0 {
         return Ok(None);
     }
-    let id = module.declare_data(&format!("ov_{kind}_cache_{func}"), Linkage::Local, true, false)?;
+    let id = module.declare_data(&format!("ov_{kind}_cache_{func}"), if export { Linkage::Export } else { Linkage::Local }, true, false)?;
     let mut d = DataDescription::new();
     d.define_zeroinit(n * size);
     d.set_align(8);
@@ -1013,11 +1093,11 @@ pub fn build_executable(src: &Path, out: &Path, opts: &CompileOptions, force_int
         opts.builtins = Some(p.kept.iter().map(|k| k.to_string()).collect());
         opts.removed_builtins = p.removed;
     }
-    let obj = native_object(&code, &image, &tree.targets, &cold, &split, &opts)?;
+    let (obj, extra) = native_object(&code, &image, &tree.targets, &cold, &split, &opts)?;
     t.codegen = t1.elapsed();
     let t2 = Instant::now();
     overture_base::progress::phase("link", "", 0);
-    let exe = link::link_with(&obj, out, opts.target.as_deref(), Runtime::Dynamic, &modules)?;
+    let exe = link::link_with_extra(&obj, &extra, out, opts.target.as_deref(), Runtime::Dynamic, &modules)?;
     t.link = t2.elapsed();
-    Ok(BuildReport { timings: t, object_bytes: obj.len(), exe })
+    Ok(BuildReport { timings: t, object_bytes: obj.len() + extra.iter().map(|e| e.len()).sum::<usize>(), exe })
 }

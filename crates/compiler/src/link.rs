@@ -99,6 +99,10 @@ pub fn link_executable(obj: &[u8], out: &Path, target: Option<&str>) -> Result<P
 }
 
 pub fn link_with(obj: &[u8], out: &Path, target: Option<&str>, runtime: Runtime, modules: &[String]) -> Result<PathBuf> {
+    link_with_extra(obj, &[], out, target, runtime, modules)
+}
+
+pub fn link_with_extra(obj: &[u8], extra: &[Vec<u8>], out: &Path, target: Option<&str>, runtime: Runtime, modules: &[String]) -> Result<PathBuf> {
     if let Some(t) = target {
         if t != target_lexicon::Triple::host().to_string() {
             bail!("cross-linking for `{t}` is not wired up: use `--emit obj` and link with your platform toolchain (Xcode / NDK)");
@@ -113,6 +117,12 @@ pub fn link_with(obj: &[u8], out: &Path, target: Option<&str>, runtime: Runtime,
     let ui = modules.iter().any(|m| m == "ui");
     let obj_path = out.with_extension(if cfg!(windows) { "obj" } else { "o" });
     std::fs::write(&obj_path, obj)?;
+    let mut extra_paths = Vec::with_capacity(extra.len());
+    for (k, e) in extra.iter().enumerate() {
+        let p = out.with_extension(if cfg!(windows) { format!("{k}.obj") } else { format!("{k}.o") });
+        std::fs::write(&p, e)?;
+        extra_paths.push(p);
+    }
     let exe = if cfg!(windows) && out.extension().is_none() { out.with_extension("exe") } else { out.to_path_buf() };
 
     if cfg!(windows) {
@@ -127,6 +137,7 @@ pub fn link_with(obj: &[u8], out: &Path, target: Option<&str>, runtime: Runtime,
             .arg("/OPT:ICF")
             .args(if overture_base::options().debug_link { vec!["/DEBUG", "/MAP"] } else { vec![] })
             .arg(&obj_path)
+            .args(&extra_paths)
             .arg(&rt)
             .args([
                 "msvcrt.lib",
@@ -152,7 +163,7 @@ pub fn link_with(obj: &[u8], out: &Path, target: Option<&str>, runtime: Runtime,
     } else {
         let cc = std::env::var("CC").unwrap_or_else(|_| "cc".into());
         let mut cmd = Command::new(cc);
-        cmd.arg(&obj_path).arg(&rt).arg("-o").arg(&exe).args(["-lpthread", "-ldl", "-lm"]);
+        cmd.arg(&obj_path).args(&extra_paths).arg(&rt).arg("-o").arg(&exe).args(["-lpthread", "-ldl", "-lm"]);
         cmd.arg(if cfg!(target_os = "macos") { "-Wl,-dead_strip" } else { "-Wl,--gc-sections" });
         if ui {
             cmd.args(skia_libs(&rt)?);
@@ -172,6 +183,9 @@ pub fn link_with(obj: &[u8], out: &Path, target: Option<&str>, runtime: Runtime,
     }
     if !overture_base::options().debug_link {
         let _ = std::fs::remove_file(&obj_path);
+        for p in &extra_paths {
+            let _ = std::fs::remove_file(p);
+        }
     }
     Ok(exe)
 }

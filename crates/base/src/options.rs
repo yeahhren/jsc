@@ -123,6 +123,7 @@ define_options! {
     tier_threads: Option<usize> = None, "tier.threads", "Background compiler threads";
     tier_opt: String = "speed".to_string(), "tier.opt", "Optimization level of the hot-code compiler (none, speed, speed_and_size)";
     tier_regalloc: String = "backtracking".to_string(), "tier.regalloc", "Register allocator of the hot-code compiler (backtracking, single_pass)";
+    jit_backend: String = "cranelift".to_string(), "jit.backend", "Code generator of the hot-code compiler (cranelift, b3)";
     regex_jit: bool = true, "regex.jit", "Compile hot regular expressions to native code";
     regex_jit_hot: usize = 8, "regex.jit-hot", "Executions of a regular expression before it is compiled to native code";
     regex_jit_work: usize = 2048, "regex.jit-work", "Interpreter steps per program instruction a regular expression must spend before it is compiled to native code";
@@ -213,6 +214,7 @@ define_options! {
     build_compact_opt: bool = false, "build.compact-opt", "Run the optimizing code generator passes on compact functions";
     build_merge_returns: bool = true, "build.merge-returns", "Share one function epilogue between all returns of compact functions";
     build_near_calls: bool = true, "build.near-calls", "Call runtime helpers with direct relative calls in built executables";
+    build_backend: String = "cranelift".to_string(), "build.backend", "Code generator for native functions in built executables (cranelift, b3)";
     build_aot: bool = false, "build.aot", "Ahead-of-time only: no eval or new Function and no in-process native tier (same as runtime.eval=off and runtime.jit=off)";
 
     runtime_features: Vec<String> = Vec::new(), "runtime.features", "Runtime modules to link even when the program does not use them (tls, sqlite, compress, password, pubcrypto, ffi, wasm, bundler, intl or ui, separated by +)";
