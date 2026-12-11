@@ -1087,7 +1087,7 @@ pub unsafe extern "C" fn ov_f_forof_arr(vm: *mut Vm, base: *mut Value) -> u32 {
 }
 
 unsafe fn generic_step(vm: &mut Vm, base: *mut Value) -> JsResult<Option<Value>> {
-    match crate::generator::step_fast(vm, &*base, &*base.add(1)).or_else(|| crate::builtins::array::step_fast(vm, &*base, &*base.add(1))).or_else(|| crate::builtins::string::step_fast(&*base, &*base.add(1))) {
+    match crate::generator::step_fast(vm, &*base, &*base.add(1)).or_else(|| crate::builtins::array::step_fast(vm, &*base, &*base.add(1))).or_else(|| crate::builtins::string::step_fast(&*base, &*base.add(1))).or_else(|| crate::builtins::regexp_step_fast(vm, &*base, &*base.add(1))) {
         Some(r) => r,
         None if matches!((&*base.add(1)).view(), View::Obj(f) if crate::builtins::collections::is_collection_next(vm, f)) => {
             match crate::builtins::collections::iter_step(vm, &*base) {

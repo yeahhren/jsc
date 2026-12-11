@@ -128,31 +128,67 @@ fn symbol_match_all(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value
     Ok(Value::Obj(Obj::new(Some(proto), Class::Host(Box::new(state)))))
 }
 
-fn match_iter_next(vm: &mut Vm, this: &Value) -> JsResult<Value> {
-    let Some((matcher, input, global, unicode, done)) =
-        host_state::<MatchIter, _>(this, |s| (s.matcher.clone(), s.input.clone(), s.global, s.unicode, s.done))
-    else {
-        return vm.type_error("next method called on incompatible receiver");
-    };
+thread_local! {
+    static MATCH_NEXT: std::cell::Cell<Option<Obj>> = const { std::cell::Cell::new(None) };
+}
+
+fn match_step(vm: &mut Vm, this: &Value) -> Option<JsResult<Option<Value>>> {
+    let (matcher, input, global, unicode, done) =
+        host_state::<MatchIter, _>(this, |s| (s.matcher, s.input.clone(), s.global, s.unicode, s.done))?;
     if done {
-        return Ok(vm.create_iter_result(Value::Undefined, true));
+        return Some(Ok(None));
     }
     let finish = |this: &Value| {
         host_state::<MatchIter, _>(this, |s| s.done = true);
     };
-    let result = regexp_exec(vm, &matcher, &input)?;
-    if result.is_null() {
-        finish(this);
-        return Ok(vm.create_iter_result(Value::Undefined, true));
+    let step = (|| {
+        let fast = super::fast_run(vm, &matcher, &input, |vm, p, f, caps| (super::build_match_parts(vm, p, f, &input, caps), caps[0] == caps[1]));
+        let (result, empty) = match fast {
+            Some(None) => {
+                finish(this);
+                return Ok(None);
+            }
+            Some(Some((r, empty))) => (r?, Some(empty)),
+            None => {
+                let r = regexp_exec(vm, &matcher, &input)?;
+                if r.is_null() {
+                    finish(this);
+                    return Ok(None);
+                }
+                (r, None)
+            }
+        };
+        if !global {
+            finish(this);
+            return Ok(Some(result));
+        }
+        let empty = match empty {
+            Some(e) => e,
+            None => match_string(vm, &result)?.is_empty(),
+        };
+        if empty {
+            bump_last_index(vm, &matcher, &input, unicode)?;
+        }
+        Ok(Some(result))
+    })();
+    Some(step)
+}
+
+pub fn step_fast(vm: &mut Vm, iter: &Value, next_fn: &Value) -> Option<JsResult<Option<Value>>> {
+    let View::Obj(nf) = next_fn.view() else { return None };
+    if !MATCH_NEXT.with(|c| c.get()).is_some_and(|g| g.ptr_eq(nf)) {
+        return None;
     }
-    if !global {
-        finish(this);
-        return Ok(vm.create_iter_result(result, false));
+    match_step(vm, iter)
+}
+
+fn match_iter_next(vm: &mut Vm, this: &Value) -> JsResult<Value> {
+    match match_step(vm, this) {
+        None => vm.type_error("next method called on incompatible receiver"),
+        Some(Ok(None)) => Ok(vm.create_iter_result(Value::Undefined, true)),
+        Some(Ok(Some(v))) => Ok(vm.create_iter_result(v, false)),
+        Some(Err(e)) => Err(e),
     }
-    if match_string(vm, &result)?.is_empty() {
-        bump_last_index(vm, &matcher, &input, unicode)?;
-    }
-    Ok(vm.create_iter_result(result, false))
 }
 
 fn symbol_replace(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
@@ -318,22 +354,21 @@ fn fast_match(vm: &mut Vm, rx: &Obj, s: &JsStr, c: &Compiled) -> JsResult<Value>
     set_last_index(vm, rx, 0.0)?;
     let units = s.repr();
     let unicode = c.flags.is_unicode();
-    let mut li = 0usize;
+    let n = c.program.group_count * 2;
     let mut caps = take_caps();
-    let mut last = Vec::new();
+    caps.clear();
+    caps.resize(n, UNSET);
+    let mut last = vec![UNSET; n];
     let mut matches = Vec::new();
-    while li <= units.len() {
-        let start = if unicode { unicode_start_r(units, li) } else { li };
-        if !c.program.exec_repr(units, start, c.flags.sticky, &mut caps) {
-            break;
-        }
-        li = caps[1];
-        matches.push(Value::Str(s.slice(caps[0], caps[1])));
-        if caps[0] == caps[1] {
+    c.program.exec_each_repr(units, 0, c.flags.sticky, &mut caps, |m| {
+        matches.push(Value::Str(s.slice(m[0], m[1])));
+        last.copy_from_slice(m);
+        let mut li = m[1];
+        if m[0] == m[1] {
             li = advance_index(s, li as f64, unicode) as usize;
         }
-        std::mem::swap(&mut last, &mut caps);
-    }
+        Some(if unicode { unicode_start_r(units, li) } else { li })
+    });
     recycle_caps(caps);
     set_last_index(vm, rx, 0.0)?;
     if matches.is_empty() {
@@ -365,29 +400,24 @@ fn fast_replace(vm: &mut Vm, rx: &Obj, s: &JsStr, c: &Compiled, replace: &Value,
     let stride = c.program.group_count * 2;
     let mut found: Vec<usize> = Vec::new();
     let mut caps = take_caps();
-    loop {
-        let index = if use_last { li } else { 0 };
-        if index > len {
-            li = 0;
-            break;
-        }
-        let start = if use_last && unicode { unicode_start_r(units, index) } else { index };
-        if !c.program.exec_repr(units, start, sticky, &mut caps) {
-            li = 0;
-            break;
-        }
-        li = caps[1];
-        found.extend_from_slice(&caps);
+    caps.clear();
+    caps.resize(stride, UNSET);
+    let start = if use_last && unicode { unicode_start_r(units, li) } else { li };
+    c.program.exec_each_repr(units, start, sticky, &mut caps, |m| {
+        found.extend_from_slice(m);
         if !global {
-            break;
+            return None;
         }
-        if caps[0] == caps[1] {
-            li = advance_index(s, li as f64, unicode) as usize;
+        let mut next = m[1];
+        if m[0] == m[1] {
+            next = advance_index(s, next as f64, unicode) as usize;
         }
-    }
+        Some(if unicode { unicode_start_r(units, next) } else { next })
+    });
     recycle_caps(caps);
     if use_last {
-        set_last_index(vm, rx, li as f64)?;
+        let end = if global { 0 } else { found.get(1).copied().unwrap_or(0) };
+        set_last_index(vm, rx, end as f64)?;
     }
     if found.is_empty() {
         return Ok(Value::Str(s.clone()));
@@ -513,9 +543,12 @@ fn fast_split(vm: &mut Vm, s: &JsStr, c: &Compiled, lim: u32) -> JsResult<Value>
     let units = s.repr();
     let size = units.len();
     let unicode = c.flags.is_unicode();
+    let n = c.program.group_count * 2;
     let mut caps = take_caps();
+    caps.clear();
+    caps.resize(n, UNSET);
     if size == 0 {
-        if c.program.exec_repr(units, 0, true, &mut caps) {
+        if c.program.exec_repr_in(units, 0, true, &mut caps) {
             legacy::record_enabled(vm, s, &caps);
         } else {
             parts.push(Value::Str(s.clone()));
@@ -523,38 +556,37 @@ fn fast_split(vm: &mut Vm, s: &JsStr, c: &Compiled, lim: u32) -> JsResult<Value>
         recycle_caps(caps);
         return Ok(Value::Obj(vm.new_array(parts)));
     }
-    let mut last: Vec<usize> = Vec::new();
-    let (mut p, mut q) = (0usize, 0usize);
-    while q < size {
-        if !c.program.exec_repr(units, q, false, &mut caps) || caps[0] >= size {
-            break;
+    let mut last = vec![UNSET; n];
+    let mut have_last = false;
+    let mut p = 0usize;
+    c.program.exec_each_repr(units, 0, false, &mut caps, |m| {
+        if m[0] >= size {
+            return None;
         }
-        q = caps[0];
-        let e = caps[1].min(size);
-        last.clone_from(&caps);
+        let q = m[0];
+        let e = m[1].min(size);
+        last.copy_from_slice(m);
+        have_last = true;
         if e == p {
-            q = advance_index(s, q as f64, unicode) as usize;
-            continue;
+            let nq = advance_index(s, q as f64, unicode) as usize;
+            return (nq < size).then_some(nq);
         }
         parts.push(Value::Str(s.slice(p, q)));
         if parts.len() as u32 == lim {
-            break;
+            return None;
         }
         p = e;
-        for g in 1..caps.len() / 2 {
-            let (a, b) = (caps[2 * g], caps[2 * g + 1]);
+        for g in 1..m.len() / 2 {
+            let (a, b) = (m[2 * g], m[2 * g + 1]);
             parts.push(if a == UNSET || b == UNSET { Value::Undefined } else { Value::Str(s.slice(a, b)) });
             if parts.len() as u32 == lim {
-                break;
+                return None;
             }
         }
-        if parts.len() as u32 == lim {
-            break;
-        }
-        q = p;
-    }
+        (p < size).then_some(p)
+    });
     recycle_caps(caps);
-    if !last.is_empty() {
+    if have_last {
         legacy::record_enabled(vm, s, &last);
     }
     if (parts.len() as u32) < lim {
@@ -564,7 +596,12 @@ fn fast_split(vm: &mut Vm, s: &JsStr, c: &Compiled, lim: u32) -> JsResult<Value>
 }
 
 pub fn init(vm: &mut Vm, proto: &Obj) {
-    define_iterator_proto(vm, "RegExpStringIterator.prototype", "RegExp String Iterator", match_iter_next);
+    let it_proto = define_iterator_proto(vm, "RegExpStringIterator.prototype", "RegExp String Iterator", match_iter_next);
+    if let Some(crate::property::Slot::Data(v)) = it_proto.get_own(&PropKey::name("next")).map(|p| p.into_slot()) {
+        if let View::Obj(f) = v.view() {
+            MATCH_NEXT.with(|c| c.set(Some(*f)));
+        }
+    }
     let methods: [(&str, PropKey, u32, fn(&mut Vm, &Value, &[Value]) -> JsResult<Value>); 5] = [
         ("[Symbol.match]", PropKey::Sym(vm.sym.match_.clone()), 1, symbol_match),
         ("[Symbol.matchAll]", PropKey::Sym(vm.sym.match_all.clone()), 1, symbol_match_all),

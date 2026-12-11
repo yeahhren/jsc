@@ -1,5 +1,5 @@
 use crate::value::View;
-use super::regexp_parts;
+use super::{pristine_flags, regexp_flags, regexp_parts};
 use crate::object::Obj;
 use crate::property::{Prop, PropKey, CONFIGURABLE};
 use crate::value::{JsResult, Value};
@@ -52,8 +52,8 @@ fn flag_getter(vm: &mut Vm, this: &Value, name: &str, pick: fn(&crate::regexp::F
     let View::Obj(o) = this.view() else {
         return vm.type_error(&format!("RegExp.prototype.{name} getter called on non-object"));
     };
-    match regexp_parts(o) {
-        Some(c) => Ok(Value::Bool(pick(&c.flags))),
+    match regexp_flags(o) {
+        Some(f) => Ok(Value::Bool(pick(&f))),
         None => {
             let is_proto = vm.intr.protos.get("RegExp.prototype").is_some_and(|p| p.ptr_eq(o));
             if is_proto {
@@ -88,6 +88,9 @@ pub fn init(vm: &mut Vm, ctor: &Obj, proto: &Obj) {
         let View::Obj(o) = this.view() else {
             return vm.type_error("RegExp.prototype.flags getter called on non-object");
         };
+        if let Some(f) = pristine_flags(vm, o) {
+            return Ok(Value::Str(super::flag_string(&f)));
+        }
         let mut out = String::new();
         for (name, c) in [
             ("hasIndices", 'd'),

@@ -25,7 +25,9 @@ pub fn record(vm: &mut Vm, o: &Obj, input: &JsStr, caps: &[usize]) {
 
 pub fn record_enabled(vm: &mut Vm, input: &JsStr, caps: &[usize]) {
     if let LegacyRegExp::Matched { input: i, caps: c } = &mut vm.intr.legacy_regexp {
-        *i = input.clone();
+        if !i.ptr_eq(input) {
+            *i = input.clone();
+        }
         c.clear();
         c.extend_from_slice(caps);
         return;

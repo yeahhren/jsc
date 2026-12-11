@@ -60,6 +60,9 @@ impl Vm {
         if let Some(r) = crate::builtins::string::step_fast(&rec.iter, &rec.next) {
             return r;
         }
+        if let Some(r) = crate::builtins::regexp_step_fast(self, &rec.iter, &rec.next) {
+            return r;
+        }
         let r = self.call(&rec.next, &rec.iter, &[])?;
         let View::Obj(ro) = (&r).view() else {
             return self.type_error("Iterator result is not an object");
