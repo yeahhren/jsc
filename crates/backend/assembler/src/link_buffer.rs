@@ -1,0 +1,402 @@
+// Ported from JavaScriptCore assembler/LinkBuffer.h and LinkBuffer.cpp, BSD-2-Clause, Copyright Apple Inc.
+
+use std::marker::PhantomData;
+
+use crate::abstract_masm::{Call, ConvertibleLoadLabel, DataLabel32, DataLabelCompact, DataLabelPtr, Jump, JumpList, Label, PatchableJump};
+use crate::buffer::AssemblerLabel;
+use crate::code_location::{
+    CodeLocationCall, CodeLocationConvertibleLoad, CodeLocationDataLabel32, CodeLocationDataLabelCompact, CodeLocationDataLabelPtr,
+    CodeLocationLabel, CodeLocationNearCall, CodePtr, MacroAssemblerCodeRef, NearCallMode,
+};
+use crate::executable::{flush_instruction_cache, ExecutableMemory};
+use crate::relocation::{
+    LinkFailure, LinkedSite, LocalFixup, ObjectRelocationKind, RelocatableCode, Relocation, RelocationKind, Symbol,
+};
+
+#[derive(Clone, Debug, Default)]
+pub struct LinkedCode {
+    pub bytes: Vec<u8>,
+    pub shifts: Vec<(u32, u32)>,
+}
+
+impl LinkedCode {
+    pub fn apply_offset(&self, offset: u32) -> u32 {
+        if self.shifts.is_empty() {
+            return offset;
+        }
+        let idx = self.shifts.partition_point(|&(from, _)| from <= offset);
+        if idx == 0 {
+            offset
+        } else {
+            offset - self.shifts[idx - 1].1
+        }
+    }
+}
+
+pub trait LinkableMacroAssembler {
+    fn take_linked_code(&mut self) -> LinkedCode;
+
+    unsafe fn link_jump_raw(code: *mut u8, jump: Jump, target: *const u8);
+
+    unsafe fn link_call_raw(code: *mut u8, call: Call, target: *const u8);
+
+    unsafe fn link_pointer_raw(code: *mut u8, label: AssemblerLabel, value: usize);
+
+    fn call_object_relocations(call: Call, out: &mut Vec<(u32, ObjectRelocationKind)>);
+
+    fn jump_object_relocations(jump: Jump, out: &mut Vec<(u32, ObjectRelocationKind)>);
+
+    fn pointer_object_relocation(label: AssemblerLabel) -> (u32, ObjectRelocationKind);
+
+    fn relocation_size_of(kind: RelocationKind) -> u32;
+
+    fn apply_relocation_in(kind: RelocationKind, code: &mut [u8], site: usize, target: usize) -> bool;
+
+    fn relocation_object_kinds(kind: RelocationKind, site: u32, out: &mut Vec<(u32, ObjectRelocationKind)>);
+
+    fn near_call_return_offset(call: Call) -> u32 {
+        call.label.offset()
+    }
+}
+
+enum Mode {
+    Jit,
+    Object { storage: Vec<u8>, records: ObjectRecords },
+}
+
+#[derive(Default)]
+struct ObjectRecords {
+    relocations: Vec<Relocation>,
+    local_fixups: Vec<LocalFixup>,
+    linked_sites: Vec<LinkedSite>,
+}
+
+pub struct LinkBuffer<M: LinkableMacroAssembler> {
+    code: *mut u8,
+    size: usize,
+    shifts: LinkedCode,
+    mode: Mode,
+    did_finalize: bool,
+    has_process_address: bool,
+    has_branch_out_of_reach: bool,
+    _marker: PhantomData<M>,
+}
+
+impl<M: LinkableMacroAssembler> LinkBuffer<M> {
+    pub fn new_jit(masm: &mut M, memory: &mut ExecutableMemory, offset: usize) -> Result<Self, LinkFailure> {
+        let linked = masm.take_linked_code();
+        let writable = memory.writable().ok_or(LinkFailure::OutOfMemory)?;
+        if offset + linked.bytes.len() > writable.len() {
+            return Err(LinkFailure::OutOfMemory);
+        }
+        let dest = &mut writable[offset..offset + linked.bytes.len()];
+        dest.copy_from_slice(&linked.bytes);
+        let code = dest.as_mut_ptr();
+        Ok(Self::from_parts(code, linked, Mode::Jit))
+    }
+
+    pub unsafe fn new_into(masm: &mut M, dest: *mut u8, capacity: usize) -> Result<Self, LinkFailure> {
+        let linked = masm.take_linked_code();
+        if linked.bytes.len() > capacity {
+            return Err(LinkFailure::OutOfMemory);
+        }
+        std::ptr::copy_nonoverlapping(linked.bytes.as_ptr(), dest, linked.bytes.len());
+        Ok(Self::from_parts(dest, linked, Mode::Jit))
+    }
+
+    pub fn new_object(masm: &mut M) -> Self {
+        let mut linked = masm.take_linked_code();
+        let mut storage = std::mem::take(&mut linked.bytes);
+        let code = storage.as_mut_ptr();
+        let size = storage.len();
+        let mut lb = Self::from_parts(code, linked, Mode::Object { storage: Vec::new(), records: ObjectRecords::default() });
+        lb.size = size;
+        if let Mode::Object { storage: s, .. } = &mut lb.mode {
+            *s = storage;
+            lb.code = s.as_mut_ptr();
+        }
+        lb
+    }
+
+    fn from_parts(code: *mut u8, linked: LinkedCode, mode: Mode) -> Self {
+        let size = linked.bytes.len();
+        LinkBuffer {
+            code,
+            size,
+            shifts: LinkedCode { bytes: Vec::new(), shifts: linked.shifts },
+            mode,
+            did_finalize: false,
+            has_process_address: false,
+            has_branch_out_of_reach: false,
+            _marker: PhantomData,
+        }
+    }
+
+    pub fn is_object(&self) -> bool {
+        matches!(self.mode, Mode::Object { .. })
+    }
+
+    pub fn did_fail_to_allocate(&self) -> bool {
+        self.code.is_null()
+    }
+
+    pub fn is_valid(&self) -> bool {
+        !self.did_fail_to_allocate()
+    }
+
+    pub fn size(&self) -> usize {
+        self.size
+    }
+
+    pub fn code(&self) -> *mut u8 {
+        self.code
+    }
+
+    pub fn code_bytes(&self) -> &[u8] {
+        unsafe { std::slice::from_raw_parts(self.code, self.size) }
+    }
+
+    fn code_bytes_mut(&mut self) -> &mut [u8] {
+        unsafe { std::slice::from_raw_parts_mut(self.code, self.size) }
+    }
+
+    pub fn has_process_address(&self) -> bool {
+        self.has_process_address
+    }
+
+    pub fn has_branch_out_of_reach(&self) -> bool {
+        self.has_branch_out_of_reach
+    }
+
+    fn apply_offset(&self, label: AssemblerLabel) -> AssemblerLabel {
+        AssemblerLabel::new(self.shifts.apply_offset(label.offset()))
+    }
+
+    fn apply_jump(&self, mut jump: Jump) -> Jump {
+        jump.label = self.apply_offset(jump.label);
+        jump
+    }
+
+    fn apply_call(&self, mut call: Call) -> Call {
+        call.label = self.apply_offset(call.label);
+        call
+    }
+
+    fn note_process_address(&mut self) {
+        self.has_process_address = true;
+        assert!(!self.is_object(), "process address linked into relocatable code");
+    }
+
+    fn records(&mut self) -> &mut ObjectRecords {
+        match &mut self.mode {
+            Mode::Object { records, .. } => records,
+            Mode::Jit => panic!("symbol links need an object-mode LinkBuffer"),
+        }
+    }
+
+    pub fn link_call(&mut self, call: Call, function: CodePtr) {
+        debug_assert!(call.is_flag_set(Call::LINKABLE));
+        self.note_process_address();
+        let call = self.apply_call(call);
+        unsafe { M::link_call_raw(self.code, call, function.data_location()) }
+    }
+
+    pub fn link_call_to_label(&mut self, call: Call, label: CodeLocationLabel) {
+        self.link_call(call, label.code_ptr());
+    }
+
+    pub fn link_jump(&mut self, jump: Jump, label: CodeLocationLabel) {
+        self.note_process_address();
+        let jump = self.apply_jump(jump);
+        unsafe { M::link_jump_raw(self.code, jump, label.data_location()) }
+    }
+
+    pub fn link_jump_list(&mut self, list: &JumpList, label: CodeLocationLabel) {
+        for j in list.jumps() {
+            self.link_jump(*j, label);
+        }
+    }
+
+    pub fn link_jump_to_local(&mut self, jump: Jump, label: Label) {
+        let jump = self.apply_jump(jump);
+        let target = self.apply_offset(label.label).offset() as usize;
+        unsafe { M::link_jump_raw(self.code, jump, self.code.add(target)) }
+    }
+
+    pub fn link_call_to_local(&mut self, call: Call, label: Label) {
+        let call = self.apply_call(call);
+        let target = self.apply_offset(label.label).offset() as usize;
+        if call.is_flag_set(Call::NEAR) {
+            unsafe { M::link_call_raw(self.code, call, self.code.add(target)) }
+        } else {
+            let (offset, kind) = M::pointer_object_relocation(call.label);
+            self.record_local_pointer(offset, kind, target as u32);
+            unsafe { M::link_call_raw(self.code, call, self.code.add(target)) }
+        }
+    }
+
+    fn record_local_pointer(&mut self, offset: u32, kind: ObjectRelocationKind, target_offset: u32) {
+        if let Mode::Object { records, .. } = &mut self.mode {
+            records.local_fixups.push(LocalFixup { offset, kind, target_offset });
+        }
+    }
+
+    pub fn patch(&mut self, label: DataLabelPtr, value: usize) {
+        self.note_process_address();
+        let target = self.apply_offset(label.label);
+        unsafe { M::link_pointer_raw(self.code, target, value) }
+    }
+
+    pub fn patch_with_label(&mut self, label: DataLabelPtr, value: Label) {
+        let target = self.apply_offset(label.label);
+        let to = self.apply_offset(value.label).offset();
+        let (offset, kind) = M::pointer_object_relocation(target);
+        self.record_local_pointer(offset, kind, to);
+        let address = self.code as usize + to as usize;
+        unsafe { M::link_pointer_raw(self.code, target, address) }
+    }
+
+    pub fn link_call_to_symbol(&mut self, call: Call, symbol: Symbol, addend: i64) {
+        let call = self.apply_call(call);
+        let mut sites = Vec::new();
+        M::call_object_relocations(call, &mut sites);
+        let records = self.records();
+        for (offset, kind) in sites {
+            records.relocations.push(Relocation { offset, kind, symbol, addend });
+        }
+    }
+
+    pub fn link_jump_to_symbol(&mut self, jump: Jump, symbol: Symbol, addend: i64) {
+        let jump = self.apply_jump(jump);
+        let mut sites = Vec::new();
+        M::jump_object_relocations(jump, &mut sites);
+        let records = self.records();
+        for (offset, kind) in sites {
+            records.relocations.push(Relocation { offset, kind, symbol, addend });
+        }
+    }
+
+    pub fn patch_with_symbol(&mut self, label: DataLabelPtr, symbol: Symbol, addend: i64) {
+        let target = self.apply_offset(label.label);
+        let (offset, kind) = M::pointer_object_relocation(target);
+        self.records().relocations.push(Relocation { offset, kind, symbol, addend });
+    }
+
+    pub fn link_relocation_to_symbol(&mut self, site: Label, kind: RelocationKind, symbol: Symbol, addend: i64) {
+        let site = self.apply_offset(site.label).offset();
+        let mut sites = Vec::new();
+        M::relocation_object_kinds(kind, site, &mut sites);
+        let records = self.records();
+        for (offset, kind) in sites {
+            records.relocations.push(Relocation { offset, kind, symbol, addend });
+        }
+    }
+
+    pub fn record_relocation(&mut self, offset: u32, kind: ObjectRelocationKind, symbol: Symbol, addend: i64) {
+        self.records().relocations.push(Relocation { offset, kind, symbol, addend });
+    }
+
+    #[must_use]
+    pub fn link(&mut self, site: Label, kind: RelocationKind, target: Label) -> bool {
+        let site = self.apply_offset(site.label).offset() as usize;
+        let target = self.apply_offset(target.label).offset() as usize;
+        let ok = M::apply_relocation_in(kind, self.code_bytes_mut(), site, target);
+        if !ok {
+            self.has_branch_out_of_reach = true;
+            return false;
+        }
+        if let Mode::Object { records, .. } = &mut self.mode {
+            records.linked_sites.push(LinkedSite { offset: site as u32, target: target as u32, kind });
+        }
+        true
+    }
+
+    pub fn entrypoint(&self) -> CodeLocationLabel {
+        CodeLocationLabel::new(self.code)
+    }
+
+    fn location(&self, label: AssemblerLabel) -> *const u8 {
+        unsafe { self.code.add(self.apply_offset(label).offset() as usize) }
+    }
+
+    pub fn location_of_call(&self, call: Call) -> CodeLocationCall {
+        CodeLocationCall::new(self.location(call.label))
+    }
+
+    pub fn location_of_near_call(&self, call: Call) -> (CodeLocationNearCall, NearCallMode) {
+        let mode = if call.is_flag_set(Call::TAIL) { NearCallMode::Tail } else { NearCallMode::Regular };
+        (CodeLocationNearCall::new(self.location(call.label)), mode)
+    }
+
+    pub fn location_of_patchable_jump(&self, jump: PatchableJump) -> CodeLocationLabel {
+        CodeLocationLabel::new(self.location(jump.jump.label))
+    }
+
+    pub fn location_of(&self, label: Label) -> CodeLocationLabel {
+        CodeLocationLabel::new(self.location(label.label))
+    }
+
+    pub fn location_of_data_label_ptr(&self, label: DataLabelPtr) -> CodeLocationDataLabelPtr {
+        CodeLocationDataLabelPtr::new(self.location(label.label))
+    }
+
+    pub fn location_of_data_label32(&self, label: DataLabel32) -> CodeLocationDataLabel32 {
+        CodeLocationDataLabel32::new(self.location(label.label))
+    }
+
+    pub fn location_of_data_label_compact(&self, label: DataLabelCompact) -> CodeLocationDataLabelCompact {
+        CodeLocationDataLabelCompact::new(self.location(label.label))
+    }
+
+    pub fn location_of_convertible_load(&self, label: ConvertibleLoadLabel) -> CodeLocationConvertibleLoad {
+        CodeLocationConvertibleLoad::new(self.location(label.label))
+    }
+
+    pub fn return_address_offset(&self, call: Call) -> u32 {
+        M::near_call_return_offset(self.apply_call(call))
+    }
+
+    pub fn offset_of(&self, label: Label) -> u32 {
+        self.apply_offset(label.label).offset()
+    }
+
+    pub fn offset_of_patchable_jump(&self, jump: PatchableJump) -> u32 {
+        self.apply_offset(jump.jump.label).offset()
+    }
+
+    pub fn offset_of_assembler_label(&self, label: AssemblerLabel) -> u32 {
+        self.apply_offset(label).offset()
+    }
+
+    pub fn trampoline_at(&self, label: Label) -> CodePtr {
+        CodePtr::from_ptr(self.location(label.label))
+    }
+
+    pub fn finalize_code(mut self) -> MacroAssemblerCodeRef {
+        assert!(!self.is_object());
+        self.did_finalize = true;
+        flush_instruction_cache(self.code, self.size);
+        MacroAssemblerCodeRef { code: CodePtr::from_ptr(self.code), size: self.size }
+    }
+
+    pub fn finalize_code_without_disassembly(self, _name: &str) -> MacroAssemblerCodeRef {
+        self.finalize_code()
+    }
+
+    pub fn finalize_object(mut self) -> RelocatableCode {
+        self.did_finalize = true;
+        let size = self.size;
+        match std::mem::replace(&mut self.mode, Mode::Jit) {
+            Mode::Object { mut storage, records } => {
+                storage.truncate(size);
+                RelocatableCode {
+                    bytes: storage,
+                    relocations: records.relocations,
+                    local_fixups: records.local_fixups,
+                    linked_sites: records.linked_sites,
+                }
+            }
+            Mode::Jit => panic!("finalize_object on a JIT LinkBuffer"),
+        }
+    }
+}

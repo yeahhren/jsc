@@ -10,7 +10,7 @@ use crate::abstract_masm::{
 };
 use crate::buffer::AssemblerLabel;
 use crate::cpu::CpuFeatures;
-use crate::relocation::{PCRelativeReach, RelocationKind};
+use crate::relocation::{ObjectRelocationKind, PCRelativeReach, RelocationKind};
 
 type R = RegisterID;
 type F = XMMRegisterID;
@@ -3242,5 +3242,64 @@ impl MacroAssemblerX86_64 {
 
     pub fn jump_list_link(&mut self, list: &JumpList) {
         list.link(self);
+    }
+}
+
+impl crate::link_buffer::LinkableMacroAssembler for MacroAssemblerX86_64 {
+    fn take_linked_code(&mut self) -> crate::link_buffer::LinkedCode {
+        crate::link_buffer::LinkedCode { bytes: self.assembler.take_code(), shifts: Vec::new() }
+    }
+
+    unsafe fn link_jump_raw(code: *mut u8, jump: Jump, target: *const u8) {
+        X86Assembler::link_jump_raw(code, jump.label, target);
+    }
+
+    unsafe fn link_call_raw(code: *mut u8, call: Call, target: *const u8) {
+        Self::link_call(code, call, target);
+    }
+
+    unsafe fn link_pointer_raw(code: *mut u8, label: AssemblerLabel, value: usize) {
+        X86Assembler::link_pointer_raw(code, label, value);
+    }
+
+    fn call_object_relocations(call: Call, out: &mut Vec<(u32, ObjectRelocationKind)>) {
+        if call.is_flag_set(Call::NEAR) {
+            out.push((call.label.offset() - 4, ObjectRelocationKind::X86Rel32));
+        } else {
+            out.push((call.label.offset() - REPATCH_OFFSET_CALL_R11 as u32 - 8, ObjectRelocationKind::X86Abs64));
+        }
+    }
+
+    fn jump_object_relocations(jump: Jump, out: &mut Vec<(u32, ObjectRelocationKind)>) {
+        out.push((jump.label.offset() - 4, ObjectRelocationKind::X86Rel32));
+    }
+
+    fn pointer_object_relocation(label: AssemblerLabel) -> (u32, ObjectRelocationKind) {
+        (label.offset() - 8, ObjectRelocationKind::X86Abs64)
+    }
+
+    fn relocation_size_of(kind: RelocationKind) -> u32 {
+        Self::relocation_size(kind)
+    }
+
+    fn apply_relocation_in(kind: RelocationKind, code: &mut [u8], site: usize, target: usize) -> bool {
+        Self::apply_relocation(kind, code, site, target)
+    }
+
+    fn relocation_object_kinds(kind: RelocationKind, site: u32, out: &mut Vec<(u32, ObjectRelocationKind)>) {
+        let size = Self::relocation_size(kind);
+        match kind {
+            RelocationKind::Call
+            | RelocationKind::Jump
+            | RelocationKind::ConditionalJump
+            | RelocationKind::AddressNear
+            | RelocationKind::AddressFar
+            | RelocationKind::Load64 => out.push((site + size - 4, ObjectRelocationKind::X86RipRelative32)),
+            RelocationKind::InstanceOffset | RelocationKind::Number32 | RelocationKind::InstanceAccess | RelocationKind::NumberWord => {
+                out.push((site + size - 4, ObjectRelocationKind::Abs32))
+            }
+            RelocationKind::Distance32 => out.push((site, ObjectRelocationKind::X86Rel32)),
+            _ => panic!("relocation kind cannot reference a symbol on x86-64"),
+        }
     }
 }
