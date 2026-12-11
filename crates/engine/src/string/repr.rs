@@ -225,10 +225,24 @@ impl<'a> Repr<'a> {
                 if !narrow_ok(b) {
                     return None;
                 }
+                let mut st = [0u8; 32];
+                if n <= 32 {
+                    for (d, &u) in st.iter_mut().zip(b) {
+                        *d = u as u8;
+                    }
+                    return find_bytes(a, &st[..n], from);
+                }
                 let nb: Vec<u8> = b.iter().map(|&u| u as u8).collect();
                 find_bytes(a, &nb, from)
             }
             (Repr::W(a), Repr::L(b)) => {
+                let mut st = [0u16; 32];
+                if n <= 32 {
+                    for (d, &u) in st.iter_mut().zip(b) {
+                        *d = u as u16;
+                    }
+                    return crate::regexp::find_text(a, &st[..n], from);
+                }
                 let nw: Vec<u16> = b.iter().map(|&u| u as u16).collect();
                 crate::regexp::find_text(a, &nw, from)
             }
