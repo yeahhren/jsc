@@ -52,75 +52,41 @@ fn fix_ssa_locally(proc: &mut Procedure, values_to_delete: &mut HashSet<ValueId>
     false
 }
 
-struct VariableLiveness {
-    live_at_head: HashMap<VariableId, Vec<bool>>,
-}
-
-impl VariableLiveness {
-    fn compute(proc: &Procedure) -> VariableLiveness {
-        let n = proc.num_block_slots();
-        let mut upward_exposed: HashMap<VariableId, Vec<BlockId>> = HashMap::new();
-        let mut defines: HashMap<VariableId, Vec<bool>> = HashMap::new();
-        for &block in proc.block_order() {
-            let mut defined_here: HashSet<VariableId> = HashSet::new();
-            for &v in &proc.block(block).values {
-                match proc.opcode(v) {
-                    Get => {
-                        let var = proc.value(v).variable();
-                        if !defined_here.contains(&var) {
-                            let list = upward_exposed.entry(var).or_default();
-                            if list.last() != Some(&block) {
-                                list.push(block);
-                            }
+fn fix_ssa_globally(proc: &mut Procedure) {
+    let dominators = proc.dominators();
+    let n = proc.num_block_slots();
+    let mut upward_exposed: HashMap<VariableId, Vec<BlockId>> = HashMap::new();
+    for &block in proc.block_order() {
+        let mut defined_here: HashSet<VariableId> = HashSet::new();
+        for &v in &proc.block(block).values {
+            match proc.opcode(v) {
+                Get => {
+                    let var = proc.value(v).variable();
+                    if !defined_here.contains(&var) {
+                        let list = upward_exposed.entry(var).or_default();
+                        if list.last() != Some(&block) {
+                            list.push(block);
                         }
                     }
-                    Set => {
-                        let var = proc.value(v).variable();
-                        defined_here.insert(var);
-                        defines.entry(var).or_insert_with(|| vec![false; n])[block.index()] = true;
-                    }
-                    _ => {}
                 }
+                Set => {
+                    defined_here.insert(proc.value(v).variable());
+                }
+                _ => {}
             }
         }
-        let mut live_at_head = HashMap::new();
-        for (var, blocks) in upward_exposed {
-            let defs = defines.get(&var);
-            let mut live = vec![false; n];
-            let mut worklist = blocks.clone();
-            for b in &blocks {
-                live[b.index()] = true;
-            }
-            while let Some(b) = worklist.pop() {
-                for &p in &proc.block(b).predecessors {
-                    if live[p.index()] || defs.map_or(false, |d| d[p.index()]) {
-                        continue;
-                    }
-                    live[p.index()] = true;
-                    worklist.push(p);
-                }
-            }
-            live_at_head.insert(var, live);
-        }
-        VariableLiveness { live_at_head }
     }
-    fn is_live_at_head(&self, var: VariableId, block: BlockId) -> bool {
-        self.live_at_head.get(&var).map_or(false, |l| l[block.index()])
-    }
-}
-
-fn fix_ssa_globally(proc: &mut Procedure) {
-    let liveness = VariableLiveness::compute(proc);
-    let dominators = proc.dominators();
+    let mut live = vec![false; n];
+    let mut defined = vec![false; n];
+    let mut touched: Vec<usize> = Vec::new();
+    let mut live_worklist: Vec<BlockId> = Vec::new();
     let variables: Vec<VariableId> = proc.variables().map(|v| VariableId(v.index)).collect();
 
-    let mut def_at_tail: HashMap<(VariableId, BlockId), ValueId> = HashMap::new();
     let mut def_blocks: HashMap<VariableId, Vec<BlockId>> = HashMap::new();
     for block in proc.block_ids() {
         for &v in &proc.block(block).values {
             if proc.opcode(v) == Set {
                 let var = proc.value(v).variable();
-                def_at_tail.insert((var, block), proc.child(v, 0));
                 let list = def_blocks.entry(var).or_default();
                 if !list.contains(&block) {
                     list.push(block);
@@ -131,7 +97,31 @@ fn fix_ssa_globally(proc: &mut Procedure) {
 
     let mut phis_for_block: HashMap<BlockId, Vec<(VariableId, ValueId)>> = HashMap::new();
     for &var in &variables {
+        let Some(exposed) = upward_exposed.get(&var) else {
+            continue;
+        };
         let ty = proc.variable(var).ty;
+        let defs: &[BlockId] = def_blocks.get(&var).map_or(&[], |d| d.as_slice());
+        for d in defs {
+            defined[d.index()] = true;
+        }
+        for &b in exposed {
+            if !live[b.index()] {
+                live[b.index()] = true;
+                touched.push(b.index());
+                live_worklist.push(b);
+            }
+        }
+        while let Some(b) = live_worklist.pop() {
+            for &p in &proc.block(b).predecessors {
+                if live[p.index()] || defined[p.index()] {
+                    continue;
+                }
+                live[p.index()] = true;
+                touched.push(p.index());
+                live_worklist.push(p);
+            }
+        }
         let mut worklist: Vec<BlockId> = def_blocks.get(&var).cloned().unwrap_or_default();
         let mut has_phi: HashSet<BlockId> = HashSet::new();
         while let Some(block) = worklist.pop() {
@@ -139,7 +129,7 @@ fn fix_ssa_globally(proc: &mut Procedure) {
                 if has_phi.contains(&frontier) {
                     continue;
                 }
-                if !liveness.is_live_at_head(var, frontier) {
+                if !live[frontier.index()] {
                     continue;
                 }
                 has_phi.insert(frontier);
@@ -149,38 +139,47 @@ fn fix_ssa_globally(proc: &mut Procedure) {
                 worklist.push(frontier);
             }
         }
+        for i in touched.drain(..) {
+            live[i] = false;
+        }
+        for d in defs {
+            defined[d.index()] = false;
+        }
     }
     for list in phis_for_block.values_mut() {
         list.sort_by_key(|(var, _)| *var);
     }
 
-    let reaching_def_at_tail = |mut block: Option<BlockId>, var: VariableId| -> Option<ValueId> {
-        while let Some(b) = block {
-            if let Some(&def) = def_at_tail.get(&(var, b)) {
-                return Some(def);
-            }
-            if let Some(list) = phis_for_block.get(&b) {
-                if let Some(&(_, phi)) = list.iter().find(|(v, _)| *v == var) {
-                    return Some(phi);
-                }
-            }
-            block = dominators.idom(b);
+    let var_slots = variables.iter().map(|v| v.0 as usize + 1).max().unwrap_or(0);
+    let mut current: Vec<Option<ValueId>> = vec![None; var_slots];
+    let mut children: HashMap<BlockId, Vec<BlockId>> = HashMap::new();
+    let order = proc.blocks_in_pre_order();
+    for &block in &order {
+        if let Some(parent) = dominators.idom(block) {
+            children.entry(parent).or_default().push(block);
         }
-        None
-    };
-
+    }
+    let mut undo: Vec<(usize, Option<ValueId>)> = Vec::new();
+    let mut stack: Vec<(BlockId, bool, usize)> = vec![(proc.root(), false, 0)];
     let mut insertion_set = InsertionSet::new();
-    for block in proc.blocks_in_pre_order() {
-        let mut mapping: HashMap<VariableId, ValueId> = HashMap::new();
-        for &var in &variables {
-            if let Some(def) = reaching_def_at_tail(dominators.idom(block), var) {
-                mapping.insert(var, def);
+    while let Some((block, leaving, mark)) = stack.pop() {
+        if leaving {
+            while undo.len() > mark {
+                let (slot, old) = undo.pop().unwrap();
+                current[slot] = old;
             }
+            continue;
         }
+        let mark = undo.len();
+        let mut assign = |current: &mut Vec<Option<ValueId>>, undo: &mut Vec<(usize, Option<ValueId>)>, var: VariableId, value: ValueId| {
+            let slot = var.0 as usize;
+            undo.push((slot, current[slot]));
+            current[slot] = Some(value);
+        };
         if let Some(list) = phis_for_block.get(&block) {
             for &(var, phi) in list {
                 insertion_set.insert_value(0, phi);
-                mapping.insert(var, phi);
+                assign(&mut current, &mut undo, var, phi);
             }
         }
         for value_index in 0..proc.block(block).size() {
@@ -189,8 +188,8 @@ fn fix_ssa_globally(proc: &mut Procedure) {
             match proc.opcode(v) {
                 Get => {
                     let var = proc.value(v).variable();
-                    let replacement = match mapping.get(&var) {
-                        Some(&r) => r,
+                    let replacement = match current[var.0 as usize] {
+                        Some(r) => r,
                         None => insertion_set.insert_bottom_like(proc, value_index, v),
                     };
                     let replacement = proc.fold_identity(replacement);
@@ -198,7 +197,8 @@ fn fix_ssa_globally(proc: &mut Procedure) {
                 }
                 Set => {
                     let var = proc.value(v).variable();
-                    mapping.insert(var, proc.child(v, 0));
+                    let child = proc.child(v, 0);
+                    assign(&mut current, &mut undo, var, child);
                     proc.replace_with_nop(v);
                 }
                 _ => {}
@@ -212,8 +212,8 @@ fn fix_ssa_globally(proc: &mut Procedure) {
                 None => continue,
             };
             for (var, phi) in phis {
-                let mapped = match mapping.get(&var) {
-                    Some(&m) => m,
+                let mapped = match current[var.0 as usize] {
+                    Some(m) => m,
                     None => insertion_set.insert_bottom_like(proc, upsilon_insertion_point, phi),
                 };
                 let upsilon = proc.add_upsilon(upsilon_origin, mapped, Some(phi));
@@ -221,6 +221,12 @@ fn fix_ssa_globally(proc: &mut Procedure) {
             }
         }
         insertion_set.execute(proc, block);
+        stack.push((block, true, mark));
+        if let Some(kids) = children.get(&block) {
+            for &child in kids.iter().rev() {
+                stack.push((child, false, 0));
+            }
+        }
     }
     for v in proc.value_ids() {
         proc.perform_substitution(v);
