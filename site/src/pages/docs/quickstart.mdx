@@ -1,12 +1,12 @@
 ---
 layout: ../../layouts/Docs.astro
-title: quick start
-description: Create, run, test and build an overture project in a few minutes.
+title: Quick start
+description: Create, run, test and build an Overture project in a few minutes.
 ---
 
-You need overture [installed](/docs/install).
+You need Overture [installed](/docs/install).
 
-## create a project
+## Create a project
 
 ```sh
 overture init my-app
@@ -15,7 +15,7 @@ cd my-app
 
 This creates `package.json`, `overture.toml` and a starter entry point.
 
-## run it
+## Run it
 
 ```sh
 overture run src/index.ts
@@ -29,7 +29,7 @@ While you work, `overture dev` reloads changed functions in place without restar
 overture dev src/index.ts
 ```
 
-## add a dependency
+## Add a dependency
 
 ```sh
 overture add zod
@@ -38,7 +38,7 @@ overture add -D @types/node
 
 Imports resolve from `node_modules` the way Node resolves them. See [packages and workspaces](/docs/packages).
 
-## test it
+## Test it
 
 ```sh
 overture test
@@ -46,11 +46,11 @@ overture test
 
 This runs every `*.test.*` and `*.spec.*` file.
 
-## build an executable
+## Build an executable
 
 ```sh
 overture build src/index.ts -o my-app
 ./my-app
 ```
 
-The result is one native executable. It runs on machines with no overture, Node or Bun installed. See [building executables](/docs/build).
+The result is one native executable. It runs on machines with no Overture, Node or Bun installed. See [building executables](/docs/build).

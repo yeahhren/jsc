@@ -1,52 +1,52 @@
 ---
 import Base from "../layouts/Base.astro";
 ---
-<Base title="overture · ahead-of-time JavaScript & TypeScript" description="Compile JavaScript and TypeScript to small native executables. Runtime, bundler and package manager in one binary.">
+<Base title="Overture · Ahead-of-time JavaScript and TypeScript" description="Compile JavaScript and TypeScript to small native executables. Runtime, bundler and package manager in one binary.">
 <main class="home">
   <section class="hero">
     <pre class="art" data-ascii data-word="overture" aria-hidden="true"></pre>
-    <h1 class="tagline"><b>ahead-of-time JavaScript &amp; TypeScript.</b></h1>
-    <p class="sub">compile your app and its node_modules to one small native executable. runtime, bundler and package manager in a single binary. no node, no npm, no bun.</p>
+    <h1 class="tagline"><b>Ahead-of-time JavaScript and TypeScript.</b></h1>
+    <p class="sub">Compile your app and its node_modules into one small native executable. The runtime, bundler and package manager ship as a single binary, so you don't need Node, npm or Bun.</p>
     <div class="cta">
-      <a class="primary" href="/docs/install">install -&gt;</a>
-      <a href="/docs/quickstart">[quick start]</a>
-      <a href="/docs">[read the docs]</a>
+      <a class="primary" href="/docs/install">Install -&gt;</a>
+      <a href="/docs/quickstart">[Quick start]</a>
+      <a href="/docs">[Read the docs]</a>
     </div>
     <div class="install">
       <div class="tabs" role="tablist">
-        <button data-os="unix" role="tab" aria-selected="true">macos / linux</button>
-        <button data-os="windows" role="tab" aria-selected="false">windows</button>
+        <button data-os="unix" role="tab" aria-selected="true">macOS / Linux</button>
+        <button data-os="windows" role="tab" aria-selected="false">Windows</button>
       </div>
-      <div class="cmd on" data-os="unix"><code>curl -fsSL https://overturelang.com/install | sh</code><button class="copy">[copy]</button></div>
-      <div class="cmd ps" data-os="windows"><code>irm https://overturelang.com/install.ps1 | iex</code><button class="copy">[copy]</button></div>
+      <div class="cmd on" data-os="unix"><code>curl -fsSL https://overturelang.com/install | sh</code><button class="copy">[Copy]</button></div>
+      <div class="cmd ps" data-os="windows"><code>irm https://overturelang.com/install.ps1 | iex</code><button class="copy">[Copy]</button></div>
     </div>
-    <p class="hint">pre-release: every build from the canary branch is published. <a href="/docs/install">[other ways to install]</a></p>
+    <p class="hint">Pre-release. Every build from the canary branch is published. <a href="/docs/install">[Other ways to install]</a></p>
   </section>
 
   <section class="section">
-    <h2>what you get</h2>
+    <h2>What you get</h2>
     <div class="grid">
-      <div class="cell"><span class="k">native executables</span><p>overture build compiles your entry point and every dependency to machine code and links one file you can copy anywhere.</p></div>
-      <div class="cell"><span class="k">two tiers</span><p>whole-program ahead-of-time compilation, plus an in-process tier that recompiles hot code as the program runs.</p></div>
-      <div class="cell"><span class="k">package manager</span><p>npm-compatible installs with a deterministic lockfile, a global content-addressed cache and workspaces.</p></div>
-      <div class="cell"><span class="k">node &amp; bun apis</span><p>fs, http, streams, crypto, workers, sqlite, ffi and more, linked in only when your program uses them.</p></div>
-      <div class="cell"><span class="k">typescript built in</span><p>run and build .ts files directly. no tsconfig, no separate compile step.</p></div>
-      <div class="cell"><span class="k">hot reload</span><p>overture dev reloads changed functions in place while the program keeps its state.</p></div>
+      <div class="cell"><span class="k">Native executables</span><p><code>overture build</code> compiles your entry point and every dependency to machine code and links one file you can copy anywhere.</p></div>
+      <div class="cell"><span class="k">Two tiers</span><p>Whole-program ahead-of-time compilation, plus an in-process tier that recompiles hot code while the program runs.</p></div>
+      <div class="cell"><span class="k">Package manager</span><p>npm-compatible installs with a deterministic lockfile, a global content-addressed cache and workspaces.</p></div>
+      <div class="cell"><span class="k">Node and Bun APIs</span><p>fs, http, streams, crypto, workers, SQLite, FFI and more, linked in only when your program uses them.</p></div>
+      <div class="cell"><span class="k">TypeScript built in</span><p>Run and build <code>.ts</code> files directly, with no tsconfig and no separate compile step.</p></div>
+      <div class="cell"><span class="k">Hot reload</span><p><code>overture dev</code> reloads changed functions in place while the program keeps its state.</p></div>
     </div>
   </section>
 
   <section class="section">
-    <h2>hello world, compiled</h2>
-<pre class="chart">executable size, console.log("hi"), windows x64
+    <h2>Hello world, compiled</h2>
+<pre class="chart">Executable size for console.log("hi") on Windows x64
 
 overture build          <span class="bar-o">██████</span> 13.4 MiB
 overture build --aot    <span class="bar-o">███</span> 6.6 MiB
 bun build --compile     <span class="bar-b">████████████████████████████████████████</span> 91.9 MiB</pre>
-    <p class="note">measured on overture canary and bun 1.4.5. --aot leaves out eval and the in-process tier.</p>
+    <p class="note">Measured with Overture canary and Bun 1.4.5. <code>--aot</code> leaves out eval and the in-process tier.</p>
   </section>
 
   <section class="section">
-    <h2>looks like this</h2>
+    <h2>What it looks like</h2>
 <pre class="term"><span class="p">$</span> overture install
  <span class="v">overture install</span> <span class="d">v0.1.0</span>
  <span class="g">✓</span> installed 5 packages  <span class="d">2 new (26.3 KiB) · 3 workspaces · [63ms]</span>
@@ -67,11 +67,11 @@ bun build --compile     <span class="bar-b">████████████
   </section>
 
   <section class="section">
-    <h2>next</h2>
+    <h2>Next steps</h2>
     <div class="grid">
-      <div class="cell"><a class="k" href="/docs/install">installation</a><p>every os, the canary channel, pinned versions.</p></div>
-      <div class="cell"><a class="k" href="/docs/build">building executables</a><p>targets, --aot, lto and what gets linked.</p></div>
-      <div class="cell"><a class="k" href="/docs/packages">packages &amp; workspaces</a><p>install, add, lockfiles and monorepos.</p></div>
+      <div class="cell"><a class="k" href="/docs/install">Installation</a><p>Every OS, the canary channel and pinned versions.</p></div>
+      <div class="cell"><a class="k" href="/docs/build">Building executables</a><p>Targets, <code>--aot</code>, LTO and what gets linked.</p></div>
+      <div class="cell"><a class="k" href="/docs/packages">Packages and workspaces</a><p>Installing, adding packages, lockfiles and monorepos.</p></div>
     </div>
   </section>
 </main>

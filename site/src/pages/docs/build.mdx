@@ -1,7 +1,7 @@
 ---
 layout: ../../layouts/Docs.astro
-title: building executables
-description: Compile JavaScript and TypeScript to native executables with overture build, covering flags, ahead-of-time mode, LTO and what gets linked.
+title: Building executables
+description: Compile JavaScript and TypeScript to native executables with the build command, covering flags, ahead-of-time mode, LTO and what gets linked.
 ---
 
 ```sh
@@ -10,26 +10,26 @@ overture build src/index.ts -o app
 
 `overture build` bundles the entry point and everything it imports, compiles it to machine code and links one executable with your system's linker. On a terminal it shows live progress, then a timing bar for each phase.
 
-## flags
+## Flags
 
-| flag | effect |
+| Flag | Effect |
 | --- | --- |
-| `-o <path>` | output path. `.exe` is added on Windows. |
+| `-o <path>` | Output path. `.exe` is added on Windows. |
 | `--lto <mode>` | `off`, `thin` (default) or `aggressive` cross-module inlining |
-| `--aot` | fully ahead of time: no `eval`, no `new Function`, no in-process tier |
-| `--no-eval` | leave the JavaScript front end out of the executable |
-| `--no-jit` | leave the in-process tier out of the executable |
-| `--native` | use every CPU feature of this machine. The executable may not run on older CPUs. |
-| `--intl` | always link the full `Intl` and `Temporal` runtime |
-| `--typed` | force the typed-subset compiler for `.ts` files |
-| `--dynamic` | force the full JavaScript engine |
-| `--no-opt` | skip optimisation for the fastest compile |
-| `--no-inline` | turn the inliner off |
-| `--emit obj` | write an object file instead of linking |
-| `--target <triple>` | target another platform. Only with `--emit obj` for now: link the object with that platform's toolchain. |
-| `--time` | print timings for each phase |
+| `--aot` | Fully ahead of time: no `eval`, no `new Function`, no in-process tier |
+| `--no-eval` | Leave the JavaScript front end out of the executable |
+| `--no-jit` | Leave the in-process tier out of the executable |
+| `--native` | Use every CPU feature of this machine. The executable may not run on older CPUs. |
+| `--intl` | Always link the full `Intl` and `Temporal` runtime |
+| `--typed` | Force the typed-subset compiler for `.ts` files |
+| `--dynamic` | Force the full JavaScript engine |
+| `--no-opt` | Skip optimisation for the fastest compile |
+| `--no-inline` | Turn the inliner off |
+| `--emit obj` | Write an object file instead of linking |
+| `--target <triple>` | Target another platform. Only with `--emit obj` for now: link the object with that platform's toolchain. |
+| `--time` | Print timings for each phase |
 
-## ahead-of-time only
+## Ahead-of-time only
 
 By default an executable can still compile code at run time. `eval`, `new Function` and modules loaded from disk go through a front end linked into it, and an in-process tier recompiles hot functions using run-time feedback. `--aot` leaves both out, for the smallest executable with no code generation at run time.
 
@@ -39,11 +39,11 @@ overture build src/index.ts -o app --aot
 
 Under `--aot`, `eval` and `new Function` throw `EvalError: code generation from strings is not linked into this build`.
 
-## what gets linked
+## What gets linked
 
 The compiler works out which runtime modules the program needs, such as TLS, SQLite, compression, public-key crypto, FFI, WebAssembly or `Intl`, and links only those. See [runtime modules](/docs/runtime) for the list and how to force one in.
 
-## defaults in overture.toml
+## Defaults in overture.toml
 
 Set build defaults once instead of passing flags every time:
 
@@ -56,6 +56,6 @@ aot = false
 
 See [configuration](/docs/config).
 
-## the linker
+## The linker
 
-Linking uses MSVC `link.exe` on Windows, which overture finds through the Visual Studio installation, and `cc` on macOS and Linux (set `CC` to use another driver). See [linkers](/docs/install#linkers).
+Linking uses MSVC `link.exe` on Windows, which Overture finds through the Visual Studio installation, and `cc` on macOS and Linux (set `CC` to use another driver). See [linkers](/docs/install#linkers).

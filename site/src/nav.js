@@ -1,20 +1,20 @@
 export const repo = "https://github.com/yeahhren/overture";
 
 export const nav = [
-  ["start", [
-    ["/docs", "introduction"],
-    ["/docs/install", "installation"],
-    ["/docs/quickstart", "quick start"],
+  ["Get started", [
+    ["/docs", "Introduction"],
+    ["/docs/install", "Installation"],
+    ["/docs/quickstart", "Quick start"],
   ]],
-  ["guides", [
-    ["/docs/build", "building executables"],
-    ["/docs/packages", "packages & workspaces"],
-    ["/docs/config", "configuration"],
-    ["/docs/upgrade", "updating overture"],
+  ["Guides", [
+    ["/docs/build", "Building executables"],
+    ["/docs/packages", "Packages and workspaces"],
+    ["/docs/config", "Configuration"],
+    ["/docs/upgrade", "Updating Overture"],
   ]],
-  ["reference", [
-    ["/docs/cli", "command line"],
-    ["/docs/runtime", "runtime modules"],
-    ["/docs/stdlib", "standard library"],
+  ["Reference", [
+    ["/docs/cli", "Command line"],
+    ["/docs/runtime", "Runtime modules"],
+    ["/docs/stdlib", "Standard library"],
   ]],
 ];

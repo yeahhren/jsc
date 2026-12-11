@@ -1,7 +1,7 @@
 ---
 layout: ../../layouts/Docs.astro
-title: updating overture
-description: Keep overture up to date with overture upgrade, release channels and automatic background updates.
+title: Updating Overture
+description: Keep Overture up to date with the upgrade command, release channels and automatic background updates.
 ---
 
 ```sh
@@ -10,29 +10,29 @@ overture upgrade
 
 This installs the newest release of your channel, after checking the download against the release's `SHA256SUMS`. The running executable is swapped safely, including on Windows, where it is in use.
 
-| flag | effect |
+| Flag | Effect |
 | --- | --- |
-| `--check` | only report whether a newer version exists |
-| `--canary` | switch to the canary channel and install its newest build |
-| `--stable` | switch back to the stable channel |
-| `--version <v>` | install one exact version, newer or older |
-| `--force` | reinstall even if already up to date |
-| `--auto on`, `--auto off` | turn automatic updates on or off |
+| `--check` | Only report whether a newer version exists |
+| `--canary` | Switch to the canary channel and install its newest build |
+| `--stable` | Switch back to the stable channel |
+| `--version <v>` | Install one exact version, newer or older |
+| `--force` | Reinstall even if already up to date |
+| `--auto on`, `--auto off` | Turn automatic updates on or off |
 
-## channels
+## Channels
 
-| channel | releases | tags |
+| Channel | Releases | Tags |
 | --- | --- | --- |
-| stable | tagged releases from `master` | `vX.Y.Z` |
-| canary | every push to `canary` | `vX.Y.Z-pre.N.gSHA` |
+| Stable | Tagged releases from `master` | `vX.Y.Z` |
+| Canary | Every push to `canary` | `vX.Y.Z-pre.N.gSHA` |
 
 `N` counts the commits since the last stable tag and `SHA` is the short commit hash, so every build traces back to a commit and canary builds sort in order. The channel you choose with `--canary` or `--stable`, or when installing, is remembered in `~/.overture/channel`.
 
-> **no stable release yet.** Until the first one ships, the stable channel follows the newest pre-release.
+> **No stable release yet.** Until the first one ships, the stable channel follows the newest pre-release.
 
-## automatic updates
+## Automatic updates
 
-At most once a day, overture checks for a newer release in a separate background process, so commands never wait on the network. If the install lives in `~/.overture/bin`, as the installer sets it up, a newer release is downloaded, verified and installed in the background. The next command tells you:
+At most once a day, Overture checks for a newer release in a separate background process, so commands never wait on the network. If the install lives in `~/.overture/bin`, as the installer sets it up, a newer release is downloaded, verified and installed in the background. The next command tells you:
 
 ```
  ↑ update  updated overture 0.1.0-pre.718 -> v0.1.0-pre.731.g1a2b3c4 in the background
@@ -40,13 +40,13 @@ At most once a day, overture checks for a newer release in a separate background
 
 Installs made any other way, such as with a package manager or the setup program, only get a notice that a newer version exists.
 
-Automatic updates are off in CI (when `CI` is set), and for builds of overture from source. Turn them off yourself with either of:
+Automatic updates are off in CI (when `CI` is set), and for builds of Overture from source. Turn them off yourself with either of:
 
 ```sh
 overture upgrade --auto off
 export OVERTURE_NO_UPDATE_CHECK=1
 ```
 
-## what changed
+## What changed
 
 Every release has notes generated from its commits on the [releases page](https://github.com/yeahhren/overture/releases).

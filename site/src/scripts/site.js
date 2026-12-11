@@ -141,7 +141,7 @@
   function copy(btn, text) {
     navigator.clipboard.writeText(text).then(() => {
       const old = btn.textContent;
-      btn.textContent = "[copied]";
+      btn.textContent = "[Copied]";
       setTimeout(() => (btn.textContent = old), 1200);
     });
   }
@@ -154,7 +154,7 @@
     if (!code || !navigator.clipboard) return;
     const btn = document.createElement("button");
     btn.className = "copy";
-    btn.textContent = "[copy]";
+    btn.textContent = "[Copy]";
     btn.addEventListener("click", () => copy(btn, code.textContent.replace(/^\$ /gm, "")));
     pre.appendChild(btn);
   });

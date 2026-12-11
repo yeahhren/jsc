@@ -108,7 +108,7 @@ a:hover { color: var(--pink); }
 .hint { margin: 10px 0 0; color: var(--dim); font-size: 13px; }
 
 .section { padding: 56px 0 8px; }
-.section > h2, .article h2 { font-size: 13px; font-weight: 400; color: var(--dim); text-transform: lowercase; letter-spacing: .06em; margin: 0 0 18px; }
+.section > h2, .article h2 { font-size: 13px; font-weight: 400; color: var(--dim); letter-spacing: .02em; margin: 0 0 18px; }
 .section > h2::before, .article h2::before { content: "// "; color: var(--faint); }
 
 .grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border-top: 1px solid var(--line); border-left: 1px solid var(--line); }
@@ -141,7 +141,7 @@ a:hover { color: var(--pink); }
 
 .docs { display: grid; grid-template-columns: 240px minmax(0, 1fr); width: min(1180px, 100%); margin: 0 auto; flex: 1; }
 .side { border-right: 1px solid var(--line); padding: 28px 20px; position: sticky; top: 61px; align-self: start; max-height: calc(100vh - 61px); overflow-y: auto; }
-.side .label { color: var(--faint); font-size: 12px; margin: 18px 0 6px; text-transform: lowercase; }
+.side .label { color: var(--faint); font-size: 12px; margin: 18px 0 6px; }
 .side .label::before { content: "~/"; }
 .side .label:first-child { margin-top: 0; }
 .side a { display: block; color: var(--dim); padding: 2px 0; }

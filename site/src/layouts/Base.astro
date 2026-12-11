@@ -24,16 +24,16 @@ const canonical = new URL(Astro.url.pathname, Astro.site);
   <header class="top">
     <a class="brand" href="/"><span class="grad">overture</span><span class="cursor">_</span></a>
     <nav>
-      <a href="/docs">[docs]</a>
-      <a href="/docs/install">[install]</a>
-      <a href="/docs/cli">[cli]</a>
-      <a href={repo}>[github]</a>
+      <a href="/docs">[Docs]</a>
+      <a href="/docs/install">[Install]</a>
+      <a href="/docs/cli">[CLI]</a>
+      <a href={repo}>[GitHub]</a>
     </nav>
   </header>
   <slot />
   <footer class="foot">
-    <span class="dim">overture is pre-release software. flags and behaviour may change between builds.</span>
-    <span><a href={repo}>[github]</a> <a href={`${repo}/releases`}>[releases]</a> <a href="/docs/install">[install]</a></span>
+    <span class="dim">Overture is pre-release software. Commands and flags may change between builds.</span>
+    <span><a href={repo}>[GitHub]</a> <a href={`${repo}/releases`}>[Releases]</a> <a href="/docs/install">[Install]</a></span>
   </footer>
   <script is:inline set:html={script}></script>
 </body>

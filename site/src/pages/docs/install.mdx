@@ -1,18 +1,18 @@
 ---
 layout: ../../layouts/Docs.astro
-title: installation
-description: Install overture on macOS, Linux and Windows with one command. Channels, pinned versions, linkers and uninstalling.
+title: Installation
+description: Install Overture on macOS, Linux and Windows with one command. Channels, pinned versions, linkers and uninstalling.
 ---
 
-overture installs into one directory in your home folder, `~/.overture`, and needs no administrator rights. The installer shows what it is about to do and asks before changing anything.
+Overture installs into one directory in your home folder, `~/.overture`, and needs no administrator rights. The installer shows what it is about to do and asks before changing anything.
 
-## macos and linux
+## macOS and Linux
 
 ```sh
 curl -fsSL https://overturelang.com/install | sh
 ```
 
-## windows
+## Windows
 
 In PowerShell:
 
@@ -20,7 +20,7 @@ In PowerShell:
 irm https://overturelang.com/install.ps1 | iex
 ```
 
-## what the installer does
+## What the installer does
 
 1. Downloads the build for your platform and checks it against the release's `SHA256SUMS`.
 2. Puts `overture` in `~/.overture/bin`.
@@ -37,34 +37,34 @@ curl -fsSL https://overturelang.com/install | sh -s -- -y
 & ([scriptblock]::Create((irm https://overturelang.com/install.ps1))) -Yes
 ```
 
-## supported platforms
+## Supported platforms
 
-| os | architectures |
+| OS | Architectures |
 | --- | --- |
-| windows 10 and later | x64, arm64 |
-| macos 12 and later | apple silicon, intel |
-| linux with glibc | x64, arm64 |
+| Windows 10 and later | x64, arm64 |
+| macOS 12 and later | Apple silicon, Intel |
+| Linux with glibc | x64, arm64 |
 
-## linkers
+## Linkers
 
-`overture build` links executables with your system's linker. It is the only thing you need besides overture. `overture run`, the package manager and every other command work without one.
+`overture build` links executables with your system's linker. It is the only thing you need besides Overture. `overture run`, the package manager and every other command work without one.
 
-| os | linker | how to get it |
+| OS | Linker | How to get it |
 | --- | --- | --- |
-| windows | MSVC `link.exe` | Visual Studio Build Tools with the "Desktop development with C++" workload |
-| macos | `ld` through `cc` | the Xcode command line tools: `xcode-select --install` |
-| linux | `ld` through `cc` | gcc or clang from your distribution, e.g. `sudo apt install build-essential` |
+| Windows | MSVC `link.exe` | Visual Studio Build Tools with the "Desktop development with C++" workload |
+| macOS | `ld` through `cc` | The Xcode command line tools: `xcode-select --install` |
+| Linux | `ld` through `cc` | gcc or clang from your distribution, e.g. `sudo apt install build-essential` |
 
-On Windows the installer can install the Build Tools for you through `winget`. On macOS it can start the Xcode command line tools install. On Linux it prints the command for your distribution. On Windows, overture finds `link.exe` through the Visual Studio installation, so you don't need a developer prompt. On macOS and Linux it runs `cc`, or `$CC` if you set it.
+On Windows the installer can install the Build Tools for you through `winget`. On macOS it can start the Xcode command line tools install. On Linux it prints the command for your distribution. On Windows, Overture finds `link.exe` through the Visual Studio installation, so you don't need a developer prompt. On macOS and Linux it runs `cc`, or `$CC` if you set it.
 
-## channels
+## Channels
 
-| channel | what you get |
+| Channel | What you get |
 | --- | --- |
-| stable | tagged releases (`vX.Y.Z`). The default. |
-| canary | a build of every commit to the canary branch (`vX.Y.Z-pre.N.gSHA`) |
+| Stable | Tagged releases (`vX.Y.Z`). The default. |
+| Canary | A build of every commit to the canary branch (`vX.Y.Z-pre.N.gSHA`) |
 
-> **no stable release yet.** Until the first one ships, the stable channel installs the newest pre-release and tells you so.
+> **No stable release yet.** Until the first one ships, the stable channel installs the newest pre-release and tells you so.
 
 Install from the canary channel:
 
@@ -76,9 +76,9 @@ curl -fsSL https://overturelang.com/install | sh -s -- --canary
 & ([scriptblock]::Create((irm https://overturelang.com/install.ps1))) -Canary
 ```
 
-The installer remembers the channel, and `overture upgrade` keeps following it. See [updating overture](/docs/upgrade).
+The installer remembers the channel, and `overture upgrade` keeps following it. See [updating Overture](/docs/upgrade).
 
-## a specific version
+## A specific version
 
 ```sh
 curl -fsSL https://overturelang.com/install | sh -s -- --version 0.1.0-pre.718.g6eb5c7e
@@ -88,29 +88,29 @@ curl -fsSL https://overturelang.com/install | sh -s -- --version 0.1.0-pre.718.g
 & ([scriptblock]::Create((irm https://overturelang.com/install.ps1))) -Version 0.1.0-pre.718.g6eb5c7e
 ```
 
-## installer options
+## Installer options
 
-| flag | environment variable | effect |
+| Flag | Environment variable | Effect |
 | --- | --- | --- |
-| `--canary` / `-Canary` | `OVERTURE_CHANNEL=canary` | follow the canary channel |
-| `--version` / `-Version` | `OVERTURE_VERSION` | install this exact version |
-| `-y` / `-Yes` | | don't prompt |
-| `--no-modify-path` / `-NoModifyPath` | | leave `PATH` and shell profiles alone |
-| `--no-linker-check` / `-NoLinkerCheck` | | skip the linker check |
-| | `OVERTURE_HOME` | install somewhere other than `~/.overture` |
-| | `GITHUB_TOKEN` | authenticate GitHub API calls, e.g. in CI where anonymous calls are rate limited |
+| `--canary` / `-Canary` | `OVERTURE_CHANNEL=canary` | Follow the canary channel |
+| `--version` / `-Version` | `OVERTURE_VERSION` | Install this exact version |
+| `-y` / `-Yes` | | Don't prompt |
+| `--no-modify-path` / `-NoModifyPath` | | Leave `PATH` and shell profiles alone |
+| `--no-linker-check` / `-NoLinkerCheck` | | Skip the linker check |
+| | `OVERTURE_HOME` | Install somewhere other than `~/.overture` |
+| | `GITHUB_TOKEN` | Authenticate GitHub API calls, e.g. in CI where anonymous calls are rate limited |
 
-## other packages
+## Other packages
 
 Each [release](https://github.com/yeahhren/overture/releases) also ships a Windows setup program, a macOS `.pkg`, Debian packages and plain `.tar.gz` archives. Installs made from these update through their own package, not automatically.
 
-## check the install
+## Check the install
 
 ```sh
 overture version
 ```
 
-## uninstall
+## Uninstall
 
 ```sh
 overture self uninstall

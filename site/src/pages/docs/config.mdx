@@ -1,12 +1,12 @@
 ---
 layout: ../../layouts/Docs.astro
-title: configuration
-description: Configure overture with overture.toml, package.json, runtime options and environment variables.
+title: Configuration
+description: Configure Overture with overture.toml, package.json, runtime options and environment variables.
 ---
 
-overture reads its settings from `overture.toml` and `package.json` at the project root, the nearest directory above the current one that has either file.
+Overture reads its settings from `overture.toml` and `package.json` at the project root, the nearest directory above the current one that has either file.
 
-## overture.toml
+## The overture.toml file
 
 ```toml
 [project]
@@ -32,7 +32,7 @@ trusted = ["esbuild"]
 nursery-mb = 16
 ```
 
-| table | keys |
+| Table | Keys |
 | --- | --- |
 | `[project]` | `entry`: the file `run` and `build` use when none is given |
 | `[build]` | `out`, `lto`, `aot`, `intl`, `native`, `optimize`, `inline`, `target` |
@@ -41,7 +41,7 @@ nursery-mb = 16
 
 Any other table sets runtime options: `[gc] nursery-mb = 16` is the same as `-O gc.nursery-mb=16`.
 
-## runtime options
+## Runtime options
 
 Runtime options tune the garbage collector, the in-process tier, regular expressions and the optimiser. List them all with their defaults:
 
@@ -51,21 +51,21 @@ overture options
 
 Set them in three ways. Later ones win:
 
-1. a table in `overture.toml`
-2. the `OVERTURE_OPTIONS` environment variable: `OVERTURE_OPTIONS=gc.nursery-mb=16,tier.hot=200`
+1. A table in `overture.toml`
+2. The `OVERTURE_OPTIONS` environment variable: `OVERTURE_OPTIONS=gc.nursery-mb=16,tier.hot=200`
 3. `-O key=value` on the command line, repeatable
 
-## package.json
+## The package.json file
 
-overture uses `main` as the fallback entry point, `scripts` for `overture run <name>`, `workspaces` for [workspaces](/docs/packages#workspaces), and the dependency fields for installs.
+Overture uses `main` as the fallback entry point, `scripts` for `overture run <name>`, `workspaces` for [workspaces](/docs/packages#workspaces), and the dependency fields for installs.
 
-## environment variables
+## Environment variables
 
-| variable | effect |
+| Variable | Effect |
 | --- | --- |
-| `OVERTURE_OPTIONS` | runtime options, comma-separated `key=value` |
-| `OVERTURE_HOME` | where overture is installed, `~/.overture` by default |
-| `OVERTURE_NO_UPDATE_CHECK` | turn off update checks and automatic updates |
+| `OVERTURE_OPTIONS` | Runtime options, comma-separated `key=value` |
+| `OVERTURE_HOME` | Where Overture is installed, `~/.overture` by default |
+| `OVERTURE_NO_UPDATE_CHECK` | Turn off update checks and automatic updates |
 | `OVERTURE_REGISTRY` | npm registry URL |
-| `NO_COLOR` | plain output. `--color always` overrides it. |
-| `CC` | the C compiler driver used to link on macOS and Linux |
+| `NO_COLOR` | Plain output. `--color always` overrides it. |
+| `CC` | The C compiler driver used to link on macOS and Linux |
