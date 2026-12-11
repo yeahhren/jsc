@@ -228,7 +228,7 @@ impl Session {
             0,
             Rc::new(move |jit: &mut dyn AirMasm, ctx: &mut GenerationContext| {
                 let code = ctx.code();
-                if code.policy().emits_frame {
+                if code.policy().frame.emits_frame {
                     return;
                 }
                 jit.push_reg(FRAME_POINTER_REGISTER);
