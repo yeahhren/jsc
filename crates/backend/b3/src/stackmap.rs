@@ -162,7 +162,7 @@ impl<'a> StackmapGenerationParams<'a> {
         let successors: Vec<_> = code.block(block).successor_blocks().collect();
         successors
             .into_iter()
-            .map(|s| self.context.block_labels[s.0 as usize].clone().expect("successor has no label"))
+            .map(|s| self.context.block_labels[code.block(s).index() as usize].clone().expect("successor has no label"))
             .collect()
     }
     pub fn falls_through_to_successor(&self, successor_index: usize) -> bool {
