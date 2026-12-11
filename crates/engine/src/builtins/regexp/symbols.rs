@@ -1,7 +1,7 @@
 use crate::value::View;
 use super::{
     advance_index, captures_of, expand_replacement, groups_value, last_index_key, legacy, pristine, recycle_caps, regexp_exec,
-    set_last_index, take_caps, unicode_start, unicode_start_r, Compiled,
+    set_last_index, take_caps, unicode_start_r, Compiled,
 };
 use crate::builtins::string::get_substitution;
 use crate::regexp::UNSET;

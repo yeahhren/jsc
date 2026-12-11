@@ -1,6 +1,7 @@
 use crate::value::View;
 use super::{install_global, link_constructor};
-use crate::convert::{number_to_jsstr, trim_units};
+use crate::convert::{number_to_jsstr, trim_gen, Unit};
+use crate::string::JsStr;
 use crate::native::arg;
 use crate::object::{Class, Obj};
 use crate::value::{JsResult, Value};
@@ -254,19 +255,41 @@ fn to_fixed(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
     Ok(Value::str(&format!("{}{body}", if negative_zero && x == 0.0 { "" } else { sign })))
 }
 
+pub fn parse_float_str(s: &JsStr) -> f64 {
+    match s.repr() {
+        crate::string::Repr::L(b) => parse_float_gen(b),
+        crate::string::Repr::W(w) => parse_float_gen(w),
+    }
+}
+
+pub fn parse_int_str(s: &JsStr, radix: i32) -> f64 {
+    match s.repr() {
+        crate::string::Repr::L(b) => parse_int_gen(b, radix),
+        crate::string::Repr::W(w) => parse_int_gen(w, radix),
+    }
+}
+
 pub fn parse_float_units(units: &[u16]) -> f64 {
-    let trimmed = trim_units(units, true, false);
-    let ascii = trimmed.iter().position(|&u| u >= 0x80).unwrap_or(trimmed.len());
+    parse_float_gen(units)
+}
+
+pub fn parse_int_units(units: &[u16], radix: i32) -> f64 {
+    parse_int_gen(units, radix)
+}
+
+fn parse_float_gen<T: Unit>(units: &[T]) -> f64 {
+    let trimmed = trim_gen(units, true, false);
+    let ascii = trimmed.iter().position(|&u| u.u() >= 0x80).unwrap_or(trimmed.len());
     let t = &trimmed[..ascii];
     let mut stack = [0u8; 64];
     let heap: Vec<u8>;
     let b: &[u8] = if t.len() <= stack.len() {
         for (o, &u) in stack.iter_mut().zip(t) {
-            *o = u as u8;
+            *o = u.u() as u8;
         }
         &stack[..t.len()]
     } else {
-        heap = t.iter().map(|&u| u as u8).collect();
+        heap = t.iter().map(|&u| u.u() as u8).collect();
         &heap
     };
     let text = unsafe { std::str::from_utf8_unchecked(b) };
@@ -311,12 +334,13 @@ pub fn parse_float_units(units: &[u16]) -> f64 {
     text[..i].parse::<f64>().unwrap_or(f64::NAN)
 }
 
-pub fn parse_int_units(units: &[u16], radix: i32) -> f64 {
-    let t = trim_units(units, true, false);
+fn parse_int_gen<T: Unit>(units: &[T], radix: i32) -> f64 {
+    let t = trim_gen(units, true, false);
+    let at = |i: usize| t[i].u();
     let mut i = 0;
     let mut sign = 1.0;
-    if i < t.len() && (t[i] == b'+' as u16 || t[i] == b'-' as u16) {
-        if t[i] == b'-' as u16 {
+    if i < t.len() && (at(i) == b'+' as u16 || at(i) == b'-' as u16) {
+        if at(i) == b'-' as u16 {
             sign = -1.0;
         }
         i += 1;
@@ -333,13 +357,13 @@ pub fn parse_int_units(units: &[u16], radix: i32) -> f64 {
     } else {
         radix = 10;
     }
-    if strip_prefix && i + 1 < t.len() && t[i] == b'0' as u16 && (t[i + 1] == b'x' as u16 || t[i + 1] == b'X' as u16) {
+    if strip_prefix && i + 1 < t.len() && at(i) == b'0' as u16 && (at(i + 1) == b'x' as u16 || at(i + 1) == b'X' as u16) {
         i += 2;
         radix = 16;
     }
     if radix == 10 {
         let start = i;
-        while i < t.len() && (b'0' as u16..=b'9' as u16).contains(&t[i]) {
+        while i < t.len() && (b'0' as u16..=b'9' as u16).contains(&at(i)) {
             i += 1;
         }
         if i == start {
@@ -347,18 +371,18 @@ pub fn parse_int_units(units: &[u16], radix: i32) -> f64 {
         }
         if i - start <= 15 {
             let mut v = 0f64;
-            for &c in &t[start..i] {
-                v = v * 10.0 + (c - b'0' as u16) as f64;
+            for k in start..i {
+                v = v * 10.0 + (at(k) - b'0' as u16) as f64;
             }
             return sign * v;
         }
-        let s: String = t[start..i].iter().map(|&c| c as u8 as char).collect();
+        let s: String = (start..i).map(|k| at(k) as u8 as char).collect();
         return sign * s.parse::<f64>().unwrap_or(f64::NAN);
     }
     let mut value = 0f64;
     let mut any = false;
     while i < t.len() {
-        let Some(d) = char::from_u32(t[i] as u32).and_then(|c| c.to_digit(radix as u32)) else {
+        let Some(d) = char::from_u32(at(i) as u32).and_then(|c| c.to_digit(radix as u32)) else {
             break;
         };
         value = value * radix as f64 + d as f64;
@@ -403,12 +427,12 @@ fn init_statics(vm: &mut Vm, ctor: &Obj) {
 fn init_globals(vm: &mut Vm, ctor: &Obj) {
     let parse_float = vm.native_fn("parseFloat", 1, |vm, _, args, _| {
         let s = vm.to_string(&arg(args, 0))?;
-        Ok(Value::Num(parse_float_units(&s.units())))
+        Ok(Value::Num(parse_float_str(&s)))
     });
     let parse_int = vm.native_fn("parseInt", 2, |vm, _, args, _| {
         let s = vm.to_string(&arg(args, 0))?;
         let radix = vm.to_int32(&arg(args, 1))?;
-        Ok(Value::Num(parse_int_units(&s.units(), radix)))
+        Ok(Value::Num(parse_int_str(&s, radix)))
     });
     ctor.set_raw("parseFloat", Value::Obj(parse_float.clone()), crate::property::HIDDEN);
     ctor.set_raw("parseInt", Value::Obj(parse_int.clone()), crate::property::HIDDEN);

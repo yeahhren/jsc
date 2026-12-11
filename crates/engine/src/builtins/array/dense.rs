@@ -107,8 +107,7 @@ pub fn scan(e: &Elems, needle: &Value, from: usize, to: usize, eq: Eq, rev: bool
             }
             View::Str(s) => {
                 let bits = needle.to_bits();
-                let (len, units) = (s.len(), s.units());
-                pos(xs, rev, |x| x.to_bits() == bits || x.as_str().is_some_and(|t| t.len() == len && t.units() == units))
+                pos(xs, rev, |x| x.to_bits() == bits || x.as_str().is_some_and(|t| t == s))
             }
             View::BigInt(b) => pos(xs, rev, |x| x.as_bigint().is_some_and(|y| y == b)),
             View::Undefined if zero => {

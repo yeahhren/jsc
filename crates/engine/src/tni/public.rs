@@ -209,17 +209,17 @@ unsafe fn sref(w: &u64) -> &JsStr {
 
 #[no_mangle]
 pub unsafe extern "C" fn ov_tni_parse_float(_: *mut Vm, s: u64) -> f64 {
-    crate::builtins::number::parse_float_units(&sref(&s).units())
+    crate::builtins::number::parse_float_str(sref(&s))
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn ov_tni_parse_int(_: *mut Vm, s: u64) -> f64 {
-    crate::builtins::number::parse_int_units(&sref(&s).units(), 0)
+    crate::builtins::number::parse_int_str(sref(&s), 0)
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn ov_tni_parse_int_radix(_: *mut Vm, s: u64, r: f64) -> f64 {
-    crate::builtins::number::parse_int_units(&sref(&s).units(), to_int32_f64(r))
+    crate::builtins::number::parse_int_str(sref(&s), to_int32_f64(r))
 }
 
 fn to_int(x: f64) -> f64 {

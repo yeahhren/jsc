@@ -1,7 +1,7 @@
 use crate::value::View;
 use crate::object::{Class, Obj};
 use crate::property::PropKey;
-use crate::string::JsStr;
+use crate::string::{JsStr, Repr};
 use crate::value::{JsResult, Value};
 use crate::vm::Vm;
 
@@ -53,16 +53,38 @@ pub fn is_js_whitespace(u: u16) -> bool {
     )
 }
 
+pub trait Unit: Copy {
+    fn u(self) -> u16;
+}
+
+impl Unit for u8 {
+    #[inline(always)]
+    fn u(self) -> u16 {
+        self as u16
+    }
+}
+
+impl Unit for u16 {
+    #[inline(always)]
+    fn u(self) -> u16 {
+        self
+    }
+}
+
 pub fn trim_units(units: &[u16], start: bool, end: bool) -> &[u16] {
+    trim_gen(units, start, end)
+}
+
+pub fn trim_gen<T: Unit>(units: &[T], start: bool, end: bool) -> &[T] {
     let mut s = 0;
     let mut e = units.len();
     if start {
-        while s < e && is_js_whitespace(units[s]) {
+        while s < e && is_js_whitespace(units[s].u()) {
             s += 1;
         }
     }
     if end {
-        while e > s && is_js_whitespace(units[e - 1]) {
+        while e > s && is_js_whitespace(units[e - 1].u()) {
             e -= 1;
         }
     }
@@ -70,8 +92,14 @@ pub fn trim_units(units: &[u16], start: bool, end: bool) -> &[u16] {
 }
 
 pub fn string_to_number(s: &JsStr) -> f64 {
-    let u = s.units();
-    let t = trim_units(&u, true, true);
+    match s.repr() {
+        Repr::L(b) => units_to_number(b),
+        Repr::W(w) => units_to_number(w),
+    }
+}
+
+fn units_to_number<T: Unit>(u: &[T]) -> f64 {
+    let t = trim_gen(u, true, true);
     if t.is_empty() {
         return 0.0;
     }
@@ -79,7 +107,7 @@ pub fn string_to_number(s: &JsStr) -> f64 {
         let mut v = 0u64;
         let mut ok = true;
         for &u in t {
-            let d = u.wrapping_sub(b'0' as u16);
+            let d = u.u().wrapping_sub(b'0' as u16);
             if d > 9 {
                 ok = false;
                 break;
@@ -90,18 +118,18 @@ pub fn string_to_number(s: &JsStr) -> f64 {
             return v as f64;
         }
     }
-    if t.iter().any(|&u| u >= 0x80) {
+    if t.iter().any(|&u| u.u() >= 0x80) {
         return f64::NAN;
     }
     let mut stack = [0u8; 64];
     let heap: Vec<u8>;
     let b: &[u8] = if t.len() <= stack.len() {
         for (o, &u) in stack.iter_mut().zip(t) {
-            *o = u as u8;
+            *o = u.u() as u8;
         }
         &stack[..t.len()]
     } else {
-        heap = t.iter().map(|&u| u as u8).collect();
+        heap = t.iter().map(|&u| u.u() as u8).collect();
         &heap
     };
     let text = unsafe { std::str::from_utf8_unchecked(b) };

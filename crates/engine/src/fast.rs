@@ -99,8 +99,7 @@ pub unsafe extern "C" fn ov_f_streq_k(ctx: *const FastCtx, idx: u32, a: *const V
 #[no_mangle]
 pub unsafe extern "C" fn ov_f_typeof_is(vm: *mut Vm, ctx: *const FastCtx, idx: u32, a: *const Value) -> u32 {
     let t = (*vm).typeof_value(&*a);
-    let s = code(ctx).strs[idx as usize].units();
-    (s.len() == t.len() && s.iter().zip(t.bytes()).all(|(u, b)| *u == b as u16)) as u32
+    code(ctx).strs[idx as usize].eq_str(t) as u32
 }
 
 #[no_mangle]

@@ -126,7 +126,7 @@ fn key_ok(c: &Class, key: &PropKey) -> bool {
 }
 
 fn is_length(key: &PropKey) -> bool {
-    matches!(key, PropKey::Str(s) if s.units().iter().copied().eq("length".encode_utf16()))
+    matches!(key, PropKey::Str(s) if s.eq_str("length"))
 }
 
 pub fn set_invalidate(f: fn(*const FuncCode)) {
