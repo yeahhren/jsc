@@ -67,6 +67,7 @@ pub struct OsrExitDescriptor {
     pub env: [ExitArgument; 6],
     pub xfer_offset: u32,
     pub cell: usize,
+    pub gen: Option<ExitArgument>,
 }
 
 impl OsrExitDescriptor {
@@ -172,6 +173,9 @@ pub unsafe extern "C" fn ov_ftl_osr_exit(exit: *const OsrExit, saved: *const u64
         }
         let object = materialize(m, vm, ctx, buffer.as_mut_ptr());
         std::ptr::write_volatile(objects_ptr.add(i), object);
+    }
+    if let Some(g) = d.gen {
+        overture_engine::fast::ov_f_gen_drop(arg(g) as *mut overture_engine::fast::GenFrame);
     }
     let frame = arg(d.frame) as *mut u64;
     let xfer = (frame as *mut u8).add(d.xfer_offset as usize) as *mut u64;

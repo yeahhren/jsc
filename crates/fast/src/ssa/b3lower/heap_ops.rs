@@ -27,7 +27,7 @@ fn jit_syms(names: &[&str]) -> (Arc<Mutex<Syms>>, Vec<u32>) {
 }
 
 impl<'a, 'g> LowerDfgToB3<'a, 'g> {
-    fn object_layout(&self) -> LowerResult<ObjectLayout> {
+    pub(super) fn object_layout(&self) -> LowerResult<ObjectLayout> {
         crate::layout().ok_or_else(|| Unsupported("no object layout".into()))
     }
 
@@ -44,7 +44,7 @@ impl<'a, 'g> LowerDfgToB3<'a, 'g> {
         self.out.equal_imm(t, tag as i64)
     }
 
-    fn is_symbol_or_accessor(&mut self, v: ValueId) -> ValueId {
+    pub(super) fn is_symbol_or_accessor(&mut self, v: ValueId) -> ValueId {
         let t = self.out.l_shr_imm(v, TAG_SHIFT as i32);
         let t = self.out.bit_or_imm(t, (T_SYM ^ T_ACC) as i64);
         self.out.equal_imm(t, T_ACC as i64)

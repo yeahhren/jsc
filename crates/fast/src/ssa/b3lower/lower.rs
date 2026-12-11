@@ -13,6 +13,8 @@ use std::sync::Arc;
 
 #[path = "heap_ops.rs"]
 mod heap_ops;
+#[path = "call_ops.rs"]
+mod call_ops;
 
 pub const INT52_SHIFT_AMOUNT: i32 = 10;
 
@@ -90,7 +92,7 @@ pub fn supports(kind: &Kind) -> bool {
             | Kind::EnvSlot(..)
             | Kind::GetEnvVar(..)
             | Kind::SetEnvVar(..)
-    )
+    ) || call_ops::supports(kind)
 }
 
 pub fn can_compile(g: &Graph) -> LowerResult<()> {
@@ -141,6 +143,7 @@ pub struct LowerDfgToB3<'a, 'g> {
     bounded: HashSet<NodeId>,
     neg_zero_ok: HashSet<NodeId>,
     force: u64,
+    calls: call_ops::CallState,
 }
 
 fn decode_number(bits: u64) -> Option<f64> {
@@ -222,6 +225,7 @@ impl<'a, 'g> LowerDfgToB3<'a, 'g> {
             bounded: HashSet::new(),
             neg_zero_ok: HashSet::new(),
             force: overture_base::options().ssa_force_exit as u64,
+            calls: call_ops::CallState::default(),
         }
     }
 
@@ -311,12 +315,7 @@ impl<'a, 'g> LowerDfgToB3<'a, 'g> {
             self.osr_frame = Some(params[5]);
             self.osr_xfer = Some(params[6]);
         }
-        let mut win_n = 4;
-        for n in &self.graph.nodes {
-            if !n.dead {
-                win_n = win_n.max(n.kids.len() + 1);
-            }
-        }
+        let win_n = call_ops::window_words(self.graph);
         let slot = self.out.locked_stack_slot(win_n * 8);
         self.win = self.out.slot_base(slot);
         let slot = self.out.locked_stack_slot(8);
@@ -351,6 +350,7 @@ impl<'a, 'g> LowerDfgToB3<'a, 'g> {
             self.out.set(budget, initial);
             self.budget = Some(budget);
         }
+        self.lower_call_prologue();
     }
 
     fn int_phi(&self, p: NodeId) -> bool {
@@ -463,6 +463,24 @@ impl<'a, 'g> LowerDfgToB3<'a, 'g> {
             Kind::EnvSlot(h, s) => self.compile_get_closure_var_slot(n, &node, *h, *s)?,
             Kind::GetEnvVar(_, _, num) => self.compile_get_closure_var(n, &node, *num)?,
             Kind::SetEnvVar(h, s, old_num) => self.compile_put_closure_var(n, &node, *h, *s, *old_num)?,
+            Kind::GetElem => self.compile_get_by_val(n, &node)?,
+            Kind::SetElem => self.compile_put_by_val(n, &node)?,
+            Kind::ArrayPush => self.compile_array_push(n, &node)?,
+            Kind::LoadElem => self.compile_load_elem(n, &node, false)?,
+            Kind::LoadElemObj => self.compile_load_elem(n, &node, true)?,
+            Kind::GetLength => self.compile_get_array_length(n, &node)?,
+            Kind::PushNum => self.compile_push_num(n, &node)?,
+            Kind::Call { argc, site } => self.compile_call_or_construct(n, &node, *argc, *site)?,
+            Kind::New(argc) => self.compile_construct(n, &node, *argc)?,
+            Kind::Generic { pc, pops, pushes } => self.compile_generic(n, &node, *pc, *pops, *pushes)?,
+            Kind::Proj(i) => self.compile_proj(n, &node, *i)?,
+            Kind::VecLoop(k) => self.compile_vec_loop(n, &node, *k)?,
+            Kind::HofGuard(id) => self.compile_hof_guard(n, &node, *id)?,
+            Kind::HofElem => self.compile_hof_elem(n, &node)?,
+            Kind::CharCodeAt => self.compile_string_char_code_at(n, &node)?,
+            Kind::FromCharCode => self.compile_string_from_char_code(n, &node)?,
+            Kind::Intrinsic(id) => self.compile_arith_intrinsic(n, &node, *id)?,
+            Kind::Tni(id) => self.compile_tni(n, &node, *id)?,
             k => return Err(Unsupported(format!("unsupported node kind {}", k.name()))),
         }
         Ok(())
@@ -861,6 +879,7 @@ impl<'a, 'g> LowerDfgToB3<'a, 'g> {
             env,
             xfer_offset: ((self.lay.nmem + self.lay.max_depth + 1) * 8) as u32,
             cell: self.landing,
+            gen: self.calls.gen.map(|v| ExitArgument::new(DataFormat::JS, live.push(v))),
         });
         Ok((live.values, descriptor))
     }
@@ -906,6 +925,7 @@ impl<'a, 'g> LowerDfgToB3<'a, 'g> {
     }
 
     fn unwind(&mut self) {
+        self.gen_cleanup();
         let p = self.out.address(self.out.heaps.stack, self.exc, 0);
         let e = self.out.load64(p);
         let o = self.out.address(self.out.heaps.frame, self.out_ptr, 0);
@@ -1536,6 +1556,7 @@ impl<'a, 'g> LowerDfgToB3<'a, 'g> {
             }
             Term::Return(e) => {
                 let v = self.low_js_value(*e)?;
+                self.gen_cleanup();
                 let o = self.out.address(self.out.heaps.frame, self.out_ptr, 0);
                 self.out.store64(v, o);
                 let z = self.out.int32_zero();
@@ -1550,6 +1571,7 @@ impl<'a, 'g> LowerDfgToB3<'a, 'g> {
                         self.terminate(*f)?;
                     }
                     None => {
+                        self.gen_cleanup();
                         let o = self.out.address(self.out.heaps.frame, self.out_ptr, 0);
                         self.out.store64(x, o);
                         let one = self.out.int32_one();

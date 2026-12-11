@@ -43,6 +43,7 @@ Overture itself is licensed under MIT OR Apache-2.0. Code derived from LGPL-lice
 | crates/fast/src/ssa/b3lower/abstract_heap.rs | Source/JavaScriptCore/b3/B3AbstractHeap.h, b3/B3AbstractHeap.cpp, b3/B3AbstractHeapRepository.h, b3/B3AbstractHeapRepository.cpp, b3/B3TypedPointer.h | Apple Inc. | BSD-2-Clause |
 | crates/fast/src/ssa/b3lower/exit.rs | Source/JavaScriptCore/ftl/FTLOSRExit.h, ftl/FTLOSRExit.cpp, ftl/FTLExitTimeObjectMaterialization.h, ftl/FTLExitTimeObjectMaterialization.cpp, ftl/FTLOSRExitCompiler.cpp, ftl/FTLOperations.cpp | Apple Inc. | BSD-2-Clause |
 | crates/fast/src/ssa/b3lower/value_range.rs | Source/JavaScriptCore/ftl/FTLValueRange.h, ftl/FTLValueRange.cpp | Apple Inc. | BSD-2-Clause |
+| crates/fast/src/ssa/b3lower/call_ops.rs | Source/JavaScriptCore/ftl/FTLLowerDFGToB3.cpp | Apple Inc. | BSD-2-Clause |
 | crates/fast/src/ssa/dfg/integer_range_optimization.rs | Source/JavaScriptCore/dfg/DFGIntegerRangeOptimizationPhase.cpp | Apple Inc. | BSD-2-Clause |
 | crates/fast/src/ssa/dfg/constant_folding.rs | Source/JavaScriptCore/dfg/DFGConstantFoldingPhase.cpp, DFGAbstractValue.cpp, DFGAbstractInterpreterInlines.h | Apple Inc. | BSD-2-Clause |
 | crates/fast/src/ssa/dfg/cfg_simplification.rs | Source/JavaScriptCore/dfg/DFGCFGSimplificationPhase.cpp | Apple Inc. | BSD-2-Clause |
