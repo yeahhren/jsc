@@ -1526,7 +1526,7 @@ impl<'a, 'b> Lower<'a, 'b> {
         let isstr = self.b.ins().icmp_imm(IntCC::NotEqual, t, T_STR as i64);
         self.exit_if(isstr, n);
         let sp = self.b.ins().band_imm(a, PTR_MASK as i64);
-        let len = self.b.ins().load(types::I32, T, sp, 8);
+        let len = self.b.ins().load(types::I32, T, sp, overture_engine::string::LEN_OFF);
         let lf = self.b.ins().fcvt_from_uint(types::F64, len);
         let lw = self.box_num(lf);
         self.b.ins().jump(join, &[lw.into()]);

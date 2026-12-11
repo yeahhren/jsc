@@ -486,7 +486,7 @@ impl<'a, 'g> LowerDfgToB3<'a, 'g> {
         let not_string = self.tag_is_not(a, T_STR);
         self.speculate(not_string)?;
         let sp = self.object_pointer(a);
-        let p = self.out.address(self.out.heaps.string_data, sp, 8);
+        let p = self.out.address(self.out.heaps.string_data, sp, overture_engine::string::LEN_OFF);
         let len = self.out.load32(p);
         let li = self.out.z_ext32(len);
         let lf = self.out.int_to_double(li);
