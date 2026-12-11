@@ -1,3 +1,4 @@
+use crate::selfcmd::home;
 use crate::version::{self, Semver};
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::Value;
@@ -14,6 +15,23 @@ pub struct Options {
     pub pre: Option<bool>,
     pub version: Option<String>,
     pub force: bool,
+    pub auto: Option<bool>,
+    pub background: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Channel {
+    Stable,
+    Canary,
+}
+
+impl Channel {
+    fn name(self) -> &'static str {
+        match self {
+            Channel::Stable => "stable",
+            Channel::Canary => "canary",
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -21,7 +39,6 @@ pub struct Release {
     pub tag: String,
     pub version: Semver,
     pub prerelease: bool,
-    pub body: String,
     pub assets: Vec<(String, String)>,
 }
 
@@ -56,7 +73,7 @@ fn parse_releases(v: &Value) -> Vec<Release> {
                 .iter()
                 .filter_map(|a| Some((a["name"].as_str()?.to_string(), a["browser_download_url"].as_str()?.to_string())))
                 .collect();
-            Some(Release { tag, version, prerelease: r["prerelease"].as_bool().unwrap_or(false), body: r["body"].as_str().unwrap_or("").to_string(), assets })
+            Some(Release { tag, version, prerelease: r["prerelease"].as_bool().unwrap_or(false), assets })
         })
         .collect()
 }
@@ -74,6 +91,28 @@ pub fn select(releases: &[Release], include_pre: bool, exact: Option<&str>) -> O
         return releases.iter().find(|r| r.version == target).cloned();
     }
     releases.iter().filter(|r| include_pre || !r.prerelease).max_by(|a, b| a.version.cmp(&b.version)).cloned()
+}
+
+pub fn pick(releases: &[Release], channel: Channel) -> Option<(Release, bool)> {
+    match channel {
+        Channel::Canary => select(releases, true, None).map(|r| (r, false)),
+        Channel::Stable => select(releases, false, None).map(|r| (r, false)).or_else(|| select(releases, true, None).map(|r| (r, true))),
+    }
+}
+
+pub fn channel() -> Channel {
+    let saved = home().and_then(|h| std::fs::read_to_string(h.join("channel")).ok()).map(|s| s.trim().to_ascii_lowercase());
+    match saved.as_deref() {
+        Some("canary") | Some("pre") => Channel::Canary,
+        _ => Channel::Stable,
+    }
+}
+
+fn save_channel(c: Channel) {
+    if let Some(h) = home() {
+        let _ = std::fs::create_dir_all(&h);
+        let _ = std::fs::write(h.join("channel"), format!("{}\n", c.name()));
+    }
 }
 
 fn current() -> Semver {
@@ -182,93 +221,212 @@ fn extract(archive: &Path, dir: &Path) -> Result<usize> {
 }
 
 pub fn run(opts: Options) -> Result<()> {
-    let cur = current();
-    let include_pre = opts.pre.unwrap_or_else(|| cur.is_pre() || version::CHANNEL == "pre");
-    let releases = fetch_releases(Duration::from_secs(30))?;
-    let Some(rel) = select(&releases, include_pre, opts.version.as_deref()) else {
-        bail!("no matching release found in {}", repo());
-    };
-    let channel = if rel.prerelease { "pre-release" } else { "stable" };
-    if !opts.force && opts.version.is_none() && rel.version <= cur {
-        println!("overture {} is up to date ({channel} channel)", version::VERSION);
+    if let Some(on) = opts.auto {
+        let mut st = read_state();
+        st["auto"] = Value::Bool(on);
+        write_state(&st);
+        println!("automatic updates {}", if on { "on" } else { "off" });
+        if opts.pre.is_none() && !opts.check {
+            return Ok(());
+        }
+    }
+    if opts.background {
+        background();
         return Ok(());
     }
-    println!("overture {} -> {} ({channel})", version::VERSION, rel.tag);
+    let cur = current();
+    let chan = match opts.pre {
+        Some(true) => Channel::Canary,
+        Some(false) => Channel::Stable,
+        None => channel(),
+    };
+    let releases = fetch_releases(Duration::from_secs(30))?;
+    let (rel, fallback) = match opts.version.as_deref() {
+        Some(v) => (select(&releases, true, Some(v)).ok_or_else(|| anyhow!("release {v} not found in {}", repo()))?, false),
+        None => pick(&releases, chan).ok_or_else(|| anyhow!("no matching release found in {}", repo()))?,
+    };
+    if opts.pre.is_some() && !opts.check {
+        save_channel(chan);
+    }
+    let kind = if rel.prerelease { "pre-release" } else { "stable" };
+    if fallback {
+        println!("no stable release yet; using the latest pre-release");
+    }
+    if !opts.force && opts.version.is_none() && rel.version <= cur {
+        println!("overture {} is up to date ({} channel)", version::VERSION, chan.name());
+        return Ok(());
+    }
+    println!("overture {} -> {} ({kind}, {} channel)", version::VERSION, rel.tag, chan.name());
     if opts.check {
         println!("run `overture upgrade` to install it");
         return Ok(());
     }
+    let dir = install(&rel, true)?;
+    println!("installed into {}", dir.display());
+    println!("overture is now {}", rel.tag);
+    let mut st = read_state();
+    st["latest"] = Value::String(rel.tag.clone());
+    st["checked"] = now().into();
+    write_state(&st);
+    Ok(())
+}
+
+fn install(rel: &Release, verbose: bool) -> Result<PathBuf> {
     let name = archive_name();
     let Some((_, url)) = rel.assets.iter().find(|(n, _)| *n == name) else {
         bail!("release {} has no build for {}", rel.tag, version::TARGET);
     };
-    let sums_url = rel.assets.iter().find(|(n, _)| n == "SHA256SUMS").map(|(_, u)| u.clone());
-    let tmp = std::env::temp_dir().join(format!("overture-upgrade-{}.tar.gz", std::process::id()));
-    println!("downloading {name}");
-    let digest = download(url, &tmp)?;
-    let verified = match sums_url {
-        Some(u) => {
-            let sums = fetch_text(&u)?;
-            match expected_sum(&sums, &name) {
-                Some(want) if want == digest => true,
-                Some(want) => {
-                    let _ = std::fs::remove_file(&tmp);
-                    bail!("checksum mismatch for {name}: expected {want}, got {digest}");
-                }
-                None => bail!("SHA256SUMS has no entry for {name}"),
-            }
-        }
-        None => false,
-    };
-    if !verified {
-        let _ = std::fs::remove_file(&tmp);
+    let Some(sums_url) = rel.assets.iter().find(|(n, _)| n == "SHA256SUMS").map(|(_, u)| u.clone()) else {
         bail!("release {} has no SHA256SUMS; refusing to install an unverified build", rel.tag);
+    };
+    let tmp = std::env::temp_dir().join(format!("overture-upgrade-{}.tar.gz", std::process::id()));
+    if verbose {
+        println!("downloading {name}");
+    }
+    let digest = download(url, &tmp)?;
+    let sums = match fetch_text(&sums_url) {
+        Ok(s) => s,
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e);
+        }
+    };
+    match expected_sum(&sums, &name) {
+        Some(want) if want == digest => {}
+        Some(want) => {
+            let _ = std::fs::remove_file(&tmp);
+            bail!("checksum mismatch for {name}: expected {want}, got {digest}");
+        }
+        None => {
+            let _ = std::fs::remove_file(&tmp);
+            bail!("SHA256SUMS has no entry for {name}");
+        }
     }
     let dir = install_dir()?;
     let n = extract(&tmp, &dir);
     let _ = std::fs::remove_file(&tmp);
     let n = n?;
-    println!("installed {} files into {}", n, dir.display());
-    println!("overture is now {}", rel.tag);
-    Ok(())
+    if verbose {
+        println!("verified checksum and installed {n} files");
+    }
+    Ok(dir)
 }
 
-fn cache_path() -> Option<PathBuf> {
-    let home = std::env::var_os("OVERTURE_HOME").map(PathBuf::from).or_else(|| std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(|h| PathBuf::from(h).join(".overture")))?;
-    Some(home.join("update-check.json"))
+fn state_path() -> Option<PathBuf> {
+    Some(home()?.join("update-check.json"))
+}
+
+fn read_state() -> Value {
+    state_path()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .filter(|v| v.is_object())
+        .unwrap_or_else(|| serde_json::json!({}))
+}
+
+fn write_state(v: &Value) {
+    let Some(p) = state_path() else { return };
+    if let Some(dir) = p.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let tmp = p.with_extension(format!("json.{}", std::process::id()));
+    if std::fs::write(&tmp, v.to_string()).is_ok() && std::fs::rename(&tmp, &p).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+}
+
+fn checks_disabled() -> bool {
+    std::env::var_os("OVERTURE_NO_UPDATE_CHECK").is_some_and(|v| !v.is_empty() && v != "0") || std::env::var_os("CI").is_some_and(|v| !v.is_empty() && v != "false") || version::CHANNEL == "dev"
+}
+
+fn self_managed() -> bool {
+    let Some(h) = home() else { return false };
+    let Ok(dir) = install_dir() else { return false };
+    let bin = h.join("bin");
+    bin.canonicalize().map(|b| b == dir).unwrap_or(false)
+}
+
+fn auto_install() -> bool {
+    read_state()["auto"].as_bool().unwrap_or(true) && self_managed()
+}
+
+pub fn spawn_check() {
+    if checks_disabled() {
+        return;
+    }
+    let mut st = read_state();
+    let t = now();
+    let checked = st["checked"].as_u64().unwrap_or(0);
+    let started = st["started"].as_u64().unwrap_or(0);
+    if t.saturating_sub(checked) < CHECK_INTERVAL_SECS || t.saturating_sub(started) < 600 {
+        return;
+    }
+    st["started"] = t.into();
+    write_state(&st);
+    let Ok(exe) = std::env::current_exe() else { return };
+    let mut cmd = std::process::Command::new(exe);
+    cmd.args(["upgrade", "--background"]).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).env("OVERTURE_OPTIONS", "");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000 | 0x0000_0008 | 0x0000_0200);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    let _ = cmd.spawn();
+}
+
+fn background() {
+    let found = fetch_releases(Duration::from_secs(30)).ok().and_then(|r| pick(&r, channel()));
+    let mut st = read_state();
+    st["checked"] = now().into();
+    st.as_object_mut().map(|o| o.remove("started"));
+    let Some((rel, _)) = found else {
+        write_state(&st);
+        return;
+    };
+    st["latest"] = Value::String(rel.tag.clone());
+    write_state(&st);
+    if rel.version <= current() || !auto_install() {
+        return;
+    }
+    let result = install(&rel, false);
+    let mut st = read_state();
+    match result {
+        Ok(_) => {
+            st["installed"] = Value::String(rel.tag.clone());
+            st["from"] = Value::String(version::VERSION.to_string());
+            st.as_object_mut().map(|o| o.remove("error"));
+        }
+        Err(e) => st["error"] = Value::String(e.to_string()),
+    }
+    write_state(&st);
+}
+
+pub fn notice() -> Option<String> {
+    if std::env::var_os("OVERTURE_NO_UPDATE_CHECK").is_some_and(|v| !v.is_empty() && v != "0") {
+        return None;
+    }
+    let mut st = read_state();
+    if let Some(tag) = st["installed"].as_str().map(str::to_string) {
+        let from = st["from"].as_str().unwrap_or("").to_string();
+        st.as_object_mut().map(|o| {
+            o.remove("installed");
+            o.remove("from");
+        });
+        write_state(&st);
+        let changes = format!("https://github.com/{}/releases/tag/{tag}", repo());
+        return Some(format!("updated overture {from} -> {tag} in the background · {changes}"));
+    }
+    let tag = st["latest"].as_str()?;
+    (Semver::parse(tag)? > current()).then(|| format!("overture {tag} is available (you have {}); run `overture upgrade`", version::VERSION))
 }
 
 fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
-}
-
-pub fn hint() -> Option<String> {
-    if std::env::var_os("OVERTURE_NO_UPDATE_CHECK").is_some() || std::env::var_os("CI").is_some() {
-        return None;
-    }
-    let path = cache_path()?;
-    let cached: Option<Value> = std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str(&t).ok());
-    let fresh = cached.as_ref().and_then(|c| c["checked"].as_u64()).map(|t| now().saturating_sub(t) < CHECK_INTERVAL_SECS).unwrap_or(false);
-    let mut latest = cached.as_ref().and_then(|c| c["latest"].as_str().map(str::to_string));
-    if !fresh {
-        let include_pre = current().is_pre() || version::CHANNEL == "pre";
-        let handle = std::thread::spawn(move || fetch_releases(Duration::from_millis(1500)).ok().and_then(|r| select(&r, include_pre, None)).map(|r| r.tag));
-        let started = std::time::Instant::now();
-        while !handle.is_finished() && started.elapsed() < Duration::from_millis(1600) {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        if handle.is_finished() {
-            if let Ok(Some(tag)) = handle.join() {
-                latest = Some(tag);
-            }
-        }
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        let _ = std::fs::write(&path, serde_json::json!({ "checked": now(), "latest": latest }).to_string());
-    }
-    let tag = latest?;
-    (Semver::parse(&tag)? > current()).then(|| format!("a newer version is available: {tag} (you have {}); run `overture upgrade`", version::VERSION))
 }
 
 #[cfg(test)]
@@ -300,6 +458,17 @@ mod tests {
     fn exact_version_lookup() {
         assert_eq!(select(&sample(), false, Some("0.3.0-pre.4.gabc1234")).unwrap().tag, "v0.3.0-pre.4.gabc1234");
         assert!(select(&sample(), true, Some("1.0.0")).is_none());
+    }
+
+    #[test]
+    fn stable_channel_falls_back_to_prereleases_only_when_no_stable_exists() {
+        let (r, fb) = pick(&sample(), Channel::Stable).unwrap();
+        assert_eq!((r.tag.as_str(), fb), ("v0.2.0", false));
+        let pre_only: Vec<Release> = sample().into_iter().filter(|r| r.prerelease).collect();
+        let (r, fb) = pick(&pre_only, Channel::Stable).unwrap();
+        assert_eq!((r.tag.as_str(), fb), ("v0.3.0-pre.12.gdef5678", true));
+        let (r, fb) = pick(&sample(), Channel::Canary).unwrap();
+        assert_eq!((r.tag.as_str(), fb), ("v0.3.0-pre.12.gdef5678", false));
     }
 
     #[test]

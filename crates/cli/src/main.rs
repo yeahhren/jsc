@@ -2,6 +2,7 @@ mod config;
 mod dynamic;
 mod init;
 mod pm;
+mod selfcmd;
 mod ui;
 mod upgrade;
 mod version;
@@ -32,6 +33,9 @@ struct Args {
     pre: Option<bool>,
     want_version: Option<String>,
     force: bool,
+    auto: Option<bool>,
+    background: bool,
+    yes: bool,
     pm: pm::Opts,
     opts: CompileOptions,
     rest: Vec<String>,
@@ -71,6 +75,9 @@ fn parse_args() -> Result<Args> {
         pre: None,
         want_version: None,
         force: false,
+        auto: None,
+        background: false,
+        yes: false,
         pm: pm::Opts { dev: false, optional: false, production: false, frozen: false, offline: false, quiet: false, workspace: None },
         opts: CompileOptions::default(),
         rest: vec![],
@@ -92,8 +99,15 @@ fn parse_args() -> Result<Args> {
             "--version" if a.cmd == "upgrade" => a.want_version = Some(it.next().ok_or_else(|| anyhow!("--version needs a version"))?),
             "--version" => a.cmd = "version".to_string(),
             "--check" => a.check = true,
-            "--pre" => a.pre = Some(true),
+            "--pre" | "--canary" => a.pre = Some(true),
             "--stable" => a.pre = Some(false),
+            "--auto" if a.cmd == "upgrade" => a.auto = Some(match it.next().as_deref() {
+                Some("on") | Some("true") | Some("1") => true,
+                Some("off") | Some("false") | Some("0") => false,
+                other => bail!("--auto takes on or off, not `{}`", other.unwrap_or("")),
+            }),
+            "--background" if a.cmd == "upgrade" => a.background = true,
+            "-y" | "--yes" => a.yes = true,
             "--force" => a.force = true,
             "-D" | "--dev" | "--save-dev" => a.pm.dev = true,
             "--optional" | "--save-optional" => a.pm.optional = true,
@@ -449,18 +463,23 @@ fn real_main() -> Result<()> {
     let cfg = config::load(&cwd)?;
     setup_options(&a, &cfg)?;
     apply_config(&mut a, &cfg)?;
+    if a.cmd != "upgrade" && a.cmd != "self" {
+        upgrade::spawn_check();
+    }
+    if !a.quiet && matches!(a.cmd.as_str(), "" | "help" | "version" | "build" | "init" | "install" | "i" | "add" | "remove" | "rm" | "uninstall" | "update" | "up" | "workspaces" | "ws") {
+        ui::update_hint();
+    }
     match a.cmd.as_str() {
         "" | "help" => {
             print!("{}", ui::help());
-            ui::update_hint();
             return Ok(());
         }
         "version" => {
             println!("overture {}", version::long());
-            ui::update_hint();
             return Ok(());
         }
-        "upgrade" => return upgrade::run(upgrade::Options { check: a.check, pre: a.pre, version: a.want_version.clone(), force: a.force }),
+        "self" => return selfcmd::run(a.file.as_ref().and_then(|f| f.to_str()), a.yes),
+        "upgrade" => return upgrade::run(upgrade::Options { check: a.check, pre: a.pre, version: a.want_version.clone(), force: a.force, auto: a.auto, background: a.background }),
         "options" => {
             print!("{}", ui::options_table(a.file.as_ref().and_then(|f| f.to_str())));
             return Ok(());

@@ -60,10 +60,6 @@ impl Semver {
             .unwrap_or_default();
         Some(Semver { core, pre })
     }
-
-    pub fn is_pre(&self) -> bool {
-        !self.pre.is_empty()
-    }
 }
 
 impl Ord for Semver {

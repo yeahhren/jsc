@@ -74,7 +74,7 @@ pub fn update_hint() {
     if !std::io::stderr().is_terminal() {
         return;
     }
-    if let Some(msg) = crate::upgrade::hint() {
+    if let Some(msg) = crate::upgrade::notice() {
         let p = err();
         eprintln!(" {} {} {}", p.rgb(PINK, Tone::Accent, "↑"), p.strong(Tone::Accent, "update"), p.dim(msg));
     }
@@ -371,7 +371,8 @@ pub fn help() -> String {
     let tool: &[(&str, &str)] = &[
         ("init", "Create overture.toml, package.json and a starter project"),
         ("options", "List every runtime option with its default"),
-        ("upgrade", "Install the latest release  (--pre, --check)"),
+        ("upgrade", "Update overture  (--canary, --stable, --check, --auto on|off)"),
+        ("self", "self uninstall removes overture; self update is upgrade"),
         ("version", "Print the version, commit and build target"),
     ];
     let w = run.iter().chain(build).chain(pkgs).chain(tool).map(|c| c.0.len()).max().unwrap_or(0);
