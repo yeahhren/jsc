@@ -98,19 +98,44 @@ pub fn removed_message(name: &str) -> Option<String> {
 }
 
 #[inline]
-pub fn check_elem(vm: &mut Vm, key: &crate::property::PropKey, v: &crate::value::Value) -> crate::value::JsResult<()> {
+pub fn check_elem(vm: &mut Vm, recv: &crate::value::Value, key: &crate::property::PropKey, v: &crate::value::Value) -> crate::value::JsResult<()> {
     if !v.is_undefined() || REMOVED_LEN.load(Ordering::Relaxed) == 0 {
         return Ok(());
     }
-    removed_elem(vm, key)
+    removed_elem(vm, recv, key)
+}
+
+fn owner_obj(vm: &mut Vm, fam: &str) -> Option<crate::object::Obj> {
+    let mut cur = vm.global.clone();
+    for part in fam.split('.') {
+        let v = vm.get_v(&crate::value::Value::from(cur.clone()), &crate::property::PropKey::from(part)).ok()?;
+        cur = v.as_object()?.clone();
+    }
+    Some(cur)
+}
+
+fn reaches(vm: &mut Vm, recv: &crate::value::Value, owner: &crate::object::Obj) -> bool {
+    let Ok(mut o) = vm.to_object(recv) else { return false };
+    for _ in 0..64 {
+        if o.ptr_eq(owner) {
+            return true;
+        }
+        match vm.get_prototype_of(&o) {
+            Ok(Some(p)) => o = p,
+            _ => return false,
+        }
+    }
+    false
 }
 
 #[cold]
-fn removed_elem(vm: &mut Vm, key: &crate::property::PropKey) -> crate::value::JsResult<()> {
-    if let crate::property::PropKey::Str(s) = key {
-        if let Some(m) = removed_message(&s.to_rust()) {
-            return vm.type_error(&m);
-        }
+fn removed_elem(vm: &mut Vm, recv: &crate::value::Value, key: &crate::property::PropKey) -> crate::value::JsResult<()> {
+    let crate::property::PropKey::Str(s) = key else { return Ok(()) };
+    let name = s.to_rust();
+    let Some(fam) = removed_owner(&name) else { return Ok(()) };
+    let Some(owner) = owner_obj(vm, fam) else { return Ok(()) };
+    if reaches(vm, recv, &owner) {
+        return vm.type_error(&format!("{fam}.{name} was removed from this executable. Rebuild with --no-strip"));
     }
     Ok(())
 }
