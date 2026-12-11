@@ -291,8 +291,6 @@ impl<'a, 'b> Emitter<'a, 'b> {
     pub(super) fn emit_tni_call(&mut self, pc: usize, base: usize, argc: u32, site: &TniSite) {
         let n = self.stack.len();
         let opds: Vec<Opd> = self.stack[base + 2..n].to_vec();
-        let nums: Option<Vec<Value>> = if argc <= 6 { opds.iter().map(|o| if let Opd::Num(x) = o { Some(*x) } else { None }).collect() } else { None };
-        let nh: Vec<bool> = opds.iter().map(|o| matches!(o, Opd::Num(_) | Opd::Bool(_))).collect();
         for i in base..n {
             self.materialize(i);
         }
@@ -325,7 +323,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         if bail {
             self.emit_bail_ex(pc, false);
         } else {
-            self.emit_call(base, argc, nums, nh);
+            self.emit_call_generic(base, argc);
             self.b.ins().jump(join, &[]);
         }
         self.b.switch_to_block(join);

@@ -5143,6 +5143,16 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.switch_to_block(join);
     }
 
+    pub(super) fn emit_call_generic(&mut self, base: usize, argc: u32) {
+        let a = self.pos(base);
+        let cache = self.site(true);
+        let vm = self.vm;
+        let exc = self.exc();
+        let argc_v = self.iconst32(argc as i64);
+        let st = self.call("ov_f_call_cached", &[vm, argc_v, a, exc, cache]).unwrap();
+        self.check(st);
+    }
+
     fn emit_call(&mut self, base: usize, argc: u32, nums: Option<Vec<Value>>, nh: Vec<bool>) {
         let a = self.pos(base);
         let cache = self.site(true);
