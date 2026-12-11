@@ -105,11 +105,15 @@ impl<'a, 'b> Emitter<'a, 'b> {
             let saved = self.cur_pc;
             self.cur_pc = p;
             let cache = self.prop_site();
+            let (cold, own_only, _) = self.has_cold();
             self.cur_pc = saved;
+            if cold {
+                continue;
+            }
             let hit = self.blk();
             self.b.append_block_param(hit, types::I8);
             let done = self.blk();
-            self.has_probe(a, None, cache, hit, done);
+            self.has_probe(a, None, cache, hit, done, own_only);
             self.b.switch_to_block(hit);
             let r = self.b.block_params(hit)[0];
             let one = self.b.ins().iconst(types::I8, 1);

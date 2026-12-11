@@ -325,7 +325,15 @@ impl<'a, 'b> Emitter<'a, 'b> {
         g2
     }
 
-    pub(super) fn has_probe(&mut self, a: Value, key: Option<Value>, cache: Value, hit: ir::Block, miss: ir::Block) {
+    pub(super) fn has_cold(&self) -> (bool, bool, bool) {
+        let snap = self.t2_prop_snap();
+        let cold = snap.is_some_and(|s| s.shape == 0 && s.kind == 0 && s.poly == 0);
+        let own_only = snap.is_some_and(|s| s.kind as i64 == KIND_HAS_OWN);
+        let poly_ok = snap.is_none_or(|s| s.poly != 0);
+        (cold, own_only, poly_ok)
+    }
+
+    pub(super) fn has_probe(&mut self, a: Value, key: Option<Value>, cache: Value, hit: ir::Block, miss: ir::Block, own_only: bool) {
         let Some(l) = self.layout else {
             self.b.ins().jump(miss, &[]);
             return;
@@ -357,11 +365,14 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let kind = self.b.ins().load(types::I32, TRUSTED, cache, PC_KIND);
         let own = self.b.ins().icmp_imm(IntCC::Equal, kind, KIND_HAS_OWN);
         let ownb = self.blk();
-        let notown = self.blk();
+        let notown = if own_only { miss } else { self.blk() };
         self.br(own, ownb, notown);
         self.b.switch_to_block(ownb);
         let one = self.b.ins().iconst(types::I8, 1);
         self.b.ins().jump(hit, &[one.into()]);
+        if own_only {
+            return;
+        }
         self.b.switch_to_block(notown);
         let isp = self.b.ins().icmp_imm(IntCC::Equal, kind, KIND_HAS_PROTO);
         let isa = self.b.ins().icmp_imm(IntCC::Equal, kind, KIND_HAS_ABSENT);
@@ -378,12 +389,17 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let dst = self.pos(i);
         let a = if idx.is_some() { dst } else { self.pos(i + 1) };
         let cache = self.prop_site();
+        let (cold, own_only, poly_ok) = self.has_cold();
         let slow = self.blk();
         let hit = self.blk();
         self.b.append_block_param(hit, types::I8);
         let join = self.blk();
         self.b.append_block_param(join, types::I8);
-        self.has_probe(a, if idx.is_none() { Some(dst) } else { None }, cache, hit, slow);
+        if cold {
+            self.b.ins().jump(slow, &[]);
+        } else {
+            self.has_probe(a, if idx.is_none() { Some(dst) } else { None }, cache, hit, slow, own_only);
+        }
         self.b.switch_to_block(hit);
         let r = self.b.block_params(hit)[0];
         if idx.is_none() {
@@ -396,7 +412,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         }
         self.b.ins().jump(join, &[r.into()]);
         self.b.switch_to_block(slow);
-        if idx.is_some() && self.poly_on() {
+        if idx.is_some() && self.poly_on() && poly_ok && !cold {
             let helper = self.blk();
             self.poly_has(a, cache, hit, helper);
             self.b.switch_to_block(helper);
