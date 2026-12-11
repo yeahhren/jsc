@@ -67,6 +67,14 @@ pub enum PackedCompareCondition {
     GreaterThanOrEqualOrUnordered = 5,
     GreaterThanOrUnordered = 6,
     Ordered = 7,
+    EqualOrUnordered = 8,
+    NotGreaterThanOrEqualOrUnordered = 9,
+    NotGreaterThanOrUnordered = 10,
+    False = 11,
+    NotEqualAndOrdered = 12,
+    GreaterThanOrEqualAndOrdered = 13,
+    GreaterThanAndOrdered = 14,
+    True = 15,
 }
 
 pub const OP_ADD_EvGv: u8 = 0x01;
@@ -2982,6 +2990,72 @@ impl X86Assembler {
     pub fn vcmpss_rrr(&mut self, cond: PackedCompareCondition, a: X, b: X, dest: X) {
         self.vex2op(PRE_SSE_F3, false, OP2_CMPPS_VpsWpsIb, dest as u8, b as u8, xr(a));
         self.imm8(cond as i32);
+    }
+
+    pub fn vcmpps_mrr(&mut self, cond: PackedCompareCondition, offset: i32, base: R, b: X, dest: X) {
+        self.vex2op(PRE_SSE_00, false, OP2_CMPPS_VpsWpsIb, dest as u8, b as u8, m(base, offset));
+        self.imm8(cond as i32);
+    }
+
+    pub fn vcmppd_mrr(&mut self, cond: PackedCompareCondition, offset: i32, base: R, b: X, dest: X) {
+        self.vex2op(PRE_SSE_66, false, OP2_CMPPS_VpsWpsIb, dest as u8, b as u8, m(base, offset));
+        self.imm8(cond as i32);
+    }
+
+    pub fn vcmpunordps_rrr(&mut self, a: X, b: X, dest: X) {
+        self.vcmpps_rrr(PackedCompareCondition::Unordered, a, b, dest);
+    }
+
+    pub fn vcmpleps_rrr(&mut self, a: X, b: X, dest: X) {
+        self.vcmpps_rrr(PackedCompareCondition::LessThanOrEqualAndOrdered, a, b, dest);
+    }
+
+    pub fn vcmpltps_rrr(&mut self, a: X, b: X, dest: X) {
+        self.vcmpps_rrr(PackedCompareCondition::LessThanAndOrdered, a, b, dest);
+    }
+
+    pub fn vcmpnltps_mrr(&mut self, offset: i32, base: R, b: X, dest: X) {
+        self.vcmpps_mrr(PackedCompareCondition::GreaterThanOrEqualOrUnordered, offset, base, b, dest);
+    }
+
+    pub fn vpinsrb_i8mrr(&mut self, lane: u8, offset: i32, base: R, xmm2: X, xmm1: X) {
+        self.vex3op(PRE_SSE_66, 3, false, OP3_PINSRB_VdqRdqpIb, xmm1 as u8, xmm2 as u8, m(base, offset));
+        self.imm8(lane as i32);
+    }
+
+    pub fn vpinsrw_i8mrr(&mut self, lane: u8, offset: i32, base: R, xmm2: X, xmm1: X) {
+        self.vex2op(PRE_SSE_66, false, OP2_PINSRW_VdqRdqp, xmm1 as u8, xmm2 as u8, m(base, offset));
+        self.imm8(lane as i32);
+    }
+
+    pub fn vpinsrd_i8mrr(&mut self, lane: u8, offset: i32, base: R, xmm2: X, xmm1: X) {
+        self.vex3op(PRE_SSE_66, 3, false, OP3_PINSRD_VdqEdIb, xmm1 as u8, xmm2 as u8, m(base, offset));
+        self.imm8(lane as i32);
+    }
+
+    pub fn vpinsrq_i8mrr(&mut self, lane: u8, offset: i32, base: R, xmm2: X, xmm1: X) {
+        self.vex3op(PRE_SSE_66, 3, true, OP3_PINSRD_VdqEdIb, xmm1 as u8, xmm2 as u8, m(base, offset));
+        self.imm8(lane as i32);
+    }
+
+    pub fn vpextrb_i8rm(&mut self, lane: u8, vn: X, offset: i32, base: R) {
+        self.vex3op(PRE_SSE_66, 3, false, OP3_PEXTRB_MbVdqIb, vn as u8, 0, m(base, offset));
+        self.imm8(lane as i32);
+    }
+
+    pub fn vpextrw_i8rm(&mut self, lane: u8, vn: X, offset: i32, base: R) {
+        self.vex3op(PRE_SSE_66, 3, false, OP3_PEXTRW_MwVdqIb, vn as u8, 0, m(base, offset));
+        self.imm8(lane as i32);
+    }
+
+    pub fn vpextrd_i8rm(&mut self, lane: u8, vn: X, offset: i32, base: R) {
+        self.vex3op(PRE_SSE_66, 3, false, OP3_PEXTRD_EyVdqIb, vn as u8, 0, m(base, offset));
+        self.imm8(lane as i32);
+    }
+
+    pub fn vpextrq_i8rm(&mut self, lane: u8, vn: X, offset: i32, base: R) {
+        self.vex3op(PRE_SSE_66, 3, true, OP3_PEXTRD_EyVdqIb, vn as u8, 0, m(base, offset));
+        self.imm8(lane as i32);
     }
 }
 

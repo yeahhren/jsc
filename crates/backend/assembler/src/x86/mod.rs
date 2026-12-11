@@ -5,6 +5,7 @@ pub mod jump_shortening;
 pub mod macro_assembler;
 pub mod macro_assembler_forms;
 pub mod macro_assembler_fp;
+pub mod macro_assembler_simd;
 pub mod registers;
 
 #[cfg(test)]

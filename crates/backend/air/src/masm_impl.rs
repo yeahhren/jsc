@@ -1370,20 +1370,20 @@ mod x86_64 {
         self.compare_float_ffr(a0.to(), a1.to(), a2.to(), a3.to());
     }
 
-    fn compare_floating_point_vector(&mut self, _a0: DoubleCondition, _a1: SimdInfo, _a2: FPRegisterID, _a3: FPRegisterID, _a4: FPRegisterID) {
-        unreachable!("compare_floating_point_vector")
+    fn compare_floating_point_vector(&mut self, a0: DoubleCondition, a1: SimdInfo, a2: FPRegisterID, a3: FPRegisterID, a4: FPRegisterID) {
+        self.compare_floating_point_vector_fff(a0.to(), a1.to(), a2.to(), a3.to(), a4.to());
     }
 
-    fn compare_floating_point_vector_unordered(&mut self, _a0: SimdInfo, _a1: FPRegisterID, _a2: FPRegisterID, _a3: FPRegisterID) {
-        unreachable!("compare_floating_point_vector_unordered")
+    fn compare_floating_point_vector_unordered(&mut self, a0: SimdInfo, a1: FPRegisterID, a2: FPRegisterID, a3: FPRegisterID) {
+        self.compare_floating_point_vector_unordered_fff(a0.to(), a1.to(), a2.to(), a3.to());
     }
 
-    fn compare_integer_vector(&mut self, _a0: RelationalCondition, _a1: SimdInfo, _a2: FPRegisterID, _a3: FPRegisterID, _a4: FPRegisterID, _a5: FPRegisterID) {
-        unreachable!("compare_integer_vector")
+    fn compare_integer_vector(&mut self, a0: RelationalCondition, a1: SimdInfo, a2: FPRegisterID, a3: FPRegisterID, a4: FPRegisterID, a5: FPRegisterID) {
+        self.compare_integer_vector_ffff(a0.to(), a1.to(), a2.to(), a3.to(), a4.to(), a5.to());
     }
 
-    fn compare_integer_vector_with_zero(&mut self, _a0: RelationalCondition, _a1: SimdInfo, _a2: FPRegisterID, _a3: FPRegisterID, _a4: RegisterID) {
-        unreachable!("compare_integer_vector_with_zero")
+    fn compare_integer_vector_with_zero(&mut self, a0: RelationalCondition, a1: SimdInfo, a2: FPRegisterID, a3: FPRegisterID, a4: RegisterID) {
+        self.compare_integer_vector_with_zero_ffr(a0.to(), a1.to(), a2.to(), a3.to(), a4.to());
     }
 
     fn compare_on_flags32_a_i32(&mut self, a0: Address, a1: TrustedImm32) {
@@ -1695,8 +1695,8 @@ mod x86_64 {
         self.min_or_second_float_ff(a0.to(), a1.to());
     }
 
-    fn move128_to_vector(&mut self, _a0: V128, _a1: FPRegisterID) {
-        unreachable!("move128_to_vector")
+    fn move128_to_vector(&mut self, a0: V128, a1: FPRegisterID) {
+        self.move128_to_vector_f(a0.to(), a1.to());
     }
 
     fn move32(&mut self, a0: Address, a1: Address, a2: RegisterID) {
@@ -2571,428 +2571,428 @@ mod x86_64 {
         self.urshift64_rr(a0.to(), a1.to());
     }
 
-    fn vector_abs(&mut self, _a0: SimdInfo, _a1: FPRegisterID, _a2: FPRegisterID) {
-        unreachable!("vector_abs")
+    fn vector_abs(&mut self, a0: SimdInfo, a1: FPRegisterID, a2: FPRegisterID) {
+        self.vector_abs_ff(a0.to(), a1.to(), a2.to());
     }
 
-    fn vector_abs_int64(&mut self, _a0: FPRegisterID, _a1: FPRegisterID, _a2: FPRegisterID) {
-        unreachable!("vector_abs_int64")
+    fn vector_abs_int64(&mut self, a0: FPRegisterID, a1: FPRegisterID, a2: FPRegisterID) {
+        self.vector_abs_int64_fff(a0.to(), a1.to(), a2.to());
     }
 
-    fn vector_add(&mut self, _a0: SimdInfo, _a1: FPRegisterID, _a2: FPRegisterID, _a3: FPRegisterID) {
-        unreachable!("vector_add")
+    fn vector_add(&mut self, a0: SimdInfo, a1: FPRegisterID, a2: FPRegisterID, a3: FPRegisterID) {
+        self.vector_add_fff(a0.to(), a1.to(), a2.to(), a3.to());
     }
 
-    fn vector_add_sat(&mut self, _a0: SimdInfo, _a1: FPRegisterID, _a2: FPRegisterID, _a3: FPRegisterID) {
-        unreachable!("vector_add_sat")
+    fn vector_add_sat(&mut self, a0: SimdInfo, a1: FPRegisterID, a2: FPRegisterID, a3: FPRegisterID) {
+        self.vector_add_sat_fff(a0.to(), a1.to(), a2.to(), a3.to());
     }
 
-    fn vector_all_true(&mut self, _a0: SimdInfo, _a1: FPRegisterID, _a2: RegisterID, _a3: FPRegisterID) {
-        unreachable!("vector_all_true")
+    fn vector_all_true(&mut self, a0: SimdInfo, a1: FPRegisterID, a2: RegisterID, a3: FPRegisterID) {
+        self.vector_all_true_frf(a0.to(), a1.to(), a2.to(), a3.to());
     }
 
-    fn vector_and(&mut self, _a0: SimdInfo, _a1: FPRegisterID, _a2: FPRegisterID, _a3: FPRegisterID) {
-        unreachable!("vector_and")
+    fn vector_and(&mut self, a0: SimdInfo, a1: FPRegisterID, a2: FPRegisterID, a3: FPRegisterID) {
+        self.vector_and_fff(a0.to(), a1.to(), a2.to(), a3.to());
     }
 
-    fn vector_andnot(&mut self, _a0: SimdInfo, _a1: FPRegisterID, _a2: FPRegisterID, _a3: FPRegisterID) {
-        unreachable!("vector_andnot")
+    fn vector_andnot(&mut self, a0: SimdInfo, a1: FPRegisterID, a2: FPRegisterID, a3: FPRegisterID) {
+        self.vector_andnot_fff(a0.to(), a1.to(), a2.to(), a3.to());
     }
 
-    fn vector_any_true(&mut self, _a0: FPRegisterID, _a1: RegisterID) {
-        unreachable!("vector_any_true")
+    fn vector_any_true(&mut self, a0: FPRegisterID, a1: RegisterID) {
+        self.vector_any_true_fr(a0.to(), a1.to());
     }
 
-    fn vector_avg_round(&mut self, _a0: SimdInfo, _a1: FPRegisterID, _a2: FPRegisterID, _a3: FPRegisterID) {
-        unreachable!("vector_avg_round")
+    fn vector_avg_round(&mut self, a0: SimdInfo, a1: FPRegisterID, a2: FPRegisterID, a3: FPRegisterID) {
+        self.vector_avg_round_fff(a0.to(), a1.to(), a2.to(), a3.to());
     }
 
-    fn vector_bitmask(&mut self, _a0: SimdInfo, _a1: FPRegisterID, _a2: RegisterID, _a3: FPRegisterID) {
-        unreachable!("vector_bitmask")
+    fn vector_bitmask(&mut self, a0: SimdInfo, a1: FPRegisterID, a2: RegisterID, a3: FPRegisterID) {
+        self.vector_bitmask_frf(a0.to(), a1.to(), a2.to(), a3.to());
     }
 
-    fn vector_bitwise_select(&mut self, _a0: FPRegisterID, _a1: FPRegisterID, _a2: FPRegisterID) {
-        unreachable!("vector_bitwise_select")
+    fn vector_bitwise_select(&mut self, a0: FPRegisterID, a1: FPRegisterID, a2: FPRegisterID) {
+        self.vector_bitwise_select_fff(a0.to(), a1.to(), a2.to());
     }
 
-    fn vector_ceil(&mut self, _a0: SimdInfo, _a1: FPRegisterID, _a2: FPRegisterID) {
-        unreachable!("vector_ceil")
+    fn vector_ceil(&mut self, a0: SimdInfo, a1: FPRegisterID, a2: FPRegisterID) {
+        self.vector_ceil_ff(a0.to(), a1.to(), a2.to());
     }
 
-    fn vector_convert(&mut self, _a0: SimdInfo, _a1: FPRegisterID, _a2: FPRegisterID) {
-        unreachable!("vector_convert")
+    fn vector_convert(&mut self, a0: SimdInfo, a1: FPRegisterID, a2: FPRegisterID) {
+        self.vector_convert_ff(a0.to(), a1.to(), a2.to());
     }
 
-    fn vector_convert_low_signed_int32(&mut self, _a0: FPRegisterID, _a1: FPRegisterID) {
-        unreachable!("vector_convert_low_signed_int32")
+    fn vector_convert_low_signed_int32(&mut self, a0: FPRegisterID, a1: FPRegisterID) {
+        self.vector_convert_low_signed_int32_ff(a0.to(), a1.to());
     }
 
-    fn vector_convert_low_unsigned_int32(&mut self, _a0: FPRegisterID, _a1: FPRegisterID, _a2: RegisterID, _a3: FPRegisterID) {
-        unreachable!("vector_convert_low_unsigned_int32")
+    fn vector_convert_low_unsigned_int32(&mut self, a0: FPRegisterID, a1: FPRegisterID, a2: RegisterID, a3: FPRegisterID) {
+        self.vector_convert_low_unsigned_int32_ffrf(a0.to(), a1.to(), a2.to(), a3.to());
     }
 
-    fn vector_convert_unsigned(&mut self, _a0: FPRegisterID, _a1: FPRegisterID, _a2: FPRegisterID) {
-        unreachable!("vector_convert_unsigned")
+    fn vector_convert_unsigned(&mut self, a0: FPRegisterID, a1: FPRegisterID, a2: FPRegisterID) {
+        self.vector_convert_unsigned_fff(a0.to(), a1.to(), a2.to());
     }
 
-    fn vector_demote(&mut self, _a0: SimdInfo, _a1: FPRegisterID, _a2: FPRegisterID) {
-        unreachable!("vector_demote")
+    fn vector_demote(&mut self, a0: SimdInfo, a1: FPRegisterID, a2: FPRegisterID) {
+        self.vector_demote_ff(a0.to(), a1.to(), a2.to());
     }
 
-    fn vector_div(&mut self, _a0: SimdInfo, _a1: FPRegisterID, _a2: FPRegisterID, _a3: FPRegisterID) {
-        unreachable!("vector_div")
+    fn vector_div(&mut self, a0: SimdInfo, a1: FPRegisterID, a2: FPRegisterID, a3: FPRegisterID) {
+        self.vector_div_fff(a0.to(), a1.to(), a2.to(), a3.to());
     }
 
-    fn vector_dot_product(&mut self, _a0: FPRegisterID, _a1: FPRegisterID, _a2: FPRegisterID) {
-        unreachable!("vector_dot_product")
+    fn vector_dot_product(&mut self, a0: FPRegisterID, a1: FPRegisterID, a2: FPRegisterID) {
+        self.vector_dot_product_fff(a0.to(), a1.to(), a2.to());
     }
 
-    fn vector_dup_element_float32(&mut self, _a0: TrustedImm32, _a1: FPRegisterID, _a2: FPRegisterID) {
-        unreachable!("vector_dup_element_float32")
+    fn vector_dup_element_float32(&mut self, a0: TrustedImm32, a1: FPRegisterID, a2: FPRegisterID) {
+        self.vector_dup_element_iff(asm::simd::SIMDLane::F32x4, a0.to(), a1.to(), a2.to());
     }
 
-    fn vector_dup_element_float64(&mut self, _a0: TrustedImm32, _a1: FPRegisterID, _a2: FPRegisterID) {
-        unreachable!("vector_dup_element_float64")
+    fn vector_dup_element_float64(&mut self, a0: TrustedImm32, a1: FPRegisterID, a2: FPRegisterID) {
+        self.vector_dup_element_iff(asm::simd::SIMDLane::F64x2, a0.to(), a1.to(), a2.to());
     }
 
-    fn vector_dup_element_int16(&mut self, _a0: TrustedImm32, _a1: FPRegisterID, _a2: FPRegisterID) {
-        unreachable!("vector_dup_element_int16")
+    fn vector_dup_element_int16(&mut self, a0: TrustedImm32, a1: FPRegisterID, a2: FPRegisterID) {
+        self.vector_dup_element_iff(asm::simd::SIMDLane::I16x8, a0.to(), a1.to(), a2.to());
     }
 
-    fn vector_dup_element_int32(&mut self, _a0: TrustedImm32, _a1: FPRegisterID, _a2: FPRegisterID) {
-        unreachable!("vector_dup_element_int32")
+    fn vector_dup_element_int32(&mut self, a0: TrustedImm32, a1: FPRegisterID, a2: FPRegisterID) {
+        self.vector_dup_element_iff(asm::simd::SIMDLane::I32x4, a0.to(), a1.to(), a2.to());
     }
 
-    fn vector_dup_element_int64(&mut self, _a0: TrustedImm32, _a1: FPRegisterID, _a2: FPRegisterID) {
-        unreachable!("vector_dup_element_int64")
+    fn vector_dup_element_int64(&mut self, a0: TrustedImm32, a1: FPRegisterID, a2: FPRegisterID) {
+        self.vector_dup_element_iff(asm::simd::SIMDLane::I64x2, a0.to(), a1.to(), a2.to());
     }
 
-    fn vector_dup_element_int8(&mut self, _a0: TrustedImm32, _a1: FPRegisterID, _a2: FPRegisterID) {
-        unreachable!("vector_dup_element_int8")
+    fn vector_dup_element_int8(&mut self, a0: TrustedImm32, a1: FPRegisterID, a2: FPRegisterID) {
+        self.vector_dup_element_iff(asm::simd::SIMDLane::I8x16, a0.to(), a1.to(), a2.to());
     }
 
-    fn vector_extadd_pairwise(&mut self, _a0: SimdInfo, _a1: FPRegisterID, _a2: FPRegisterID, _a3: RegisterID, _a4: FPRegisterID) {
-        unreachable!("vector_extadd_pairwise")
+    fn vector_extadd_pairwise(&mut self, a0: SimdInfo, a1: FPRegisterID, a2: FPRegisterID, a3: RegisterID, a4: FPRegisterID) {
+        self.vector_extadd_pairwise_ffrf(a0.to(), a1.to(), a2.to(), a3.to(), a4.to());
     }
 
-    fn vector_extadd_pairwise_unsigned_int16(&mut self, _a0: FPRegisterID, _a1: FPRegisterID, _a2: FPRegisterID) {
-        unreachable!("vector_extadd_pairwise_unsigned_int16")
+    fn vector_extadd_pairwise_unsigned_int16(&mut self, a0: FPRegisterID, a1: FPRegisterID, a2: FPRegisterID) {
+        self.vector_extadd_pairwise_unsigned_int16_fff(a0.to(), a1.to(), a2.to());
     }
 
-    fn vector_extend_high(&mut self, _a0: SimdInfo, _a1: FPRegisterID, _a2: FPRegisterID) {
-        unreachable!("vector_extend_high")
+    fn vector_extend_high(&mut self, a0: SimdInfo, a1: FPRegisterID, a2: FPRegisterID) {
+        self.vector_extend_high_ff(a0.to(), a1.to(), a2.to());
     }
 
-    fn vector_extend_low(&mut self, _a0: SimdInfo, _a1: FPRegisterID, _a2: FPRegisterID) {
-        unreachable!("vector_extend_low")
+    fn vector_extend_low(&mut self, a0: SimdInfo, a1: FPRegisterID, a2: FPRegisterID) {
+        self.vector_extend_low_ff(a0.to(), a1.to(), a2.to());
     }
 
-    fn vector_extract_lane_float32(&mut self, _a0: TrustedImm32, _a1: FPRegisterID, _a2: FPRegisterID) {
-        unreachable!("vector_extract_lane_float32")
+    fn vector_extract_lane_float32(&mut self, a0: TrustedImm32, a1: FPRegisterID, a2: FPRegisterID) {
+        self.vector_extract_lane_iff(asm::simd::SIMDLane::F32x4, a0.to(), a1.to(), a2.to());
     }
 
-    fn vector_extract_lane_float64(&mut self, _a0: TrustedImm32, _a1: FPRegisterID, _a2: FPRegisterID) {
-        unreachable!("vector_extract_lane_float64")
+    fn vector_extract_lane_float64(&mut self, a0: TrustedImm32, a1: FPRegisterID, a2: FPRegisterID) {
+        self.vector_extract_lane_iff(asm::simd::SIMDLane::F64x2, a0.to(), a1.to(), a2.to());
     }
 
-    fn vector_extract_lane_int32(&mut self, _a0: TrustedImm32, _a1: FPRegisterID, _a2: RegisterID) {
-        unreachable!("vector_extract_lane_int32")
+    fn vector_extract_lane_int32(&mut self, a0: TrustedImm32, a1: FPRegisterID, a2: RegisterID) {
+        self.vector_extract_lane_ifr(asm::simd::SIMDLane::I32x4, asm::simd::SIMDSignMode::None, a0.to(), a1.to(), a2.to());
     }
 
-    fn vector_extract_lane_int64(&mut self, _a0: TrustedImm32, _a1: FPRegisterID, _a2: RegisterID) {
-        unreachable!("vector_extract_lane_int64")
+    fn vector_extract_lane_int64(&mut self, a0: TrustedImm32, a1: FPRegisterID, a2: RegisterID) {
+        self.vector_extract_lane_ifr(asm::simd::SIMDLane::I64x2, asm::simd::SIMDSignMode::None, a0.to(), a1.to(), a2.to());
     }
 
-    fn vector_extract_lane_signed_int16(&mut self, _a0: TrustedImm32, _a1: FPRegisterID, _a2: RegisterID) {
-        unreachable!("vector_extract_lane_signed_int16")
+    fn vector_extract_lane_signed_int16(&mut self, a0: TrustedImm32, a1: FPRegisterID, a2: RegisterID) {
+        self.vector_extract_lane_ifr(asm::simd::SIMDLane::I16x8, asm::simd::SIMDSignMode::Signed, a0.to(), a1.to(), a2.to());
     }
 
-    fn vector_extract_lane_signed_int8(&mut self, _a0: TrustedImm32, _a1: FPRegisterID, _a2: RegisterID) {
-        unreachable!("vector_extract_lane_signed_int8")
+    fn vector_extract_lane_signed_int8(&mut self, a0: TrustedImm32, a1: FPRegisterID, a2: RegisterID) {
+        self.vector_extract_lane_ifr(asm::simd::SIMDLane::I8x16, asm::simd::SIMDSignMode::Signed, a0.to(), a1.to(), a2.to());
     }
 
-    fn vector_extract_lane_unsigned_int16(&mut self, _a0: TrustedImm32, _a1: FPRegisterID, _a2: RegisterID) {
-        unreachable!("vector_extract_lane_unsigned_int16")
+    fn vector_extract_lane_unsigned_int16(&mut self, a0: TrustedImm32, a1: FPRegisterID, a2: RegisterID) {
+        self.vector_extract_lane_ifr(asm::simd::SIMDLane::I16x8, asm::simd::SIMDSignMode::Unsigned, a0.to(), a1.to(), a2.to());
     }
 
-    fn vector_extract_lane_unsigned_int8(&mut self, _a0: TrustedImm32, _a1: FPRegisterID, _a2: RegisterID) {
-        unreachable!("vector_extract_lane_unsigned_int8")
+    fn vector_extract_lane_unsigned_int8(&mut self, a0: TrustedImm32, a1: FPRegisterID, a2: RegisterID) {
+        self.vector_extract_lane_ifr(asm::simd::SIMDLane::I8x16, asm::simd::SIMDSignMode::Unsigned, a0.to(), a1.to(), a2.to());
     }
 
-    fn vector_extract_pair(&mut self, _a0: SimdInfo, _a1: TrustedImm32, _a2: FPRegisterID, _a3: FPRegisterID, _a4: FPRegisterID) {
-        unreachable!("vector_extract_pair")
+    fn vector_extract_pair(&mut self, a0: SimdInfo, a1: TrustedImm32, a2: FPRegisterID, a3: FPRegisterID, a4: FPRegisterID) {
+        self.vector_extract_pair_ifff(a0.to(), a1.to(), a2.to(), a3.to(), a4.to());
     }
 
-    fn vector_floor(&mut self, _a0: SimdInfo, _a1: FPRegisterID, _a2: FPRegisterID) {
-        unreachable!("vector_floor")
+    fn vector_floor(&mut self, a0: SimdInfo, a1: FPRegisterID, a2: FPRegisterID) {
+        self.vector_floor_ff(a0.to(), a1.to(), a2.to());
     }
 
-    fn vector_fused_mul_add(&mut self, _a0: SimdInfo, _a1: FPRegisterID, _a2: FPRegisterID, _a3: FPRegisterID, _a4: FPRegisterID, _a5: FPRegisterID) {
-        unreachable!("vector_fused_mul_add")
+    fn vector_fused_mul_add(&mut self, a0: SimdInfo, a1: FPRegisterID, a2: FPRegisterID, a3: FPRegisterID, a4: FPRegisterID, a5: FPRegisterID) {
+        self.vector_fused_mul_add_fffff(a0.to(), a1.to(), a2.to(), a3.to(), a4.to(), a5.to());
     }
 
-    fn vector_fused_neg_mul_add(&mut self, _a0: SimdInfo, _a1: FPRegisterID, _a2: FPRegisterID, _a3: FPRegisterID, _a4: FPRegisterID, _a5: FPRegisterID) {
-        unreachable!("vector_fused_neg_mul_add")
+    fn vector_fused_neg_mul_add(&mut self, a0: SimdInfo, a1: FPRegisterID, a2: FPRegisterID, a3: FPRegisterID, a4: FPRegisterID, a5: FPRegisterID) {
+        self.vector_fused_neg_mul_add_fffff(a0.to(), a1.to(), a2.to(), a3.to(), a4.to(), a5.to());
     }
 
-    fn vector_load16_lane(&mut self, _a0: Address, _a1: TrustedImm32, _a2: FPRegisterID) {
-        unreachable!("vector_load16_lane")
+    fn vector_load16_lane(&mut self, a0: Address, a1: TrustedImm32, a2: FPRegisterID) {
+        self.vector_load16_lane_mif(a0.to(), a1.to(), a2.to());
     }
 
-    fn vector_load16_splat(&mut self, _a0: Address, _a1: FPRegisterID) {
-        unreachable!("vector_load16_splat")
+    fn vector_load16_splat(&mut self, a0: Address, a1: FPRegisterID) {
+        self.vector_load16_splat_mf(a0.to(), a1.to());
     }
 
-    fn vector_load32_lane(&mut self, _a0: Address, _a1: TrustedImm32, _a2: FPRegisterID) {
-        unreachable!("vector_load32_lane")
+    fn vector_load32_lane(&mut self, a0: Address, a1: TrustedImm32, a2: FPRegisterID) {
+        self.vector_load32_lane_mif(a0.to(), a1.to(), a2.to());
     }
 
-    fn vector_load32_splat(&mut self, _a0: Address, _a1: FPRegisterID) {
-        unreachable!("vector_load32_splat")
+    fn vector_load32_splat(&mut self, a0: Address, a1: FPRegisterID) {
+        self.vector_load32_splat_mf(a0.to(), a1.to());
     }
 
-    fn vector_load64_lane(&mut self, _a0: Address, _a1: TrustedImm32, _a2: FPRegisterID) {
-        unreachable!("vector_load64_lane")
+    fn vector_load64_lane(&mut self, a0: Address, a1: TrustedImm32, a2: FPRegisterID) {
+        self.vector_load64_lane_mif(a0.to(), a1.to(), a2.to());
     }
 
-    fn vector_load64_splat(&mut self, _a0: Address, _a1: FPRegisterID) {
-        unreachable!("vector_load64_splat")
+    fn vector_load64_splat(&mut self, a0: Address, a1: FPRegisterID) {
+        self.vector_load64_splat_mf(a0.to(), a1.to());
     }
 
-    fn vector_load8_lane(&mut self, _a0: Address, _a1: TrustedImm32, _a2: FPRegisterID) {
-        unreachable!("vector_load8_lane")
+    fn vector_load8_lane(&mut self, a0: Address, a1: TrustedImm32, a2: FPRegisterID) {
+        self.vector_load8_lane_mif(a0.to(), a1.to(), a2.to());
     }
 
-    fn vector_load8_splat(&mut self, _a0: Address, _a1: FPRegisterID, _a2: FPRegisterID) {
-        unreachable!("vector_load8_splat")
+    fn vector_load8_splat(&mut self, a0: Address, a1: FPRegisterID, a2: FPRegisterID) {
+        self.vector_load8_splat_mff(a0.to(), a1.to(), a2.to());
     }
 
-    fn vector_max(&mut self, _a0: SimdInfo, _a1: FPRegisterID, _a2: FPRegisterID, _a3: FPRegisterID) {
-        unreachable!("vector_max")
+    fn vector_max(&mut self, a0: SimdInfo, a1: FPRegisterID, a2: FPRegisterID, a3: FPRegisterID) {
+        self.vector_max_fff(a0.to(), a1.to(), a2.to(), a3.to());
     }
 
-    fn vector_min(&mut self, _a0: SimdInfo, _a1: FPRegisterID, _a2: FPRegisterID, _a3: FPRegisterID) {
-        unreachable!("vector_min")
+    fn vector_min(&mut self, a0: SimdInfo, a1: FPRegisterID, a2: FPRegisterID, a3: FPRegisterID) {
+        self.vector_min_fff(a0.to(), a1.to(), a2.to(), a3.to());
     }
 
-    fn vector_mul(&mut self, _a0: SimdInfo, _a1: FPRegisterID, _a2: FPRegisterID, _a3: FPRegisterID) {
-        unreachable!("vector_mul")
+    fn vector_mul(&mut self, a0: SimdInfo, a1: FPRegisterID, a2: FPRegisterID, a3: FPRegisterID) {
+        self.vector_mul_fff(a0.to(), a1.to(), a2.to(), a3.to());
     }
 
-    fn vector_mul_high(&mut self, _a0: SimdInfo, _a1: FPRegisterID, _a2: FPRegisterID, _a3: FPRegisterID, _a4: FPRegisterID) {
-        unreachable!("vector_mul_high")
+    fn vector_mul_high(&mut self, a0: SimdInfo, a1: FPRegisterID, a2: FPRegisterID, a3: FPRegisterID, a4: FPRegisterID) {
+        self.vector_mul_high_ffff(a0.to(), a1.to(), a2.to(), a3.to(), a4.to());
     }
 
-    fn vector_mul_low(&mut self, _a0: SimdInfo, _a1: FPRegisterID, _a2: FPRegisterID, _a3: FPRegisterID, _a4: FPRegisterID) {
-        unreachable!("vector_mul_low")
+    fn vector_mul_low(&mut self, a0: SimdInfo, a1: FPRegisterID, a2: FPRegisterID, a3: FPRegisterID, a4: FPRegisterID) {
+        self.vector_mul_low_ffff(a0.to(), a1.to(), a2.to(), a3.to(), a4.to());
     }
 
-    fn vector_mul_sat(&mut self, _a0: FPRegisterID, _a1: FPRegisterID, _a2: FPRegisterID, _a3: RegisterID, _a4: FPRegisterID) {
-        unreachable!("vector_mul_sat")
+    fn vector_mul_sat(&mut self, a0: FPRegisterID, a1: FPRegisterID, a2: FPRegisterID, a3: RegisterID, a4: FPRegisterID) {
+        self.vector_mul_sat_fffrf(a0.to(), a1.to(), a2.to(), a3.to(), a4.to());
     }
 
-    fn vector_narrow(&mut self, _a0: SimdInfo, _a1: FPRegisterID, _a2: FPRegisterID, _a3: FPRegisterID, _a4: FPRegisterID) {
-        unreachable!("vector_narrow")
+    fn vector_narrow(&mut self, a0: SimdInfo, a1: FPRegisterID, a2: FPRegisterID, a3: FPRegisterID, a4: FPRegisterID) {
+        self.vector_narrow_ffff(a0.to(), a1.to(), a2.to(), a3.to(), a4.to());
     }
 
-    fn vector_nearest(&mut self, _a0: SimdInfo, _a1: FPRegisterID, _a2: FPRegisterID) {
-        unreachable!("vector_nearest")
+    fn vector_nearest(&mut self, a0: SimdInfo, a1: FPRegisterID, a2: FPRegisterID) {
+        self.vector_nearest_ff(a0.to(), a1.to(), a2.to());
     }
 
-    fn vector_or(&mut self, _a0: SimdInfo, _a1: FPRegisterID, _a2: FPRegisterID, _a3: FPRegisterID) {
-        unreachable!("vector_or")
+    fn vector_or(&mut self, a0: SimdInfo, a1: FPRegisterID, a2: FPRegisterID, a3: FPRegisterID) {
+        self.vector_or_fff(a0.to(), a1.to(), a2.to(), a3.to());
     }
 
-    fn vector_pmax(&mut self, _a0: SimdInfo, _a1: FPRegisterID, _a2: FPRegisterID, _a3: FPRegisterID) {
-        unreachable!("vector_pmax")
+    fn vector_pmax(&mut self, a0: SimdInfo, a1: FPRegisterID, a2: FPRegisterID, a3: FPRegisterID) {
+        self.vector_pmax_fff(a0.to(), a1.to(), a2.to(), a3.to());
     }
 
-    fn vector_pmin(&mut self, _a0: SimdInfo, _a1: FPRegisterID, _a2: FPRegisterID, _a3: FPRegisterID) {
-        unreachable!("vector_pmin")
+    fn vector_pmin(&mut self, a0: SimdInfo, a1: FPRegisterID, a2: FPRegisterID, a3: FPRegisterID) {
+        self.vector_pmin_fff(a0.to(), a1.to(), a2.to(), a3.to());
     }
 
-    fn vector_promote(&mut self, _a0: SimdInfo, _a1: FPRegisterID, _a2: FPRegisterID) {
-        unreachable!("vector_promote")
+    fn vector_promote(&mut self, a0: SimdInfo, a1: FPRegisterID, a2: FPRegisterID) {
+        self.vector_promote_ff(a0.to(), a1.to(), a2.to());
     }
 
-    fn vector_relaxed_dot_i8x16_i7x16(&mut self, _a0: FPRegisterID, _a1: FPRegisterID, _a2: FPRegisterID, _a3: FPRegisterID) {
-        unreachable!("vector_relaxed_dot_i8x16_i7x16")
+    fn vector_relaxed_dot_i8x16_i7x16(&mut self, a0: FPRegisterID, a1: FPRegisterID, a2: FPRegisterID, a3: FPRegisterID) {
+        self.vector_relaxed_dot_i8x16_i7x16_ffff(a0.to(), a1.to(), a2.to(), a3.to());
     }
 
-    fn vector_relaxed_dot_i8x16_i7x16_add(&mut self, _a0: FPRegisterID, _a1: FPRegisterID, _a2: FPRegisterID, _a3: FPRegisterID, _a4: FPRegisterID, _a5: FPRegisterID) {
-        unreachable!("vector_relaxed_dot_i8x16_i7x16_add")
+    fn vector_relaxed_dot_i8x16_i7x16_add(&mut self, a0: FPRegisterID, a1: FPRegisterID, a2: FPRegisterID, a3: FPRegisterID, a4: FPRegisterID, a5: FPRegisterID) {
+        self.vector_relaxed_dot_i8x16_i7x16_add_ffffff(a0.to(), a1.to(), a2.to(), a3.to(), a4.to(), a5.to());
     }
 
-    fn vector_relaxed_max(&mut self, _a0: SimdInfo, _a1: FPRegisterID, _a2: FPRegisterID, _a3: FPRegisterID) {
-        unreachable!("vector_relaxed_max")
+    fn vector_relaxed_max(&mut self, a0: SimdInfo, a1: FPRegisterID, a2: FPRegisterID, a3: FPRegisterID) {
+        self.vector_relaxed_max_fff(a0.to(), a1.to(), a2.to(), a3.to());
     }
 
-    fn vector_relaxed_min(&mut self, _a0: SimdInfo, _a1: FPRegisterID, _a2: FPRegisterID, _a3: FPRegisterID) {
-        unreachable!("vector_relaxed_min")
+    fn vector_relaxed_min(&mut self, a0: SimdInfo, a1: FPRegisterID, a2: FPRegisterID, a3: FPRegisterID) {
+        self.vector_relaxed_min_fff(a0.to(), a1.to(), a2.to(), a3.to());
     }
 
-    fn vector_relaxed_q15_mulr(&mut self, _a0: FPRegisterID, _a1: FPRegisterID, _a2: FPRegisterID) {
-        unreachable!("vector_relaxed_q15_mulr")
+    fn vector_relaxed_q15_mulr(&mut self, a0: FPRegisterID, a1: FPRegisterID, a2: FPRegisterID) {
+        self.vector_relaxed_q15_mulr_fff(a0.to(), a1.to(), a2.to());
     }
 
-    fn vector_relaxed_trunc_unsigned_float32(&mut self, _a0: FPRegisterID, _a1: FPRegisterID, _a2: RegisterID, _a3: FPRegisterID, _a4: FPRegisterID) {
-        unreachable!("vector_relaxed_trunc_unsigned_float32")
+    fn vector_relaxed_trunc_unsigned_float32(&mut self, a0: FPRegisterID, a1: FPRegisterID, a2: RegisterID, a3: FPRegisterID, a4: FPRegisterID) {
+        self.vector_relaxed_trunc_unsigned_float32_ffrff(a0.to(), a1.to(), a2.to(), a3.to(), a4.to());
     }
 
-    fn vector_replace_lane_float32(&mut self, _a0: TrustedImm32, _a1: FPRegisterID, _a2: FPRegisterID) {
-        unreachable!("vector_replace_lane_float32")
+    fn vector_replace_lane_float32(&mut self, a0: TrustedImm32, a1: FPRegisterID, a2: FPRegisterID) {
+        self.vector_replace_lane_iff(asm::simd::SIMDLane::F32x4, a0.to(), a1.to(), a2.to());
     }
 
-    fn vector_replace_lane_float64(&mut self, _a0: TrustedImm32, _a1: FPRegisterID, _a2: FPRegisterID) {
-        unreachable!("vector_replace_lane_float64")
+    fn vector_replace_lane_float64(&mut self, a0: TrustedImm32, a1: FPRegisterID, a2: FPRegisterID) {
+        self.vector_replace_lane_iff(asm::simd::SIMDLane::F64x2, a0.to(), a1.to(), a2.to());
     }
 
-    fn vector_replace_lane_int16(&mut self, _a0: TrustedImm32, _a1: RegisterID, _a2: FPRegisterID) {
-        unreachable!("vector_replace_lane_int16")
+    fn vector_replace_lane_int16(&mut self, a0: TrustedImm32, a1: RegisterID, a2: FPRegisterID) {
+        self.vector_replace_lane_irf(asm::simd::SIMDLane::I16x8, a0.to(), a1.to(), a2.to());
     }
 
-    fn vector_replace_lane_int32(&mut self, _a0: TrustedImm32, _a1: RegisterID, _a2: FPRegisterID) {
-        unreachable!("vector_replace_lane_int32")
+    fn vector_replace_lane_int32(&mut self, a0: TrustedImm32, a1: RegisterID, a2: FPRegisterID) {
+        self.vector_replace_lane_irf(asm::simd::SIMDLane::I32x4, a0.to(), a1.to(), a2.to());
     }
 
-    fn vector_replace_lane_int64(&mut self, _a0: TrustedImm32, _a1: RegisterID, _a2: FPRegisterID) {
-        unreachable!("vector_replace_lane_int64")
+    fn vector_replace_lane_int64(&mut self, a0: TrustedImm32, a1: RegisterID, a2: FPRegisterID) {
+        self.vector_replace_lane_irf(asm::simd::SIMDLane::I64x2, a0.to(), a1.to(), a2.to());
     }
 
-    fn vector_replace_lane_int8(&mut self, _a0: TrustedImm32, _a1: RegisterID, _a2: FPRegisterID) {
-        unreachable!("vector_replace_lane_int8")
+    fn vector_replace_lane_int8(&mut self, a0: TrustedImm32, a1: RegisterID, a2: FPRegisterID) {
+        self.vector_replace_lane_irf(asm::simd::SIMDLane::I8x16, a0.to(), a1.to(), a2.to());
     }
 
-    fn vector_reverse(&mut self, _a0: SimdInfo, _a1: TrustedImm32, _a2: FPRegisterID, _a3: FPRegisterID) {
-        unreachable!("vector_reverse")
+    fn vector_reverse(&mut self, a0: SimdInfo, a1: TrustedImm32, a2: FPRegisterID, a3: FPRegisterID) {
+        self.vector_reverse_iff(a0.to(), a1.to(), a2.to(), a3.to());
     }
 
-    fn vector_splat_float32(&mut self, _a0: FPRegisterID, _a1: FPRegisterID) {
-        unreachable!("vector_splat_float32")
+    fn vector_splat_float32(&mut self, a0: FPRegisterID, a1: FPRegisterID) {
+        self.vector_splat_float32_ff(a0.to(), a1.to());
     }
 
-    fn vector_splat_float64(&mut self, _a0: FPRegisterID, _a1: FPRegisterID) {
-        unreachable!("vector_splat_float64")
+    fn vector_splat_float64(&mut self, a0: FPRegisterID, a1: FPRegisterID) {
+        self.vector_splat_float64_ff(a0.to(), a1.to());
     }
 
-    fn vector_splat_int16(&mut self, _a0: RegisterID, _a1: FPRegisterID) {
-        unreachable!("vector_splat_int16")
+    fn vector_splat_int16(&mut self, a0: RegisterID, a1: FPRegisterID) {
+        self.vector_splat_int16_rf(a0.to(), a1.to());
     }
 
-    fn vector_splat_int32(&mut self, _a0: RegisterID, _a1: FPRegisterID) {
-        unreachable!("vector_splat_int32")
+    fn vector_splat_int32(&mut self, a0: RegisterID, a1: FPRegisterID) {
+        self.vector_splat_int32_rf(a0.to(), a1.to());
     }
 
-    fn vector_splat_int64(&mut self, _a0: RegisterID, _a1: FPRegisterID) {
-        unreachable!("vector_splat_int64")
+    fn vector_splat_int64(&mut self, a0: RegisterID, a1: FPRegisterID) {
+        self.vector_splat_int64_rf(a0.to(), a1.to());
     }
 
-    fn vector_splat_int8(&mut self, _a0: RegisterID, _a1: FPRegisterID) {
-        unreachable!("vector_splat_int8")
+    fn vector_splat_int8(&mut self, a0: RegisterID, a1: FPRegisterID) {
+        self.vector_splat_int8_rf(a0.to(), a1.to());
     }
 
-    fn vector_sqrt(&mut self, _a0: SimdInfo, _a1: FPRegisterID, _a2: FPRegisterID) {
-        unreachable!("vector_sqrt")
+    fn vector_sqrt(&mut self, a0: SimdInfo, a1: FPRegisterID, a2: FPRegisterID) {
+        self.vector_sqrt_ff(a0.to(), a1.to(), a2.to());
     }
 
-    fn vector_sshr(&mut self, _a0: SimdInfo, _a1: FPRegisterID, _a2: FPRegisterID, _a3: FPRegisterID) {
-        unreachable!("vector_sshr")
+    fn vector_sshr(&mut self, a0: SimdInfo, a1: FPRegisterID, a2: FPRegisterID, a3: FPRegisterID) {
+        self.vector_sshr_fff(a0.to(), a1.to(), a2.to(), a3.to());
     }
 
-    fn vector_sshr8_f_f_f_f_f(&mut self, _a0: FPRegisterID, _a1: FPRegisterID, _a2: FPRegisterID, _a3: FPRegisterID, _a4: FPRegisterID) {
-        unreachable!("vector_sshr8_f_f_f_f_f")
+    fn vector_sshr8_f_f_f_f_f(&mut self, a0: FPRegisterID, a1: FPRegisterID, a2: FPRegisterID, a3: FPRegisterID, a4: FPRegisterID) {
+        self.vector_sshr8_fffff(a0.to(), a1.to(), a2.to(), a3.to(), a4.to());
     }
 
-    fn vector_sshr8_simd_f_i32_f(&mut self, _a0: SimdInfo, _a1: FPRegisterID, _a2: TrustedImm32, _a3: FPRegisterID) {
-        unreachable!("vector_sshr8_simd_f_i32_f")
+    fn vector_sshr8_simd_f_i32_f(&mut self, a0: SimdInfo, a1: FPRegisterID, a2: TrustedImm32, a3: FPRegisterID) {
+        self.vector_sshr8_fif(a0.to(), a1.to(), a2.to(), a3.to());
     }
 
-    fn vector_store16_lane(&mut self, _a0: FPRegisterID, _a1: Address, _a2: TrustedImm32) {
-        unreachable!("vector_store16_lane")
+    fn vector_store16_lane(&mut self, a0: FPRegisterID, a1: Address, a2: TrustedImm32) {
+        self.vector_store16_lane_fmi(a0.to(), a1.to(), a2.to());
     }
 
-    fn vector_store32_lane(&mut self, _a0: FPRegisterID, _a1: Address, _a2: TrustedImm32) {
-        unreachable!("vector_store32_lane")
+    fn vector_store32_lane(&mut self, a0: FPRegisterID, a1: Address, a2: TrustedImm32) {
+        self.vector_store32_lane_fmi(a0.to(), a1.to(), a2.to());
     }
 
-    fn vector_store64_lane(&mut self, _a0: FPRegisterID, _a1: Address, _a2: TrustedImm32) {
-        unreachable!("vector_store64_lane")
+    fn vector_store64_lane(&mut self, a0: FPRegisterID, a1: Address, a2: TrustedImm32) {
+        self.vector_store64_lane_fmi(a0.to(), a1.to(), a2.to());
     }
 
-    fn vector_store8_lane(&mut self, _a0: FPRegisterID, _a1: Address, _a2: TrustedImm32) {
-        unreachable!("vector_store8_lane")
+    fn vector_store8_lane(&mut self, a0: FPRegisterID, a1: Address, a2: TrustedImm32) {
+        self.vector_store8_lane_fmi(a0.to(), a1.to(), a2.to());
     }
 
-    fn vector_sub(&mut self, _a0: SimdInfo, _a1: FPRegisterID, _a2: FPRegisterID, _a3: FPRegisterID) {
-        unreachable!("vector_sub")
+    fn vector_sub(&mut self, a0: SimdInfo, a1: FPRegisterID, a2: FPRegisterID, a3: FPRegisterID) {
+        self.vector_sub_fff(a0.to(), a1.to(), a2.to(), a3.to());
     }
 
-    fn vector_sub_sat(&mut self, _a0: SimdInfo, _a1: FPRegisterID, _a2: FPRegisterID, _a3: FPRegisterID) {
-        unreachable!("vector_sub_sat")
+    fn vector_sub_sat(&mut self, a0: SimdInfo, a1: FPRegisterID, a2: FPRegisterID, a3: FPRegisterID) {
+        self.vector_sub_sat_fff(a0.to(), a1.to(), a2.to(), a3.to());
     }
 
-    fn vector_swizzle(&mut self, _a0: FPRegisterID, _a1: FPRegisterID, _a2: FPRegisterID) {
-        unreachable!("vector_swizzle")
+    fn vector_swizzle(&mut self, a0: FPRegisterID, a1: FPRegisterID, a2: FPRegisterID) {
+        self.vector_swizzle_fff(a0.to(), a1.to(), a2.to());
     }
 
-    fn vector_trunc(&mut self, _a0: SimdInfo, _a1: FPRegisterID, _a2: FPRegisterID) {
-        unreachable!("vector_trunc")
+    fn vector_trunc(&mut self, a0: SimdInfo, a1: FPRegisterID, a2: FPRegisterID) {
+        self.vector_trunc_ff(a0.to(), a1.to(), a2.to());
     }
 
-    fn vector_trunc_sat(&mut self, _a0: SimdInfo, _a1: FPRegisterID, _a2: FPRegisterID, _a3: RegisterID, _a4: FPRegisterID, _a5: FPRegisterID) {
-        unreachable!("vector_trunc_sat")
+    fn vector_trunc_sat(&mut self, a0: SimdInfo, a1: FPRegisterID, a2: FPRegisterID, a3: RegisterID, a4: FPRegisterID, a5: FPRegisterID) {
+        self.vector_trunc_sat_ffrff(a0.to(), a1.to(), a2.to(), a3.to(), a4.to(), a5.to());
     }
 
-    fn vector_trunc_sat_signed_float64(&mut self, _a0: FPRegisterID, _a1: FPRegisterID, _a2: RegisterID, _a3: FPRegisterID) {
-        unreachable!("vector_trunc_sat_signed_float64")
+    fn vector_trunc_sat_signed_float64(&mut self, a0: FPRegisterID, a1: FPRegisterID, a2: RegisterID, a3: FPRegisterID) {
+        self.vector_trunc_sat_signed_float64_ffrf(a0.to(), a1.to(), a2.to(), a3.to());
     }
 
-    fn vector_trunc_sat_unsigned_float32(&mut self, _a0: FPRegisterID, _a1: FPRegisterID, _a2: RegisterID, _a3: FPRegisterID, _a4: FPRegisterID) {
-        unreachable!("vector_trunc_sat_unsigned_float32")
+    fn vector_trunc_sat_unsigned_float32(&mut self, a0: FPRegisterID, a1: FPRegisterID, a2: RegisterID, a3: FPRegisterID, a4: FPRegisterID) {
+        self.vector_trunc_sat_unsigned_float32_ffrff(a0.to(), a1.to(), a2.to(), a3.to(), a4.to());
     }
 
-    fn vector_trunc_sat_unsigned_float64(&mut self, _a0: FPRegisterID, _a1: FPRegisterID, _a2: RegisterID, _a3: FPRegisterID) {
-        unreachable!("vector_trunc_sat_unsigned_float64")
+    fn vector_trunc_sat_unsigned_float64(&mut self, a0: FPRegisterID, a1: FPRegisterID, a2: RegisterID, a3: FPRegisterID) {
+        self.vector_trunc_sat_unsigned_float64_ffrf(a0.to(), a1.to(), a2.to(), a3.to());
     }
 
-    fn vector_unzip_even(&mut self, _a0: SimdInfo, _a1: FPRegisterID, _a2: FPRegisterID, _a3: FPRegisterID) {
-        unreachable!("vector_unzip_even")
+    fn vector_unzip_even(&mut self, a0: SimdInfo, a1: FPRegisterID, a2: FPRegisterID, a3: FPRegisterID) {
+        self.vector_unzip_even_fff(a0.to(), a1.to(), a2.to(), a3.to());
     }
 
-    fn vector_unzip_odd(&mut self, _a0: SimdInfo, _a1: FPRegisterID, _a2: FPRegisterID, _a3: FPRegisterID) {
-        unreachable!("vector_unzip_odd")
+    fn vector_unzip_odd(&mut self, a0: SimdInfo, a1: FPRegisterID, a2: FPRegisterID, a3: FPRegisterID) {
+        self.vector_unzip_odd_fff(a0.to(), a1.to(), a2.to(), a3.to());
     }
 
-    fn vector_ushl(&mut self, _a0: SimdInfo, _a1: FPRegisterID, _a2: FPRegisterID, _a3: FPRegisterID) {
-        unreachable!("vector_ushl")
+    fn vector_ushl(&mut self, a0: SimdInfo, a1: FPRegisterID, a2: FPRegisterID, a3: FPRegisterID) {
+        self.vector_ushl_fff(a0.to(), a1.to(), a2.to(), a3.to());
     }
 
-    fn vector_ushl8(&mut self, _a0: FPRegisterID, _a1: FPRegisterID, _a2: FPRegisterID, _a3: FPRegisterID, _a4: FPRegisterID) {
-        unreachable!("vector_ushl8")
+    fn vector_ushl8(&mut self, a0: FPRegisterID, a1: FPRegisterID, a2: FPRegisterID, a3: FPRegisterID, a4: FPRegisterID) {
+        self.vector_ushl8_fffff(a0.to(), a1.to(), a2.to(), a3.to(), a4.to());
     }
 
-    fn vector_ushr(&mut self, _a0: SimdInfo, _a1: FPRegisterID, _a2: FPRegisterID, _a3: FPRegisterID) {
-        unreachable!("vector_ushr")
+    fn vector_ushr(&mut self, a0: SimdInfo, a1: FPRegisterID, a2: FPRegisterID, a3: FPRegisterID) {
+        self.vector_ushr_fff(a0.to(), a1.to(), a2.to(), a3.to());
     }
 
-    fn vector_ushr8_f_f_f_f_f(&mut self, _a0: FPRegisterID, _a1: FPRegisterID, _a2: FPRegisterID, _a3: FPRegisterID, _a4: FPRegisterID) {
-        unreachable!("vector_ushr8_f_f_f_f_f")
+    fn vector_ushr8_f_f_f_f_f(&mut self, a0: FPRegisterID, a1: FPRegisterID, a2: FPRegisterID, a3: FPRegisterID, a4: FPRegisterID) {
+        self.vector_ushr8_fffff(a0.to(), a1.to(), a2.to(), a3.to(), a4.to());
     }
 
-    fn vector_ushr8_simd_f_i32_f(&mut self, _a0: SimdInfo, _a1: FPRegisterID, _a2: TrustedImm32, _a3: FPRegisterID) {
-        unreachable!("vector_ushr8_simd_f_i32_f")
+    fn vector_ushr8_simd_f_i32_f(&mut self, a0: SimdInfo, a1: FPRegisterID, a2: TrustedImm32, a3: FPRegisterID) {
+        self.vector_ushr8_fif(a0.to(), a1.to(), a2.to(), a3.to());
     }
 
-    fn vector_xor(&mut self, _a0: SimdInfo, _a1: FPRegisterID, _a2: FPRegisterID, _a3: FPRegisterID) {
-        unreachable!("vector_xor")
+    fn vector_xor(&mut self, a0: SimdInfo, a1: FPRegisterID, a2: FPRegisterID, a3: FPRegisterID) {
+        self.vector_xor_fff(a0.to(), a1.to(), a2.to(), a3.to());
     }
 
-    fn vector_zip_higher(&mut self, _a0: SimdInfo, _a1: FPRegisterID, _a2: FPRegisterID, _a3: FPRegisterID) {
-        unreachable!("vector_zip_higher")
+    fn vector_zip_higher(&mut self, a0: SimdInfo, a1: FPRegisterID, a2: FPRegisterID, a3: FPRegisterID) {
+        self.vector_zip_higher_fff(a0.to(), a1.to(), a2.to(), a3.to());
     }
 
-    fn vector_zip_lower(&mut self, _a0: SimdInfo, _a1: FPRegisterID, _a2: FPRegisterID, _a3: FPRegisterID) {
-        unreachable!("vector_zip_lower")
+    fn vector_zip_lower(&mut self, a0: SimdInfo, a1: FPRegisterID, a2: FPRegisterID, a3: FPRegisterID) {
+        self.vector_zip_lower_fff(a0.to(), a1.to(), a2.to(), a3.to());
     }
 
     fn x86_convert_to_double_word32(&mut self, a0: RegisterID, a1: RegisterID) {

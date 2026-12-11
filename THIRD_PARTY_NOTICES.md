@@ -17,7 +17,7 @@ Overture itself is licensed under MIT OR Apache-2.0. Code derived from LGPL-lice
 | crates/backend/assembler/src/reg.rs | Source/JavaScriptCore/jit/Reg.h, RegisterSet.h, RegisterSet.cpp | Apple Inc. | BSD-2-Clause |
 | crates/backend/assembler/src/x86/registers.rs | Source/JavaScriptCore/assembler/X86Registers.h | Apple Inc. | BSD-2-Clause |
 | crates/backend/assembler/src/x86/assembler.rs | Source/JavaScriptCore/assembler/X86Assembler.h | Apple Inc. | BSD-2-Clause |
-| crates/backend/assembler/src/x86/macro_assembler.rs, crates/backend/assembler/src/x86/macro_assembler_fp.rs | Source/JavaScriptCore/assembler/MacroAssemblerX86_64.h, MacroAssemblerX86_64.cpp | Apple Inc. | BSD-2-Clause |
+| crates/backend/assembler/src/x86/macro_assembler.rs, crates/backend/assembler/src/x86/macro_assembler_fp.rs, crates/backend/assembler/src/x86/macro_assembler_simd.rs | Source/JavaScriptCore/assembler/MacroAssemblerX86_64.h, MacroAssemblerX86_64.cpp | Apple Inc. | BSD-2-Clause |
 | crates/backend/assembler/src/link_buffer.rs | Source/JavaScriptCore/assembler/LinkBuffer.h, LinkBuffer.cpp | Apple Inc. | BSD-2-Clause |
 | crates/backend/assembler/src/relocation.rs | Source/JavaScriptCore/assembler/RelocationKind.h, aot/image/AOTRelocation.h | Oven, Inc. | BSD-2-Clause |
 | crates/backend/assembler/src/x86/macro_assembler_forms.rs | Source/JavaScriptCore/assembler/MacroAssemblerX86_64.h, MacroAssembler.h | Apple Inc. | BSD-2-Clause |
