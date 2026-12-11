@@ -6,6 +6,7 @@ pub mod effects;
 pub mod heap;
 pub mod insertion_set;
 pub mod int_range;
+pub mod limits;
 pub mod opcode;
 pub mod origin;
 pub mod phases;

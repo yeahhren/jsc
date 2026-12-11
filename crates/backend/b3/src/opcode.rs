@@ -120,6 +120,11 @@ pub use Opcode::*;
 
 pub const NUMBER_OF_OPCODES: usize = Oops as usize + 1;
 
+pub fn opcode_from_index(index: usize) -> Opcode {
+    assert!(index < NUMBER_OF_OPCODES);
+    unsafe { std::mem::transmute::<u8, Opcode>(index as u8) }
+}
+
 impl fmt::Display for Opcode {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt::Debug::fmt(self, f)

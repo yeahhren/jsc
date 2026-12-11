@@ -63,6 +63,15 @@ pub struct Policy {
     pub validates_after_each_phase: bool,
     pub chains_associative_operations: bool,
     pub max_leaves_to_rebalance: usize,
+    pub uses_value_tables: bool,
+    pub uses_jump_tables: bool,
+    pub min_cases_for_jump_table: u32,
+    pub estimates_frequencies: bool,
+    pub supports_atomic_memory_operations: bool,
+    pub supports_floating_point_rounding: bool,
+    pub supports_count_population: bool,
+    pub eliminates_common_subexpressions: bool,
+    pub limits: crate::limits::LimitValues,
 }
 
 impl Default for Policy {
@@ -86,6 +95,15 @@ impl Default for Policy {
             validates_after_each_phase: cfg!(debug_assertions),
             chains_associative_operations: false,
             max_leaves_to_rebalance: usize::MAX,
+            uses_value_tables: false,
+            uses_jump_tables: false,
+            min_cases_for_jump_table: 7,
+            estimates_frequencies: false,
+            supports_atomic_memory_operations: false,
+            supports_floating_point_rounding: true,
+            supports_count_population: true,
+            eliminates_common_subexpressions: true,
+            limits: crate::limits::LimitValues::new(),
         }
     }
 }
@@ -100,6 +118,7 @@ pub enum FailureKind {
 #[derive(Clone, Debug, Default)]
 pub struct CompilationReport {
     pub failure: Option<(FailureKind, Origin, String)>,
+    pub limit_hits: Vec<(crate::limits::Limit, crate::limits::LimitHit)>,
 }
 
 #[derive(Clone, Debug)]
@@ -252,6 +271,22 @@ impl Procedure {
         if self.report.failure.is_none() {
             self.report.failure = Some((kind, origin, detail.into()));
         }
+    }
+    pub fn limit(&self, limit: crate::limits::Limit) -> u64 {
+        self.policy.limits.get(limit)
+    }
+    pub fn did_reach_limit(&mut self, limit: crate::limits::Limit, origin: Origin) {
+        if let Some(hit) = self.report.limit_hits.iter_mut().find(|(l, _)| *l == limit) {
+            hit.1.count += 1;
+            return;
+        }
+        self.report.limit_hits.push((limit, crate::limits::LimitHit { count: 1, first_origin: origin }));
+    }
+    pub fn did_add_opcode(&mut self, opcode: Opcode) {
+        self.opcodes_ever_added[opcode as usize] = true;
+    }
+    pub fn has_ever_added_any(&self, predicate: impl Fn(Opcode) -> bool) -> bool {
+        (0..NUMBER_OF_OPCODES).any(|i| self.opcodes_ever_added[i] && predicate(opcode_from_index(i)))
     }
     pub fn report(&self) -> &CompilationReport {
         &self.report
