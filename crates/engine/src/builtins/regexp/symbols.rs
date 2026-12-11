@@ -418,7 +418,9 @@ fn fast_replace(vm: &mut Vm, rx: &Obj, s: &JsStr, c: &Compiled, replace: &Value,
             }
         } else if position >= next {
             out.push_repr(units.sub(next, position));
-            if let Some(t) = &tpl {
+            if let (Some(t), true) = (&tpl, c.program.names.is_empty()) {
+                expand_plain(&mut out, t, units, m);
+            } else if let Some(t) = &tpl {
                 let captures = captures_of(s, m);
                 let groups = groups_value(vm, c, s, m);
                 let named = if groups.is_undefined() { groups } else { Value::Obj(vm.to_object(&groups)?) };
@@ -440,6 +442,67 @@ fn fast_replace(vm: &mut Vm, rx: &Obj, s: &JsStr, c: &Compiled, replace: &Value,
         out.push_repr(units.sub(next, len));
     }
     Ok(Value::Str(out.finish()))
+}
+
+fn expand_plain(out: &mut StrBuf, t: &[u16], subject: crate::string::Repr<'_>, m: &[usize]) {
+    let ncap = m.len() / 2 - 1;
+    let (position, end) = (m[0], m[1]);
+    let digit = |u: u16| (b'0' as u16..=b'9' as u16).contains(&u);
+    let mut i = 0;
+    let mut lit = 0;
+    while i < t.len() {
+        if t[i] != b'$' as u16 || i + 1 >= t.len() {
+            i += 1;
+            continue;
+        }
+        let n = t[i + 1];
+        let (consumed, group) = if n == b'$' as u16 {
+            out.push_units(&t[lit..i + 1]);
+            lit = i + 2;
+            i += 2;
+            continue;
+        } else if n == b'&' as u16 {
+            (2, Some(0))
+        } else if n == b'`' as u16 {
+            out.push_units(&t[lit..i]);
+            out.push_repr(subject.sub(0, position.min(subject.len())));
+            i += 2;
+            lit = i;
+            continue;
+        } else if n == b'\'' as u16 {
+            out.push_units(&t[lit..i]);
+            out.push_repr(subject.sub(end.min(subject.len()), subject.len()));
+            i += 2;
+            lit = i;
+            continue;
+        } else if digit(n) {
+            let d1 = (n - b'0' as u16) as usize;
+            let two = t.get(i + 2).filter(|d| digit(**d)).map(|d| d1 * 10 + (*d - b'0' as u16) as usize);
+            let (index, consumed) = match two {
+                Some(v) if v >= 1 && v <= ncap => (v, 3),
+                _ => (d1, 2),
+            };
+            if index >= 1 && index <= ncap {
+                (consumed, Some(index))
+            } else {
+                (1, None)
+            }
+        } else {
+            (1, None)
+        };
+        let Some(g) = group else {
+            i += consumed;
+            continue;
+        };
+        out.push_units(&t[lit..i]);
+        let (a, b) = (m[2 * g], m[2 * g + 1]);
+        if a != UNSET && b != UNSET {
+            out.push_repr(subject.sub(a, b));
+        }
+        i += consumed;
+        lit = i;
+    }
+    out.push_units(&t[lit..]);
 }
 
 fn fast_split(vm: &mut Vm, s: &JsStr, c: &Compiled, lim: u32) -> JsResult<Value> {

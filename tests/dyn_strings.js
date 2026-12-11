@@ -104,5 +104,21 @@ p("fromcc", String.fromCharCode(65, 255, 256, 0xd83d, 0xde00), String.fromCodePo
 p("iter", [..."aÿĀ" + astral].join("|"), Array.from("xé").length);
 p("locale", ["b", "é", "a", "z", "Ā"].sort().join(""), ["b", "é", "a", "z"].sort((x, y) => x.localeCompare(y)).join(""));
 p("atob", btoa("ÿþ"), atob(btoa("été")), new TextEncoder().encode("ÿĀ").length, new TextDecoder().decode(new Uint8Array([0xc3, 0xbf, 0xc4, 0x80])));
+const subj = "ab12cd345ef" + "Ā";
+for (const t of ["[$&]", "$$-$1", "$2$1", "$`|$'", "$0$3$9$10$01$11$", "x$<n>y", "$", "$$$", "a$`b$'c"]) {
+  p("tpl" + t, subj.replace(/(\d)(\d)?/g, t), "lorem 12".replace(/(\d)(\d)?/g, t), subj.replace(/(?<n>\d)/, t));
+}
+const ord = [];
+const ta = { toString() { ord.push("ts"); return "T"; }, valueOf() { ord.push("vo"); return 2; } };
+const tb = { [Symbol.toPrimitive](h) { ord.push(h); return h === "string" ? "S" : 9; } };
+p("concat", `${ta}${tb}${1.5}${-0}${null}${undefined}${true}${10n}`, ta + "|" + tb, "a" + 7, 7 + "a", "x" + -0, "x" + 1e21, 0.1 + "y", "Ā" + 3, 3 + "Ā", ord.join(","));
+let thrown = [];
+for (const f of [() => `${Symbol("x")}`, () => "a" + Symbol("y"), () => `${ta}${Symbol("z")}${ta}`]) {
+  try { f(); } catch (e) { thrown.push(e.constructor.name); }
+}
+p("concaterr", thrown.join(","), ord.join(","), typeof `${1}`, `${"Ā"}${255}`.length, `${""}`, `${"only"}`, `a${""}b${""}`);
+let acc = "";
+for (let i = 0; i < 50; i++) acc = `${acc}${i},`;
+p("concatloop", acc.length, acc.slice(-6), "n" + 2147483647 + -2147483648 + 4294967296 + 1e300 + NaN + Infinity);
 
 console.log(out.join("\n"));
