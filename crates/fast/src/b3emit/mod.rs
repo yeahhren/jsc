@@ -263,6 +263,7 @@ pub struct Emitter<'a, 'b> {
     co_spill: Vec<(usize, usize)>,
     exits: exits::ExitState,
     regs: regs::Hints,
+    trust: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -483,6 +484,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             co_spill,
             exits: exits::ExitState::default(),
             regs: regs::Hints::default(),
+            trust: overture_base::options().b3_trust_types,
         }
     }
 
@@ -2710,8 +2712,18 @@ impl<'a, 'b> Emitter<'a, 'b> {
             return false;
         }
         let pc = self.cur_pc;
-        let x = self.arith_operand(ia, pc);
-        let y = self.arith_operand(ib, pc);
+        let trust = match (kind, cmp_cc) {
+            (Some(Kind::Add), _) => self.want_num(pc),
+            (Some(_), _) => true,
+            _ => false,
+        };
+        let (x, y) = if trust {
+            let x = if let Opd::Bool(_) = oa { self.arith_operand(ia, pc) } else { self.trust_num_operand(ia, pc) };
+            let y = if let Opd::Bool(_) = ob { self.arith_operand(ib, pc) } else { self.trust_num_operand(ib, pc) };
+            (x, y)
+        } else {
+            (self.arith_operand(ia, pc), self.arith_operand(ib, pc))
+        };
         if kind == Some(Kind::Add) {
             self.prof_exec();
         }
@@ -2908,7 +2920,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         }
         if let (true, Some(f), Opd::Mem | Opd::Ref(..)) = (self.spec, fast, o) {
             let pcc = self.cur_pc;
-            let x = self.guard_num_operand(i, pcc);
+            let x = self.trust_num_operand(i, pcc);
             let r = self.num_unary(f, x);
             self.stack[i] = Opd::Num(r);
             return;
@@ -3660,6 +3672,18 @@ impl<'a, 'b> Emitter<'a, 'b> {
             }
             _ => self.guard_num_operand(i, resume),
         }
+    }
+
+    fn trusted(&self) -> bool {
+        self.trust && self.spec
+    }
+
+    fn trust_num_operand(&mut self, i: usize, resume: usize) -> Value {
+        if self.trusted() && matches!(self.stack[i], Opd::Mem | Opd::Ref(..)) {
+            let a = self.operand_addr(i);
+            return self.unbox_num(a);
+        }
+        self.guard_num_operand(i, resume)
     }
 
     fn guard_num_operand(&mut self, i: usize, resume: usize) -> Value {
@@ -6204,7 +6228,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                                 Some(x) => x,
                                 None if self.spec => {
                                     let pcc = self.cur_pc;
-                                    self.guard_num_operand(i, pcc)
+                                    self.trust_num_operand(i, pcc)
                                 }
                                 None => self.trap_num_operand(i),
                             };

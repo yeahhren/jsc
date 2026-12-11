@@ -559,7 +559,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.br(fv, fhit, fmiss);
             self.b.switch_to_block(fhit);
             let fslot = self.b.use_var(fm.slot);
-            let fnum = self.tag_eq(fslot, 3);
+            let fnum = if self.trusted() { self.b.ins().iconst(types::I8, 1) } else { self.tag_eq(fslot, 3) };
             let frd = self.blk();
             self.br(fnum, frd, fmiss);
             self.b.switch_to_block(frd);
@@ -1176,7 +1176,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         }
         let vars = self.env_at(&l, hops);
         let addr = self.b.ins().iadd_imm_s(vars, slot as i64 * VSZ as i64);
-        let isn = self.tag_eq(addr, 3);
+        let isn = if self.trusted() { self.b.ins().iconst(types::I8, 1) } else { self.tag_eq(addr, 3) };
         let rd = self.blk();
         self.br(isn, rd, slow);
         self.b.switch_to_block(rd);
