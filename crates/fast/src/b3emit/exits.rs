@@ -69,7 +69,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             None => None,
         };
         let mut values = Vec::new();
-        let mut arg = |live: &mut Vec<Value>, v: Value, f: DataFormat| {
+        let arg = |live: &mut Vec<Value>, v: Value, f: DataFormat| {
             live.push(v);
             ExitValue::exit_argument(ExitArgument::new(f, (live.len() - 1) as u32))
         };

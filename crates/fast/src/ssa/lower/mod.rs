@@ -2854,6 +2854,9 @@ impl<'a, 'b> Lower<'a, 'b> {
 
     pub fn run(&mut self) {
         self.bounded = crate::ssa::passes::types::bounded_steps(self.g);
+        if overture_base::options().ssa_dfg_int_range {
+            self.bounded.extend(crate::ssa::dfg::integer_range_optimization::run(self.g));
+        }
         let entry = self.b.create_block();
         self.b.append_block_params_for_function_params(entry);
         self.b.switch_to_block(entry);

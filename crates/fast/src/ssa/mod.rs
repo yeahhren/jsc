@@ -20,6 +20,7 @@ pub struct Jit<'a> {
 }
 
 pub mod build;
+pub mod dfg;
 pub mod exit_profile;
 pub mod ir;
 pub mod land;
@@ -83,6 +84,9 @@ pub fn build_graph(fc: &FuncCode, plan: &crate::plan::Plan, sites: &SiteAddrs, o
     passes::types::infer(&mut g);
     passes::types::specialize(&mut g);
     passes::types::infer(&mut g);
+    if overture_base::options().ssa_dfg_constant_folding && dfg::constant_folding::run(&mut g) {
+        passes::types::infer(&mut g);
+    }
     passes::types::strip_int_states(&mut g);
     let gvn = overture_base::options().ssa_gvn;
     if gvn {
