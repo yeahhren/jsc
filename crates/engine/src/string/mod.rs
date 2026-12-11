@@ -179,17 +179,37 @@ thread_local! {
     static FREE: Cell<*mut Handle> = const { Cell::new(std::ptr::null_mut()) };
 }
 
-fn new_handle(h: Handle) -> NonNull<Handle> {
-    let head = FREE.with(|f| f.get());
-    let p = unsafe {
-        if head.is_null() {
-            Box::into_raw(Box::new(h))
-        } else {
-            FREE.with(|f| f.set(*(head as *mut *mut Handle)));
-            std::ptr::write(head, h);
-            head
+const SLAB: usize = 256;
+
+#[cold]
+fn refill_handles() -> *mut Handle {
+    let layout = Layout::array::<Handle>(SLAB).expect("handle slab");
+    unsafe {
+        let base = alloc(layout) as *mut Handle;
+        if base.is_null() {
+            handle_alloc_error(layout);
         }
-    };
+        for i in 1..SLAB - 1 {
+            *(base.add(i) as *mut *mut Handle) = base.add(i + 1);
+        }
+        *(base.add(SLAB - 1) as *mut *mut Handle) = std::ptr::null_mut();
+        base
+    }
+}
+
+#[inline]
+fn new_handle(h: Handle) -> NonNull<Handle> {
+    let p = FREE.with(|f| unsafe {
+        let mut head = f.get();
+        if head.is_null() {
+            head = refill_handles();
+            f.set(head.add(1));
+        } else {
+            f.set(*(head as *mut *mut Handle));
+        }
+        std::ptr::write(head, h);
+        head
+    });
     unsafe { NonNull::new_unchecked((p as u64 | (T_STR << TAG_SHIFT)) as *mut Handle) }
 }
 
