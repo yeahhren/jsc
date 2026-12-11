@@ -541,8 +541,10 @@ impl EnterFrameCustom {
         Self::is_terminal(inst) || Self::has_non_arg_non_control_effects(inst)
     }
 
-    pub fn generate(inst: &Inst, _jit: &mut dyn MacroAssembler, _context: &mut GenerationContext) -> Jump {
-        panic!("EnterFrame needs frame emission, which this port does not include: {inst:?}")
+    pub fn generate(inst: &Inst, jit: &mut dyn MacroAssembler, context: &mut GenerationContext) -> Jump {
+        crate::frame_emission::emit_frame_setup(jit, context, inst);
+        context.set_frame_is_set_up(jit, true);
+        Jump::default()
     }
 }
 
@@ -592,7 +594,12 @@ impl LeaveFrameCustom {
         Self::is_terminal(inst) || Self::has_non_arg_non_control_effects(inst)
     }
 
-    pub fn generate(inst: &Inst, _jit: &mut dyn MacroAssembler, _context: &mut GenerationContext) -> Jump {
-        panic!("LeaveFrame needs frame emission, which this port does not include: {inst:?}")
+    pub fn generate(inst: &Inst, jit: &mut dyn MacroAssembler, context: &mut GenerationContext) -> Jump {
+        context.set_frame_is_set_up(jit, false);
+        let code = context.code();
+        let dead_register = context.current_block.and_then(|block| crate::frame_emission::register_dead_behind_frame_teardown(code, block, context.index_in_block));
+        let skip = code.callee_save_register_at_offset_list().register_count();
+        crate::frame_emission::emit_frame_teardown(jit, code, dead_register, &inst.args[skip..]);
+        Jump::default()
     }
 }

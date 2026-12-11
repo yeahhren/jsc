@@ -193,6 +193,7 @@ pub fn generate_with_already_allocated_registers(code: &mut Code, jit: &mut dyn 
     let labels: Vec<Label> =
         code.entrypoints().iter().map(|e| context.block_labels[code.block(e.block).index() as usize].as_ref().unwrap().get()).collect();
     code.set_entrypoint_labels(labels);
+    code.set_frame_ranges(std::mem::take(&mut context.frame_ranges));
 }
 
 pub fn generate(code: &mut Code, jit: &mut dyn MacroAssembler) {
