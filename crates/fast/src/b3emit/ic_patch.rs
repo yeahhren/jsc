@@ -208,14 +208,13 @@ struct GetIc {
     fb_idx: Option<u32>,
     want_num: bool,
     str_read: bool,
-    clone_base: bool,
-    a: usize,
     dst: usize,
     cache: usize,
     vm: usize,
     ctx: usize,
     exc: usize,
     shape: Option<usize>,
+    aw: usize,
     cache_hot: bool,
     succ_exc: usize,
     succ_slow: usize,
@@ -227,17 +226,18 @@ fn gen_get(ic: GetIc, syms: Arc<Mutex<Syms>>) -> StackmapGenerator {
     Arc::new(move |jit: &mut dyn MacroAssembler, params: &mut StackmapGenerationParams<'_>| {
         let l = ic.l;
         let res = gpr(params.get(0));
-        let a = gpr(params.get(ic.a));
+        let aw = gpr(params.get(ic.aw));
         let c = ic.cache_hot.then(|| gpr(params.get(ic.cache)));
         let sh = ic.shape.map(|i| gpr(params.get(i)));
         let r = scratch(params);
         let mut slow = JumpList::default();
         let mut hit = JumpList::default();
         let mut done = JumpList::default();
-        jit.load16_a_r(Address::new(a, 6), r.s1);
+        jit.move_reg(aw, r.s1);
+        jit.urshift64_i32_r(TrustedImm32(48), r.s1);
         let j_str = ic.str_read.then(|| jit.branch32_rc_r_i32(Rc::Equal, r.s1, TrustedImm32(T_STR as i32)));
         slow.append(jit.branch32_rc_r_i32(Rc::NotEqual, r.s1, TrustedImm32(T_OBJ as i32)));
-        jit.load64_a_r(Address::new(a, 0), r.s0);
+        jit.move_reg(aw, r.s0);
         mask_ptr(jit, r.s0);
         guard_shape(jit, &l, &r, sh, c, l.named, &mut slow);
         match ic.fb_idx {
@@ -318,11 +318,10 @@ fn gen_get(ic: GetIc, syms: Arc<Mutex<Syms>>) -> StackmapGenerator {
             }
             let f = CallFrame::new(saves, 6);
             f.enter(jit);
-            if ic.clone_base {
+            {
                 let t = GPRInfo::ARGUMENT_GPRS[0];
                 f.load_arg(jit, &reps, CArg::Rep(ic.dst), t);
-                f.load_arg(jit, &reps, CArg::Rep(ic.a), TEMP);
-                jit.load64_a_r(Address::new(TEMP, 0), TEMP);
+                f.load_arg(jit, &reps, CArg::Rep(ic.aw), TEMP);
                 jit.store_ptr(TEMP, Address::new(t, 0));
             }
             let args = [CArg::Rep(ic.vm), CArg::Rep(ic.ctx), CArg::Imm(ic.idx as i64), CArg::Rep(ic.dst), CArg::Rep(ic.exc), CArg::Rep(ic.cache)];
@@ -551,10 +550,13 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let shape_v = fb.map(|(k, _)| self.shape_val(k));
         let (vm, ctx, exc) = (self.vm, self.ctx, self.exc());
         use ValueRepKind::{ColdAny, SomeRegister};
-        let mut ins = vec![(a, SomeRegister), (dst, ColdAny), (cache, if cache_hot { SomeRegister } else { ColdAny }), (vm, ColdAny), (ctx, ColdAny), (exc, ColdAny)];
+        let mut ins = vec![(a, ColdAny), (dst, ColdAny), (cache, if cache_hot { SomeRegister } else { ColdAny }), (vm, ColdAny), (ctx, ColdAny), (exc, ColdAny)];
         if let Some(s) = shape_v {
             ins.push((s, SomeRegister));
         }
+        let aw = self.load_word(a);
+        let aw_ix = ins.len();
+        ins.push((aw, SomeRegister));
         let fast = self.blk();
         let mut succs = vec![fast];
         let mut clobbers = Vec::new();
@@ -584,14 +586,13 @@ impl<'a, 'b> Emitter<'a, 'b> {
             fb_idx: fb.map(|f| f.1),
             want_num,
             str_read,
-            clone_base: borrowed.is_some(),
-            a: 1,
             dst: 2,
             cache: 3,
             vm: 4,
             ctx: 5,
             exc: 6,
             shape: shape_v.map(|_| 7),
+            aw: aw_ix + 1,
             cache_hot,
             succ_exc,
             succ_slow,
@@ -599,7 +600,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
             sym_get: self.hsym("ov_f_getprop_ic"),
         };
         let gen = gen_get(ic, self.b.syms_handle());
-        self.regs.precise_pp.insert(super::regs::gen_key(&gen));
+        let ws = if poly { Vec::new() } else { vec![succ_slow, succ_exc] };
+        self.regs.precise_pp.insert(super::regs::gen_key(&gen), super::regs::PpHint { reads: Some(Vec::new()), writes: Some(vec![1, 5]), write_succs: Some(ws) });
         let r = self.b.ic_patchpoint(true, &ins, 3, &succs, &clobbers, gen).unwrap();
         self.b.switch_to_block(fast);
         if want_num {
@@ -725,7 +727,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             sym_barrier: self.hsym("ov_f_barrier"),
         };
         let gen = gen_put(ic, self.b.syms_handle());
-        self.regs.precise_pp.insert(super::regs::gen_key(&gen));
+        self.regs.precise_pp.insert(super::regs::gen_key(&gen), super::regs::PpHint::default());
         self.b.ic_patchpoint(false, &ins, 3, &succs, &clobbers, gen);
         self.b.switch_to_block(fast);
         self.b.ins().jump(join, &[]);

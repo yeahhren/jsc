@@ -9,8 +9,15 @@ use std::sync::Arc;
 #[derive(Default)]
 pub(super) struct Hints {
     pub exits: HashMap<usize, Arc<OsrExitDescriptor>>,
-    pub precise_pp: HashSet<usize>,
+    pub precise_pp: HashMap<usize, PpHint>,
     pub precise_cc: HashSet<ValueId>,
+}
+
+#[derive(Clone, Default)]
+pub(super) struct PpHint {
+    pub reads: Option<Vec<usize>>,
+    pub writes: Option<Vec<usize>>,
+    pub write_succs: Option<Vec<usize>>,
 }
 
 pub(super) fn gen_key(g: &overture_b3::stackmap::StackmapGenerator) -> usize {
@@ -103,7 +110,7 @@ impl Bits {
 enum Ev {
     Use(usize, ValueId, usize, usize),
     Def(usize, ValueId, usize, bool, usize),
-    Esc(usize, ValueId, Bits, Bits, bool),
+    Esc(usize, ValueId, Bits, Bits, bool, usize, bool),
     Exit(usize, ValueId, usize),
 }
 
@@ -364,7 +371,12 @@ pub(super) fn promote(proc: &mut Procedure, slot: StackSlotId, hints: &Hints) ->
         b
     };
     let mut evs: HashMap<BlockId, Vec<Ev>> = HashMap::new();
-    let mut term_esc: HashMap<BlockId, Bits> = HashMap::new();
+    let mut eid = 0usize;
+    let mut next = || {
+        eid += 1;
+        eid
+    };
+    let mut edges: Vec<(BlockId, ValueId, Bits, bool)> = Vec::new();
     for &b in &order {
         let mut list = Vec::new();
         let vals = cx.proc.block(b).values.clone();
@@ -390,14 +402,14 @@ pub(super) fn promote(proc: &mut Procedure, slot: StackSlotId, hints: &Hints) ->
                         } else {
                             let r = range(0);
                             let w = if is_store(op) { r.clone() } else { Bits::new(n) };
-                            list.push(Ev::Esc(i, v, r, w, is_hot));
+                            list.push(Ev::Esc(i, v, r, w, is_hot, next(), false));
                         }
                     }
                     P::Fr(o) => {
                         let lo = cell_of(o).unwrap_or(0);
                         let r = range(lo);
                         let w = if is_store(op) { r.clone() } else { Bits::new(n) };
-                        list.push(Ev::Esc(i, v, r, w, is_hot));
+                        list.push(Ev::Esc(i, v, r, w, is_hot, next(), false));
                     }
                     _ => {}
                 }
@@ -446,47 +458,71 @@ pub(super) fn promote(proc: &mut Procedure, slot: StackSlotId, hints: &Hints) ->
                     if let Some(k) = key.filter(|k| hints.exits.contains_key(k)) {
                         list.push(Ev::Exit(i, v, k));
                     } else {
-                        list.push(Ev::Esc(i, v, range(lo), Bits::new(n), is_hot));
+                        list.push(Ev::Esc(i, v, range(lo), Bits::new(n), is_hot, next(), false));
                     }
                 }
                 Patchpoint => {
                     let key = val.stackmap().and_then(|s| s.generator.as_ref()).map(gen_key);
-                    let precise = exact && key.is_some_and(|k| hints.precise_pp.contains(&k));
-                    let mut r = if precise { cells.clone() } else { range(lo) };
+                    let hint = key.and_then(|k| hints.precise_pp.get(&k)).filter(|_| exact);
+                    let pick = |ix: &Option<Vec<usize>>| -> Bits {
+                        match ix {
+                            Some(list) => {
+                                let mut b = Bits::new(n);
+                                for &k in list {
+                                    if k < val.num_children() {
+                                        if let P::Fk(o) = cx.lat(val.child(k)) {
+                                            if let Some(c) = cell_of(o).filter(|c| *c < n) {
+                                                b.set(c);
+                                            }
+                                        }
+                                    }
+                                }
+                                b
+                            }
+                            None => cells.clone(),
+                        }
+                    };
+                    let (mut r, mut w) = match hint {
+                        Some(h) => (pick(&h.reads), pick(&h.writes)),
+                        None => (range(lo), range(lo)),
+                    };
                     r.and(&prom);
-                    let terminal = i + 1 == vals.len();
-                    if terminal {
-                        term_esc.insert(b, r.clone());
+                    w.and(&prom);
+                    if i + 1 == vals.len() {
+                        list.push(Ev::Esc(i, v, r, Bits::new(n), is_hot, next(), false));
+                        let blk = cx.proc.block(b);
+                        for k in 0..blk.num_successors() {
+                            let wk = match hint.and_then(|h| h.write_succs.as_ref()) {
+                                Some(ws) if !ws.contains(&k) => Bits::new(n),
+                                _ => w.clone(),
+                            };
+                            edges.push((blk.successor_block(k), v, wk, hot.contains(&blk.successor_block(k))));
+                        }
+                    } else {
+                        list.push(Ev::Esc(i, v, r, w, is_hot, next(), false));
                     }
-                    list.push(Ev::Esc(i, v, r.clone(), r, is_hot));
                 }
                 CCall => {
                     let precise = exact && hints.precise_cc.contains(&v);
                     let mut r = if precise { cells.clone() } else { range(lo) };
                     r.and(&prom);
-                    list.push(Ev::Esc(i, v, r.clone(), r, is_hot));
+                    list.push(Ev::Esc(i, v, r.clone(), r, is_hot, next(), false));
                 }
                 _ => {}
             }
         }
         evs.insert(b, list);
     }
-    for (b, _) in term_esc.iter() {
-        for s in cx.proc.block(*b).successor_blocks() {
-            if preds.get(&s).map_or(0, |p| p.len()) != 1 {
-                return false;
-            }
+    for (s, v, w, h) in edges {
+        if !w.any() {
+            continue;
         }
+        if preds.get(&s).map_or(0, |p| p.len()) != 1 {
+            return false;
+        }
+        let id = next();
+        evs.get_mut(&s).unwrap().insert(0, Ev::Esc(0, v, Bits::new(n), w, h, id, true));
     }
-    let term_in: HashMap<BlockId, Bits> = {
-        let mut m = HashMap::new();
-        for (b, w) in term_esc.iter() {
-            for s in cx.proc.block(*b).successor_blocks() {
-                m.insert(s, w.clone());
-            }
-        }
-        m
-    };
 
     let succs: HashMap<BlockId, Vec<BlockId>> = order.iter().map(|b| (*b, cx.proc.block(*b).successor_blocks().collect())).collect();
     let empty = Bits::new(n);
@@ -502,7 +538,7 @@ pub(super) fn promote(proc: &mut Procedure, slot: StackSlotId, hints: &Hints) ->
                     }
                     s.clear(*c);
                 }
-                Ev::Esc(_, _, r, w, h) => {
+                Ev::Esc(_, _, r, w, h, _, _) => {
                     s.sub(w);
                     if *h {
                         s.or(r);
@@ -518,11 +554,7 @@ pub(super) fn promote(proc: &mut Procedure, slot: StackSlotId, hints: &Hints) ->
         for &b in order.iter().rev() {
             let mut out = Bits::new(n);
             for s in &succs[&b] {
-                let mut x = hn_in[s].clone();
-                if let Some(w) = term_in.get(s) {
-                    x.sub(w);
-                }
-                out.or(&x);
+                out.or(&hn_in[s]);
             }
             let inn = hn_through(&evs[&b], out, None);
             if inn != hn_in[&b] {
@@ -538,18 +570,14 @@ pub(super) fn promote(proc: &mut Procedure, slot: StackSlotId, hints: &Hints) ->
     for &b in &order {
         let mut out = Bits::new(n);
         for s in &succs[&b] {
-            let mut x = hn_in[s].clone();
-            if let Some(w) = term_in.get(s) {
-                x.sub(w);
-            }
-            out.or(&x);
+            out.or(&hn_in[s]);
         }
         hn_through(&evs[&b], out, Some(&mut wt));
     }
 
     let all = Bits::full(n);
     let mut cl_in: HashMap<BlockId, Bits> = order.iter().map(|b| (*b, all.clone())).collect();
-    let cl_through = |list: &[Ev], mut s: Bits, syncs: Option<&mut HashMap<ValueId, Bits>>, extras: Option<&mut HashMap<ValueId, Bits>>| -> Bits {
+    let cl_through = |list: &[Ev], mut s: Bits, syncs: Option<&mut HashMap<usize, Bits>>, extras: Option<&mut HashMap<ValueId, Bits>>| -> Bits {
         let (mut syncs, mut extras) = (syncs, extras);
         for e in list {
             match e {
@@ -560,7 +588,7 @@ pub(super) fn promote(proc: &mut Procedure, slot: StackSlotId, hints: &Hints) ->
                         s.clear(*c);
                     }
                 }
-                Ev::Esc(_, v, r, w, _) => {
+                Ev::Esc(_, _, r, w, _, v, _) => {
                     let mut need = r.clone();
                     need.sub(&s);
                     if let Some(m) = syncs.as_deref_mut() {
@@ -604,14 +632,14 @@ pub(super) fn promote(proc: &mut Procedure, slot: StackSlotId, hints: &Hints) ->
             break;
         }
     }
-    let mut syncs: HashMap<ValueId, Bits> = HashMap::new();
+    let mut syncs: HashMap<usize, Bits> = HashMap::new();
     let mut extras: HashMap<ValueId, Bits> = HashMap::new();
     for &b in &order {
         cl_through(&evs[&b], cl_in[&b].clone(), Some(&mut syncs), Some(&mut extras));
     }
 
     let mut lv_in: HashMap<BlockId, Bits> = order.iter().map(|b| (*b, Bits::new(n))).collect();
-    let lv_through = |list: &[Ev], mut s: Bits, reloads: Option<&mut HashMap<ValueId, Bits>>| -> Bits {
+    let lv_through = |list: &[Ev], mut s: Bits, reloads: Option<&mut HashMap<usize, Bits>>| -> Bits {
         let mut reloads = reloads;
         for e in list.iter().rev() {
             match e {
@@ -622,7 +650,7 @@ pub(super) fn promote(proc: &mut Procedure, slot: StackSlotId, hints: &Hints) ->
                         s.set(*c);
                     }
                 }
-                Ev::Esc(_, v, _, w, _) => {
+                Ev::Esc(_, _, _, w, _, v, _) => {
                     let mut rl = w.clone();
                     rl.and(&s);
                     if let Some(m) = reloads.as_deref_mut() {
@@ -652,28 +680,7 @@ pub(super) fn promote(proc: &mut Procedure, slot: StackSlotId, hints: &Hints) ->
     loop {
         let mut changed = false;
         for &b in rpo.iter().rev() {
-            let mut out = lv_out(b, &lv_in);
-            if term_esc.contains_key(&b) {
-                let last = evs[&b].last().cloned();
-                if let Some(Ev::Esc(..)) = last {
-                    let list = &evs[&b];
-                    let (head, _) = list.split_at(list.len() - 1);
-                    let mut s = out.clone();
-                    if let Some(Ev::Esc(_, v, _, w, _)) = list.last() {
-                        s.sub(w);
-                        if let Some(sy) = syncs.get(v) {
-                            s.or(sy);
-                        }
-                    }
-                    out = s;
-                    let inn = lv_through(head, out, None);
-                    if inn != lv_in[&b] {
-                        lv_in.insert(b, inn);
-                        changed = true;
-                    }
-                    continue;
-                }
-            }
+            let out = lv_out(b, &lv_in);
             let inn = lv_through(&evs[&b], out, None);
             if inn != lv_in[&b] {
                 lv_in.insert(b, inn);
@@ -684,7 +691,7 @@ pub(super) fn promote(proc: &mut Procedure, slot: StackSlotId, hints: &Hints) ->
             break;
         }
     }
-    let mut reloads: HashMap<ValueId, Bits> = HashMap::new();
+    let mut reloads: HashMap<usize, Bits> = HashMap::new();
     for &b in &order {
         let out = lv_out(b, &lv_in);
         lv_through(&evs[&b], out, Some(&mut reloads));
@@ -695,13 +702,11 @@ pub(super) fn promote(proc: &mut Procedure, slot: StackSlotId, hints: &Hints) ->
         vars[c] = Some(cx.proc.add_variable(Type::Int64));
     }
     let proc = &mut *cx.proc;
-    let mut edge_reloads: Vec<(BlockId, Bits)> = Vec::new();
     for &b in &order {
         let list = evs.remove(&b).unwrap_or_default();
         if list.is_empty() {
             continue;
         }
-        let nvals = proc.block(b).values.len();
         let mut ins = InsertionSet::new();
         for e in &list {
             let at = e.at();
@@ -729,9 +734,9 @@ pub(super) fn promote(proc: &mut Procedure, slot: StackSlotId, hints: &Hints) ->
                         proc.replace_with_nop(*v);
                     }
                 }
-                Ev::Esc(_, v, _, _, _) => {
+                Ev::Esc(_, v, _, _, _, id, edge) => {
                     let o = proc.value(*v).origin;
-                    if let Some(sy) = syncs.get(v) {
+                    if let Some(sy) = syncs.get(id) {
                         for c in sy.iter(n) {
                             let g = ins.insert_value(at, proc.add_get(o, vars[c].unwrap()));
                             let base = ins.insert_value(at, proc.add_slot_base(o, slot));
@@ -739,15 +744,12 @@ pub(super) fn promote(proc: &mut Procedure, slot: StackSlotId, hints: &Hints) ->
                             ins.insert_value(at, st);
                         }
                     }
-                    let rl = reloads.get(v).cloned().unwrap_or_else(|| empty.clone());
-                    if at + 1 == nvals {
-                        edge_reloads.push((b, rl));
-                    } else {
-                        for c in rl.iter(n) {
-                            let base = ins.insert_value(at + 1, proc.add_slot_base(o, slot));
-                            let l = ins.insert_value(at + 1, proc.add_load(Kind::new(Load), Type::Int64, o, base, (c * 8) as i32, HeapRange::top()));
-                            ins.insert_value(at + 1, proc.add_set(o, vars[c].unwrap(), l));
-                        }
+                    let rl = reloads.get(id).cloned().unwrap_or_else(|| empty.clone());
+                    let pos = if *edge { 0 } else { at + 1 };
+                    for c in rl.iter(n) {
+                        let base = ins.insert_value(pos, proc.add_slot_base(o, slot));
+                        let l = ins.insert_value(pos, proc.add_load(Kind::new(Load), Type::Int64, o, base, (c * 8) as i32, HeapRange::top()));
+                        ins.insert_value(pos, proc.add_set(o, vars[c].unwrap(), l));
                     }
                 }
                 Ev::Exit(_, v, k) => {
@@ -767,21 +769,6 @@ pub(super) fn promote(proc: &mut Procedure, slot: StackSlotId, hints: &Hints) ->
             }
         }
         ins.execute(proc, b);
-    }
-    for (b, rl) in edge_reloads {
-        let ss: Vec<BlockId> = proc.block(b).successor_blocks().collect();
-        for s in ss {
-            let live = &lv_in[&s];
-            let mut ins = InsertionSet::new();
-            let o = Origin::default();
-            for c in rl.iter(n) {
-                let _ = live;
-                let base = ins.insert_value(0, proc.add_slot_base(o, slot));
-                let l = ins.insert_value(0, proc.add_load(Kind::new(Load), Type::Int64, o, base, (c * 8) as i32, HeapRange::top()));
-                ins.insert_value(0, proc.add_set(o, vars[c].unwrap(), l));
-            }
-            ins.execute(proc, s);
-        }
     }
     true
 }
