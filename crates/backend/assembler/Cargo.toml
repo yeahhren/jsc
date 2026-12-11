@@ -1,0 +1,10 @@
+[package]
+name = "overture-assembler"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "overture_assembler"
+
+[dependencies]
