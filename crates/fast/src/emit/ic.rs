@@ -218,12 +218,90 @@ impl<'a, 'b> Emitter<'a, 'b> {
         vp
     }
 
+    fn fb_multi(&self) -> Option<Vec<(usize, u32)>> {
+        if !self.tier2 {
+            return None;
+        }
+        let Some(super::Site::Addr(a)) = self.memo.get(&(2u8, self.cur_pc)).copied() else { return None };
+        let f = self.fb.as_ref()?;
+        let v = f.multi.get(&(a as usize))?.clone();
+        let _ = f.prop(a as usize);
+        Some(v)
+    }
+
+    fn try_multiget_t2(&mut self, i: usize, a: Value, l: &Layout, want_num: bool) -> bool {
+        let Some(cases) = self.fb_multi() else { return false };
+        if cases.is_empty() || cases.len() > overture_engine::poly_ic::POLY {
+            return false;
+        }
+        let mut groups: Vec<(u32, Vec<usize>)> = Vec::new();
+        for (s, ix) in cases {
+            match groups.iter_mut().find(|g| g.0 == ix) {
+                Some(g) => g.1.push(s),
+                None => groups.push((ix, vec![s])),
+            }
+        }
+        self.cur_ref = None;
+        let dst = self.pos(i);
+        let bb = self.t2_bail_block(dst, a);
+        let isobj = self.is_obj_tag(a);
+        let c1 = self.blk();
+        self.br(isobj, c1, bb);
+        self.b.switch_to_block(c1);
+        let o = self.load_obj(a);
+        let plain = self.b.ins().load(types::I8, TRUSTED, o, l.plain as i32);
+        let c2 = self.blk();
+        self.br(plain, c2, bb);
+        self.b.switch_to_block(c2);
+        let sh = self.load_shape(o, l);
+        let got = self.blk();
+        self.b.append_block_param(got, types::I64);
+        let n = groups.len();
+        for (k, (ix, shapes)) in groups.into_iter().enumerate() {
+            let mut hit: Option<Value> = None;
+            for s in shapes {
+                let eq = self.shape_eq(sh, s as u64);
+                hit = Some(match hit {
+                    Some(h) => self.b.ins().bor(h, eq),
+                    None => eq,
+                });
+            }
+            let off = self.b.ins().iconst(types::I64, ix as i64 * l.prop_size as i64);
+            let next = if k + 1 == n { bb } else { self.blk() };
+            self.b.ins().brif(hit.unwrap(), got, &[off.into()], next, &[]);
+            if k + 1 < n {
+                self.b.switch_to_block(next);
+            }
+        }
+        self.b.switch_to_block(got);
+        let off = self.b.block_params(got)[0];
+        let vp = self.b.ins().load(types::I64, TRUSTED, o, l.vals_ptr as i32);
+        let sa = self.b.ins().iadd(vp, off);
+        if want_num {
+            let x = self.load_num_checked(sa, bb);
+            self.stack[i] = Opd::Num(x);
+        } else {
+            let tag = self.load_tag(sa);
+            let okv = self.value_ok(tag, sa);
+            let ok = self.blk();
+            self.br(okv, ok, bb);
+            self.b.switch_to_block(ok);
+            let w = self.b.ins().load(types::I64, TRUSTED, sa, 0);
+            self.inc_if_heap(tag, w);
+            self.b.ins().store(TRUSTED, w, dst, 0);
+        }
+        true
+    }
+
     fn try_getprop_t2(&mut self, idx: u32, i: usize, borrowed: Option<Value>, want_num: bool) -> bool {
         if !self.t2like() || !self.spec || self.is_length(idx) {
             return false;
         }
         let (Some(a), Some(rl), Some(l)) = (borrowed, self.cur_ref, self.layout) else { return false };
         let _ = self.prop_site();
+        if self.try_multiget_t2(i, a, &l, want_num) {
+            return true;
+        }
         let Some((shape, ix)) = self.fb_own(KIND_OWN_READ as u32) else { return false };
         self.cur_ref = None;
         let dst = self.pos(i);

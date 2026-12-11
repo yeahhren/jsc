@@ -6,7 +6,6 @@ use cranelift_codegen::ir::{self, types, InstBuilder, Value};
 use overture_engine::fast_ic::{KIND_HAS_ABSENT, KIND_HAS_OWN, KIND_HAS_PROTO, KIND_OWN_READ, KIND_OWN_WRITE, KIND_PROTO_READ, PC_H2};
 use overture_engine::layout::Layout as Layout2;
 use overture_engine::poly_ic::{ENT_DEPTH, ENT_HOLDER, ENT_IDX, ENT_KIND, ENT_P1, ENT_SET, ENT_SHAPE, ENT_SIZE, G_DATA, H_FALSE, H_TRUE, MEGA_MUL, MEGA_SHIFT, ME_E, ME_KHASH, ME_KID, ME_OP, ME_SIZE, PC_POLY, PK_ROT, POLY_ENTS, SITE_ENTS, SITE_KHASH, SITE_KID, SITE_MEGA, SITE_MTAB, SITE_SAMPLING, S_DATA};
-use overture_engine::property::T_ACC;
 use overture_engine::value::{EMPTY_BITS, TAG_SHIFT, T_BOOL, T_OBJ};
 
 pub const MAX_ARMS: usize = POLY_ENTS;

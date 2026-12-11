@@ -506,6 +506,7 @@ pub struct Feedback {
     pub globals: HashMap<usize, GlobalSnap>,
     pub polys: HashMap<usize, PolySnap>,
     pub prof: Vec<u8>,
+    pub multi: HashMap<usize, Vec<(usize, u32)>>,
     used: std::sync::Mutex<Vec<(u8, usize)>>,
 }
 
@@ -514,6 +515,7 @@ impl Feedback {
         let props: HashMap<usize, IcSnap> = props.iter().map(|a| (*a, IcSnap::read(*a))).collect();
         let polys = props.iter().filter_map(|(a, s)| PolySnap::read(s.poly).map(|p| (*a, p))).collect();
         Feedback {
+            multi: props.keys().filter_map(|a| overture_engine::poly_ic::own_cases(&*(*a as *const overture_engine::fast_ic::PropCache)).map(|v| (*a, v))).collect(),
             props,
             polys,
             calls: calls.iter().map(|a| (*a, CallSnap::read(*a))).collect(),
@@ -564,7 +566,7 @@ impl Feedback {
 
     pub unsafe fn holds(&self) -> bool {
         self.used().iter().all(|(k, a)| match k {
-            2 => self.props.get(a).is_none_or(|s| s.same(&IcSnap::read(*a))),
+            2 => self.props.get(a).is_none_or(|s| s.same(&IcSnap::read(*a))) && self.multi.get(a).is_none_or(|m| overture_engine::poly_ic::own_cases(&*(*a as *const overture_engine::fast_ic::PropCache)).as_ref() == Some(m)),
             1 => self.calls.get(a).is_none_or(|s| s.same(&CallSnap::read(*a))),
             _ => self.globals.get(a).is_none_or(|s| s.same(&GlobalSnap::read(*a))),
         })

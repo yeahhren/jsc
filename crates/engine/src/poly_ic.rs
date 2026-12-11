@@ -8,7 +8,7 @@ use std::cell::Cell;
 use std::hash::Hasher;
 
 pub const MAXD: usize = 8;
-const POLY: usize = 8;
+pub const POLY: usize = 8;
 const SAMPLE: u32 = 32;
 const K0: u32 = 16;
 const KMAX: u32 = 1 << 16;
@@ -389,6 +389,41 @@ pub struct AccEnt {
     pub fun: u64,
     pub env: usize,
     pub realm: u32,
+}
+
+pub unsafe fn own_cases(c: &PropCache) -> Option<Vec<(usize, u32)>> {
+    if c.poly == 0 {
+        return None;
+    }
+    let t = &*(c.poly as *const Site);
+    if t.mega || t.n > POLY {
+        return None;
+    }
+    let mut v: Vec<(usize, u32)> = Vec::with_capacity(t.n + 2);
+    for m in [c, &t.saved] {
+        match m.kind {
+            0 => {}
+            crate::fast_ic::KIND_OWN_READ if m.shape > STR_RECV => {
+                if !v.iter().any(|&(s, _)| s == m.shape) {
+                    v.push((m.shape, m.idx));
+                }
+            }
+            _ => return None,
+        }
+    }
+    for e in &t.ents[..t.n] {
+        if e.kind != G_DATA || e.depth != 0 || e.shape <= STR_RECV {
+            return None;
+        }
+        if !v.iter().any(|&(s, _)| s == e.shape) {
+            v.push((e.shape, e.idx));
+        }
+    }
+    if v.len() < 2 {
+        return None;
+    }
+    v.sort_unstable();
+    Some(v)
 }
 
 pub unsafe fn accessor_ents(c: &PropCache, set: bool, keep: bool) -> Vec<AccEnt> {
