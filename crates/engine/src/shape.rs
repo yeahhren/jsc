@@ -1,9 +1,7 @@
 // Ported from WebKit JavaScriptCore runtime/Structure.cpp (BSD-2-Clause, Apple Inc.)
 use crate::property::{PropKey, ACCESSOR, ALL, CONFIGURABLE, ENUMERABLE, WRITABLE};
-use crate::string::JsStr;
 use rustc_hash::FxHashMap;
 use std::cell::{Cell, OnceCell, RefCell};
-use std::rc::Rc;
 
 const LINEAR_LIMIT: usize = 8;
 const MAX_CHILDREN: u32 = 256;
@@ -161,9 +159,6 @@ pub struct Shape {
     parent: Option<&'static Shape>,
     kid: Cell<Option<&'static Shape>>,
     more: OnceCell<RefCell<FxHashMap<TKey, &'static Shape>>>,
-    strs: OnceCell<Rc<[JsStr]>>,
-    kv: OnceCell<Rc<[crate::value::Value]>>,
-    asked: Cell<bool>,
     enumc: Cell<usize>,
 }
 
@@ -198,9 +193,6 @@ fn make(table: &'static Table, len: usize, kind: u8, parent: Option<&'static Sha
         parent,
         kid: Cell::new(None),
         more: OnceCell::new(),
-        strs: OnceCell::new(),
-        kv: OnceCell::new(),
-        asked: Cell::new(false),
         enumc: Cell::new(0),
     })
 }
@@ -258,12 +250,16 @@ impl Shape {
         self.kind
     }
 
-    pub fn enum_cache(&self) -> usize {
-        self.enumc.get()
-    }
-
-    pub fn set_enum_cache(&self, p: usize) {
-        self.enumc.set(p);
+    pub fn enumerator(&'static self) -> Option<&'static crate::enumerator::Enumerator> {
+        match self.enumc.get() {
+            0 => {
+                let e = crate::enumerator::Enumerator::build(self).map(|e| &*Box::leak(Box::new(e)));
+                self.enumc.set(e.map_or(1, |e| e as *const crate::enumerator::Enumerator as usize));
+                e
+            }
+            1 => None,
+            p => Some(unsafe { &*(p as *const crate::enumerator::Enumerator) }),
+        }
     }
 
     pub fn unique(&self) -> &'static Shape {
@@ -302,30 +298,6 @@ impl Shape {
 
     pub fn parent(&self) -> Option<&'static Shape> {
         self.parent
-    }
-
-    pub fn string_keys(&self) -> Rc<[JsStr]> {
-        self.strs
-            .get_or_init(|| {
-                self.keys()
-                    .iter()
-                    .filter_map(|k| match k {
-                        PropKey::Str(s) => Some(s.clone()),
-                        _ => None,
-                    })
-                    .collect()
-            })
-            .clone()
-    }
-
-    pub fn key_values(&self) -> Option<Rc<[crate::value::Value]>> {
-        if let Some(v) = self.kv.get() {
-            return Some(v.clone());
-        }
-        if !self.asked.replace(true) {
-            return None;
-        }
-        Some(self.kv.get_or_init(|| self.string_keys().iter().map(|k| crate::value::Value::Str(k.clone())).collect()).clone())
     }
 
     #[inline]

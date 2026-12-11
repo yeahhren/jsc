@@ -5,7 +5,6 @@ use crate::symbol::Symbol;
 use crate::value::Value;
 use crate::dict::Dict;
 use crate::shape::Shape;
-use std::rc::Rc;
 
 pub const WRITABLE: u8 = 1;
 pub const ENUMERABLE: u8 = 2;
@@ -1022,25 +1021,11 @@ impl PropMap {
         self.shape
     }
 
-    pub fn enum_string_keys(&self, data_only: bool) -> Option<Rc<[JsStr]>> {
+    pub fn enumerator(&self) -> Option<&'static crate::enumerator::Enumerator> {
         if self.dict.is_some() || self.sparse || !self.elems.is_empty() {
             return None;
         }
-        let Some(shape) = self.shape else { return Some(Rc::from([])) };
-        if !shape.all_enumerable() {
-            return None;
-        }
-        if data_only && shape.has_accessor() {
-            return None;
-        }
-        Some(shape.string_keys())
-    }
-
-    pub fn shape_key_values(&self) -> Option<Rc<[Value]>> {
-        if self.dict.is_some() {
-            return None;
-        }
-        self.shape.as_ref()?.key_values()
+        self.shape.unwrap_or_else(Shape::root).enumerator()
     }
 
     pub fn has_enum_string_keys(&self) -> bool {
@@ -1048,15 +1033,10 @@ impl PropMap {
             return true;
         }
         let Some(shape) = self.shape else { return false };
+        if let Some(e) = shape.enumerator() {
+            return !e.is_empty();
+        }
         shape.keys().iter().zip(shape.attrs()).any(|(k, a)| !k.is_symbol() && a & ENUMERABLE != 0)
-    }
-
-    pub fn string_vals(&self) -> impl Iterator<Item = PView<'_>> + '_ {
-        let (keys, attrs): (&[PropKey], &[u8]) = match self.shape {
-            Some(s) if self.dict.is_none() => (s.keys(), s.attrs()),
-            _ => (&[], &[]),
-        };
-        keys.iter().zip(attrs).zip(self.vals.iter()).filter(|((k, _), _)| matches!(k, PropKey::Str(_))).map(|((_, a), p)| PView { s: p, flags: a & ALL })
     }
 
     pub fn shape_linear(&self) -> bool {

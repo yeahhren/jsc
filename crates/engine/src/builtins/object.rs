@@ -105,24 +105,59 @@ fn define_properties(vm: &mut Vm, o: &Obj, props: &Value) -> JsResult<()> {
     Ok(())
 }
 
-fn enumerable_own_fast(vm: &mut Vm, o: &Obj, kind: &Kind) -> Option<Vec<Value>> {
-    let d = o.borrow();
-    if !matches!(d.class, Class::Ordinary) {
+fn own_array_fast(vm: &mut Vm, o: &Obj, kind: Kind) -> Option<Value> {
+    let en = {
+        let d = o.borrow();
+        if !matches!(d.class, Class::Ordinary) {
+            return None;
+        }
+        d.props.enumerator()?
+    };
+    let n = en.len();
+    if let Kind::Keys = kind {
+        let names = en.names();
+        return Some(Value::Obj(if n <= crate::elems::INLINE_MAX { vm.new_array_with(n, |i| names[i]) } else { vm.new_array(names.to_vec()) }));
+    }
+    if !en.data {
         return None;
     }
-    let keys = d.props.enum_string_keys(!matches!(kind, Kind::Keys))?;
-    Some(match kind {
-        Kind::Keys => match d.props.shape_key_values() {
-            Some(block) => block.to_vec(),
-            None => keys.iter().map(|k| Value::Str(k.clone())).collect(),
-        },
-        Kind::Values => d.props.string_vals().map(|p| p.val().cloned().unwrap_or(Value::Undefined)).collect(),
-        Kind::Entries => {
-            let vals: Vec<Value> = d.props.string_vals().map(|p| p.val().cloned().unwrap_or(Value::Undefined)).collect();
-            drop(d);
-            keys.iter().zip(vals).map(|(k, v)| Value::Obj(vm.new_pair(Value::Str(k.clone()), v))).collect()
+    let mut buf = [Value::Undefined; crate::elems::INLINE_MAX];
+    let mut heap = Vec::new();
+    let vals: &mut [Value] = if n <= crate::elems::INLINE_MAX {
+        &mut buf[..n]
+    } else {
+        heap.resize(n, Value::Undefined);
+        &mut heap[..]
+    };
+    {
+        let d = o.borrow();
+        for (v, &s) in vals.iter_mut().zip(en.slots()) {
+            *v = *d.props.slot_at(s as usize)?.val()?;
         }
-    })
+    }
+    let arr = match kind {
+        Kind::Values => {
+            if n <= crate::elems::INLINE_MAX {
+                vm.new_array_with(n, |i| vals[i])
+            } else {
+                vm.new_array(vals.to_vec())
+            }
+        }
+        _ => {
+            let names = en.names();
+            if n <= crate::elems::INLINE_MAX {
+                let mut pairs = [Value::Undefined; crate::elems::INLINE_MAX];
+                for i in 0..n {
+                    pairs[i] = Value::Obj(vm.new_pair(names[i], vals[i]));
+                }
+                vm.new_array_with(n, |i| pairs[i])
+            } else {
+                let pairs: Vec<Value> = (0..n).map(|i| Value::Obj(vm.new_pair(names[i], vals[i]))).collect();
+                vm.new_array(pairs)
+            }
+        }
+    };
+    Some(Value::Obj(arr))
 }
 
 type FastFn = unsafe extern "C" fn(*mut Vm, *const Value, *const Value, u32, *mut Value) -> u32;
@@ -132,8 +167,9 @@ unsafe fn fast_own(vm: *mut Vm, args: *const Value, argc: u32, out: *mut Value, 
         return 2;
     }
     let View::Obj(o) = (&*args).view() else { return 2 };
-    let Some(items) = enumerable_own_fast(&mut *vm, o, &kind) else { return 2 };
-    std::ptr::write(out, Value::Obj((*vm).new_array(items)));
+    let o = *o;
+    let Some(arr) = own_array_fast(&mut *vm, &o, kind) else { return 2 };
+    std::ptr::write(out, arr);
     0
 }
 
@@ -155,8 +191,7 @@ pub(crate) fn own_list_fast(vm: &mut Vm, o: &Obj, kind: u8) -> Option<Value> {
         1 => Kind::Values,
         _ => Kind::Entries,
     };
-    let items = enumerable_own_fast(vm, o, &k)?;
-    Some(Value::Obj(vm.new_array(items)))
+    own_array_fast(vm, o, k)
 }
 
 pub fn fast_entries() -> [(&'static str, FastFn); 3] {
@@ -164,9 +199,6 @@ pub fn fast_entries() -> [(&'static str, FastFn); 3] {
 }
 
 fn enumerable_own(vm: &mut Vm, o: &Obj, kind: Kind) -> JsResult<Vec<Value>> {
-    if let Some(v) = enumerable_own_fast(vm, o, &kind) {
-        return Ok(v);
-    }
     let mut out = crate::gc::root::Rooted::new(Vec::new());
     for key in vm.own_keys(o)? {
         if key.is_symbol() {
@@ -305,16 +337,25 @@ fn init_statics(vm: &mut Vm, ctor: &Obj) {
     }));
     gate!("Object__keys", vm, ctor, vm.def_fn(ctor, "keys", 1, |vm, _, args, _| {
         let o = vm.to_object(&arg(args, 0))?;
+        if let Some(a) = own_array_fast(vm, &o, Kind::Keys) {
+            return Ok(a);
+        }
         let items = enumerable_own(vm, &o, Kind::Keys)?;
         Ok(Value::Obj(vm.new_array(items)))
     }));
     gate!("Object__values", vm, ctor, vm.def_fn(ctor, "values", 1, |vm, _, args, _| {
         let o = vm.to_object(&arg(args, 0))?;
+        if let Some(a) = own_array_fast(vm, &o, Kind::Values) {
+            return Ok(a);
+        }
         let items = enumerable_own(vm, &o, Kind::Values)?;
         Ok(Value::Obj(vm.new_array(items)))
     }));
     gate!("Object__entries", vm, ctor, vm.def_fn(ctor, "entries", 1, |vm, _, args, _| {
         let o = vm.to_object(&arg(args, 0))?;
+        if let Some(a) = own_array_fast(vm, &o, Kind::Entries) {
+            return Ok(a);
+        }
         let items = enumerable_own(vm, &o, Kind::Entries)?;
         Ok(Value::Obj(vm.new_array(items)))
     }));

@@ -449,6 +449,7 @@ pub const FI_KEYS: i32 = std::mem::offset_of!(crate::objops::ForInState, keys_pt
 pub const FI_SHAPE: i32 = std::mem::offset_of!(crate::objops::ForInState, shape) as i32;
 pub const FI_OBJ: i32 = std::mem::offset_of!(crate::objops::ForInState, obj) as i32;
 pub const FI_HSHAPE: i32 = std::mem::offset_of!(crate::objops::ForInState, hshape) as i32;
+pub const FI_SLOTS: i32 = std::mem::offset_of!(crate::objops::ForInState, slots_ptr) as i32;
 pub const VM_GLOBAL: i32 = std::mem::offset_of!(Vm, global) as i32;
 pub const FK_CLOSURE: i64 = 0;
 pub const FK_CODE: i32 = (std::mem::align_of::<crate::object::Closure>() + std::mem::offset_of!(crate::object::Closure, code)) as i32;
@@ -1127,6 +1128,25 @@ pub unsafe extern "C" fn ov_f_forin_state(it: *const Value) -> *mut crate::objop
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn ov_f_forin_fast(vm: *mut Vm, a: *mut Value) -> *mut crate::objops::ForInState {
+    let View::Obj(o) = (*a).view() else { return std::ptr::null_mut() };
+    let o = *o;
+    match (*vm).for_in_fast(&o) {
+        Some((v, p)) => {
+            *a = v;
+            p
+        }
+        None => std::ptr::null_mut(),
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ov_f_forin_end(vm: *mut Vm, it: *mut Value) {
+    let v = take(it);
+    (*vm).forin_release(&v);
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn ov_f_forin_next(vm: *mut Vm, it: *mut Value, dst: *mut Value, exc: *mut Value) -> u32 {
     match (*vm).for_in_next(&*it) {
         Ok(Some(k)) => {
@@ -1329,6 +1349,8 @@ fn symbols_core() -> Vec<(&'static str, usize)> {
         ("ov_f_forin_start", ov_f_forin_start as usize),
         ("ov_f_forin_next", ov_f_forin_next as usize),
         ("ov_f_forin_state", ov_f_forin_state as usize),
+        ("ov_f_forin_fast", ov_f_forin_fast as usize),
+        ("ov_f_forin_end", ov_f_forin_end as usize),
         ("ov_f_await_mark", ov_f_await_mark as usize),
         ("ov_f_forawait_result", crate::delegate::ov_f_forawait_result as usize),
     ]

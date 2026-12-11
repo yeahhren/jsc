@@ -5,6 +5,7 @@ use crate::string::JsStr;
 use crate::value::{JsResult, Value};
 use crate::gc::trace::{Trace, Tracer};
 use crate::vm::Vm;
+use crate::enumerator::Enumerator;
 
 fn copy_plain(target: &Obj, from: &Obj, excluded: &[PropKey]) -> bool {
     if from.ptr_eq(target) {
@@ -67,8 +68,9 @@ pub struct ForInState {
     pub shape: usize,
     pub obj: Obj,
     pub hshape: usize,
+    pub slots_ptr: *const u32,
     pub keys: Vec<JsStr>,
-    pub cached: Option<std::rc::Rc<[JsStr]>>,
+    pub en: Option<&'static Enumerator>,
     pub pooled: bool,
 }
 
@@ -81,10 +83,22 @@ pub struct ForInHint {
 }
 
 impl ForInState {
-    fn new(obj: Obj, keys: Vec<JsStr>, cached: Option<(std::rc::Rc<[JsStr]>, usize, bool)>) -> ForInState {
-        match cached {
-            Some((c, shape, direct)) => ForInState { index: 0, len: c.len(), keys_ptr: c.as_ptr(), shape, obj, hshape: if direct { shape } else { 0 }, keys, cached: Some(c), pooled: false },
-            None => ForInState { index: 0, len: 0, keys_ptr: std::ptr::null(), shape: 0, obj, hshape: 0, keys, cached: None, pooled: false },
+    fn generic(obj: Obj, keys: Vec<JsStr>) -> ForInState {
+        ForInState { index: 0, len: 0, keys_ptr: std::ptr::null(), shape: 0, obj, hshape: 0, slots_ptr: std::ptr::null(), keys, en: None, pooled: false }
+    }
+
+    fn fast(obj: Obj, en: &'static Enumerator) -> ForInState {
+        ForInState {
+            index: 0,
+            len: en.len,
+            keys_ptr: en.keys_ptr,
+            shape: en.shape,
+            obj,
+            hshape: if en.direct { en.shape } else { 0 },
+            slots_ptr: en.slots_ptr,
+            keys: Vec::new(),
+            en: Some(en),
+            pooled: false,
         }
     }
 }
@@ -136,18 +150,18 @@ pub fn forin_state(it: &Value) -> *mut ForInState {
     let mut d = o.borrow_mut();
     let Class::Host(h) = &mut d.class else { return std::ptr::null_mut() };
     match h.downcast_mut::<ForInState>() {
-        Some(st) if st.cached.is_some() => st as *mut ForInState,
+        Some(st) if st.en.is_some() => st as *mut ForInState,
         _ => std::ptr::null_mut(),
     }
 }
 
-fn forin_cached(o: &Obj) -> Option<(std::rc::Rc<[JsStr]>, usize, bool)> {
-    let (keys, shape, direct, mut proto) = {
+pub fn forin_enum(o: &Obj) -> Option<&'static Enumerator> {
+    let (en, mut proto) = {
         let d = o.borrow();
         if !matches!(d.class, Class::Ordinary) {
             return None;
         }
-        (d.props.enum_string_keys(false)?, d.props.shape_word(), d.props.shape_linear(), d.proto)
+        (d.props.enumerator()?, d.proto)
     };
     while let Some(p) = proto {
         let d = p.borrow();
@@ -156,7 +170,7 @@ fn forin_cached(o: &Obj) -> Option<(std::rc::Rc<[JsStr]>, usize, bool)> {
         }
         proto = d.proto;
     }
-    Some((keys, shape, direct))
+    Some(en)
 }
 
 impl Vm {
@@ -238,9 +252,8 @@ impl Vm {
 
     pub fn for_in_start(&mut self, v: &Value) -> JsResult<Value> {
         if let View::Obj(o) = v.view() {
-            if let Some(c) = forin_cached(o) {
-                let state = ForInState::new(*o, Vec::new(), Some(c));
-                return Ok(self.forin_obj(state));
+            if let Some(en) = forin_enum(o) {
+                return Ok(self.forin_obj(ForInState::fast(*o, en)).0);
             }
         }
         let mut keys = crate::gc::root::Rooted::new(Vec::<JsStr>::new());
@@ -274,41 +287,55 @@ impl Vm {
                 cur = self.get_prototype_of(&o)?;
             }
         }
-        let state = ForInState::new(obj, keys.into_inner(), None);
-        Ok(self.forin_obj(state))
+        Ok(self.forin_obj(ForInState::generic(obj, keys.into_inner())).0)
     }
 
-    fn forin_obj(&mut self, state: ForInState) -> Value {
-        let mut state = Some(state);
-        if let Some(o) = self.forin_pool.pop() {
-            {
-                let mut d = o.borrow_mut();
-                if let Class::Host(h) = &mut d.class {
-                    if let Some(s) = h.downcast_mut::<ForInState>() {
-                        *s = state.take().unwrap();
-                    }
+    pub fn for_in_fast(&mut self, o: &Obj) -> Option<(Value, *mut ForInState)> {
+        let en = forin_enum(o)?;
+        Some(self.forin_obj(ForInState::fast(*o, en)))
+    }
+
+    fn forin_obj(&mut self, state: ForInState) -> (Value, *mut ForInState) {
+        while let Some(o) = self.forin_pool.pop() {
+            let mut d = o.borrow_mut();
+            if let Class::Host(h) = &mut d.class {
+                if let Some(s) = h.downcast_mut::<ForInState>() {
+                    *s = state;
+                    let p = s as *mut ForInState;
+                    drop(d);
+                    return (Value::Obj(o), p);
                 }
             }
-            if state.is_none() {
-                return Value::Obj(o);
-            }
         }
-        Value::Obj(Obj::new(None, Class::Host(Box::new(state.unwrap()))))
+        let o = Obj::new(None, Class::Host(Box::new(state)));
+        let p = {
+            let mut d = o.borrow_mut();
+            match &mut d.class {
+                Class::Host(h) => h.downcast_mut::<ForInState>().map_or(std::ptr::null_mut(), |s| s as *mut ForInState),
+                _ => std::ptr::null_mut(),
+            }
+        };
+        (Value::Obj(o), p)
+    }
+
+    pub fn forin_release(&mut self, it: &Value) {
+        let View::Obj(o) = it.view() else { return };
+        let fresh = {
+            let mut d = o.borrow_mut();
+            match &mut d.class {
+                Class::Host(h) => h.downcast_mut::<ForInState>().is_some_and(|s| !std::mem::replace(&mut s.pooled, true)),
+                _ => false,
+            }
+        };
+        if fresh && self.forin_pool.len() < 8 {
+            self.forin_pool.push(*o);
+        }
     }
 
     pub fn for_in_next(&mut self, it: &Value) -> JsResult<Option<Value>> {
         let r = self.for_in_step(it);
-        if let (Ok(None), View::Obj(o)) = (&r, it.view()) {
-            let fresh = {
-                let mut d = o.borrow_mut();
-                match &mut d.class {
-                    Class::Host(h) => h.downcast_mut::<ForInState>().is_some_and(|s| !std::mem::replace(&mut s.pooled, true)),
-                    _ => false,
-                }
-            };
-            if fresh && self.forin_pool.len() < 8 {
-                self.forin_pool.push(*o);
-            }
+        if let Ok(None) = &r {
+            self.forin_release(it);
         }
         r
     }
@@ -326,21 +353,22 @@ impl Vm {
                 let Some(st) = h.downcast_mut::<ForInState>() else {
                     return Ok(None);
                 };
-                if let Some(c) = &st.cached {
-                    if st.index >= c.len() {
+                if let Some(en) = st.en {
+                    if st.index >= en.len() {
                         return Ok(None);
                     }
-                    let k = c[st.index].clone();
+                    let i = st.index;
+                    let k = en.keys()[i];
                     st.index += 1;
                     let same = {
                         let od = st.obj.borrow();
                         !od.props.has_dict() && od.props.shape_word() == st.shape
                     };
                     if same {
-                        self.forin_hint = ForInHint { shape: st.hshape, key: k.word(), slot: (st.index - 1) as u64 };
+                        self.forin_hint = ForInHint { shape: st.shape, key: k.word(), slot: en.slots()[i] as u64 };
                         return Ok(Some(Value::Str(k)));
                     }
-                    Some((st.obj.clone(), k))
+                    Some((st.obj, k))
                 } else if st.index >= st.keys.len() {
                     None
                 } else {
@@ -473,8 +501,8 @@ impl Trace for ForInState {
     fn trace(&self, t: &mut dyn Tracer) {
         self.obj.trace(t);
         self.keys.trace(t);
-        if let Some(c) = &self.cached {
-            c.trace(t);
+        if let Some(en) = self.en {
+            en.keys().trace(t);
         }
     }
 }
