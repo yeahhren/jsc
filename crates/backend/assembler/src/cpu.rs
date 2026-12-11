@@ -20,6 +20,9 @@ pub struct CpuFeatures {
     pub fp16: bool,
     pub jscvt: bool,
     pub crc32: bool,
+    pub dotprod: bool,
+    pub frint: bool,
+    pub sha3: bool,
 }
 
 impl CpuFeatures {
@@ -41,6 +44,9 @@ impl CpuFeatures {
             fp16: false,
             jscvt: false,
             crc32: false,
+            dotprod: false,
+            frint: false,
+            sha3: false,
         }
     }
 
@@ -62,6 +68,9 @@ impl CpuFeatures {
             fp16: false,
             jscvt: false,
             crc32: false,
+            dotprod: false,
+            frint: false,
+            sha3: false,
         }
     }
 
@@ -101,6 +110,9 @@ fn detect() -> CpuFeatures {
         fp16: std::arch::is_aarch64_feature_detected!("fp16"),
         jscvt: std::arch::is_aarch64_feature_detected!("jsconv"),
         crc32: std::arch::is_aarch64_feature_detected!("crc"),
+        dotprod: std::arch::is_aarch64_feature_detected!("dotprod"),
+        frint: std::arch::is_aarch64_feature_detected!("frintts"),
+        sha3: std::arch::is_aarch64_feature_detected!("sha3"),
         ..CpuFeatures::default()
     }
 }
