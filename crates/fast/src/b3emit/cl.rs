@@ -716,6 +716,8 @@ pub mod frontend {
         root: BlockId,
         entry: Option<Block>,
         b01: std::collections::HashSet<Value>,
+        kcache: std::collections::HashMap<(u8, u64), ValueId>,
+        scache: std::collections::HashMap<(BlockId, u32, i32), ValueId>,
     }
 
     pub(crate) fn bty(t: Type) -> BType {
@@ -749,6 +751,8 @@ pub mod frontend {
                 root,
                 entry: None,
                 b01: std::collections::HashSet::new(),
+                kcache: std::collections::HashMap::new(),
+                scache: std::collections::HashMap::new(),
             }
         }
 
@@ -822,22 +826,28 @@ pub mod frontend {
             self.proc.append_typed(b, op, ty, o, ch)
         }
 
-        fn k32(&mut self, x: i32) -> ValueId {
-            let b = self.blk();
+        fn hoisted(&mut self, key: (u8, u64), make: impl FnOnce(&mut Procedure, Origin) -> ValueId) -> ValueId {
+            if let Some(v) = self.kcache.get(&key) {
+                return *v;
+            }
             let o = self.origin;
-            self.proc.append_const32(b, o, x)
+            let v = make(self.proc, o);
+            let root = self.root;
+            let v = self.proc.append(root, v);
+            self.kcache.insert(key, v);
+            v
+        }
+
+        fn k32(&mut self, x: i32) -> ValueId {
+            self.hoisted((0, x as u32 as u64), |p, o| p.add_const32(o, x))
         }
 
         fn k64(&mut self, x: i64) -> ValueId {
-            let b = self.blk();
-            let o = self.origin;
-            self.proc.append_const64(b, o, x)
+            self.hoisted((1, x as u64), |p, o| p.add_const64(o, x))
         }
 
         fn kd(&mut self, x: f64) -> ValueId {
-            let b = self.blk();
-            let o = self.origin;
-            self.proc.append_const_double(b, o, x)
+            self.hoisted((2, x.to_bits()), |p, o| p.add_const_double(o, x))
         }
 
         fn kty(&mut self, ty: Type, x: i64) -> ValueId {
@@ -880,9 +890,7 @@ pub mod frontend {
         }
 
         pub fn f32const(&mut self, x: f32) -> Value {
-            let b = self.blk();
-            let o = self.origin;
-            let id = self.proc.append_const_float(b, o, x);
+            let id = self.hoisted((3, x.to_bits() as u64), |p, o| p.add_const_float(o, x));
             self.out(id, Type::F32, InstructionData::Other)
         }
 
@@ -1503,25 +1511,31 @@ pub mod frontend {
         }
 
         pub fn stack_addr(&mut self, ss: StackSlot, off: i32) -> Value {
-            let slot = self.slots[ss.0 as usize];
-            let b = self.blk();
-            let o = self.origin;
-            let base = self.proc.add_slot_base(o, slot);
-            let base = self.proc.append(b, base);
-            let r = if off == 0 {
-                base
-            } else {
-                let k = self.k64(off as i64);
-                self.raw(Opcode::Add, BType::Int64, &[base, k])
-            };
+            let r = self.slot_addr(ss.0, off);
             self.out(r, Type::I64, InstructionData::Other)
         }
 
-        fn sym_addr(&mut self, sym: u32) -> ValueId {
+        fn slot_addr(&mut self, ss: u32, off: i32) -> ValueId {
             let b = self.blk();
-            let o = self.origin;
-            let r = self.proc.add_relocatable(o, RelocationSymbol { space: SYM_SPACE, index: sym }, 0);
-            self.proc.append(b, r)
+            if let Some(v) = self.scache.get(&(b, ss, off)) {
+                return *v;
+            }
+            let r = if off == 0 {
+                let slot = self.slots[ss as usize];
+                let o = self.origin;
+                let base = self.proc.add_slot_base(o, slot);
+                self.proc.append(b, base)
+            } else {
+                let base = self.slot_addr(ss, 0);
+                let k = self.k64(off as i64);
+                self.raw(Opcode::Add, BType::Int64, &[base, k])
+            };
+            self.scache.insert((b, ss, off), r);
+            r
+        }
+
+        fn sym_addr(&mut self, sym: u32) -> ValueId {
+            self.hoisted((4, sym as u64), |p, o| p.add_relocatable(o, RelocationSymbol { space: SYM_SPACE, index: sym }, 0))
         }
 
         pub fn symbol_value(&mut self, gv: GlobalValue) -> Value {

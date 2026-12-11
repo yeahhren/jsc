@@ -614,8 +614,13 @@ pub fn expand_round(all: &[Rc<FuncCode>], ix: &Index, idx: usize, definable: &[b
         })
         .collect();
     let aggressive = lto() == Lto::Aggressive;
+    let o = overture_base::options();
+    let cold_root = idx == 0 && o.b3_cold_top && o.build_backend == "b3";
     for pc in 0..n_ops {
         if plan.depth[pc] < 0 || slow_arms.contains(&pc) {
+            continue;
+        }
+        if cold_root && matches!(caller.ops[pc], Op::Call(_)) && loop_depth(caller, &plan, pc) == 0 {
             continue;
         }
         let Op::Call(n) = caller.ops[pc] else { continue };

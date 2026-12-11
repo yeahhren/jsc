@@ -554,6 +554,7 @@ fn b3_job(code: &FuncCode, job: &Job, targets: &[usize], pred: Option<Rc<crate::
         pred,
         compact: job.compact,
         split: job.split,
+        root: i == 0,
     };
     let sites = b3::Sites::Packed(&sd);
     let targets: Vec<String> = targets.iter().map(|t| format!("overture_fast_{t}")).collect();

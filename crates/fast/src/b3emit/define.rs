@@ -28,6 +28,7 @@ pub struct Packed {
     pub pred: Option<Rc<predict::FnPred>>,
     pub compact: bool,
     pub split: bool,
+    pub root: bool,
 }
 
 pub enum Sites<'a> {
@@ -122,28 +123,99 @@ pub fn trap_stub(target: Target, sig: Signature) -> Session {
     s
 }
 
+fn loop_free(code: &FuncCode) -> Vec<bool> {
+    let mut out = vec![true; code.ops.len()];
+    for (pc, op) in code.ops.iter().enumerate() {
+        if let Some(t) = plan::target_of(op) {
+            let t = t as usize;
+            if t <= pc {
+                for o in &mut out[t..=pc] {
+                    *o = false;
+                }
+            }
+        }
+    }
+    out
+}
+
+fn is_root(code: &FuncCode, sites: Option<&Sites>, mode: &Mode) -> bool {
+    match sites {
+        Some(Sites::Packed(sd)) => sd.root,
+        Some(Sites::Addrs(_)) => matches!(mode, Mode::Osr { .. }) && code.span == (0, 0) && code.param_count == 0 && code.name.units().is_empty(),
+        None => false,
+    }
+}
+
+fn copy_map(m: &Option<OsrMap>) -> Option<OsrMap> {
+    m.as_ref().map(|m| OsrMap { mem: m.mem.clone(), num: m.num.clone() })
+}
+
 pub fn define(target: Target, code: &FuncCode, sites: Option<&Sites>, targets: &[String], mut mode: Mode) -> Result<Option<Built>> {
     let hints: &[u8] = match sites {
         Some(Sites::Addrs(sa)) => &sa.hints,
         Some(Sites::Packed(sd)) => sd.pred.as_ref().map(|p| &p.hints[..]).unwrap_or(&[]),
         _ => &[],
     };
-    let lazy = matches!(mode, Mode::Fast) && overture_base::options().opt_lazy_env;
+    let o = overture_base::options();
+    let lazy = matches!(mode, Mode::Fast) && o.opt_lazy_env;
     let Some(mut plan) = (if lazy { plan::build_lazy(code, hints) } else { plan::build_with(code, hints) }) else { return Ok(None) };
     if plan.spec && matches!(sites, Some(Sites::Addrs(_))) && matches!(mode, Mode::Fast | Mode::Osr { .. }) && !overture_engine::coro::resumable(code) && plan::spec_sparse(code, &plan) {
-        plan.spec = false;
-    }
-    let compact = matches!(sites, Some(Sites::Packed(sd)) if sd.compact);
-    let split = !compact && matches!(sites, Some(Sites::Packed(sd)) if sd.split);
-    if split || compact {
         plan.spec = false;
     }
     if plan.env_mode && crate::layout().is_none() {
         return Ok(None);
     }
+    let compact = matches!(sites, Some(Sites::Packed(sd)) if sd.compact);
+    let split = !compact && matches!(sites, Some(Sites::Packed(sd)) if sd.split);
+    let cold_top = !compact && o.b3_cold_top && matches!(mode, Mode::Fast | Mode::Osr { .. }) && is_root(code, sites, &mode);
+    let mask = loop_free(code);
+    let has_loops = mask.iter().any(|x| !*x);
+    let budget = matches!(mode, Mode::Fast | Mode::Osr { .. });
+    let top = if matches!(mode, Mode::Fast) { 2 } else { 1 };
+    let mut level = if compact {
+        2
+    } else if (split || cold_top) && has_loops {
+        1
+    } else if split || cold_top {
+        2
+    } else {
+        0
+    };
+    loop {
+        if level > 0 {
+            plan.spec = false;
+        }
+        let (session, pure_ok) = attempt(target, code, sites, targets, &mut mode, &plan, level, &mask);
+        if !pure_ok {
+            return Ok(Some(Built { session: trap_stub(target, signature(&mode, CallConv::host())), ok: false }));
+        }
+        let n = session.num_values();
+        if budget && level < top && n > o.b3_max_values {
+            let next = if level == 0 && has_loops { 1 } else { top };
+            if overture_base::log::enabled(overture_base::log::Level::Debug, "tier") {
+                overture_base::log::debug("tier", format_args!("b3 define {}: {} values over budget, level {} -> {}", code.name.to_string(), n, level, next));
+            }
+            level = next;
+            continue;
+        }
+        if target == Target::Jit && !matches!(mode, Mode::Landing { .. }) && session.syms.lock().map(|s| s.insts).unwrap_or(0) > o.tier_max_insts && n > o.b3_max_values {
+            if overture_base::log::enabled(overture_base::log::Level::Debug, "tier") {
+                overture_base::log::debug("tier", format_args!("b3 define {}: {} values over budget", code.name.to_string(), n));
+            }
+            return Ok(None);
+        }
+        if o.dumps("ir") {
+            eprintln!("b3 procedure {}: {} values", code.name.to_string(), n);
+        }
+        return Ok(Some(Built { session, ok: true }));
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn attempt(target: Target, code: &FuncCode, sites: Option<&Sites>, targets: &[String], mode: &mut Mode, plan: &plan::Plan, level: u8, mask: &[bool]) -> (Session, bool) {
     let cc = CallConv::host();
     let frontend = TargetFrontendConfig::host();
-    let sig = signature(&mode, cc);
+    let sig = signature(mode, cc);
     let mut session = Session::new(target);
     let mut pure_ok = true;
     {
@@ -157,10 +229,10 @@ pub fn define(target: Target, code: &FuncCode, sites: Option<&Sites>, targets: &
             let r = b.declare_func(d.sym, tni_sig(cc, d));
             hrefs.insert(d.sym, r);
         }
-        let mut em = Emitter::new(b, code, &plan, hrefs);
-        em.compact = compact;
-        if split {
-            em.compact_mask = Some(crate::outside_loops(code));
+        let mut em = Emitter::new(b, code, plan, hrefs);
+        em.compact = level == 2;
+        if level == 1 {
+            em.compact_mask = Some(mask.to_vec());
         }
         match sites {
             Some(Sites::Packed(sd)) => {
@@ -176,7 +248,7 @@ pub fn define(target: Target, code: &FuncCode, sites: Option<&Sites>, targets: &
                 em.set_sites(calls, globals, props, flag, hot);
                 let prof = sd.prof.as_ref().map(|d| em.b.declare_data(d));
                 em.set_prof(prof);
-                if matches!(mode, Mode::Fast) {
+                if matches!(*mode, Mode::Fast) {
                     if let (Some(p), Some(t)) = (&sd.pred, &sd.shapes) {
                         if !p.props.is_empty() {
                             let gv = em.b.declare_data(t);
@@ -194,7 +266,7 @@ pub fn define(target: Target, code: &FuncCode, sites: Option<&Sites>, targets: &
                     em.set_ctx_code(p);
                 }
                 em.tier2 = true;
-                if matches!(mode, Mode::Fast) && target == Target::Jit && plan::build_with(code, &sa.hints).is_some_and(|p| same_layout(&p, &plan)) {
+                if matches!(*mode, Mode::Fast) && target == Target::Jit && plan::build_with(code, &sa.hints).is_some_and(|p| same_layout(&p, &plan)) {
                     em.enable_osr_exits(sa);
                 }
             }
@@ -205,10 +277,10 @@ pub fn define(target: Target, code: &FuncCode, sites: Option<&Sites>, targets: &
         em.set_layout(crate::layout());
         let gv = em.b.declare_data(overture_engine::inline_alloc::SYMBOL);
         em.set_alloc_symbol(gv);
-        match &mut mode {
+        match mode {
             Mode::Fast => em.run(frontend),
             Mode::Osr { pc, map } => {
-                em.set_osr(*pc, map.take());
+                em.set_osr(*pc, copy_map(map));
                 em.run(frontend);
             }
             Mode::Num { arity, pure_target } => {
@@ -230,19 +302,7 @@ pub fn define(target: Target, code: &FuncCode, sites: Option<&Sites>, targets: &
             }
         }
     }
-    if !pure_ok {
-        return Ok(Some(Built { session: trap_stub(target, signature(&mode, cc)), ok: false }));
-    }
-    if target == Target::Jit && !matches!(mode, Mode::Landing { .. }) && session.syms.lock().map(|s| s.insts).unwrap_or(0) > overture_base::options().tier_max_insts {
-        if overture_base::log::enabled(overture_base::log::Level::Debug, "tier") {
-            overture_base::log::debug("tier", format_args!("b3 define {}: {} values over budget", code.name.to_string(), session.num_values()));
-        }
-        return Ok(None);
-    }
-    if overture_base::options().dumps("ir") {
-        eprintln!("b3 procedure {}: {} values", code.name.to_string(), session.num_values());
-    }
-    Ok(Some(Built { session, ok: true }))
+    (session, pure_ok)
 }
 
 #[cfg(feature = "b3-host")]
