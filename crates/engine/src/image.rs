@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::sync::OnceLock;
 
 const MAGIC: [u8; 4] = *b"OVTI";
-const VERSION: u32 = 3;
+const VERSION: u32 = 4;
 
 static TEXT: OnceLock<&'static [u8]> = OnceLock::new();
 
@@ -47,6 +47,7 @@ struct WireFunc {
     simple_params: bool,
     self_slot: Option<u32>,
     positions: Vec<(u32, u32, u32)>,
+    inl: Vec<(u32, u32, u32, u32, u32)>,
     selfhost: bool,
     span: (u32, u32),
 }
@@ -154,6 +155,7 @@ fn func_out(c: &FuncCode, t: &Text) -> WireFunc {
         simple_params: c.simple_params,
         self_slot: c.self_slot,
         positions: c.positions.clone(),
+        inl: c.inl.iter().map(|r| (r.pc, r.fi, r.line, r.col, r.site)).collect(),
         selfhost: c.selfhost,
         span: t.map(c),
     }
@@ -188,6 +190,7 @@ fn func_in(w: WireFunc, source: &Rc<str>, origin: &Rc<str>) -> Rc<FuncCode> {
         simple_params: w.simple_params,
         self_slot: w.self_slot,
         positions: w.positions,
+        inl: w.inl.into_iter().map(|(pc, fi, line, col, site)| crate::bytecode::InlRow { pc, fi, line, col, site }).collect(),
         origin: origin.clone(),
         native: Cell::new(None),
         fast: Cell::new(None),

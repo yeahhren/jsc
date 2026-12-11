@@ -380,6 +380,51 @@ pub unsafe fn classify(vm: &Vm, recv: &Value, key: &PropKey, op: Op) -> Option<E
     Some(e)
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct AccEnt {
+    pub ent: usize,
+    pub shape: usize,
+    pub idx: u32,
+    pub code: usize,
+    pub fun: u64,
+    pub env: usize,
+    pub realm: u32,
+}
+
+pub unsafe fn accessor_ents(c: &PropCache, set: bool, keep: bool) -> Vec<AccEnt> {
+    let mut v = Vec::new();
+    if c.poly == 0 {
+        return v;
+    }
+    let t = &*(c.poly as *const Site);
+    let want = if set { S_SETTER } else { G_GETTER };
+    for i in 0..t.n.min(POLY) {
+        let e = &t.ents[i];
+        if e.kind != want || e.depth == 0 || e.set == 0 || e.holder == 0 || e.shape == 0 || e.shape == STR_RECV {
+            continue;
+        }
+        let h = dat(&Obj(crate::objref::ObjRef::from_word(e.holder as u64)));
+        let Some(p) = h.props.val_at(e.idx as usize) else { continue };
+        let Some(acc) = p.accessor_ref() else { continue };
+        let Some(f) = (if set { acc.set.as_ref() } else { acc.get.as_ref() }) else { continue };
+        let Class::Function(k) = &dat(f).class else { continue };
+        let FuncKind::Closure(cl) = &**k else { continue };
+        if keep {
+            crate::gc::pin(Box::new(Value::from(f.clone())));
+        }
+        v.push(AccEnt {
+            ent: e as *const Ent as usize,
+            shape: e.shape,
+            idx: e.idx,
+            code: &*cl.code as *const crate::bytecode::FuncCode as usize,
+            fun: f.0.word(),
+            env: &cl.env as *const _ as usize,
+            realm: cl.realm,
+        });
+    }
+    v
+}
+
 pub unsafe fn exec_get(vm: *mut Vm, recv: &Value, e: &Ent) -> Option<JsResult<Value>> {
     let h = verify(&*vm, recv, e)?;
     match e.kind {

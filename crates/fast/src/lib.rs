@@ -376,6 +376,7 @@ pub struct SiteAddrs {
     pub hints: Vec<u8>,
     pub fb: std::sync::Arc<Feedback>,
     pub flag: usize,
+    pub accs: HashMap<usize, Vec<overture_engine::poly_ic::AccEnt>>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
@@ -625,6 +626,7 @@ pub fn define<M: Module>(
                 em.set_sites(emit::Pool::Addrs(sa.calls.clone()), emit::Pool::Addrs(sa.globals.clone()), emit::Pool::Addrs(sa.props.clone()), None, None);
                 em.set_inline_codes(sa.codes.clone());
                 em.set_feedback(sa.fb.clone(), sa.flag);
+                em.set_accs(sa.accs.clone());
                 if let Some(p) = sa.code_ptr {
                     em.set_ctx_code(p);
                 }

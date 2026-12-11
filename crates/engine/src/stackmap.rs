@@ -28,6 +28,7 @@ struct Unit {
     start: usize,
     end: usize,
     code: usize,
+    pos: usize,
     osr: bool,
     table: Table,
 }
@@ -35,21 +36,40 @@ struct Unit {
 struct Registry {
     units: Vec<Unit>,
     sorted: bool,
+    flat: Vec<usize>,
 }
 
 unsafe impl Send for Registry {}
 
-static REGISTRY: Mutex<Registry> = Mutex::new(Registry { units: Vec::new(), sorted: true });
+static REGISTRY: Mutex<Registry> = Mutex::new(Registry { units: Vec::new(), sorted: true, flat: Vec::new() });
 
 pub fn register(start: usize, len: usize, code: *const FuncCode, osr: bool, table: Table) {
+    register_at(start, len, code, code, osr, table);
+}
+
+pub fn register_at(start: usize, len: usize, code: *const FuncCode, pos: *const FuncCode, osr: bool, table: Table) {
     if let Ok(mut r) = REGISTRY.lock() {
-        r.units.push(Unit { start, end: start + len, code: code as usize, osr, table });
+        r.units.push(Unit { start, end: start + len, code: code as usize, pos: pos as usize, osr, table });
         r.sorted = false;
     }
 }
 
+pub fn set_flat(all: &[Rc<FuncCode>]) {
+    if let Ok(mut r) = REGISTRY.lock() {
+        if r.flat.is_empty() {
+            r.flat = all.iter().map(|c| Rc::as_ptr(c) as usize).collect();
+        }
+    }
+}
+
+fn flat_at(fi: u32) -> Option<*const FuncCode> {
+    let r = REGISTRY.lock().ok()?;
+    r.flat.get(fi as usize).map(|p| *p as *const FuncCode)
+}
+
 pub struct Hit {
     pub code: *const FuncCode,
+    pub pos: *const FuncCode,
     pub pc: usize,
     pub osr: bool,
 }
@@ -65,7 +85,7 @@ fn lookup(r: &Registry, addr: usize) -> Option<Hit> {
     let at = off.saturating_sub(1);
     let k = rows.partition_point(|e| e.off <= at).saturating_sub(1);
     let pc = rows.get(k).map_or(0, |e| e.pc) as usize;
-    Some(Hit { code: u.code as *const FuncCode, pc, osr: u.osr })
+    Some(Hit { code: u.code as *const FuncCode, pos: u.pos as *const FuncCode, pc, osr: u.osr })
 }
 
 pub struct Site {
@@ -81,6 +101,7 @@ pub struct Trace {
 struct Raw {
     key: usize,
     code: *const FuncCode,
+    pos: *const FuncCode,
     pc: usize,
     osr: bool,
 }
@@ -158,7 +179,7 @@ mod native {
                     return;
                 }
                 if let Some(h) = lookup(&units, nrip as usize) {
-                    out.push(Raw { key: nrsp as usize, code: h.code, pc: h.pc, osr: h.osr });
+                    out.push(Raw { key: nrsp as usize, code: h.code, pos: h.pos, pc: h.pc, osr: h.osr });
                 }
             }
         }
@@ -172,17 +193,32 @@ mod native {
     pub fn walk(_want: usize, _out: &mut Vec<Raw>) {}
 }
 
-fn site_of(code: *const FuncCode, pc: usize) -> Site {
-    let rc = unsafe {
+fn rc_of(code: *const FuncCode) -> Rc<FuncCode> {
+    unsafe {
         Rc::increment_strong_count(code);
         Rc::from_raw(code)
-    };
-    let p = &rc.positions;
-    let (line, col) = match p.partition_point(|e| e.0 as usize <= pc).checked_sub(1) {
-        Some(i) => (p[i].1, p[i].2),
-        None => (0, 0),
-    };
-    Site { code: rc, line, col }
+    }
+}
+
+fn push_sites(sites: &mut Vec<Site>, code: *const FuncCode, pos: *const FuncCode, pc: usize, limit: usize) {
+    let p = unsafe { &*pos };
+    let mut pc = pc;
+    let mut guard = 0;
+    while sites.len() < limit && guard < 256 {
+        guard += 1;
+        let Some(r) = p.inl_at(pc) else { break };
+        if let Some(callee) = flat_at(r.fi) {
+            sites.push(Site { code: rc_of(callee), line: r.line, col: r.col });
+        }
+        if r.site as usize == pc {
+            break;
+        }
+        pc = r.site as usize;
+    }
+    if sites.len() < limit {
+        let (line, col) = p.pos_at(pc);
+        sites.push(Site { code: rc_of(code), line, col });
+    }
 }
 
 pub fn capture(vm: &Vm, limit: usize) -> Vec<Site> {
@@ -195,7 +231,7 @@ pub fn capture(vm: &Vm, limit: usize) -> Vec<Site> {
     }
     for (f, key) in vm.frames.iter().rev().take(limit + 2) {
         let frame = unsafe { &**f };
-        raw.push(Raw { key: *key, code: Rc::as_ptr(&frame.code), pc: frame.pc.saturating_sub(1), osr: false });
+        raw.push(Raw { key: *key, code: Rc::as_ptr(&frame.code), pos: Rc::as_ptr(&frame.code), pc: frame.pc.saturating_sub(1), osr: false });
     }
     raw.sort_by_key(|r| r.key);
     let mut sites: Vec<Site> = Vec::with_capacity(limit.min(raw.len()));
@@ -206,7 +242,7 @@ pub fn capture(vm: &Vm, limit: usize) -> Vec<Site> {
             continue;
         }
         prev_osr = if r.osr { Some(r.code) } else { None };
-        sites.push(site_of(r.code, r.pc));
+        push_sites(&mut sites, r.code, r.pos, r.pc, limit);
         if sites.len() >= limit {
             break;
         }

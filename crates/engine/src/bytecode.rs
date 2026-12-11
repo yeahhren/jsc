@@ -127,6 +127,7 @@ pub enum Op {
     GuardCall(u32, u32, u32),
     GuardFn(u32, u32),
     GuardProp(u32, u32),
+    GuardAcc(u32, u32),
     GetVarEnv(u32, u32, u32),
     SetVarEnv(u32, u32, u32),
     OptJump(u32),
@@ -285,6 +286,7 @@ pub struct FuncCode {
     pub simple_params: bool,
     pub self_slot: Option<u32>,
     pub positions: Vec<(u32, u32, u32)>,
+    pub inl: Vec<InlRow>,
     pub origin: Rc<str>,
     pub native: Cell<Option<NativeFn>>,
     pub fast: Cell<Option<crate::fast::FastFn>>,
@@ -293,6 +295,30 @@ pub struct FuncCode {
     pub ctor_cap: Cell<u8>,
     pub hot: Cell<usize>,
     pub selfhost: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InlRow {
+    pub pc: u32,
+    pub fi: u32,
+    pub line: u32,
+    pub col: u32,
+    pub site: u32,
+}
+
+impl FuncCode {
+    pub fn inl_at(&self, pc: usize) -> Option<&InlRow> {
+        let i = self.inl.binary_search_by_key(&(pc as u32), |r| r.pc).ok()?;
+        self.inl.get(i)
+    }
+
+    pub fn pos_at(&self, pc: usize) -> (u32, u32) {
+        let p = &self.positions;
+        match p.partition_point(|e| e.0 as usize <= pc).checked_sub(1) {
+            Some(i) => (p[i].1, p[i].2),
+            None => (0, 0),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]

@@ -67,11 +67,12 @@ fn attach_native(code: &std::rc::Rc<overture_engine::bytecode::FuncCode>) {
 }
 
 fn register_stackmap(code: &std::rc::Rc<overture_engine::bytecode::FuncCode>) {
+    let all = aot::flatten(code);
+    overture_engine::stackmap::set_flat(&all);
     let n = unsafe { ov_stackmap_count } as usize;
     if n == 0 {
         return;
     }
-    let all = aot::flatten(code);
     let base = unsafe { &ov_stackmap as *const u8 };
     let rows = unsafe { &ov_stackmap_tab as *const u8 as *const overture_engine::stackmap::Row };
     for k in 0..n {

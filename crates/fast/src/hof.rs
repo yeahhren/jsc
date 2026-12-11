@@ -467,7 +467,7 @@ fn emit_hof(
         out.push(Op::GetVar(0, ARR));
     }
     let cs = Site { pc: 0, argc, callee: 0, absorb: None, closed: false, outer: 1 };
-    emit_site(out, layouts, strs, &mut Vec::new(), &cs, callee, cp, None, 0, false, &mut Vec::new(), false);
+    emit_site(out, layouts, strs, &mut Vec::new(), &cs, callee, cp, None, 0, false, &mut Vec::new(), false, None, None);
     match kind {
         Hof::Map => {
             out.push(Op::ArrayPushPriv);

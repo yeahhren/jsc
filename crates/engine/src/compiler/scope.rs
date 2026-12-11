@@ -620,6 +620,7 @@ impl<'s> Compiler<'s> {
             is_class_constructor: matches!(st.kind, ClosureKind::ClassConstructor | ClosureKind::DerivedConstructor),
             has_fields: st.has_fields,
             positions: st.positions,
+            inl: Vec::new(),
             origin: self.origin.clone(),
             native: std::cell::Cell::new(None),
             fast: std::cell::Cell::new(None),

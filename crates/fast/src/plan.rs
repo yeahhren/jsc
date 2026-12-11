@@ -348,7 +348,7 @@ pub fn effect(op: &Op) -> Option<(usize, usize)> {
         | StrictNe | Lt | Le | Gt | Ge => (2, 1),
         Neg | Plus | Not | BitNot | Typeof | Inc | Dec | ToNumeric => (1, 1),
         Jump(_) => (0, 0),
-        GuardCall(..) => (0, 0),
+        GuardCall(..) | GuardAcc(..) => (0, 0),
         GuardFn(..) | GuardProp(..) => (1, 0),
         HofGuard(..) => (0, 0),
         HofElem(_) => (2, 1),
@@ -465,6 +465,19 @@ pub fn consumer(code: &FuncCode, pc: usize) -> Option<(usize, usize)> {
                 continue;
             }
         }
+        if let Op::GuardAcc(_, g) = op {
+            let g = *g as usize;
+            let diamond = g >= 1 && matches!(code.ops.get(g - 1), Some(Op::Jump(j)) if *j as usize == g + 1) && matches!(code.ops.get(g), Some(Op::GetProp(_) | Op::SetProp(_)));
+            if diamond {
+                let (pops, pushes) = effect(&code.ops[g])?;
+                if pops > h {
+                    return Some((g, pops - 1 - h));
+                }
+                h = h - pops + pushes;
+                i = g + 1;
+                continue;
+            }
+        }
         let (pops, pushes) = effect(op)?;
         if pops > h {
             return Some((i, pops - 1 - h));
@@ -540,6 +553,7 @@ pub fn target_of(op: &Op) -> Option<u32> {
         | Op::GuardCall(_, _, t)
         | Op::GuardFn(_, t)
         | Op::GuardProp(_, t)
+        | Op::GuardAcc(_, t)
         | Op::HofGuard(_, t)
         | Op::HofElem(t)
         | Op::ForOfNext(t)
@@ -722,7 +736,7 @@ pub fn build_with(code: &FuncCode, hints: &[u8]) -> Option<Plan> {
                     }
                 }
             }
-            Op::JumpIfFalse(t) | Op::JumpIfTrue(t) | Op::GuardCall(_, _, t) | Op::GuardFn(_, t) | Op::GuardProp(_, t) | Op::HofGuard(_, t) => {
+            Op::JumpIfFalse(t) | Op::JumpIfTrue(t) | Op::GuardCall(_, _, t) | Op::GuardFn(_, t) | Op::GuardProp(_, t) | Op::GuardAcc(_, t) | Op::HofGuard(_, t) => {
                 succs.push((*t as usize, nd as i32));
                 succs.push((fall, nd as i32));
             }

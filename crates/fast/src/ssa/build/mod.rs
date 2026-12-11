@@ -1219,6 +1219,7 @@ impl<'a> Builder<'a> {
                     self.pop()?;
                 }
             }
+            Op::GuardAcc(..) => return unsupported("accessor guard"),
             Op::GuardFn(tidx, slow) | Op::GuardProp(tidx, slow) => {
                 let v = self.peek(0);
                 let kind = if matches!(op, Op::GuardFn(..)) {

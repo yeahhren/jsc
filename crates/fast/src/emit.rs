@@ -160,6 +160,7 @@ pub struct Emitter<'a, 'b> {
     prof_site: Option<ir::GlobalValue>,
     inline_codes: Option<Vec<usize>>,
     fb: Option<std::sync::Arc<crate::Feedback>>,
+    accs: HashMap<usize, Vec<overture_engine::poly_ic::AccEnt>>,
     pub tier2: bool,
     pub trace_pcs: bool,
     pred: Option<std::rc::Rc<crate::predict::FnPred>>,
@@ -375,6 +376,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             prof_site: None,
             inline_codes: None,
             fb: None,
+            accs: HashMap::new(),
             tier2: false,
             trace_pcs: super::pcmap::enabled(),
             pred: None,
@@ -932,6 +934,109 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let stub = self.blk();
         let slow = self.target(tgt);
         self.b.ins().brif(ok, cont, &[], stub, &[]);
+        self.b.switch_to_block(stub);
+        for k in 0..self.stack.len() {
+            self.spill_operand(k);
+        }
+        self.b.ins().jump(slow, &[]);
+        self.b.switch_to_block(cont);
+    }
+
+    fn emit_guard_acc(&mut self, pc: usize, tidx: u32, tgt: u32) {
+        let set = matches!(self.code.ops.get(tgt as usize), Some(Op::SetProp(_)));
+        let stub = self.blk();
+        let slow = self.target(tgt);
+        let cont = self.blk();
+        let ents = self.accs.get(&pc).cloned().unwrap_or_default();
+        let want = self.inline_codes.as_ref().and_then(|c| c.get(tidx as usize).copied());
+        let i = self.stack.len() - 1 - set as usize;
+        let usable = matches!(self.stack[i], Opd::Mem | Opd::Ref(..));
+        match (self.layout, want) {
+            (Some(l), Some(want)) if usable && !ents.is_empty() && self.can_link() => {
+                let a = self.operand_addr(i);
+                let tag = self.load_tag(a);
+                let isobj = self.tag_cmp(tag, 7);
+                let c0 = self.blk();
+                self.br(isobj, c0, stub);
+                self.b.switch_to_block(c0);
+                let o = self.load_obj(a);
+                let nm = self.b.ins().load(types::I8, TRUSTED, o, l.named as i32);
+                let c1 = self.blk();
+                self.br(nm, c1, stub);
+                self.b.switch_to_block(c1);
+                let sh = self.load_shape(o, &l);
+                let p = self.b.ins().load(types::I64, TRUSTED, o, l.proto as i32);
+                let found = self.blk();
+                for _ in 0..4 {
+                    self.b.append_block_param(found, types::I64);
+                }
+                let kind = if set { overture_engine::poly_ic::S_SETTER } else { overture_engine::poly_ic::G_GETTER };
+                for (k, en) in ents.iter().enumerate() {
+                    let hit = self.blk();
+                    let next = if k + 1 == ents.len() { stub } else { self.blk() };
+                    let eq = self.b.ins().icmp_imm(IntCC::Equal, sh, en.shape as i64);
+                    self.br(eq, hit, next);
+                    self.b.switch_to_block(hit);
+                    let e = self.b.ins().iconst(types::I64, en.ent as i64);
+                    let es = self.b.ins().load(types::I64, TRUSTED, e, overture_engine::poly_ic::ENT_SHAPE);
+                    let ek = self.b.ins().load(types::I8, TRUSTED, e, overture_engine::poly_ic::ENT_KIND);
+                    let ws = self.b.ins().load(types::I64, TRUSTED, e, overture_engine::poly_ic::ENT_SET);
+                    let p1 = self.b.ins().load(types::I64, TRUSTED, e, overture_engine::poly_ic::ENT_P1);
+                    let hw = self.b.ins().load(types::I64, TRUSTED, e, overture_engine::poly_ic::ENT_HOLDER);
+                    let ix = self.b.ins().load(types::I32, TRUSTED, e, overture_engine::poly_ic::ENT_IDX);
+                    let s1 = self.b.ins().icmp(IntCC::Equal, es, sh);
+                    let s2 = self.b.ins().icmp_imm(IntCC::Equal, ek, kind as i64);
+                    let s3 = self.b.ins().icmp_imm(IntCC::NotEqual, ws, 0);
+                    let s4 = self.b.ins().icmp(IntCC::Equal, p, p1);
+                    let s5 = self.b.ins().icmp_imm(IntCC::NotEqual, hw, 0);
+                    let s6 = self.b.ins().icmp_imm(IntCC::Equal, ix, en.idx as i64);
+                    let t1 = self.b.ins().band(s1, s2);
+                    let t2 = self.b.ins().band(s3, s4);
+                    let t3 = self.b.ins().band(s5, s6);
+                    let t4 = self.b.ins().band(t1, t2);
+                    let ok = self.b.ins().band(t4, t3);
+                    let vr = self.b.ins().load(types::I32, TRUSTED, self.vm, overture_engine::fast::VM_REALM);
+                    let s7 = self.b.ins().icmp_imm(IntCC::Equal, vr, en.realm as i64);
+                    let ok = self.b.ins().band(ok, s7);
+                    let hp = self.obj_ptr(hw);
+                    let ix = self.b.ins().iconst(types::I64, en.idx as i64);
+                    let fw = self.b.ins().iconst(types::I64, en.fun as i64);
+                    let ev = self.b.ins().iconst(types::I64, en.env as i64);
+                    self.b.ins().brif(ok, found, &[hp.into(), ix.into(), fw.into(), ev.into()], stub, &[]);
+                    if k + 1 < ents.len() {
+                        self.b.switch_to_block(next);
+                    }
+                }
+                self.b.switch_to_block(found);
+                let hp = self.b.block_params(found)[0];
+                let ix = self.b.block_params(found)[1];
+                let fw = self.b.block_params(found)[2];
+                let env = self.b.block_params(found)[3];
+                let vp = self.b.ins().load(types::I64, TRUSTED, hp, l.vals_ptr as i32);
+                let off = self.b.ins().imul_imm(ix, l.prop_size as i64);
+                let slot = self.b.ins().iadd(vp, off);
+                let vt = self.load_tag(slot);
+                let isacc = self.b.ins().icmp_imm(IntCC::Equal, vt, overture_engine::property::T_ACC as i64);
+                let c2 = self.blk();
+                self.br(isacc, c2, stub);
+                self.b.switch_to_block(c2);
+                let w = self.b.ins().load(types::I64, TRUSTED, slot, 0);
+                let ap = self.mask_ptr(w);
+                let g = self.b.ins().load(types::I64, TRUSTED, ap, if set { overture_engine::poly_ic::ACC_SET } else { overture_engine::poly_ic::ACC_GET });
+                let same = self.b.ins().icmp(IntCC::Equal, g, fw);
+                let pass = self.blk();
+                self.br(same, pass, stub);
+                self.b.switch_to_block(pass);
+                let _ = want;
+                let gp = self.mask_ptr(g);
+                let cw = self.b.ins().bor_imm(gp, (overture_engine::value::T_OBJ << overture_engine::value::TAG_SHIFT) as i64);
+                self.guard_call_env_at(tidx, env, cw);
+                self.b.ins().jump(cont, &[]);
+            }
+            _ => {
+                self.b.ins().jump(stub, &[]);
+            }
+        }
         self.b.switch_to_block(stub);
         for k in 0..self.stack.len() {
             self.spill_operand(k);
@@ -3320,6 +3425,10 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.inline_codes = Some(codes);
     }
 
+    pub fn set_accs(&mut self, accs: HashMap<usize, Vec<overture_engine::poly_ic::AccEnt>>) {
+        self.accs = accs;
+    }
+
     pub fn set_feedback(&mut self, fb: std::sync::Arc<crate::Feedback>, flag: usize) {
         self.fb = Some(fb);
         if flag != 0 {
@@ -5584,6 +5693,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             }
             Op::GuardFn(t, g) => self.emit_guard_value(true, *t, *g),
             Op::GuardProp(i, g) => self.emit_guard_value(false, *i, *g),
+            Op::GuardAcc(t, g) => self.emit_guard_acc(pc, *t, *g),
             Op::HofGuard(id, g) => self.emit_hof_guard(*id, *g),
             Op::TryStart(_) => {
                 self.materialize_all();

@@ -38,7 +38,6 @@ struct Attempt {
     fc: usize,
     sites: SiteAddrs,
     osr: Option<(usize, Option<emit::OsrMap>)>,
-    outer: Option<Vec<u32>>,
 }
 
 enum Work {
@@ -203,7 +202,7 @@ impl Worker {
         Ok(Worker { module, helpers, cc, frontend, ctx, fbc: FunctionBuilderContext::new(), counter: 0, _isa: isa })
     }
 
-    fn build(&mut self, fc: &FuncCode, sites: &SiteAddrs, mode: crate::Mode, owner: usize, outer: Option<&[u32]>) -> Result<usize> {
+    fn build(&mut self, fc: &FuncCode, sites: &SiteAddrs, mode: crate::Mode, owner: usize) -> Result<usize> {
         self.counter += 1;
         let osr = matches!(mode, crate::Mode::Osr { .. });
         let sig = match &mode {
@@ -218,13 +217,8 @@ impl Worker {
         }
         self.module.finalize_definitions()?;
         let start = self.module.get_finalized_function(id) as usize;
-        if let Some(mut unit) = crate::pcmap::take(id) {
-            if let Some(outer) = outer {
-                for r in unit.rows.iter_mut() {
-                    r.pc = outer.get(r.pc as usize).copied().unwrap_or(r.pc);
-                }
-            }
-            overture_engine::stackmap::register(start, unit.size, owner as *const FuncCode, osr, overture_engine::stackmap::Table::Owned(unit.rows));
+        if let Some(unit) = crate::pcmap::take(id) {
+            overture_engine::stackmap::register_at(start, unit.size, owner as *const FuncCode, fc as *const FuncCode, osr, overture_engine::stackmap::Table::Owned(unit.rows));
         }
         Ok(start)
     }
@@ -235,7 +229,7 @@ impl Worker {
             None => crate::Mode::Fast,
         };
         let fc = unsafe { &*(a.fc as *const FuncCode) };
-        let r = overture_base::crash::guarded(AssertUnwindSafe(|| self.build(fc, &a.sites, mode, owner, a.outer.as_deref())));
+        let r = overture_base::crash::guarded(AssertUnwindSafe(|| self.build(fc, &a.sites, mode, owner)));
         match r {
             Ok(r) => r,
             Err(_) => {
@@ -255,7 +249,7 @@ impl Worker {
             let fc = unsafe { &*(a.fc as *const FuncCode) };
             let r = overture_base::crash::guarded(AssertUnwindSafe(|| {
                 let mut j = crate::ssa::Jit { module: &mut self.module, ctx: &mut self.ctx, fbc: &mut self.fbc, helpers: &self.helpers, cc: self.cc, frontend: self.frontend, counter: &mut self.counter };
-                crate::ssa::compile_jit(&mut j, fc, &a.sites, owner, a.outer.as_deref(), None, None)
+                crate::ssa::compile_jit(&mut j, fc, &a.sites, owner, None, None)
             }));
             match r {
                 Ok(Ok(f)) => return (Ok(Output::Ssa(f)), Some(a.sites.fb.clone())),
@@ -279,7 +273,7 @@ impl Worker {
         let pc = *pc;
         let r = overture_base::crash::guarded(AssertUnwindSafe(|| {
             let mut j = crate::ssa::Jit { module: &mut self.module, ctx: &mut self.ctx, fbc: &mut self.fbc, helpers: &self.helpers, cc: self.cc, frontend: self.frontend, counter: &mut self.counter };
-            crate::ssa::compile_jit(&mut j, fc, &a.sites, owner, a.outer.as_deref(), Some(pc), remap.as_ref())
+            crate::ssa::compile_jit(&mut j, fc, &a.sites, owner, Some(pc), remap.as_ref())
         }));
         match r {
             Ok(Ok(f)) => Some(f),
@@ -363,6 +357,7 @@ impl Main {
             hints: self.hints_of(i),
             fb,
             flag: overture_engine::gc::pin(Box::new(0u64)) as usize,
+            accs: HashMap::new(),
         }
     }
 
@@ -450,6 +445,34 @@ impl Main {
         v
     }
 
+    fn accessors(&self, i: usize) -> Vec<(usize, usize)> {
+        let code = &self.pending.codes[i];
+        let row = &self.pending.rows[i];
+        let mut v = Vec::new();
+        if row.props == 0 || !overture_base::options().opt_poly_inline {
+            return v;
+        }
+        let mut rank = 0;
+        for (pc, op) in code.ops.iter().enumerate() {
+            if !op.prop_site() {
+                continue;
+            }
+            let addr = row.props + rank * crate::PROP_STRIDE;
+            rank += 1;
+            let set = match op {
+                Op::GetProp(_) => false,
+                Op::SetProp(_) => true,
+                _ => continue,
+            };
+            let ents = unsafe { overture_engine::poly_ic::accessor_ents(&*(addr as *const overture_engine::fast_ic::PropCache), set, false) };
+            let Some(first) = ents.first() else { continue };
+            if let Some(&ci) = self.index.get(&first.code) {
+                v.push((pc, ci));
+            }
+        }
+        v
+    }
+
     fn prefix(&self, f: usize) -> (Vec<usize>, Vec<usize>, Vec<usize>) {
         let code = &self.pending.codes[f];
         let (mut c, mut g, mut p) = (0, 0, 0);
@@ -468,19 +491,21 @@ impl Main {
         (cv, gv, pv)
     }
 
-    fn plan_fb(&mut self, i: usize, osr: Option<usize>) -> Option<(Rc<FuncCode>, SiteAddrs, Option<(usize, emit::OsrMap)>, Vec<u32>)> {
+    fn plan_fb(&mut self, i: usize, osr: Option<usize>) -> Option<(Rc<FuncCode>, SiteAddrs, Option<(usize, emit::OsrMap)>)> {
         if !overture_base::options().tier_fb_inline {
             return None;
         }
         let chosen = self.chosen(i);
-        if chosen.is_empty() {
+        let accs = self.accessors(i);
+        if chosen.is_empty() && accs.is_empty() {
             return None;
         }
-        let ex = crate::inline::expand_fb(&self.pending.codes, i, &chosen, &self.pending.targets[i])?;
+        let ex = crate::inline::expand_fb(&self.pending.codes, i, &chosen, &accs, &self.pending.targets[i])?;
         let code = Rc::new(ex.code);
         let mut pre: HashMap<usize, (Vec<usize>, Vec<usize>, Vec<usize>)> = HashMap::new();
         let (mut calls, mut globals, mut props) = (Vec::new(), Vec::new(), Vec::new());
         let (mut kc, mut kg, mut kp) = (Vec::new(), Vec::new(), Vec::new());
+        let mut prop_at: HashMap<usize, usize> = HashMap::new();
         for (n, op) in code.ops.iter().enumerate() {
             let kind = match op {
                 Op::Call(_) => 0,
@@ -509,10 +534,24 @@ impl Main {
             });
             if addr.is_some() {
                 [&mut kc, &mut kg, &mut kp][kind].push(a);
+                if kind == 2 {
+                    prop_at.insert(n, a);
+                }
             }
             [&mut calls, &mut globals, &mut props][kind].push(a);
         }
         let fb = self.snapshot(&kc, &kg, &kp, i);
+        let mut acc_map = HashMap::new();
+        for (n, op) in code.ops.iter().enumerate() {
+            let Op::GuardAcc(t, s) = op else { continue };
+            let set = matches!(code.ops.get(*s as usize), Some(Op::SetProp(_)));
+            let want = &*self.pending.codes[ex.targets[*t as usize]] as *const FuncCode as usize;
+            let ents: Vec<_> = match prop_at.get(&(*s as usize)) {
+                Some(&a) => unsafe { overture_engine::poly_ic::accessor_ents(&*(a as *const overture_engine::fast_ic::PropCache), set, true) }.into_iter().filter(|e| e.code == want).collect(),
+                None => Vec::new(),
+            };
+            acc_map.insert(n, ents);
+        }
         let sites = SiteAddrs {
             calls,
             globals,
@@ -522,6 +561,7 @@ impl Main {
             hints: ex.origin.iter().map(|o| o.map(|(f, pc)| self.hint_at(f, pc)).unwrap_or(0)).collect(),
             fb,
             flag: overture_engine::gc::pin(Box::new(0u64)) as usize,
+            accs: acc_map,
         };
         let map = match osr {
             None => None,
@@ -569,20 +609,7 @@ impl Main {
             }
         };
         self.keep.push(code.clone());
-        let mut last = 0u32;
-        let outer: Vec<u32> = ex
-            .origin
-            .iter()
-            .map(|o| {
-                if let Some((f, pc)) = o {
-                    if *f == i {
-                        last = *pc as u32;
-                    }
-                }
-                last
-            })
-            .collect();
-        Some((code, sites, map, outer))
+        Some((code, sites, map))
     }
 
     fn spawn(&mut self) -> bool {
@@ -639,14 +666,14 @@ impl Main {
         let Some(q) = self.queue.clone() else { return false };
         let mut attempts = Vec::new();
         let co = overture_engine::coro::resumable(&self.pending.codes[i]);
-        if let Some((fc, sites, map, outer)) = if co { None } else { self.plan_fb(i, osr_pc) } {
+        if let Some((fc, sites, map)) = if co { None } else { self.plan_fb(i, osr_pc) } {
             let osr = match (osr_pc, map) {
                 (Some(_), Some((pc, m))) => Some((pc, Some(m))),
                 _ => None,
             };
-            attempts.push(Attempt { fc: Rc::as_ptr(&fc) as usize, sites, osr, outer: Some(outer) });
+            attempts.push(Attempt { fc: Rc::as_ptr(&fc) as usize, sites, osr });
         }
-        attempts.push(Attempt { fc: code as usize, sites: self.addrs(i), osr: osr_pc.map(|pc| (pc, None)), outer: None });
+        attempts.push(Attempt { fc: code as usize, sites: self.addrs(i), osr: osr_pc.map(|pc| (pc, None)) });
         let id = self.next_id;
         self.next_id += 1;
         let gen = unsafe { overture_engine::tier::gen_of(code) };

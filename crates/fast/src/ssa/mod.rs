@@ -198,21 +198,10 @@ fn loop_heads(code: &FuncCode) -> Vec<usize> {
     v
 }
 
-fn register(j: &mut Jit, id: FuncId, owner: usize, osr: bool, outer: Option<&[u32]>) -> usize {
+fn register(j: &mut Jit, id: FuncId, owner: usize, pos: &FuncCode, osr: bool) -> usize {
     let start = j.module.get_finalized_function(id) as usize;
-    if let Some(mut unit) = crate::pcmap::take(id) {
-        if let Some(outer) = outer {
-            for r in unit.rows.iter_mut() {
-                r.pc = outer.get(r.pc as usize).copied().unwrap_or(r.pc);
-            }
-        }
-        overture_engine::stackmap::register(
-            start,
-            unit.size,
-            owner as *const FuncCode,
-            osr,
-            overture_engine::stackmap::Table::Owned(unit.rows),
-        );
+    if let Some(unit) = crate::pcmap::take(id) {
+        overture_engine::stackmap::register_at(start, unit.size, owner as *const FuncCode, pos as *const FuncCode, osr, overture_engine::stackmap::Table::Owned(unit.rows));
     }
     start
 }
@@ -272,7 +261,6 @@ pub fn compile_jit(
     fc: &FuncCode,
     sites: &SiteAddrs,
     owner: usize,
-    outer: Option<&[u32]>,
     osr: Option<usize>,
     remap: Option<&emit::OsrMap>,
 ) -> Result<usize> {
@@ -283,8 +271,8 @@ pub fn compile_jit(
         let land = define_landing(j, fc, sites, pcs)?;
         let tr = define_trampoline(j, land)?;
         j.module.finalize_definitions()?;
-        register(j, land, owner, true, outer);
-        return Ok(register(j, tr, owner, false, outer));
+        register(j, land, owner, fc, true);
+        return Ok(register(j, tr, owner, fc, false));
     }
     if deny::banned(owner) {
         return Err(anyhow!("speculation failed too often"));
@@ -311,8 +299,8 @@ pub fn compile_jit(
         );
     }
     j.module.finalize_definitions()?;
-    let la = register(j, land, owner, true, outer);
-    let sa = register(j, id, owner, osr.is_some(), outer);
+    let la = register(j, land, owner, fc, true);
+    let sa = register(j, id, owner, fc, osr.is_some());
     if overture_base::log::enabled(overture_base::log::Level::Debug, "ssa") {
         overture_base::log::debug("ssa", format_args!("placed {} ssa={sa:#x} landing={la:#x}", fc.name.to_string()));
     }
