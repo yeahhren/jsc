@@ -93,10 +93,7 @@ pub fn allocate_stack_by_graph_coloring(code: &mut Code) {
         }
     }
 
-    let escaped: Vec<(isize, u32)> = assigned_escaped
-        .iter()
-        .map(|&s| (code.stack_slot(s).offset_from_fp(), code.stack_slot(s).byte_size()))
-        .collect();
+    let escaped: Vec<StackSlotId> = assigned_escaped.clone();
     let mut used = vec![false; num_slots];
     for b in code.blocks() {
         for inst in &code.block(b).insts {
@@ -119,11 +116,11 @@ pub fn allocate_stack_by_graph_coloring(code: &mut Code) {
         for &o in &interference[i] {
             let os = code.stack_slot(StackSlotId(o));
             if os.offset_from_fp() != 0 {
-                others.push((os.offset_from_fp(), os.byte_size()));
+                others.push(StackSlotId(o));
             }
         }
-        others.sort_by(|a, b| b.0.cmp(&a.0));
-        assign(code.stack_slot_mut(StackSlotId(i as u32)), &others);
+        others.sort_by(|a, b| code.stack_slot(*b).offset_from_fp().cmp(&code.stack_slot(*a).offset_from_fp()));
+        assign(code, StackSlotId(i as u32), &others);
     }
     update_frame_size_based_on_stack_slots(code);
 }

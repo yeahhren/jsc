@@ -99,6 +99,9 @@ fn update_distances(inst: &Inst, local: &mut FPDefDistance, distance_to_block_en
 }
 
 pub fn fix_partial_register_stalls(code: &mut Code) {
+    if !cfg!(target_arch = "x86_64") {
+        return;
+    }
     code.set_last_phase_name("fixPartialRegisterStalls");
     let blocks = code.blocks();
     let candidates: Vec<BlockId> =

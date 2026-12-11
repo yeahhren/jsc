@@ -1,71 +1,123 @@
 // Ported from JavaScriptCore b3/air/AirStackAllocation.cpp, BSD-2-Clause, Copyright Apple Inc.
 
 use crate::code::{round_up_to_multiple_of, stack_adjustment_for_alignment, Code, STACK_ALIGNMENT_BYTES};
-use crate::stack_slot::{StackSlot, StackSlotId};
+use crate::stack_slot::StackSlotId;
 
-fn ranges_overlap(a0: isize, a1: isize, b0: isize, b1: isize) -> bool {
-    a0 < b1 && b0 < a1
+fn ranges_overlap(left_min: isize, left_max: isize, right_min: isize, right_max: isize) -> bool {
+    debug_assert!(left_min <= left_max);
+    debug_assert!(right_min <= right_max);
+    if left_min == left_max || right_min == right_max {
+        return false;
+    }
+    left_max > right_min && right_max > left_min
 }
 
-pub fn assign(slot: &mut StackSlot, other_slots: &[(isize, u32)]) {
-    let byte_size = slot.byte_size() as isize;
-    let alignment = slot.alignment() as u64;
-    let mut offset = -byte_size;
-    offset = -(round_up_to_multiple_of(alignment, (-offset) as u64) as isize);
-    for &(other_offset, other_size) in other_slots {
-        debug_assert!(other_offset < 0);
-        if ranges_overlap(offset, offset + byte_size, other_offset, other_offset + other_size as isize) {
-            offset = other_offset - byte_size;
-            offset = -(round_up_to_multiple_of(alignment, (-offset) as u64) as isize);
+fn update_frame_size_based_on_stack_slots_impl(code: &mut Code, collection: impl Iterator<Item = StackSlotId>) {
+    let mut frame_size: u32 = 0;
+    for slot in collection {
+        frame_size = frame_size.max((-code.stack_slot(slot).offset_from_fp()) as u32);
+    }
+    code.set_frame_size(round_up_to_multiple_of(STACK_ALIGNMENT_BYTES as u64, frame_size as u64) as u32 + stack_adjustment_for_alignment());
+}
+
+pub fn assign(code: &mut Code, slot: StackSlotId, other_slots: &[StackSlotId]) {
+    let byte_size = code.stack_slot(slot).byte_size() as isize;
+    let alignment = code.stack_slot(slot).alignment() as u64;
+
+    let mut offset_from_fp: isize = -byte_size;
+    offset_from_fp = -(round_up_to_multiple_of(alignment, (-offset_from_fp) as u64) as isize);
+
+    let mut prev_offset: isize = 0;
+    for &other_slot in other_slots {
+        let other = code.stack_slot(other_slot);
+        debug_assert!(other.offset_from_fp() < 0);
+        debug_assert!(other.offset_from_fp() <= prev_offset);
+        prev_offset = other.offset_from_fp();
+        let overlap = ranges_overlap(
+            offset_from_fp,
+            offset_from_fp + byte_size,
+            other.offset_from_fp(),
+            other.offset_from_fp() + other.byte_size() as isize,
+        );
+        if overlap {
+            offset_from_fp = other.offset_from_fp() - byte_size;
+            offset_from_fp = -(round_up_to_multiple_of(alignment, (-offset_from_fp) as u64) as isize);
         }
     }
-    slot.set_offset_from_fp(offset);
-}
 
-fn update_frame_size_impl(code: &mut Code, slots: &[StackSlotId]) {
-    let mut frame_size: u32 = 0;
-    for &s in slots {
-        frame_size = frame_size.max((-code.stack_slot(s).offset_from_fp()) as u32);
-    }
-    code.set_frame_size(
-        round_up_to_multiple_of(STACK_ALIGNMENT_BYTES as u64, frame_size as u64) as u32 + stack_adjustment_for_alignment(),
-    );
+    code.stack_slot_mut(slot).set_offset_from_fp(offset_from_fp);
 }
 
 pub fn allocate_and_get_escaped_stack_slots_without_changing_frame_size(code: &mut Code) -> Vec<StackSlotId> {
     assert_eq!(code.frame_size(), stack_adjustment_for_alignment());
-    let mut assigned: Vec<StackSlotId> = Vec::new();
-    let mut worklist: Vec<StackSlotId> = Vec::new();
-    for (i, slot) in code.stack_slots().iter().enumerate() {
-        let id = StackSlotId(i as u32);
+    let mut assigned_escaped_stack_slots: Vec<StackSlotId> = Vec::new();
+    let mut escaped_stack_slots_worklist: Vec<StackSlotId> = Vec::new();
+    for slot in code.stack_slots() {
         if slot.is_locked() {
             if slot.offset_from_fp() != 0 {
-                assigned.push(id);
+                assigned_escaped_stack_slots.push(slot.id());
             } else {
-                worklist.push(id);
+                escaped_stack_slots_worklist.push(slot.id());
             }
         } else {
             debug_assert_eq!(slot.offset_from_fp(), 0);
         }
     }
-    assigned.sort_by(|a, b| code.stack_slot(*b).offset_from_fp().cmp(&code.stack_slot(*a).offset_from_fp()));
-    while let Some(id) = worklist.pop() {
-        let others: Vec<(isize, u32)> =
-            assigned.iter().map(|&s| (code.stack_slot(s).offset_from_fp(), code.stack_slot(s).byte_size())).collect();
-        assign(code.stack_slot_mut(id), &others);
-        let off = code.stack_slot(id).offset_from_fp();
-        let pos = assigned.partition_point(|&s| code.stack_slot(s).offset_from_fp() >= off);
-        assigned.insert(pos, id);
+    assigned_escaped_stack_slots.sort_by(|a, b| code.stack_slot(*b).offset_from_fp().cmp(&code.stack_slot(*a).offset_from_fp()));
+    while let Some(slot) = escaped_stack_slots_worklist.pop() {
+        assign(code, slot, &assigned_escaped_stack_slots);
+        let offset = code.stack_slot(slot).offset_from_fp();
+        let it = assigned_escaped_stack_slots.partition_point(|&other| code.stack_slot(other).offset_from_fp() >= offset);
+        assigned_escaped_stack_slots.insert(it, slot);
     }
-    assigned
+    assigned_escaped_stack_slots
 }
 
 pub fn allocate_escaped_stack_slots(code: &mut Code) {
     let slots = allocate_and_get_escaped_stack_slots_without_changing_frame_size(code);
-    update_frame_size_impl(code, &slots);
+    update_frame_size_based_on_stack_slots_impl(code, slots.into_iter());
 }
 
 pub fn update_frame_size_based_on_stack_slots(code: &mut Code) {
-    let slots: Vec<StackSlotId> = (0..code.stack_slots().len() as u32).map(StackSlotId).collect();
-    update_frame_size_impl(code, &slots);
+    let slots: Vec<StackSlotId> = code.stack_slots().iter().map(|slot| slot.id()).collect();
+    update_frame_size_based_on_stack_slots_impl(code, slots.into_iter());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::stack_slot::StackSlotKind;
+
+    #[test]
+    fn assign_pushes_slot_below_overlapping_slots() {
+        let mut code = Code::new(1);
+        let first = code.add_stack_slot(8, StackSlotKind::Locked);
+        let second = code.add_stack_slot(16, StackSlotKind::Locked);
+        let third = code.add_stack_slot(4, StackSlotKind::Spill);
+        code.stack_slot_mut(first).set_offset_from_fp(-8);
+        code.stack_slot_mut(second).set_offset_from_fp(-32);
+        assign(&mut code, third, &[first, second]);
+        assert_eq!(code.stack_slot(third).offset_from_fp(), -12);
+        code.stack_slot_mut(third).set_offset_from_fp(0);
+        let fourth = code.add_stack_slot(16, StackSlotKind::Spill);
+        assign(&mut code, fourth, &[first, second]);
+        assert_eq!(code.stack_slot(fourth).offset_from_fp(), -48);
+    }
+
+    #[test]
+    fn escaped_slots_are_allocated_in_order() {
+        let mut code = Code::new(1);
+        code.set_frame_size(stack_adjustment_for_alignment());
+        let a = code.add_stack_slot(8, StackSlotKind::Locked);
+        let b = code.add_stack_slot(8, StackSlotKind::Locked);
+        let spill = code.add_stack_slot(8, StackSlotKind::Spill);
+        let assigned = allocate_and_get_escaped_stack_slots_without_changing_frame_size(&mut code);
+        assert_eq!(assigned.len(), 2);
+        assert_eq!(code.stack_slot(b).offset_from_fp(), -8);
+        assert_eq!(code.stack_slot(a).offset_from_fp(), -16);
+        assert_eq!(assigned, vec![b, a]);
+        assert_eq!(code.stack_slot(spill).offset_from_fp(), 0);
+        update_frame_size_based_on_stack_slots(&mut code);
+        assert_eq!(code.frame_size(), 16 + stack_adjustment_for_alignment());
+    }
 }

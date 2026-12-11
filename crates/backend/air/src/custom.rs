@@ -2,6 +2,8 @@
 
 use crate::arg::{cooled, is_late_def, is_late_use, Arg, ArgKind, Role};
 use crate::ccall_special::CCallSpecial;
+use crate::ccalling_convention::{c_call_argument_register_count, c_call_argument_register_width, c_call_result_count_of};
+use crate::procedure::{bank_for_type, Type};
 use crate::generation_context::GenerationContext;
 use crate::inst::Inst;
 use crate::masm::{Jump, MacroAssembler, RelationalCondition};
@@ -86,6 +88,10 @@ impl PatchCustom {
     }
 }
 
+fn arg_can_represent(arg: &Arg, ty: Type) -> bool {
+    arg.is_bank(bank_for_type(ty))
+}
+
 pub struct CCallCustom;
 
 impl CCallCustom {
@@ -94,17 +100,25 @@ impl CCallCustom {
     }
 
     pub fn for_each_arg(inst: &Inst, f: &mut dyn FnMut(usize, Role, Bank, Width)) {
-        let shape = Self::special(inst).shape(inst.origin).expect("CCall has no shape");
+        let value = inst.origin;
+        let proc = Self::special(inst).proc();
         let mut index = 1;
-        f(index, Role::Use, GP, pointer_width());
-        index += 1;
-        for &(bank, width) in &shape.results {
-            f(index, Role::Def, bank, width);
+        let mut next = |role: Role, bank: Bank, width: Width| {
+            f(index, role, bank, width);
             index += 1;
+        };
+        next(Role::Use, GP, pointer_width());
+        let value_type = proc.value_type(value);
+        let result_count = c_call_result_count_of(proc, value);
+        for n in 0..result_count {
+            let ty = if value_type.is_tuple() { proc.type_at_offset(value_type, n) } else { value_type };
+            next(Role::Def, bank_for_type(ty), c_call_argument_register_width(ty));
         }
-        for &(bank, width) in &shape.arguments {
-            f(index, Role::Use, bank, width);
-            index += 1;
+        for i in 1..proc.num_children(value) {
+            let child_type = proc.child_type(value, i);
+            for _ in 0..c_call_argument_register_count(child_type) {
+                next(Role::Use, bank_for_type(child_type), c_call_argument_register_width(child_type));
+            }
         }
         debug_assert_eq!(index, inst.args.len());
     }
@@ -120,35 +134,59 @@ impl CCallCustom {
         let Some(special) = inst.args[0].special_ref().as_any().downcast_ref::<CCallSpecial>() else {
             return false;
         };
-        let Some(shape) = special.shape(inst.origin) else {
-            return false;
-        };
-        let expected = shape.results.len() + 2 + shape.arguments.len();
-        if inst.args.len() != expected {
+        let proc = special.proc();
+        let value = inst.origin;
+        if !proc.is_ccall_value(value) {
             return false;
         }
+
+        let value_type = proc.value_type(value);
+        let result_count = c_call_result_count_of(proc, value);
+        let mut expected_arg_count = result_count + 1;
+        for i in 0..proc.num_children(value) {
+            let child_type = proc.child_type(value, i);
+            debug_assert!(!child_type.is_tuple());
+            expected_arg_count += c_call_argument_register_count(child_type);
+        }
+
+        if inst.args.len() != expected_arg_count {
+            return false;
+        }
+
         for i in (1..inst.args.len()).rev() {
             let arg = &inst.args[i];
             if !arg.is_tmp() && !arg.is_stack_memory() && !arg.is_some_imm() {
                 return false;
             }
         }
+
         if !inst.args[1].is_gp() {
             return false;
         }
+
         let mut offset = 2;
-        for &(bank, _) in &shape.results {
-            if inst.args[offset].is_some_imm() || !inst.args[offset].is_bank(bank) {
+
+        for i in 0..result_count {
+            if inst.args[offset].is_some_imm() {
+                return false;
+            }
+            let ty = if value_type.is_tuple() { proc.type_at_offset(value_type, i) } else { value_type };
+            if !arg_can_represent(&inst.args[offset], ty) {
                 return false;
             }
             offset += 1;
         }
-        for &(bank, _) in &shape.arguments {
-            if !inst.args[offset].is_bank(bank) {
-                return false;
+
+        for i in 1..proc.num_children(value) {
+            let child_type = proc.child_type(value, i);
+            for _ in 0..c_call_argument_register_count(child_type) {
+                if !arg_can_represent(&inst.args[offset], child_type) {
+                    return false;
+                }
+                offset += 1;
             }
-            offset += 1;
         }
+
         true
     }
 

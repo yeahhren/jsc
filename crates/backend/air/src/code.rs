@@ -247,6 +247,8 @@ impl Code {
         });
         code.pinned_regs.add(FRAME_POINTER_REGISTER.into(), IGNORE_VECTORS);
         code.order_registers_clobbered_at_suspensions_last();
+        let num_entrypoints = code.proc.num_entrypoints();
+        code.set_num_entrypoints(num_entrypoints);
         code
     }
 
@@ -452,7 +454,8 @@ impl Code {
         if let Some(p) = self.c_call_special {
             return p;
         }
-        let p = self.add_special(Box::new(CCallSpecial::new(self.uses_simd)));
+        let proc: *const dyn Procedure = &*self.proc;
+        let p = self.add_special(Box::new(CCallSpecial::with_procedure(self.uses_simd, proc)));
         self.c_call_special = Some(p);
         p
     }

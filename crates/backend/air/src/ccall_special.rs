@@ -2,26 +2,19 @@
 
 use crate::arg::{ArgKind, Role};
 use crate::generation_context::GenerationContext;
-use crate::inst::{Inst, Origin};
+use crate::inst::Inst;
 use crate::masm::{Jump, MacroAssembler};
+use crate::procedure::Procedure;
 use crate::reg::{FPRInfo, GPRInfo, GPRReg, RegisterSet};
 use crate::special::Special;
 use crate::tmp::Tmp;
-use crate::width::{conservative_width, conservative_width_without_vectors, pointer_width, Bank, Width, FP, GP};
+use crate::width::{conservative_width, conservative_width_without_vectors, pointer_width, Bank, FP, GP};
 use std::any::Any;
-use std::cell::RefCell;
-use std::collections::HashMap;
-
-#[derive(Clone, Debug, Default)]
-pub struct CCallShape {
-    pub results: Vec<(Bank, Width)>,
-    pub arguments: Vec<(Bank, Width)>,
-}
 
 pub struct CCallSpecial {
-    is_simd_context: bool,
     clobbered_regs: RegisterSet,
-    shapes: RefCell<HashMap<Origin, CCallShape>>,
+    is_simd_context: bool,
+    proc: Option<*const dyn Procedure>,
 }
 
 impl CCallSpecial {
@@ -32,9 +25,10 @@ impl CCallSpecial {
     pub const NUM_CALLEE_ARGS: usize = 1;
     pub const RETURN_GP_ARG_OFFSET: usize = Self::NUM_SPECIAL_ARGS + Self::NUM_CALLEE_ARGS;
     pub const NUM_RETURN_GP_ARGS: usize = 2;
-    pub const RETURN_FP_ARG_OFFSET: usize = Self::RETURN_GP_ARG_OFFSET + Self::NUM_RETURN_GP_ARGS;
+    pub const RETURN_FP_ARG_OFFSET: usize = Self::NUM_SPECIAL_ARGS + Self::NUM_CALLEE_ARGS + Self::NUM_RETURN_GP_ARGS;
     pub const NUM_RETURN_FP_ARGS: usize = 1;
-    pub const ARG_ARG_OFFSET: usize = Self::RETURN_FP_ARG_OFFSET + Self::NUM_RETURN_FP_ARGS;
+    pub const ARG_ARG_OFFSET: usize =
+        Self::NUM_SPECIAL_ARGS + Self::NUM_CALLEE_ARGS + Self::NUM_RETURN_GP_ARGS + Self::NUM_RETURN_FP_ARGS;
 
     pub fn new(is_simd_context: bool) -> Self {
         let mut clobbered_regs = RegisterSet::registers_to_save_for_c_call(if is_simd_context {
@@ -45,23 +39,17 @@ impl CCallSpecial {
         clobbered_regs.remove(GPRInfo::RETURN_VALUE_GPR.into());
         clobbered_regs.remove(GPRInfo::RETURN_VALUE_GPR2.into());
         clobbered_regs.remove(FPRInfo::RETURN_VALUE_FPR.into());
-        CCallSpecial { is_simd_context, clobbered_regs, shapes: RefCell::new(HashMap::new()) }
+        CCallSpecial { clobbered_regs, is_simd_context, proc: None }
     }
 
-    pub fn set_shape(&self, origin: Origin, shape: CCallShape) {
-        self.shapes.borrow_mut().insert(origin, shape);
+    pub fn with_procedure(is_simd_context: bool, proc: *const dyn Procedure) -> Self {
+        let mut special = Self::new(is_simd_context);
+        special.proc = Some(proc);
+        special
     }
 
-    pub fn shape(&self, origin: Origin) -> Option<CCallShape> {
-        self.shapes.borrow().get(&origin).cloned()
-    }
-
-    fn width(&self, bank: Bank) -> Width {
-        if self.is_simd_context {
-            conservative_width(bank)
-        } else {
-            conservative_width_without_vectors(bank)
-        }
+    pub fn proc(&self) -> &dyn Procedure {
+        unsafe { &*self.proc.expect("CCallSpecial is not attached to a Code") }
     }
 }
 
@@ -70,7 +58,7 @@ impl Special for CCallSpecial {
         "CCall".to_string()
     }
 
-    fn for_each_arg(&self, inst: &Inst, f: &mut dyn FnMut(usize, Role, Bank, Width)) {
+    fn for_each_arg(&self, inst: &Inst, f: &mut dyn FnMut(usize, Role, Bank, crate::width::Width)) {
         for i in 0..Self::NUM_CALLEE_ARGS {
             f(Self::CALLEE_ARG_OFFSET + i, Role::Use, GP, pointer_width());
         }
@@ -78,11 +66,21 @@ impl Special for CCallSpecial {
             f(Self::RETURN_GP_ARG_OFFSET + i, Role::Def, GP, pointer_width());
         }
         for i in 0..Self::NUM_RETURN_FP_ARGS {
-            f(Self::RETURN_FP_ARG_OFFSET + i, Role::Def, FP, self.width(FP));
+            f(
+                Self::RETURN_FP_ARG_OFFSET + i,
+                Role::Def,
+                FP,
+                if self.is_simd_context { conservative_width(FP) } else { conservative_width_without_vectors(FP) },
+            );
         }
         for i in Self::ARG_ARG_OFFSET..inst.args.len() {
             let bank = inst.args[i].bank();
-            f(i, Role::Use, bank, self.width(bank));
+            f(
+                i,
+                Role::Use,
+                bank,
+                if self.is_simd_context { conservative_width(bank) } else { conservative_width_without_vectors(bank) },
+            );
         }
     }
 
@@ -122,7 +120,10 @@ impl Special for CCallSpecial {
     }
 
     fn admits_stack(&self, _inst: &Inst, arg_index: usize) -> bool {
-        arg_index == Self::CALLEE_ARG_OFFSET
+        if arg_index == Self::CALLEE_ARG_OFFSET {
+            return !cfg!(target_arch = "aarch64");
+        }
+        false
     }
 
     fn admits_extended_offset_addr(&self, inst: &Inst, arg_index: usize) -> bool {
@@ -140,7 +141,7 @@ impl Special for CCallSpecial {
             }
             ArgKind::Tmp => jit.call_reg(callee.gpr()),
             ArgKind::Addr | ArgKind::ExtendedOffsetAddr => jit.call_address(callee.as_address()),
-            _ => panic!("bad callee"),
+            _ => unreachable!(),
         }
         Jump::default()
     }
