@@ -374,6 +374,10 @@ impl JsStr {
         (self.ptr.as_ptr() as u64 & PTR_MASK) as usize
     }
 
+    pub fn probe_layout() -> [u32; 5] {
+        [std::mem::offset_of!(Handle, len) as u32, std::mem::offset_of!(Handle, meta) as u32, M_ATOM, M_HASHED, M_SHIFT]
+    }
+
     #[inline]
     pub fn hash32(&self) -> u32 {
         let m = self.h().meta.get();

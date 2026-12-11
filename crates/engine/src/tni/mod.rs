@@ -142,7 +142,14 @@ pub mod lower {
     pub const CREATE_DATA_PROP: u16 = 44;
     pub const DENSE_READ: u16 = 45;
     pub const IS_EMPTY: u16 = 46;
+    pub const MAP_GET: u16 = 47;
+    pub const MAP_HAS: u16 = 48;
+    pub const SET_HAS: u16 = 49;
+    pub const MAP_SET: u16 = 56;
 }
+
+pub const VT_MAP: usize = 254;
+pub const VT_SET: usize = 255;
 
 pub fn decl(id: u32) -> &'static Decl {
     &TABLE[id as usize]
@@ -218,8 +225,8 @@ pub fn install(vm: &mut Vm) {
     if vm.tni != empty_table() || vm.realm != 0 {
         return;
     }
-    assert!(TABLE.len() <= EMPTY.len());
-    let words = vec![NO_ENTRY; TABLE.len()];
+    assert!(TABLE.len() <= VT_MAP);
+    let words = vec![NO_ENTRY; EMPTY.len()];
     let table = Box::leak(words.into_boxed_slice());
     let mut found = Vec::new();
     for (i, d) in TABLE.iter().enumerate() {

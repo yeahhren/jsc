@@ -239,6 +239,15 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.inline_push(&l, base, a, payload, join, ent);
             self.b.switch_to_block(ent);
         }
+        if let (lower::MAP_GET | lower::MAP_HAS | lower::SET_HAS, Some(l), 1) = (d.lower, self.layout, d.params.len()) {
+            if l.host_vt != 0 && l.ent_size != 0 {
+                self.cold_on();
+                let slow = self.blk();
+                self.cold_off();
+                self.tni_table_probe(&l, d.lower, args[1], base, a, &nh, join, slow);
+                self.b.switch_to_block(slow);
+            }
+        }
         if d.eff.kills_memos() {
             self.pre_call();
         }
@@ -256,6 +265,156 @@ impl<'a, 'b> Emitter<'a, 'b> {
         }
         self.tni_store_result(d, a, r);
         self.drop_call_args(base, &nh);
+        self.b.ins().jump(join, &[]);
+    }
+
+    fn tni_mix(&mut self, x: Value) -> Value {
+        let s = self.b.ins().ushr_imm(x, 29);
+        let y = self.b.ins().bxor(x, s);
+        let k = self.b.ins().iconst(types::I64, 0xbf58_476d_1ce4_e5b9u64 as i64);
+        let h = self.b.ins().imul(y, k);
+        let s2 = self.b.ins().ushr_imm(h, 32);
+        let z = self.b.ins().bxor(h, s2);
+        self.b.ins().ireduce(types::I32, z)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn tni_table_walk(&mut self, l: &overture_engine::layout::Layout, dp: Value, bits: Value, h: Value, sp: Option<(Value, Value)>, hit: ir::Block, miss: ir::Block, slow: ir::Block) {
+        use overture_engine::value::{TAG_SHIFT, T_STR};
+        let nb = self.b.ins().load(types::I64, TRUSTED, dp, l.tbl_nbuckets as i32);
+        let empty = self.b.ins().icmp_imm(IntCC::Equal, nb, 0);
+        let go = self.blk();
+        self.br(empty, miss, go);
+        self.b.switch_to_block(go);
+        let bp = self.b.ins().load(types::I64, TRUSTED, dp, l.tbl_buckets as i32);
+        let ep = self.b.ins().load(types::I64, TRUSTED, dp, l.tbl_ents as i32);
+        let mask = self.b.ins().iadd_imm_s(nb, -1);
+        let hw = self.b.ins().uextend(types::I64, h);
+        let idx = self.b.ins().band(hw, mask);
+        let off = self.b.ins().ishl_imm_u(idx, 2);
+        let ba = self.b.ins().iadd(bp, off);
+        let first = self.b.ins().load(types::I32, TRUSTED, ba, 0);
+        let walk = self.blk();
+        self.b.append_block_param(walk, types::I32);
+        self.b.ins().jump(walk, &[first.into()]);
+        self.b.switch_to_block(walk);
+        let i = self.b.block_params(walk)[0];
+        let none = self.b.ins().icmp_imm(IntCC::Equal, i, -1);
+        let look = self.blk();
+        self.br(none, miss, look);
+        self.b.switch_to_block(look);
+        let iw = self.b.ins().uextend(types::I64, i);
+        let eo = self.b.ins().imul_imm(iw, l.ent_size as i64);
+        let e = self.b.ins().iadd(ep, eo);
+        let kb = self.b.ins().load(types::I64, TRUSTED, e, l.ent_key as i32);
+        let same = self.b.ins().icmp(IntCC::Equal, kb, bits);
+        let differ = self.blk();
+        self.b.ins().brif(same, hit, &[e.into()], differ, &[]);
+        self.b.switch_to_block(differ);
+        let next = self.blk();
+        if let Some((plen, pmeta)) = sp {
+            let tag = self.b.ins().ushr_imm(kb, TAG_SHIFT as i64);
+            let isstr = self.b.ins().icmp_imm(IntCC::Equal, tag, T_STR as i64);
+            let s1 = self.blk();
+            self.br(isstr, s1, next);
+            self.b.switch_to_block(s1);
+            let sh = self.mask_ptr(kb);
+            let slen = self.b.ins().load(types::I32, TRUSTED, sh, l.str_len as i32);
+            let leq = self.b.ins().icmp(IntCC::Equal, slen, plen);
+            let s2 = self.blk();
+            self.br(leq, s2, next);
+            self.b.switch_to_block(s2);
+            let smeta = self.b.ins().load(types::I32, TRUSTED, sh, l.str_meta as i32);
+            let both = self.b.ins().band(smeta, pmeta);
+            let atoms = self.b.ins().band_imm(both, l.str_atom as i64);
+            let s3 = self.blk();
+            self.br(atoms, next, s3);
+            self.b.switch_to_block(s3);
+            let hashed = self.b.ins().band_imm(smeta, l.str_hashed as i64);
+            let sh2 = self.b.ins().ushr_imm(smeta, l.str_shift as i64);
+            let hne = self.b.ins().icmp(IntCC::NotEqual, sh2, h);
+            let hz = self.b.ins().icmp_imm(IntCC::NotEqual, hashed, 0);
+            let diff = self.b.ins().band(hz, hne);
+            self.br(diff, next, slow);
+        } else {
+            self.b.ins().jump(next, &[]);
+        }
+        self.b.switch_to_block(next);
+        let n = self.b.ins().load(types::I32, TRUSTED, e, l.ent_next as i32);
+        self.b.ins().jump(walk, &[n.into()]);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn tni_table_probe(&mut self, l: &overture_engine::layout::Layout, lw: u16, recv: Value, base: usize, a: Value, nh: &[bool], join: ir::Block, slow: ir::Block) {
+        use overture_engine::value::{TAG_SHIFT, T_STR};
+        let vm = self.vm;
+        let op = self.obj_ptr(recv);
+        let ct = self.b.ins().load(types::I8, TRUSTED, op, l.host_cls as i32);
+        let isho = self.b.ins().icmp_imm(IntCC::Equal, ct, l.host_tag as i64);
+        let c1 = self.blk();
+        self.br(isho, c1, slow);
+        self.b.switch_to_block(c1);
+        let vt = self.b.ins().load(types::I64, TRUSTED, op, l.host_vt as i32);
+        let tbl = self.b.ins().load(types::I64, TRUSTED, vm, overture_engine::fast::VM_TNI);
+        let slot = if lw == lower::SET_HAS { tni::VT_SET } else { tni::VT_MAP };
+        let want = self.b.ins().load(types::I64, TRUSTED, tbl, (slot as i32) * VSZ);
+        let ok = self.b.ins().icmp(IntCC::Equal, vt, want);
+        let c2 = self.blk();
+        self.br(ok, c2, slow);
+        self.b.switch_to_block(c2);
+        let dp = self.b.ins().load(types::I64, TRUSTED, op, l.host_data as i32);
+        let kaddr = self.pos(base + 2);
+        let kw = self.load_word(kaddr);
+        let hit = self.blk();
+        self.b.append_block_param(hit, types::I64);
+        let miss = self.blk();
+        let isint = self.is_int_word(kw);
+        let ib = self.blk();
+        let nb = self.blk();
+        self.br(isint, ib, nb);
+        self.b.switch_to_block(ib);
+        let i = self.b.ins().ireduce(types::I32, kw);
+        let f = self.b.ins().fcvt_from_sint(types::F64, i);
+        let fb = self.b.ins().bitcast(types::I64, ir::MemFlagsData::new(), f);
+        let zero = self.b.ins().iconst(types::I64, 0);
+        let iz = self.b.ins().icmp_imm(IntCC::Equal, i, 0);
+        let bits = self.b.ins().select(iz, zero, fb);
+        let h = self.tni_mix(bits);
+        self.tni_table_walk(l, dp, bits, h, None, hit, miss, slow);
+        self.b.switch_to_block(nb);
+        let tag = self.b.ins().ushr_imm(kw, TAG_SHIFT as i64);
+        let isstr = self.b.ins().icmp_imm(IntCC::Equal, tag, T_STR as i64);
+        let sb = self.blk();
+        self.br(isstr, sb, slow);
+        self.b.switch_to_block(sb);
+        let sp = self.mask_ptr(kw);
+        let pmeta = self.b.ins().load(types::I32, TRUSTED, sp, l.str_meta as i32);
+        let hashed = self.b.ins().band_imm(pmeta, l.str_hashed as i64);
+        let sb2 = self.blk();
+        self.br(hashed, sb2, slow);
+        self.b.switch_to_block(sb2);
+        let h = self.b.ins().ushr_imm(pmeta, l.str_shift as i64);
+        let plen = self.b.ins().load(types::I32, TRUSTED, sp, l.str_len as i32);
+        self.tni_table_walk(l, dp, kw, h, Some((plen, pmeta)), hit, miss, slow);
+        self.b.switch_to_block(hit);
+        let e = self.b.block_params(hit)[0];
+        if lw == lower::MAP_GET {
+            let va = self.b.ins().iadd_imm_s(e, l.ent_val as i64);
+            self.copy_or_clone(a, va);
+        } else {
+            let t = self.b.ins().iconst(types::I8, 1);
+            self.store_bool(a, t);
+        }
+        self.drop_call_args(base, nh);
+        self.b.ins().jump(join, &[]);
+        self.b.switch_to_block(miss);
+        if lw == lower::MAP_GET {
+            self.store_tag(a, 0);
+        } else {
+            let fz = self.b.ins().iconst(types::I8, 0);
+            self.store_bool(a, fz);
+        }
+        self.drop_call_args(base, nh);
         self.b.ins().jump(join, &[]);
     }
 

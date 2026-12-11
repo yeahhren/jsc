@@ -48,6 +48,23 @@ pub struct Layout {
     pub ty_fn: u32,
     pub ty_px: u32,
     pub code_strs: u32,
+    pub host_cls: u32,
+    pub host_tag: u32,
+    pub host_data: u32,
+    pub host_vt: u32,
+    pub tbl_ents: u32,
+    pub tbl_buckets: u32,
+    pub tbl_nbuckets: u32,
+    pub ent_size: u32,
+    pub ent_key: u32,
+    pub ent_val: u32,
+    pub ent_next: u32,
+    pub tbl_lo: u32,
+    pub str_len: u32,
+    pub str_meta: u32,
+    pub str_atom: u32,
+    pub str_hashed: u32,
+    pub str_shift: u32,
 }
 
 pub const SIZE: usize = std::mem::size_of::<Layout>();
@@ -57,6 +74,16 @@ impl Layout {
         let p = self as *const Layout as *const u8;
         unsafe { std::slice::from_raw_parts(p, SIZE).to_vec() }
     }
+}
+
+fn vec_words<T>(v: &Vec<T>) -> Option<(u32, u32, u32)> {
+    let words = unsafe { std::slice::from_raw_parts(v as *const Vec<T> as *const usize, 3) };
+    let ptr = words.iter().position(|w| *w == v.as_ptr() as usize)?;
+    let len = words.iter().enumerate().position(|(i, w)| i != ptr && *w == v.len())?;
+    if v.capacity() == v.len() {
+        return None;
+    }
+    Some((ptr as u32 * 8, len as u32 * 8, (3 - ptr - len) as u32 * 8))
 }
 
 fn measure_strs() -> u32 {
@@ -144,6 +171,65 @@ fn measure_ta(hdr_of: impl Fn(&crate::object::ObjData, usize) -> usize) -> Optio
         std::mem::offset_of!(ViewData, fast_ptr) as u32,
         std::mem::offset_of!(ViewData, fast_len) as u32,
     ])
+}
+
+fn measure_host(hdr: usize) -> [u32; 12] {
+    use crate::builtins::collections::{probe_layout, MapData, SetData, Table};
+    use crate::gc::trace::HostData;
+    let none = [0u32; 12];
+    if std::mem::size_of::<Class>() > 24 {
+        return none;
+    }
+    let o = Obj::new(None, Class::Host(Box::new(MapData(Table::default()))));
+    let d = o.borrow();
+    let base = &*d as *const _ as usize;
+    let cls = &d.class as *const Class as usize;
+    let Class::Host(h) = &d.class else { return none };
+    let fat: *const dyn HostData = &**h;
+    let (dp, vt): (usize, usize) = unsafe { std::mem::transmute(fat) };
+    let words = unsafe { std::slice::from_raw_parts(cls as *const usize, std::mem::size_of::<Class>() / 8) };
+    let (Some(ds), Some(vs)) = (words.iter().position(|w| *w == dp), words.iter().position(|w| *w == vt)) else { return none };
+    if ds == 0 || vs == 0 || ds == vs {
+        return none;
+    }
+    let tag = unsafe { *(cls as *const u8) };
+    let other = |c: Class| -> u8 {
+        let o = Obj::new(None, c);
+        let od = o.borrow();
+        unsafe { *(&od.class as *const Class as *const u8) }
+    };
+    if [other(Class::Ordinary), other(Class::Array), other(Class::Arguments), other(Class::Date(0.0))].contains(&tag) {
+        return none;
+    }
+    let m = MapData(Table::default());
+    let s = SetData(Table::default());
+    let moff = std::ptr::addr_of!(m.0) as usize - &m as *const MapData as usize;
+    let soff = std::ptr::addr_of!(s.0) as usize - &s as *const SetData as usize;
+    if moff != soff {
+        return none;
+    }
+    let vu: Vec<u32> = Vec::with_capacity(4);
+    let vv: Vec<Value> = Vec::with_capacity(4);
+    let (Some(a), Some(b)) = (vec_words(&vu), vec_words(&vv)) else { return none };
+    if a != b {
+        return none;
+    }
+    let p = probe_layout();
+    let class_off = hdr + (cls - base);
+    [
+        class_off as u32,
+        tag as u32,
+        (class_off + ds * 8) as u32,
+        (class_off + vs * 8) as u32,
+        (moff + p.ents) as u32 + a.0,
+        (moff + p.buckets) as u32 + a.0,
+        (moff + p.buckets) as u32 + a.1,
+        p.ent_size as u32,
+        p.ent_key as u32,
+        p.ent_val as u32,
+        p.ent_next as u32,
+        if p.lo == usize::MAX { u32::MAX } else { (moff + p.lo) as u32 },
+    ]
 }
 
 fn measure_fn(hdr: usize) -> [u32; 4] {
@@ -276,6 +362,8 @@ pub fn measure() -> Option<Layout> {
     let ta = measure_ta(|_, _| hdr).unwrap_or([0; 8]);
     let fnl = measure_fn(hdr);
     let cl = measure_cls(hdr).unwrap_or([0, u32::MAX, u32::MAX]);
+    let hl = measure_host(hdr);
+    let sl = crate::string::JsStr::probe_layout();
     let l = Layout {
         shape: base + shape_off as u32,
         vals_ptr: rel(vals_off) + vp,
@@ -320,6 +408,23 @@ pub fn measure() -> Option<Layout> {
         ty_fn: cl[1],
         ty_px: cl[2],
         code_strs: measure_strs(),
+        host_cls: hl[0],
+        host_tag: hl[1],
+        host_data: hl[2],
+        host_vt: hl[3],
+        tbl_ents: hl[4],
+        tbl_buckets: hl[5],
+        tbl_nbuckets: hl[6],
+        ent_size: hl[7],
+        ent_key: hl[8],
+        ent_val: hl[9],
+        ent_next: hl[10],
+        tbl_lo: hl[11],
+        str_len: sl[0],
+        str_meta: sl[1],
+        str_atom: sl[2],
+        str_hashed: sl[3],
+        str_shift: sl[4],
     };
     if l.rc_hdr != 0 {
         return None;

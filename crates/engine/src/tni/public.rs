@@ -548,6 +548,18 @@ const SET_HAS: usize = id_of("ov_tni_set_has");
 const SET_DELETE: usize = id_of("ov_tni_set_delete");
 
 #[inline(always)]
+unsafe fn learn_vt(vm: *mut Vm, o: u64, is_map: bool) {
+    let View::Obj(ob) = val(&o).view() else { return };
+    let d = &*ob.0.data.as_ptr();
+    let Class::Host(h) = &d.class else { return };
+    let fat: *const dyn crate::gc::trace::HostData = &**h;
+    let (_, vt): (usize, usize) = std::mem::transmute(fat);
+    if (*vm).tni != super::empty_table() {
+        *((*vm).tni as *mut u64).add(if is_map { super::VT_MAP } else { super::VT_SET }) = vt as u64;
+    }
+}
+
+#[inline(always)]
 unsafe fn with_table<R>(o: &u64, is_map: bool, f: impl FnOnce(&mut crate::builtins::collections::Table) -> R) -> Option<R> {
     use crate::builtins::collections::{fast, MapData, SetData};
     let p = o as *const u64 as *const Value;
@@ -566,6 +578,7 @@ unsafe fn read_table<R>(o: &u64, is_map: bool, f: impl FnOnce(&crate::builtins::
 #[no_mangle]
 pub unsafe extern "C" fn ov_tni_map_get(vm: *mut Vm, o: u64, k: u64) -> u64 {
     if let Some(r) = read_table(&o, true, |t| t.get(val(&k)).cloned()) {
+        learn_vt(vm, o, true);
         return out(r.unwrap_or(Value::Undefined));
     }
     finish(vm, call_original(&mut *vm, MAP_GET, val(&o), std::slice::from_ref(val(&k))))
@@ -574,6 +587,7 @@ pub unsafe extern "C" fn ov_tni_map_get(vm: *mut Vm, o: u64, k: u64) -> u64 {
 #[no_mangle]
 pub unsafe extern "C" fn ov_tni_map_set(vm: *mut Vm, o: u64, k: u64, v: u64) -> u64 {
     if with_table(&o, true, |t| t.set(val(&k).clone(), val(&v).clone())).is_some() {
+        learn_vt(vm, o, true);
         return out(val(&o).clone());
     }
     let args = [val(&k).clone(), val(&v).clone()];
@@ -583,6 +597,7 @@ pub unsafe extern "C" fn ov_tni_map_set(vm: *mut Vm, o: u64, k: u64, v: u64) -> 
 #[no_mangle]
 pub unsafe extern "C" fn ov_tni_map_has(vm: *mut Vm, o: u64, k: u64) -> i32 {
     if let Some(r) = read_table(&o, true, |t| t.has(val(&k))) {
+        learn_vt(vm, o, true);
         return r as i32;
     }
     slow_bool(vm, MAP_HAS, &o, std::slice::from_ref(val(&k)))
@@ -607,6 +622,7 @@ pub unsafe extern "C" fn ov_tni_set_add(vm: *mut Vm, o: u64, k: u64) -> u64 {
 #[no_mangle]
 pub unsafe extern "C" fn ov_tni_set_has(vm: *mut Vm, o: u64, k: u64) -> i32 {
     if let Some(r) = read_table(&o, false, |t| t.has(val(&k))) {
+        learn_vt(vm, o, false);
         return r as i32;
     }
     slow_bool(vm, SET_HAS, &o, std::slice::from_ref(val(&k)))
@@ -754,12 +770,12 @@ table! {
     ov_tni_arr_index_of2, ArrayProto, "indexOf", Obj, [Any, F64], F64, J, l::NONE;
     ov_tni_arr_includes, ArrayProto, "includes", Obj, [Any], Bool, J, l::NONE;
     ov_tni_arr_includes2, ArrayProto, "includes", Obj, [Any, F64], Bool, J, l::NONE;
-    ov_tni_map_get, MapProto, "get", Obj, [Any], Any, MR, l::NONE;
-    ov_tni_map_set, MapProto, "set", Obj, [Any, Any], Any, MW, l::NONE;
-    ov_tni_map_has, MapProto, "has", Obj, [Any], Bool, MR, l::NONE;
+    ov_tni_map_get, MapProto, "get", Obj, [Any], Any, MR, l::MAP_GET;
+    ov_tni_map_set, MapProto, "set", Obj, [Any, Any], Any, MW, l::MAP_SET;
+    ov_tni_map_has, MapProto, "has", Obj, [Any], Bool, MR, l::MAP_HAS;
     ov_tni_map_delete, MapProto, "delete", Obj, [Any], Bool, MW, l::NONE;
     ov_tni_set_add, SetProto, "add", Obj, [Any], Any, MW, l::NONE;
-    ov_tni_set_has, SetProto, "has", Obj, [Any], Bool, MR, l::NONE;
+    ov_tni_set_has, SetProto, "has", Obj, [Any], Bool, MR, l::SET_HAS;
     ov_tni_set_delete, SetProto, "delete", Obj, [Any], Bool, MW, l::NONE;
     ov_tni_json_parse, Json, "parse", Void, [Str], Any, PJ, l::NONE;
     ov_tni_json_stringify, Json, "stringify", Void, [Any], Any, J, l::NONE;
