@@ -34,6 +34,7 @@ features = ["sqlite"]
 | --- | --- | --- |
 | `runtime.eval = false` | `--no-eval` | Leave out the JavaScript front end. `eval`, `new Function` and loading modules at run time throw `EvalError`. |
 | `runtime.jit = false` | `--no-jit` | Leave out the in-process tier |
+| `build.compact = "none"` | `--no-compact` | Compile dependencies with full inline fast paths |
 | `build.aot = true` | `--aot` | Both of the above, plus removing exports no importer uses |
 | `opt.dce = false` | | Keep unused top-level declarations of bundled modules |
 

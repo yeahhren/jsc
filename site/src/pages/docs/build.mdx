@@ -19,6 +19,7 @@ overture build src/index.ts -o app
 | `--aot` | Fully ahead of time: no `eval`, no `new Function`, no in-process tier |
 | `--no-eval` | Leave the JavaScript front end out of the executable |
 | `--no-jit` | Leave the in-process tier out of the executable |
+| `--no-compact` | Compile dependencies with full inline fast paths. Executables get larger and builds slower. |
 | `--native` | Use every CPU feature of this machine. The executable may not run on older CPUs. |
 | `--intl` | Always link the full `Intl` and `Temporal` runtime |
 | `--typed` | Force the typed-subset compiler for `.ts` files |

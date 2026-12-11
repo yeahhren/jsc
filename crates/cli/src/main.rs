@@ -141,6 +141,7 @@ fn parse_args() -> Result<Args> {
             "--aot" => a.option_flags.push("build.aot=on".to_string()),
             "--no-eval" => a.option_flags.push("runtime.eval=off".to_string()),
             "--no-jit" => a.option_flags.push("runtime.jit=off".to_string()),
+            "--no-compact" => a.option_flags.push("build.compact=none".to_string()),
             "--emit" => {
                 let v = it.next().unwrap_or_default();
                 if v == "obj" {
