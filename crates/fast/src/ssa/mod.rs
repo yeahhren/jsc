@@ -116,13 +116,6 @@ pub fn build_graph(fc: &FuncCode, plan: &crate::plan::Plan, sites: &SiteAddrs, o
     if verify {
         ir::verify::verify(&g).map_err(|e| anyhow!("verify after types: {e}"))?;
     }
-    passes::rc::run(&mut g);
-    if dump_on("rc", &name) {
-        eprintln!("{}", ir::print::print(&g, &format!("{name} after rc")));
-    }
-    if verify {
-        ir::verify::verify(&g).map_err(|e| anyhow!("verify after rc: {e}"))?;
-    }
     Ok(g)
 }
 

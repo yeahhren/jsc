@@ -61,13 +61,11 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.br(is_dict, dict, slow);
 
         self.b.switch_to_block(lex);
-        let vt = self.load_tag(slot);
         let w = self.b.ins().load(types::I64, TRUSTED, slot, 0);
         let live = self.b.ins().icmp_imm(IntCC::NotEqual, w, overture_engine::value::EMPTY_BITS as i64);
         let wl = self.blk();
         self.br(live, wl, slow);
         self.b.switch_to_block(wl);
-        self.drop_known(slot, vt);
         self.copy_val(slot, src);
         self.store_tag(src, 0);
         self.b.ins().jump(join, &[]);
@@ -86,7 +84,6 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let g = self.b.ins().load(types::I64, TRUSTED, vm, overture_engine::fast::VM_GLOBAL);
         let g = self.obj_ptr(g);
         self.gc_barrier(g);
-        self.drop_known(slot, dvt);
         self.copy_val(slot, src);
         self.store_tag(src, 0);
         self.b.ins().jump(join, &[]);

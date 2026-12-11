@@ -160,17 +160,8 @@ pub enum Kind {
     CheckNotEmpty,
     ForcePoint,
     Reprofile,
-    Retain,
-    Release,
     Tick,
     ExcValue,
-}
-
-#[derive(Copy, Clone, PartialEq, Eq, Debug)]
-pub enum Own {
-    Borrow,
-    Consume,
-    Structural,
 }
 
 impl Kind {
@@ -190,8 +181,6 @@ impl Kind {
             | Kind::CheckCallee(_)
             | Kind::ForcePoint
             | Kind::Reprofile
-            | Kind::Retain
-            | Kind::Release
             | Kind::Tick => Repr::None,
             Kind::Generic { pushes, .. } if *pushes != 1 => Repr::None,
             _ => Repr::Boxed,
@@ -285,45 +274,6 @@ impl Kind {
                 | Kind::IsUndef
                 | Kind::Arg(_)
         )
-    }
-
-    pub fn own(&self, i: usize) -> Own {
-        match self {
-            Kind::Binop(_)
-            | Kind::Cmp(_)
-            | Kind::Unop(_)
-            | Kind::SetGlobal(_)
-            | Kind::GetProp { .. }
-            | Kind::HasProp { .. }
-            | Kind::InOp { .. }
-            | Kind::InstOf
-            | Kind::SetProp { .. }
-            | Kind::GetElem
-            | Kind::HofElem
-            | Kind::SetElem => Own::Consume,
-            Kind::Call { .. } | Kind::New(_) | Kind::SetOuter(..) | Kind::Generic { .. } | Kind::VecLoop(_) => Own::Consume,
-            Kind::SetEnvVar(..) => {
-                if i == 2 {
-                    Own::Consume
-                } else {
-                    Own::Borrow
-                }
-            }
-            Kind::InitProp { .. } | Kind::ArrayPush | Kind::PutByOffset { .. } => {
-                if i == 0 {
-                    Own::Borrow
-                } else {
-                    Own::Consume
-                }
-            }
-            Kind::Proj(_) => Own::Structural,
-            Kind::Retain | Kind::Release => Own::Structural,
-            _ => Own::Borrow,
-        }
-    }
-
-    pub fn owned_result(&self) -> bool {
-        !matches!(self, Kind::Arg(_) | Kind::Const(_) | Kind::ExcValue) && self.repr() == Repr::Boxed
     }
 
     pub fn result_type(&self) -> SpecType {

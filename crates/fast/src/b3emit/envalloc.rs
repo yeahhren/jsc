@@ -150,8 +150,6 @@ impl<'a, 'b> Emitter<'a, 'b> {
         for i in 0..n {
             let off = (i * 8) as i32;
             let w = self.b.ins().load(types::I64, TRUSTED, vp, off);
-            let tag = self.b.ins().ushr_imm_s(w, TAG_SHIFT as i64);
-            self.inc_if_heap(tag, w);
             self.b.ins().store(TRUSTED, w, inl, off);
         }
         let w = self.env_word_of(q);

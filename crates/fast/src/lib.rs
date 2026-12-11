@@ -36,8 +36,6 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 pub const HELPERS: &[(&str, &str, bool)] = &[
-    ("ov_f_clone", "pp", false),
-    ("ov_f_drop", "p", false),
     ("ov_f_str", "pip", false),
     ("ov_f_binop", "pipppp", true),
     ("ov_f_concat", "ppip", true),

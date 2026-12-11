@@ -73,17 +73,6 @@ fn code<'a>(ctx: *const FastCtx) -> &'a FuncCode {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn ov_f_clone(dst: *mut Value, src: *const Value) {
-    std::ptr::write(dst, (*src).clone());
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn ov_f_drop(p: *mut Value) {
-    std::ptr::drop_in_place(p);
-    std::ptr::write(p, Value::Undefined);
-}
-
-#[no_mangle]
 pub unsafe extern "C" fn ov_f_str(ctx: *const FastCtx, idx: u32, dst: *mut Value) {
     std::ptr::write(dst, Value::Str(code(ctx).strs[idx as usize].clone()));
 }
@@ -955,7 +944,7 @@ pub unsafe extern "C" fn ov_f_env_put(cur: usize, slot: u32, src: *const Value) 
 #[no_mangle]
 pub unsafe extern "C" fn ov_f_env_release(cur: usize) {
     if cur != 0 {
-        drop(env_owned(cur));
+        env_owned(cur);
     }
 }
 
@@ -1288,8 +1277,6 @@ fn symbols_core() -> Vec<(&'static str, usize)> {
         ("ov_f_derived_ret", ov_f_derived_ret as *const () as usize),
         ("ov_f_derived_ret_env", ov_f_derived_ret_env as *const () as usize),
         ("ov_f_gen_drop", ov_f_gen_drop as *const () as usize),
-        ("ov_f_clone", ov_f_clone as usize),
-        ("ov_f_drop", ov_f_drop as usize),
         ("ov_f_str", ov_f_str as usize),
         ("ov_f_binop", ov_f_binop as usize),
         ("ov_f_concat", ov_f_concat as usize),

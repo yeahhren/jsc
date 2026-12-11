@@ -239,7 +239,6 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.br(ok, rd, miss);
             self.b.switch_to_block(rd);
             let w = self.b.ins().load(types::I64, TRUSTED, slot, 0);
-            self.inc_if_heap(vt, w);
             self.b.ins().store(TRUSTED, w, dst, 0);
             self.b.ins().jump(hit, &[]);
         }
@@ -368,9 +367,6 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let exc = self.exc();
         self.copy_val(exc, out);
         self.store_tag(out, 0);
-        if let Some(p) = arg {
-            self.drop_at(p);
-        }
         self.b.ins().jump(self.unwind, &[]);
         self.b.switch_to_block(okb);
     }
@@ -391,7 +387,6 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let d0 = self.blk();
         self.br(own, d0, miss);
         self.b.switch_to_block(d0);
-        self.drop_at(slot);
         let cell = self.load_obj(ab);
         self.gc_barrier(cell);
         self.copy_val(slot, v);
@@ -399,7 +394,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         if stmt {
             self.store_tag(a, 0);
         } else {
-            self.copy_or_clone(a, slot);
+            self.copy_val(a, slot);
         }
         self.b.ins().jump(join, &[]);
         self.b.switch_to_block(acc);
@@ -416,9 +411,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.copy_val(ta, ab);
         let out = self.b.ins().iadd_imm_s(ta, VSZ as i64);
         self.accessor_call(slot, ACC_SET, ta, out, Some(v), miss);
-        self.drop_at(out);
         if stmt {
-            self.drop_at(v);
             self.store_tag(a, 0);
         } else {
             self.copy_val(a, v);

@@ -188,15 +188,6 @@ impl Graph {
         }
     }
 
-    pub fn may_rc(&self, n: NodeId) -> bool {
-        let node = self.node(n);
-        node.kind.repr() == Repr::Boxed && node.ty.overlaps(SpecType::REFCOUNTED)
-    }
-
-    pub fn owned(&self, n: NodeId) -> bool {
-        self.node(n).kind.owned_result() && self.may_rc(n)
-    }
-
     pub fn live_blocks(&self) -> Vec<BlockId> {
         (0..self.blocks.len()).map(|i| BlockId(i as u32)).filter(|b| !self.blocks[b.idx()].dead).collect()
     }

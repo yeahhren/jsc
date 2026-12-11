@@ -116,7 +116,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.cold_on();
         let bb = self.blk();
         self.b.switch_to_block(bb);
-        self.copy_or_clone(dst, src);
+        self.copy_val(dst, src);
         let resume = self.cur_pc;
         self.emit_bail_ex(resume, false);
         self.cold_off();
@@ -293,7 +293,6 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.br(okv, ok, bb);
             self.b.switch_to_block(ok);
             let w = self.b.ins().load(types::I64, TRUSTED, sa, 0);
-            self.inc_if_heap(tag, w);
             self.b.ins().store(TRUSTED, w, dst, 0);
         }
         true
@@ -332,7 +331,6 @@ impl<'a, 'b> Emitter<'a, 'b> {
             let okv = self.value_ok(tag, sa);
             self.t2_require(okv, i, a, ExitKind::BadType, &mut None);
             let w = self.b.ins().load(types::I64, TRUSTED, sa, 0);
-            self.inc_if_heap(tag, w);
             self.b.ins().store(TRUSTED, w, dst, 0);
         }
         true
@@ -363,7 +361,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.fwd.retain(|k, f| !(f.shape == shape && k.1 == ix && k.0 != rl));
         self.fwd.insert((rl, ix), super::Fwd { shape, x, wok: true });
         if !stmt {
-            self.copy_or_clone(a, slot);
+            self.copy_val(a, slot);
         }
         true
     }
@@ -478,9 +476,6 @@ impl<'a, 'b> Emitter<'a, 'b> {
         }
         self.b.switch_to_block(hit);
         let r = self.b.block_params(hit)[0];
-        if idx.is_none() {
-            self.drop_at(dst);
-        }
         if let Some(m) = memo {
             let one = self.b.ins().iconst(types::I8, 1);
             self.b.def_var(m.valid, one);
@@ -524,7 +519,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let memo_l = self.cur_ref.take().filter(|r| self.spec && borrowed.is_some() && self.layout.is_some() && self.memo_ready.contains(r));
         let Some(l) = self.layout.filter(|_| !self.compact) else {
             if borrowed.is_some() {
-                self.copy_or_clone(dst, a);
+                self.copy_val(dst, a);
             }
             self.helper_ic("ov_f_getprop_ic", idx, dst);
             return;
@@ -579,11 +574,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.br(isstr, strb, objb);
             self.b.switch_to_block(strb);
             let sp = self.load_ptr(a);
-            let len = self.b.ins().load(types::I32, TRUSTED, sp, 8);
+            let len = self.b.ins().load(types::I32, TRUSTED, sp, overture_engine::string::LEN_OFF);
             let lenf = self.b.ins().fcvt_from_uint(types::F64, len);
-            if borrowed.is_none() {
-                self.release_payload(a, sp);
-            }
             if want_num {
                 self.b.ins().jump(join, &[lenf.into()]);
             } else {
@@ -753,7 +745,6 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.br(ok, rd, slow);
         self.b.switch_to_block(rd);
         let w0 = self.b.ins().load(types::I64, TRUSTED, slot, 0);
-        self.inc_if_heap(vt, w0);
         if borrowed.is_none() {
             self.drop_obj_in(a, o);
         }
@@ -763,7 +754,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.emit_getprop_slow(idx, dst, a, borrowed, cache, slow, join, false, poly_ok);
     }
 
-    fn emit_str_proto_read(&mut self, l: &Layout, a: Value, dst: Value, borrowed: Option<Value>, cache: Value, slow: ir::Block, join: ir::Block) {
+    fn emit_str_proto_read(&mut self, l: &Layout, a: Value, dst: Value, _borrowed: Option<Value>, cache: Value, slow: ir::Block, join: ir::Block) {
         let strb = self.blk();
         let objb = self.blk();
         let isstr = self.tag_eq(a, 5);
@@ -783,10 +774,6 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.br(ok, s3, slow);
         self.b.switch_to_block(s3);
         let w = self.b.ins().load(types::I64, TRUSTED, slot, 0);
-        self.inc_if_heap(vt, w);
-        if borrowed.is_none() {
-            self.drop_at(a);
-        }
         self.b.ins().store(TRUSTED, w, dst, 0);
         self.b.ins().jump(join, &[]);
         self.b.switch_to_block(objb);
@@ -808,7 +795,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         }
         let (vm, ctx, exc) = (self.vm, self.ctx, self.exc());
         if borrowed.is_some() {
-            self.copy_or_clone(dst, a);
+            self.copy_val(dst, a);
         }
         let k = self.iconst32(idx as i64);
         let st = self.call("ov_f_getprop_ic", &[vm, ctx, k, dst, exc, cache]).unwrap();
@@ -855,7 +842,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         if stmt {
             self.store_tag(a, 0);
         } else {
-            self.copy_or_clone(a, slot);
+            self.copy_val(a, slot);
         }
     }
 
@@ -872,12 +859,11 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let layout = if is_length || self.compact { None } else { self.layout };
         let Some(l) = layout else {
             if borrowed.is_some() {
-                self.copy_or_clone(a, ab);
+                self.copy_val(a, ab);
             }
             self.materialize(n - 1);
             self.helper_ic("ov_f_setprop_ic", idx, a);
             if stmt {
-                self.drop_at(a);
                 self.store_tag(a, 0);
             }
             return;
@@ -998,7 +984,6 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.ins().jump(wb, &[cslot.into()]);
         self.b.switch_to_block(wb);
         let slot = self.b.block_params(wb)[0];
-        self.drop_at(slot);
         self.store_set_value(slot, n - 1, v, ab);
         if let Some(fm) = memo_l.and_then(|rl| self.fc_key(rl, idx)) {
                 let two = self.b.ins().iconst(types::I8, 2);
@@ -1093,13 +1078,12 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let (vm, ctx, exc) = (self.vm, self.ctx, self.exc());
         self.spill_key(n - 1);
         if borrowed.is_some() {
-            self.copy_or_clone(a, ab);
+            self.copy_val(a, ab);
         }
         let k = self.iconst32(idx as i64);
         let st = self.call("ov_f_setprop_ic", &[vm, ctx, k, a, exc, cache]).unwrap();
         self.check(st);
         if stmt {
-            self.drop_at(a);
             self.store_tag(a, 0);
         }
         self.b.ins().jump(join, &[]);
@@ -1156,7 +1140,6 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.br(ok, rd, slow);
         self.b.switch_to_block(rd);
         let w = self.b.ins().load(types::I64, TRUSTED, addr, 0);
-        self.inc_if_heap(vt, w);
         self.b.ins().store(TRUSTED, w, dst, 0);
         self.b.ins().jump(join, &[]);
         self.b.switch_to_block(slow);
@@ -1279,8 +1262,6 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.evc_kill(None);
         let (ecell, vars) = self.env_cell_at(&l, hops);
         let addr = self.b.ins().iadd_imm_s(vars, slot as i64 * VSZ as i64);
-        let vt = self.load_tag(addr);
-        self.drop_known(addr, vt);
         self.gc_barrier(ecell);
         self.copy_val(addr, src);
         self.store_tag(src, 0);
@@ -1301,13 +1282,11 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let join = self.blk();
         let (ecell, vars) = self.env_cell_at(&l, hops);
         let addr = self.b.ins().iadd_imm_s(vars, slot as i64 * VSZ as i64);
-        let vt = self.load_tag(addr);
         let em = self.word_eq(addr, overture_engine::value::EMPTY_BITS);
         let init = self.b.ins().bxor_imm_u(em, 1);
         let wr = self.blk();
         self.br(init, wr, slow);
         self.b.switch_to_block(wr);
-        self.drop_known(addr, vt);
         self.gc_barrier(ecell);
         self.copy_val(addr, src);
         self.store_tag(src, 0);
@@ -1367,7 +1346,6 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.br(vok, rd, slow);
         self.b.switch_to_block(rd);
         let w = self.b.ins().load(types::I64, TRUSTED, slot, 0);
-        self.inc_if_heap(vt, w);
         self.b.ins().store(TRUSTED, w, dst, 0);
         self.b.ins().jump(join, &[]);
 
@@ -1752,7 +1730,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.cold_on();
         self.spill_key(n - 1);
         if borrowed.is_some() {
-            self.copy_or_clone(a, ab);
+            self.copy_val(a, ab);
         }
         let (vm, exc) = (self.vm, self.exc());
         let st = self.call("ov_f_getelem_ic", &[vm, a, exc]).unwrap();
@@ -1830,7 +1808,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.cold_on();
         self.spill_key(n - 1);
         if borrowed.is_some() {
-            self.copy_or_clone(a, ab);
+            self.copy_val(a, ab);
         }
         self.typed_get_try(n, a, true, fj);
         let (vm, exc) = (self.vm, self.exc());
@@ -1883,7 +1861,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let ab = borrowed.unwrap_or(a);
         let Some(l) = self.layout.filter(|_| !self.compact) else {
             if borrowed.is_some() {
-                self.copy_or_clone(a, ab);
+                self.copy_val(a, ab);
             }
             self.materialize(n - 1);
             if self.hof_skip.is_some() {
@@ -1943,7 +1921,6 @@ impl<'a, 'b> Emitter<'a, 'b> {
             return;
         }
         let w = self.b.ins().load(types::I64, TRUSTED, el, 0);
-        self.inc_if_heap(vt, w);
         if borrowed.is_none() {
             self.drop_obj_in(a, o);
         }
@@ -1994,7 +1971,6 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.br(vok, rd, slow);
         self.b.switch_to_block(rd);
         let w = self.b.ins().load(types::I64, TRUSTED, el, 0);
-        self.inc_if_heap(vt, w);
         self.b.ins().store(TRUSTED, w, out, 0);
         self.b.ins().jump(bump, &[]);
         self.b.switch_to_block(typed);
@@ -2090,12 +2066,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.switch_to_block(rd2);
         if wn {
             let x = self.load_num_checked(slot, slow);
-            self.drop_at(k);
             self.b.ins().jump(join, &[x.into()]);
         } else {
             let w0 = self.b.ins().load(types::I64, TRUSTED, slot, 0);
-            self.inc_if_heap(vt, w0);
-            self.drop_at(k);
             self.b.ins().store(TRUSTED, w0, a, 0);
             self.b.ins().jump(join, &[]);
         }
@@ -2113,12 +2086,10 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let kw = self.load_word(k);
         let sh = self.load_shape(o, l);
         let slot = self.word_slot(l, o, kw, sh, overture_engine::poly_ic::Op::Set as u8, overture_engine::poly_ic::S_DATA, slow);
-        self.drop_at(slot);
         match self.stack[n - 1] {
             Opd::Int(x) => self.box_int(slot, x),
             _ => self.store_set_value(slot, n - 1, v, ab),
         }
-        self.drop_at(k);
         self.store_tag(k, 0);
         self.setprop_tail(a, o, slot, owned, stmt);
         self.b.ins().jump(join, &[]);
@@ -2321,7 +2292,6 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.b.ins().jump(fallback, &[]);
             return;
         };
-        self.drop_at(this);
         self.box_num(a, r);
         self.b.ins().jump(join, &[]);
     }
@@ -2477,7 +2447,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.cold_on();
         self.spill_key(n - 1);
         if borrowed.is_some() {
-            self.copy_or_clone(a, ab);
+            self.copy_val(a, ab);
         }
         let hof = self.hof_skip.is_some();
         if !hof && !wn {
@@ -2526,14 +2496,13 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let ab = borrowed.unwrap_or(a);
         let Some(l) = self.layout.filter(|_| !self.compact) else {
             if borrowed.is_some() {
-                self.copy_or_clone(a, ab);
+                self.copy_val(a, ab);
             }
             for k in 0..3 {
                 self.materialize(n - 1 - k);
             }
             self.helper_stmt("ov_f_setelem_ic", &[], a, true);
             if stmt {
-                self.drop_at(a);
                 self.store_tag(a, 0);
             }
             return;
@@ -2575,22 +2544,15 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let v = self.pos(n - 1);
         match self.stack[n - 1] {
             Opd::Num(x) => {
-                let old = self.load_tag(el);
-                self.drop_known(el, old);
                 self.box_num(el, x);
             }
             Opd::Bool(x) => {
-                let old = self.load_tag(el);
-                self.drop_known(el, old);
                 self.store_bool(el, x);
             }
             Opd::Int(x) => {
-                let old = self.load_tag(el);
-                self.drop_known(el, old);
                 self.box_int(el, x);
             }
             _ => {
-                self.drop_at(el);
                 self.gc_barrier(o);
                 self.gc_touch(&l, o, ii);
                 self.copy_val(el, v);
@@ -2605,7 +2567,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 self.store_tag(a, 0);
             }
         } else {
-            self.copy_or_clone(a, el);
+            self.copy_val(a, el);
         }
         if mem_v {
             self.store_tag(v, 0);
@@ -2620,14 +2582,13 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.spill_key(n - 2);
         self.spill_key(n - 1);
         if borrowed.is_some() {
-            self.copy_or_clone(a, ab);
+            self.copy_val(a, ab);
         }
         self.typed_set_try(n, stmt, a, join);
         let (vm, ctx, exc) = (self.vm, self.ctx, self.exc());
         let st = self.call("ov_f_setelem_ic", &[vm, ctx, a, exc]).unwrap();
         self.check(st);
         if stmt {
-            self.drop_at(a);
             self.store_tag(a, 0);
         }
         self.b.ins().jump(join, &[]);

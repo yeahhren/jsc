@@ -675,7 +675,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             }
             Opd::Ref(_, src) => {
                 let a = self.pos(i);
-                self.copy_or_clone(a, src);
+                self.copy_val(a, src);
             }
         }
     }
@@ -938,7 +938,6 @@ impl<'a, 'b> Emitter<'a, 'b> {
             let (ctx, k) = (self.ctx, self.iconst32(arg as i64));
             self.call("ov_f_guardprop", &[vm, ctx, k, a]).unwrap()
         };
-        self.drop_at(a);
         self.stack.pop();
         let cont = self.blk();
         let stub = self.blk();
@@ -1382,7 +1381,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
     }
 
     fn call(&mut self, name: &'static str, args: &[Value]) -> Option<Value> {
-        if !matches!(name, "ov_f_clone" | "ov_f_str" | "ov_f_numop" | "ov_f_drop" | "ov_f_tdz") {
+        if !matches!(name, "ov_f_str" | "ov_f_numop" | "ov_f_tdz") {
             self.pre_call();
         }
         let r = self.hrefs[name];
@@ -1508,7 +1507,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             Opd::Mem => {}
             Opd::Ref(_, src) => {
                 let a = self.pos(i);
-                self.copy_or_clone(a, src);
+                self.copy_val(a, src);
                 self.stack[i] = Opd::Mem;
             }
             Opd::Num(x) => {
@@ -1746,13 +1745,11 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.switch_to_block(okb);
         let undo = self.blk();
         self.num_checks(n, &chk, undo);
-        self.drop_at(a);
         self.store_tag(a, 0);
         self.destr_body(n, &st, after);
         self.b.switch_to_block(undo);
         for i in 0..st.len() {
             let x = self.pos(n + i);
-            self.drop_at(x);
             self.store_tag(x, 0);
         }
         self.b.ins().jump(slowb, &[]);
@@ -1838,8 +1835,6 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 if self.spec && self.var_of[l].is_some() {
                     continue;
                 }
-                let a = self.mem_local(l);
-                self.drop_at(a);
             }
         }
     }
@@ -2362,7 +2357,6 @@ impl<'a, 'b> Emitter<'a, 'b> {
             let locals: Vec<usize> = (0..self.plan.locals.len()).filter(|l| sids.contains(&self.plan.locals[*l].sid) && self.mem_of[*l].is_some()).collect();
             for l in locals {
                 let a = self.mem_local(l);
-                self.drop_at(a);
                 self.store_tag(a, 0);
             }
             if let Some(v) = self.try_env.get(&ts).copied() {
@@ -2942,24 +2936,6 @@ impl<'a, 'b> Emitter<'a, 'b> {
     }
 
 
-    fn drop_call_args(&mut self, base: usize, nh: &[bool]) {
-        let a = self.pos(base + 1);
-        self.drop_at(a);
-        for (k, skip) in nh.iter().enumerate() {
-            if !*skip {
-                let a = self.pos(base + 2 + k);
-                self.drop_at(a);
-            }
-        }
-    }
-
-    fn drop_range(&mut self, from: usize, to: usize) {
-        for i in from..to {
-            let a = self.pos(i);
-            self.drop_at(a);
-        }
-    }
-
     pub fn set_layout(&mut self, l: Option<overture_engine::layout::Layout>) {
         self.layout = l;
     }
@@ -3033,7 +3009,6 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 let r = self.call("ov_f_typeof_is", &[vm, ctx, k, a]).unwrap();
                 let r8 = self.b.ins().ireduce(types::I8, r);
                 if owned {
-                    self.drop_at(a);
                     self.store_tag(a, 0);
                 }
                 r8
@@ -3142,7 +3117,6 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 self.b.ins().jump(join, &[r8.into()]);
                 self.b.switch_to_block(join);
                 if owned {
-                    self.drop_at(a);
                     self.store_tag(a, 0);
                 }
                 self.b.block_params(join)[0]
@@ -4047,7 +4021,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             0 => {
                 let tp = self.b.ins().load(types::I64, TRUSTED, self.ctx, 16);
                 if self.code.strict {
-                    self.copy_or_clone(a, tp);
+                    self.copy_val(a, tp);
                     return;
                 }
                 let isobj = self.tag_eq(tp, 7);
@@ -4056,7 +4030,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 let join = self.blk();
                 self.b.ins().brif(isobj, fast, &[], slow, &[]);
                 self.b.switch_to_block(fast);
-                self.copy_or_clone(a, tp);
+                self.copy_val(a, tp);
                 self.b.ins().jump(join, &[]);
                 self.b.switch_to_block(slow);
                 self.emit_special_slow(kind, a);
@@ -4090,7 +4064,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.ins().jump(fin, &[nan.into()]);
     }
 
-    fn inline_from_char_code(&mut self, a: Value, x: Value, payload: Value, join: ir::Block, fail: ir::Block) {
+    fn inline_from_char_code(&mut self, a: Value, x: Value, _payload: Value, join: ir::Block, fail: ir::Block) {
         let xi = self.b.ins().fcvt_to_sint_sat(types::I64, x);
         let back = self.b.ins().fcvt_from_sint(types::F64, xi);
         let exact = self.b.ins().fcmp(FloatCC::Equal, back, x);
@@ -4099,8 +4073,6 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let go = self.blk();
         self.b.ins().brif(ok, go, &[], fail, &[]);
         self.b.switch_to_block(go);
-        let this = self.b.ins().iadd_imm_s(a, VSZ as i64);
-        self.drop_at(this);
         let vm = self.vm;
         let table = self.b.ins().load(types::I64, TRUSTED, vm, overture_engine::fast::VM_SINGLES);
         let off = self.b.ins().ishl_imm(xi, 3);
@@ -4113,11 +4085,10 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.ins().jump(join, &[]);
     }
 
-    fn inline_push(&mut self, l: &overture_engine::layout::Layout, base: usize, a: Value, _payload: Value, join: ir::Block, fail: ir::Block) {
+    fn inline_push(&mut self, l: &overture_engine::layout::Layout, _base: usize, a: Value, _payload: Value, join: ir::Block, fail: ir::Block) {
         let this = self.b.ins().iadd_imm_s(a, VSZ as i64);
         let arg = self.b.ins().iadd_imm_s(a, 2 * VSZ as i64);
         let n1 = self.inline_append(l, this, arg, None, fail, None);
-        self.drop_range(base + 1, base + 3);
         self.tni_box_f64(a, n1);
         self.kill_after_push();
         self.b.ins().jump(join, &[]);
@@ -4314,10 +4285,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let exc = self.exc();
         self.copy_val(exc, a);
         self.store_tag(a, 0);
-        self.drop_range(base + 1, base + 2 + argc as usize);
         self.b.ins().jump(self.unwind, &[]);
         self.b.switch_to_block(handled);
-        self.drop_range(base + 1, base + 2 + argc as usize);
         self.b.ins().jump(join, &[]);
         self.b.switch_to_block(numeric);
         if argc == 1 && self.layout.is_some() {
@@ -4392,8 +4361,6 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.ins().jump(direct, &[]);
         self.b.switch_to_block(fin);
         let r = self.b.block_params(fin)[0];
-        let this = self.b.ins().iadd_imm_s(a, VSZ as i64);
-        self.drop_at(this);
         self.box_num(a, r);
         self.b.ins().jump(join, &[]);
         self.b.switch_to_block(miss);
@@ -4558,9 +4525,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
         if l.ta_tag_off == 0 || !overture_base::options().opt_typed_elems {
             return false;
         }
-        let (src, owned) = match self.stack.last() {
-            Some(&Opd::Ref(_, src)) => (src, false),
-            Some(Opd::Mem) => (self.pos(self.stack.len() - 1), true),
+        let src = match self.stack.last() {
+            Some(&Opd::Ref(_, src)) => src,
+            Some(Opd::Mem) => self.pos(self.stack.len() - 1),
             _ => return false,
         };
         let code = self.code;
@@ -4676,9 +4643,6 @@ impl<'a, 'b> Emitter<'a, 'b> {
             None
         };
         let Some(r) = self.buf_access(&l, want, view, off, off_const, val, bb) else { unreachable!() };
-        if owned {
-            self.drop_at(src);
-        }
         if stmt {
             self.skip_to = Some(callpc + 1);
         } else {
@@ -5063,7 +5027,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let rs = self.pos(n - 2);
         let vs = self.pos(n - 1);
         if borrowed {
-            self.copy_or_clone(rs, src);
+            self.copy_val(rs, src);
         }
         if let Some(x) = vnum {
             self.box_num(vs, x);
@@ -5071,7 +5035,6 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let vmv = self.vm;
         self.call("ov_f_arraypush", &[vmv, rs]);
         if borrowed {
-            self.drop_at(rs);
             self.store_tag(rs, 0);
         }
         self.b.ins().jump(join, &[]);
@@ -5170,7 +5133,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let rs = self.pos(n - 2);
         let vs = self.pos(n - 1);
         if borrowed {
-            self.copy_or_clone(rs, src);
+            self.copy_val(rs, src);
         }
         if let Some(x) = vnum {
             self.box_num(vs, x);
@@ -5178,7 +5141,6 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let vmv = self.vm;
         self.call("ov_f_arraypush", &[vmv, rs]);
         if borrowed {
-            self.drop_at(rs);
             self.store_tag(rs, 0);
         }
         self.b.ins().jump(join, &[]);
@@ -5214,7 +5176,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 self.cur_ref = Some(l);
                 self.emit_getprop(idx, i, Some(src), false);
                 let this = self.pos(i + 1);
-                self.copy_or_clone(this, src);
+                self.copy_val(this, src);
             }
             Opd::Mem => {
                 let (a, b) = (self.pos(i), self.pos(i + 1));
@@ -5497,7 +5459,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.check(st);
     }
 
-    fn emit_call(&mut self, base: usize, argc: u32, nums: Option<Vec<Value>>, nh: Vec<bool>) {
+    fn emit_call(&mut self, base: usize, argc: u32, nums: Option<Vec<Value>>, _nh: Vec<bool>) {
         let a = self.pos(base);
         let cache = self.site(true);
         let vm = self.vm;
@@ -5597,7 +5559,6 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.b.ins().brif(fl, bad, &[], good, &[]);
             self.b.switch_to_block(good);
             self.box_num(a, r);
-            self.drop_call_args(base, &nh);
             self.b.ins().jump(join, &[]);
             self.b.switch_to_block(bad);
             let nret = self.b.ins().iadd_imm_s(vm, overture_engine::fast::VM_NRET as i64);
@@ -5611,12 +5572,10 @@ impl<'a, 'b> Emitter<'a, 'b> {
             let exc = self.exc();
             self.copy_val(exc, nret);
             self.store_tag(nret, 0);
-            self.drop_call_args(base, &nh);
             self.b.ins().jump(self.unwind, &[]);
             self.b.switch_to_block(vb);
             self.copy_val(a, nret);
             self.store_tag(nret, 0);
-            self.drop_call_args(base, &nh);
             self.b.ins().jump(join, &[]);
             self.b.switch_to_block(regb);
         }
@@ -5642,13 +5601,11 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let okb = self.blk();
         self.b.ins().brif(st, err, &[], okb, &[]);
         self.b.switch_to_block(okb);
-        self.drop_call_args(base, &nh);
         self.b.ins().jump(join, &[]);
         self.b.switch_to_block(err);
         let exc = self.exc();
         self.copy_val(exc, a);
         self.store_tag(a, 0);
-        self.drop_call_args(base, &nh);
         self.b.ins().jump(self.unwind, &[]);
 
         self.b.switch_to_block(slow);
@@ -5694,7 +5651,6 @@ impl<'a, 'b> Emitter<'a, 'b> {
             Op::Eq | Op::Ne | Op::StrictEq | Op::StrictNe if self.try_const_eq(pc, op) => {}
             Op::CopyScope if !self.env_mode || self.plan.scopes[pc].last().is_some_and(|s| self.plan.reg_scope(*s)) => {}
             Op::GetGlobal(_) if self.pure_self.is_some() => {
-                let i = self.stack.len();
                 self.stack.push(Opd::Mem);
             }
             Op::Return if self.pure_self.is_some() => {
@@ -5791,7 +5747,6 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 let i = self.stack.len() - 1;
                 let dst = self.addr(self.ret_idx.unwrap());
                 self.materialize_ref(i);
-                self.drop_at(dst);
                 match self.stack[i] {
                     Opd::Num(x) => self.box_num(dst, x),
                     Opd::Int(x) => {
@@ -5942,8 +5897,6 @@ impl<'a, 'b> Emitter<'a, 'b> {
                     let kw = self.b.ins().load(types::I64, TRUSTED, ka, 0);
                     let nx = self.b.ins().iadd_imm_s(idx, 1);
                     self.b.ins().store(TRUSTED, nx, sp, FI_INDEX);
-                    let payload = self.mask_ptr(kw);
-                    self.inc_rc(payload);
                     self.b.ins().store(TRUSTED, kw, dst, 0);
                     let hs = self.b.ins().load(types::I64, TRUSTED, sp, FI_HSHAPE);
                     self.b.ins().store(TRUSTED, hs, vm, VM_FORIN_HINT);
@@ -6018,8 +5971,6 @@ impl<'a, 'b> Emitter<'a, 'b> {
                         let code = self.b.ins().load(types::I64, TRUSTED, self.ctx, 0);
                         let sp = self.b.ins().load(types::I64, TRUSTED, code, off as i32);
                         let w = self.b.ins().load(types::I64, TRUSTED, sp, *idx as i32 * 8);
-                        let payload = self.mask_ptr(w);
-                        self.inc_rc(payload);
                         self.b.ins().store(TRUSTED, w, a, 0);
                     }
                     None => {
@@ -6034,8 +5985,6 @@ impl<'a, 'b> Emitter<'a, 'b> {
                     if self.undef_at == Some(i) {
                         self.undef_at = None;
                     } else {
-                        let a = self.pos(i);
-                        self.drop_at(a);
                     }
                 }
                 self.stack.pop();
@@ -6047,7 +5996,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 match self.stack[i] {
                     Opd::Mem => {
                         let (src, dst) = (self.pos(i), self.pos(i + 1));
-                        self.copy_or_clone(dst, src);
+                        self.copy_val(dst, src);
                         self.stack.push(Opd::Mem);
                     }
                     o => self.stack.push(o),
@@ -6060,7 +6009,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                     match self.stack[i] {
                         Opd::Mem => {
                             let (src, dst) = (self.pos(i), self.pos(n + k));
-                            self.copy_or_clone(dst, src);
+                            self.copy_val(dst, src);
                             self.stack.push(Opd::Mem);
                         }
                         o => self.stack.push(o),
@@ -6141,7 +6090,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 self.b.ins().brif(c, have, &[], none, &[]);
                 self.b.switch_to_block(have);
                 let src = self.b.ins().iadd_imm_s(self.args, (*i as i64) * VSZ as i64);
-                self.copy_or_clone(dst, src);
+                self.copy_val(dst, src);
                 self.b.ins().jump(j, &[]);
                 self.b.switch_to_block(none);
                 self.store_tag(dst, 0);
@@ -6237,8 +6186,6 @@ impl<'a, 'b> Emitter<'a, 'b> {
                                 if self.undef_at == Some(i) {
                                     self.undef_at = None;
                                 } else {
-                                    let a = self.pos(i);
-                                    self.drop_at(a);
                                 }
                             }
                             self.stack.pop();
@@ -6253,9 +6200,6 @@ impl<'a, 'b> Emitter<'a, 'b> {
                             }
                             self.flush_refs(Some(l));
                             self.kill_memo_of(l);
-                            if !(is_init && self.clean.contains(&l)) {
-                                self.drop_at(dst);
-                            }
                             match self.stack[i] {
                                 Opd::Num(x) => self.box_num(dst, x),
                                 Opd::Bool(x) => self.store_bool(dst, x),
@@ -6698,7 +6642,6 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 let popb = self.blk();
                 self.b.ins().brif(jump_cond, tb, &[], popb, &[]);
                 self.b.switch_to_block(popb);
-                self.drop_at(a);
                 self.b.ins().jump(fall, &[]);
                 self.terminated = true;
             }
@@ -6736,21 +6679,6 @@ impl<'a, 'b> Emitter<'a, 'b> {
                         let st = self.call("ov_f_derived_ret", &[vm, out, ta, exc]).unwrap();
                         self.check(st);
                     }
-                }
-                for j in 0..i {
-                    if let Opd::Mem = self.stack[j] {
-                        let a = self.pos(j);
-                        self.drop_at(a);
-                    }
-                }
-                let mem_locals: Vec<usize> = (0..self.plan.locals.len()).filter(|l| self.mem_of[*l].is_some()).collect();
-                for l in mem_locals {
-                    let a = self.mem_local(l);
-                    self.drop_at(a);
-                }
-                if let Some(r) = self.ret_idx {
-                    let a = self.addr(r);
-                    self.drop_at(a);
                 }
                 self.release_env();
                 self.gen_cleanup();

@@ -370,7 +370,6 @@ impl<'a, 'b> Lower<'a, 'b> {
         let rd = self.b.create_block();
         self.b.ins().brif(bad, slow, &[], rd, &[]);
         self.b.switch_to_block(rd);
-        self.retain(w);
         self.b.ins().jump(join, &[w.into()]);
     }
 

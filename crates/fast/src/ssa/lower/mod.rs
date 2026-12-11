@@ -301,15 +301,6 @@ impl<'a, 'b> Lower<'a, 'b> {
         x
     }
 
-    fn rc_test(&mut self, v: Value) -> Value {
-        let t = self.b.ins().ushr_imm(v, TAG_SHIFT as i64);
-        self.b.ins().icmp_imm(IntCC::Equal, t, T_STR as i64)
-    }
-
-    fn retain(&mut self, _v: Value) {}
-
-    fn release(&mut self, _v: Value) {}
-
     fn obj_ptr(&mut self, w: Value) -> Value {
         let vm = self.vm;
         heap::obj_ptr(&mut self.b, vm, w)
@@ -397,7 +388,6 @@ impl<'a, 'b> Lower<'a, 'b> {
         let rd = self.b.create_block();
         self.b.ins().brif(bad, slow, &[], rd, &[]);
         self.b.switch_to_block(rd);
-        self.retain(w);
         self.b.ins().jump(join, &[w.into()]);
         self.b.switch_to_block(slow);
         let d = self.w(0);
@@ -524,7 +514,6 @@ impl<'a, 'b> Lower<'a, 'b> {
             let rd = self.b.create_block();
             self.b.ins().brif(bad, slow, &[], rd, &[]);
             self.b.switch_to_block(rd);
-            self.retain(w);
             self.b.ins().jump(join, &[w.into()]);
             self.b.switch_to_block(slow);
             let d = self.w(0);
@@ -580,7 +569,6 @@ impl<'a, 'b> Lower<'a, 'b> {
         let rd = self.b.create_block();
         self.b.ins().brif(bad, slow, &[], rd, &[]);
         self.b.switch_to_block(rd);
-        self.retain(w);
         self.b.ins().jump(join, &[w.into()]);
         self.b.switch_to_block(slow);
         let d = self.w(0);
@@ -790,7 +778,6 @@ impl<'a, 'b> Lower<'a, 'b> {
         let bad = self.b.ins().bor(issym, isempty);
         self.b.ins().brif(bad, slow, &[], rd, &[]);
         self.b.switch_to_block(rd);
-        self.retain(w);
         self.b.ins().jump(join, &[w.into()]);
         self.b.switch_to_block(notval);
         let isd = self.b.ins().icmp_imm(IntCC::Equal, kind, 1);
@@ -836,7 +823,6 @@ impl<'a, 'b> Lower<'a, 'b> {
         let wr = self.b.create_block();
         self.b.ins().brif(isempty, slow, &[], wr, &[]);
         self.b.switch_to_block(wr);
-        self.release(old);
         let plain = SpecType(SpecType::NUMBER.0 | SpecType::BOOL.0 | SpecType::OTHER.0);
         if !(vty.within(plain) && !vty.is_none()) {
             let f = self.b.ins().load(types::I8, self.meta, o, -12);
@@ -855,7 +841,6 @@ impl<'a, 'b> Lower<'a, 'b> {
             self.b.ins().store(self.meta, m, o, l.elems_lo as i32);
         }
         self.b.ins().store(self.heap, v, el, 0);
-        self.retain(v);
         self.b.ins().jump(join, &[v.into()]);
         self.b.switch_to_block(notval);
         let isd = self.b.ins().icmp_imm(IntCC::Equal, kind, 1);
@@ -920,7 +905,6 @@ impl<'a, 'b> Lower<'a, 'b> {
         let isempty = self.b.ins().icmp_imm(IntCC::Equal, w, EMPTY_BITS as i64);
         let bad = self.b.ins().bor(issym, isempty);
         self.exit_if(bad, n);
-        self.retain(w);
         w
     }
 
@@ -982,8 +966,6 @@ impl<'a, 'b> Lower<'a, 'b> {
         let r = self.intr_calc(id, xs[0], xs.get(1).copied());
         let rb = self.i(r);
         let rb = self.canon(rb);
-        let this = self.val(kids[1]);
-        self.release(this);
         self.b.ins().jump(join, &[rb.into()]);
         self.b.switch_to_block(slow);
         self.put(kids, 0);
@@ -1065,12 +1047,6 @@ impl<'a, 'b> Lower<'a, 'b> {
         let one = self.i32c(1);
         self.b.ins().jump(join, &[one.into()]);
         self.b.switch_to_block(good);
-        for k in kids {
-            if self.g.may_rc(k.node()) {
-                let v = self.val(*k);
-                self.release(v);
-            }
-        }
         let z = self.i32c(0);
         self.b.ins().jump(join, &[z.into()]);
         self.b.switch_to_block(slow);
@@ -1126,7 +1102,6 @@ impl<'a, 'b> Lower<'a, 'b> {
             self.b.ins().brif(isacc, slow, &[], data, &[]);
             self.b.switch_to_block(data);
         }
-        self.release(old);
         let plain = SpecType(SpecType::NUMBER.0 | SpecType::BOOL.0 | SpecType::OTHER.0);
         if !(vty.within(plain) && !vty.is_none()) {
             let f = self.b.ins().load(types::I8, self.meta, o, -12);
@@ -1141,7 +1116,6 @@ impl<'a, 'b> Lower<'a, 'b> {
             self.b.switch_to_block(done);
         }
         self.b.ins().store(self.heap, v, slot, 0);
-        self.retain(v);
         self.b.ins().jump(join, &[v.into()]);
         self.b.switch_to_block(slow);
         if poly {
@@ -1175,35 +1149,9 @@ impl<'a, 'b> Lower<'a, 'b> {
         self.b.switch_to_block(cont);
     }
 
-    fn adjust(&mut self, slots: &[NodeId], held: &[NodeId]) {
-        let mut counts: HashMap<NodeId, i32> = HashMap::new();
-        for &n in slots {
-            *counts.entry(n).or_default() += 1;
-        }
-        for &h in held {
-            counts.entry(h).or_default();
-        }
-        let mut keys: Vec<NodeId> = counts.keys().copied().collect();
-        keys.sort();
-        for x in keys {
-            if !self.g.may_rc(x) {
-                continue;
-            }
-            let d = counts[&x] - held.contains(&x) as i32;
-            let v = self.vals[x.idx()].expect("exit value");
-            for _ in 0..d.max(0) {
-                self.retain(v);
-            }
-            if d < 0 {
-                self.release(v);
-            }
-        }
-    }
-
-    fn exit(&mut self, f: FsId, held: &[NodeId]) {
+    fn exit(&mut self, f: FsId, _held: &[NodeId]) {
         let s = self.g.states[f.0 as usize].clone();
         let exc_node = self.g.exc;
-        let slots: Vec<NodeId> = s.slots.iter().map(|e| e.node()).filter(|n| *n != exc_node).collect();
         if self.trace_exits {
             let mut sig = ir::Signature::new(self.b.func.signature.call_conv);
             sig.params.push(ir::AbiParam::new(types::I32));
@@ -1212,7 +1160,6 @@ impl<'a, 'b> Lower<'a, 'b> {
             let pcv = self.i32c(s.pc as i64);
             self.b.ins().call_indirect(sr, fp, &[pcv]);
         }
-        self.adjust(&slots, held);
         let fr = self.frame;
         let fa = self.addr(fr, 0);
         let xs = self.xfer;
@@ -1266,13 +1213,7 @@ impl<'a, 'b> Lower<'a, 'b> {
         self.b.ins().return_(&[r]);
     }
 
-    fn unwind(&mut self, held: &[NodeId]) {
-        for &h in held {
-            if self.g.may_rc(h) {
-                let v = self.vals[h.idx()].expect("held value");
-                self.release(v);
-            }
-        }
+    fn unwind(&mut self, _held: &[NodeId]) {
         self.gen_cleanup();
         let es = self.exc;
         let a = self.addr(es, 0);
@@ -1421,7 +1362,6 @@ impl<'a, 'b> Lower<'a, 'b> {
         let isempty = self.b.ins().icmp_imm(IntCC::Equal, w, EMPTY_BITS as i64);
         let bad = self.b.ins().bor(issym, isempty);
         self.exit_if(bad, n);
-        self.retain(w);
         self.b.ins().jump(join, &[]);
         self.b.switch_to_block(join);
         w
@@ -1470,7 +1410,6 @@ impl<'a, 'b> Lower<'a, 'b> {
         let isempty = self.b.ins().icmp_imm(IntCC::Equal, w, EMPTY_BITS as i64);
         let bad = self.b.ins().bor(issym, isempty);
         self.exit_if(bad, n);
-        self.retain(w);
         self.b.ins().jump(join, &[]);
         self.b.switch_to_block(join);
         w
@@ -1484,7 +1423,6 @@ impl<'a, 'b> Lower<'a, 'b> {
             let acc = self.tag_is(old, T_ACC);
             let bad = self.b.ins().bor(isempty, acc);
             self.exit_if(bad, n);
-            self.release(old);
         }
         if boxed {
             let (o, _) = self.env_slot(cell, hops, slot);
@@ -1589,7 +1527,6 @@ impl<'a, 'b> Lower<'a, 'b> {
         let isempty = self.b.ins().icmp_imm(IntCC::Equal, w, EMPTY_BITS as i64);
         let bad = self.b.ins().bor(issym, isempty);
         self.exit_if(bad, n);
-        self.retain(w);
         self.b.ins().jump(join, &[w.into()]);
         self.b.switch_to_block(notval);
         let isd = self.b.ins().icmp_imm(IntCC::Equal, kind, 1);
@@ -1622,16 +1559,10 @@ impl<'a, 'b> Lower<'a, 'b> {
         let l = self.layout.unwrap();
         let vp = self.vals_ptr(e);
         let off = (idx * l.prop_size) as i32;
-        let old = if old_num {
-            None
-        } else {
+        if !old_num {
             let old = self.b.ins().load(types::I64, self.heap, vp, off);
             let acc = self.tag_is(old, T_ACC);
             self.exit_if(acc, n);
-            Some(old)
-        };
-        if let Some(old) = old {
-            self.release(old);
         }
         if boxed {
             let o = self.optr(e);
@@ -1827,8 +1758,6 @@ impl<'a, 'b> Lower<'a, 'b> {
                 | Kind::NumBinop(_)
                 | Kind::NumCmp(_)
                 | Kind::Const(_)
-                | Kind::Retain
-                | Kind::Release
                 | Kind::Truthy
                 | Kind::Not
                 | Kind::IsNullish
@@ -2024,7 +1953,6 @@ impl<'a, 'b> Lower<'a, 'b> {
                 let off = self.b.ins().ishl_imm(xi, 3);
                 let src = self.b.ins().iadd(table, off);
                 let w = self.b.ins().load(types::I64, self.meta, src, 0);
-                self.retain(w);
                 Some(w)
             }
             Kind::Binop(c) => {
@@ -2563,17 +2491,6 @@ impl<'a, 'b> Lower<'a, 'b> {
                 }
                 None
             }
-            Kind::Retain | Kind::Release if self.numeric.contains(&node.kids[0].node()) => None,
-            Kind::Retain => {
-                let a = self.val(node.kids[0]);
-                self.retain(a);
-                None
-            }
-            Kind::Release => {
-                let a = self.val(node.kids[0]);
-                self.release(a);
-                None
-            }
             Kind::Tick => {
                 let bud = self.b.use_var(self.budget);
                 let nb = self.b.ins().iadd_imm(bud, -1);
@@ -2804,10 +2721,6 @@ impl<'a, 'b> Lower<'a, 'b> {
                         self.exit(*f, &blk.fail);
                     }
                     None => {
-                        for &h in &blk.fail {
-                            let hv = self.vals[h.idx()].unwrap();
-                            self.release(hv);
-                        }
                         let out = self.out;
                         self.st(x, out, 0);
                         self.gen_cleanup();

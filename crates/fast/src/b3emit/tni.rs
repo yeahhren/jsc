@@ -245,17 +245,14 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let f = self.hrefs[d.sym];
         let c = self.b.ins().call(f, &args);
         let r = self.b.inst_results(c).first().copied();
-        let nh2 = nh.clone();
         self.tni_exc_check(d, &move |em: &mut Self| {
             em.store_tag(a, 0);
-            em.drop_call_args(base, &nh2);
         });
         if let (true, Ty::F64, Some(r)) = (num, d.ret, r) {
             self.tni_num_out(true, a, r, base, &nh, join);
             return;
         }
         self.tni_store_result(d, a, r);
-        self.drop_call_args(base, &nh);
         self.b.ins().jump(join, &[]);
     }
 
@@ -336,7 +333,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn tni_table_probe(&mut self, l: &overture_engine::layout::Layout, lw: u16, recv: Value, base: usize, a: Value, nh: &[bool], join: ir::Block, slow: ir::Block) {
+    fn tni_table_probe(&mut self, l: &overture_engine::layout::Layout, lw: u16, recv: Value, base: usize, a: Value, _nh: &[bool], join: ir::Block, slow: ir::Block) {
         use overture_engine::value::{TAG_SHIFT, T_STR};
         let vm = self.vm;
         let op = self.obj_ptr(recv);
@@ -419,11 +416,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 let nl = self.b.ins().select(lower_lo, ix, lo);
                 self.b.ins().store(TRUSTED, nl, dp, l.tbl_lo as i32);
             }
-            self.drop_at(va);
-            self.copy_or_clone(va, src);
+            self.copy_val(va, src);
             let this = self.pos(base + 1);
-            self.copy_or_clone(a, this);
-            self.drop_call_args(base, nh);
+            self.copy_val(a, this);
             self.b.ins().jump(join, &[]);
             self.b.switch_to_block(miss);
             self.b.ins().jump(slow, &[]);
@@ -431,12 +426,11 @@ impl<'a, 'b> Emitter<'a, 'b> {
         }
         if lw == lower::MAP_GET {
             let va = self.b.ins().iadd_imm_s(e, l.ent_val as i64);
-            self.copy_or_clone(a, va);
+            self.copy_val(a, va);
         } else {
             let t = self.b.ins().iconst(types::I8, 1);
             self.store_bool(a, t);
         }
-        self.drop_call_args(base, nh);
         self.b.ins().jump(join, &[]);
         self.b.switch_to_block(miss);
         if lw == lower::MAP_GET {
@@ -445,18 +439,15 @@ impl<'a, 'b> Emitter<'a, 'b> {
             let fz = self.b.ins().iconst(types::I8, 0);
             self.store_bool(a, fz);
         }
-        self.drop_call_args(base, nh);
         self.b.ins().jump(join, &[]);
     }
 
-    fn tni_num_out(&mut self, num: bool, a: Value, r: Value, base: usize, nh: &[bool], join: ir::Block) {
+    fn tni_num_out(&mut self, num: bool, a: Value, r: Value, _base: usize, _nh: &[bool], join: ir::Block) {
         if num {
             self.store_tag(a, 0);
-            self.drop_call_args(base, nh);
             self.b.ins().jump(join, &[r.into()]);
         } else {
             self.tni_box_f64(a, r);
-            self.drop_call_args(base, nh);
             self.b.ins().jump(join, &[]);
         }
     }
@@ -553,7 +544,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.stack.push(Opd::Mem);
     }
 
-    fn tni_private_call(&mut self, d: &Decl, base: usize, argc: u32, skip: &[bool], a: Value) {
+    fn tni_private_call(&mut self, d: &Decl, base: usize, argc: u32, _skip: &[bool], a: Value) {
         let vm = self.vm;
         let mut args = vec![vm];
         for k in 0..argc as usize {
@@ -567,21 +558,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let f = self.hrefs[d.sym];
         let c = self.b.ins().call(f, &args);
         let r = self.b.inst_results(c)[0];
-        let sk = skip.to_vec();
-        self.tni_exc_check(d, &move |em: &mut Self| {
-            for (k, s) in sk.iter().enumerate() {
-                if !*s {
-                    let p = em.pos(base + k);
-                    em.drop_at(p);
-                }
-            }
-        });
-        for (k, s) in skip.iter().enumerate() {
-            if !*s {
-                let p = self.pos(base + k);
-                self.drop_at(p);
-            }
-        }
+        self.tni_exc_check(d, &|_: &mut Self| {});
         self.b.ins().store(TRUSTED, r, a, 0);
     }
 
@@ -614,7 +591,6 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.materialize_ref(base + 1);
         let oa = self.pos(base);
         let os = borrowed.map_or(oa, |(_, s)| s);
-        let kopd = self.stack[base + 1];
         let slow = self.blk();
         let join = self.blk();
         if !get {
@@ -644,7 +620,6 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let one = self.b.ins().iconst(types::I8, 1);
         if get {
             let w = self.b.ins().load(types::I64, TRUSTED, el, 0);
-            self.inc_if_heap(vt, w);
             self.b.ins().store(TRUSTED, w, oa, 0);
             self.b.ins().jump(join, &[]);
         } else {
@@ -678,13 +653,6 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.b.ins().jump(join, &[b.into()]);
         }
         self.b.switch_to_block(join);
-        if !matches!(kopd, Opd::Num(_) | Opd::Int(_) | Opd::Bool(_)) {
-            let kp = self.pos(base + 1);
-            self.drop_at(kp);
-        }
-        if borrowed.is_none() {
-            self.drop_at(oa);
-        }
         self.stack.truncate(base);
         if get {
             self.stack.push(Opd::Mem);
@@ -734,7 +702,6 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 let p = self.pos(base);
                 let w = self.load_word(p);
                 let r = self.b.ins().icmp_imm_s(IntCC::Equal, w, overture_engine::value::EMPTY_BITS as i64);
-                self.drop_at(p);
                 r
             }
             _ => self.b.ins().iconst(types::I8, 0),
@@ -774,12 +741,6 @@ impl<'a, 'b> Emitter<'a, 'b> {
         };
         let arg = self.pos(base + 2);
         let _ = self.inline_append(&l, os, arg, Some(kf), slow, pm);
-        for (k, s) in skip.iter().enumerate() {
-            if !*s {
-                let p = self.pos(base + k);
-                self.drop_at(p);
-            }
-        }
         self.store_word_imm(oa, overture_engine::value::UNDEFINED_BITS);
         self.kill_after_push();
         self.b.ins().jump(join, &[]);

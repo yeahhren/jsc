@@ -38,7 +38,6 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let n = self.stack.len();
         let m = (k & 0xff) as usize;
         let r = ((k >> 8) & 0xff) as usize;
-        self.drop_range(n - m, n);
         let tb = self.target(t);
         self.b.ins().jump(tb, &[]);
         let dead = self.blk();
@@ -109,7 +108,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let k = self.b.ins().iadd_imm_s(i, from as i64);
         let off = self.b.ins().imul_imm(k, VSZ as i64);
         let src = self.b.ins().iadd(self.args, off);
-        self.copy_or_clone(dst, src);
+        self.copy_val(dst, src);
         self.b.ins().jump(join, &[]);
         self.b.switch_to_block(slow);
         self.cold_on();

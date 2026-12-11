@@ -21,7 +21,6 @@ impl SpecType {
     pub const NUMBER: SpecType = SpecType(0b111);
     pub const INTEGRAL: SpecType = SpecType(0b011);
     pub const OTHER: SpecType = SpecType((1 << 4) | (1 << 5));
-    pub const REFCOUNTED: SpecType = SpecType((1 << 7) | (1 << 8) | (1 << 9));
     pub const OBJECT: SpecType = SpecType((1 << 10) | (1 << 11) | (1 << 12) | (1 << 13) | (1 << 14));
     pub const TOP: SpecType = SpecType((1 << 15) - 1);
 

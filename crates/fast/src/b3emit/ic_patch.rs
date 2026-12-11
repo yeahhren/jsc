@@ -14,8 +14,6 @@ use overture_engine::value::{EMPTY_BITS, T_OBJ, T_SPECIAL, T_STR, T_SYM, UNDEFIN
 use std::sync::{Arc, Mutex};
 
 const TEMP: GPRReg = GPRInfo::NON_PRESERVED_NON_ARGUMENT_GPR0;
-const HEAP_TAGS: i32 = 0;
-const SYM_REL: i32 = (T_SYM - T_STR) as i32;
 
 #[derive(Clone, Copy)]
 enum CArg {
@@ -223,7 +221,6 @@ struct GetIc {
     succ_slow: usize,
     succ_poly: Option<usize>,
     sym_get: u32,
-    sym_clone: u32,
 }
 
 fn gen_get(ic: GetIc, syms: Arc<Mutex<Syms>>) -> StackmapGenerator {
@@ -301,12 +298,6 @@ fn gen_get(ic: GetIc, syms: Arc<Mutex<Syms>>) -> StackmapGenerator {
             slow.append(jit.branch32_rc_r_i32(Rc::Equal, r.s0, TrustedImm32(overture_engine::property::T_ACC as i32)));
             jit.move_i64_r(TrustedImm64(EMPTY_BITS as i64), r.s0);
             slow.append(jit.branch64_rc_r_a(Rc::Equal, r.s0, Address::new(r.s2, 0)));
-            jit.add32_i32_r(TrustedImm32(-(T_STR as i32)), r.s1);
-            let plain = jit.branch32_rc_r_i32(Rc::AboveOrEqual, r.s1, TrustedImm32(HEAP_TAGS));
-            jit.load64_a_r(Address::new(r.s2, 0), r.s0);
-            mask_ptr(jit, r.s0);
-            jit.add64_i32_a(TrustedImm32(1), Address::new(r.s0, 0));
-            plain.link(jit);
         }
         jit.load64_a_r(Address::new(r.s2, 0), res);
         done.link(jit);
@@ -328,7 +319,11 @@ fn gen_get(ic: GetIc, syms: Arc<Mutex<Syms>>) -> StackmapGenerator {
             let f = CallFrame::new(saves, 6);
             f.enter(jit);
             if ic.clone_base {
-                f.call(jit, &reps, &[CArg::Rep(ic.dst), CArg::Rep(ic.a)], &syms, ic.sym_clone);
+                let t = GPRInfo::ARGUMENT_GPRS[0];
+                f.load_arg(jit, &reps, CArg::Rep(ic.dst), t);
+                f.load_arg(jit, &reps, CArg::Rep(ic.a), TEMP);
+                jit.load64_a_r(Address::new(TEMP, 0), TEMP);
+                jit.store_ptr(TEMP, Address::new(t, 0));
             }
             let args = [CArg::Rep(ic.vm), CArg::Rep(ic.ctx), CArg::Imm(ic.idx as i64), CArg::Rep(ic.dst), CArg::Rep(ic.exc), CArg::Rep(ic.cache)];
             f.call(jit, &reps, &args, &syms, ic.sym_get);
@@ -367,8 +362,6 @@ struct PutIc {
     succ_slow: usize,
     succ_poly: Option<usize>,
     sym_set: u32,
-    sym_clone: u32,
-    sym_drop: u32,
     sym_barrier: u32,
 }
 
@@ -395,20 +388,6 @@ fn late_call_back(params: &mut StackmapGenerationParams<'_>, cx: &PutCtx, from: 
 
 fn put_store(jit: &mut dyn MacroAssembler, params: &mut StackmapGenerationParams<'_>, ic: &PutIc, cx: &PutCtx, r: &Regs, adding: bool) {
     let a = gpr(params.get(ic.a));
-    if !adding {
-        jit.load16_a_r(Address::new(r.s2, 6), r.s1);
-        jit.add32_i32_r(TrustedImm32(-(T_STR as i32)), r.s1);
-        let keep = jit.branch32_rc_r_i32(Rc::AboveOrEqual, r.s1, TrustedImm32(HEAP_TAGS));
-        let mut drop_call = JumpList::default();
-        drop_call.append(jit.branch32_rc_r_i32(Rc::Equal, r.s1, TrustedImm32(SYM_REL)));
-        jit.load64_a_r(Address::new(r.s2, 0), r.s1);
-        mask_ptr(jit, r.s1);
-        drop_call.append(jit.branch64_rc_a_i32(Rc::Equal, Address::new(r.s1, 0), TrustedImm32(1)));
-        jit.sub64_i32_a(TrustedImm32(1), Address::new(r.s1, 0));
-        keep.link(jit);
-        let after_drop = jit.label();
-        late_call_back(params, cx, drop_call, after_drop, vec![CArg::Gpr(r.s2)], ic.sym_drop);
-    }
     match ic.word {
         Some(w) => {
             let w = gpr(params.get(w));
@@ -436,19 +415,8 @@ fn put_store(jit: &mut dyn MacroAssembler, params: &mut StackmapGenerationParams
         jit.move_i64_r(TrustedImm64(UNDEFINED_BITS as i64), r.s1);
         jit.store_ptr(r.s1, Address::new(a, 0));
     } else {
-        jit.load16_a_r(Address::new(r.s2, 6), r.s1);
-        jit.add32_i32_r(TrustedImm32(-(T_STR as i32)), r.s1);
-        let plain = jit.branch32_rc_r_i32(Rc::AboveOrEqual, r.s1, TrustedImm32(HEAP_TAGS));
-        let mut sym = JumpList::default();
-        sym.append(jit.branch32_rc_r_i32(Rc::Equal, r.s1, TrustedImm32(SYM_REL)));
-        jit.load64_a_r(Address::new(r.s2, 0), r.s1);
-        mask_ptr(jit, r.s1);
-        jit.add64_i32_a(TrustedImm32(1), Address::new(r.s1, 0));
-        plain.link(jit);
         jit.load64_a_r(Address::new(r.s2, 0), r.s1);
         jit.store_ptr(r.s1, Address::new(a, 0));
-        let after_clone = jit.label();
-        late_call_back(params, cx, sym, after_clone, vec![CArg::Rep(ic.a), CArg::Gpr(r.s2)], ic.sym_clone);
     }
 }
 
@@ -540,7 +508,11 @@ fn gen_put(ic: PutIc, syms: Arc<Mutex<Syms>>) -> StackmapGenerator {
                 jit.store_ptr(TEMP, Address::new(t, 0));
             }
             if ic.clone_base {
-                f.call(jit, &reps, &[CArg::Rep(ic.a), CArg::Rep(ic.ab)], &syms, ic.sym_clone);
+                let t = GPRInfo::ARGUMENT_GPRS[0];
+                f.load_arg(jit, &reps, CArg::Rep(ic.a), t);
+                f.load_arg(jit, &reps, CArg::Rep(ic.ab), TEMP);
+                jit.load64_a_r(Address::new(TEMP, 0), TEMP);
+                jit.store_ptr(TEMP, Address::new(t, 0));
             }
             let args = [CArg::Rep(ic.vm), CArg::Rep(ic.ctx), CArg::Imm(ic.idx as i64), CArg::Rep(ic.a), CArg::Rep(ic.exc), CArg::Rep(ic.cache)];
             f.call(jit, &reps, &args, &syms, ic.sym_set);
@@ -625,7 +597,6 @@ impl<'a, 'b> Emitter<'a, 'b> {
             succ_slow,
             succ_poly,
             sym_get: self.hsym("ov_f_getprop_ic"),
-            sym_clone: self.hsym("ov_f_clone"),
         };
         let gen = gen_get(ic, self.b.syms_handle());
         let r = self.b.ic_patchpoint(true, &ins, 3, &succs, &clobbers, gen).unwrap();
@@ -750,8 +721,6 @@ impl<'a, 'b> Emitter<'a, 'b> {
             succ_slow,
             succ_poly,
             sym_set: self.hsym("ov_f_setprop_ic"),
-            sym_clone: self.hsym("ov_f_clone"),
-            sym_drop: self.hsym("ov_f_drop"),
             sym_barrier: self.hsym("ov_f_barrier"),
         };
         let gen = gen_put(ic, self.b.syms_handle());
@@ -774,7 +743,6 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.cold_on();
         self.pre_call();
         if stmt {
-            self.drop_at(a);
             self.store_tag(a, 0);
         }
         self.b.ins().jump(join, &[]);

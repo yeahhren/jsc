@@ -25,7 +25,7 @@ struct Lit {
     plain: bool,
 }
 
-pub(crate) const SAFE_CALLS: &[&str] = &["ov_f_cell_alloc", "ov_f_newlit", "ov_f_barrier", "ov_f_clone", "ov_f_drop"];
+pub(crate) const SAFE_CALLS: &[&str] = &["ov_f_cell_alloc", "ov_f_newlit", "ov_f_barrier"];
 
 impl<'a, 'b> Emitter<'a, 'b> {
     pub fn set_alloc_symbol(&mut self, gv: ir::GlobalValue) {
@@ -333,7 +333,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 if !self.fresh_since(mark) {
                     self.gc_barrier(q);
                 }
-                self.copy_or_clone(dst, src);
+                self.copy_val(dst, src);
             }
         }
         self.stack.pop();

@@ -7,12 +7,6 @@ pub(crate) fn obj_ptr(b: &mut FunctionBuilder, _vm: Value, w: Value) -> Value {
     b.ins().band_imm(w, overture_engine::value::PTR_MASK as i64)
 }
 
-pub(crate) fn retain_ptr(_b: &mut FunctionBuilder, _payload: Value) {}
-
-pub(crate) fn release_ptr(b: &mut FunctionBuilder, _payload: Value, _last: ir::Block, _dec: ir::Block, done: ir::Block) {
-    b.ins().jump(done, &[]);
-}
-
 pub(crate) fn box_f64(b: &mut FunctionBuilder, slot: Value, x: Value) {
     b.ins().store(TRUSTED, x, slot, 0);
 }
@@ -87,20 +81,6 @@ impl<'a, 'b> Emitter<'a, 'b> {
         obj_ptr(&mut self.b, vm, w)
     }
 
-    pub(crate) fn is_heap_tag(&mut self, tag: Value) -> Value {
-        self.b.ins().icmp_imm(IntCC::Equal, tag, overture_engine::value::T_STR as i64)
-    }
-
-    pub(crate) fn inc_rc(&mut self, _payload: Value) {}
-
-    pub(crate) fn inc_if_heap(&mut self, _tag: Value, _word: Value) {}
-
-    pub(crate) fn release_payload(&mut self, _a: Value, _payload: Value) {}
-
-    pub(crate) fn drop_at(&mut self, _a: Value) {}
-
-    pub(crate) fn drop_known(&mut self, _a: Value, _tag: Value) {}
-
     pub(crate) fn str_unit(&mut self, hp: Value, xi: Value, outside: ir::Block, fail: ir::Block) -> Value {
         use overture_engine::string::{DATA_OFF, LEN_OFF, META_OFF, M_ROPE, M_WIDE};
         let meta = self.b.ins().load(types::I32, TRUSTED, hp, META_OFF);
@@ -158,9 +138,6 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let off = self.b.ins().ishl_imm(unit, 3);
         let src = self.b.ins().iadd(table, off);
         let w = self.b.ins().load(types::I64, TRUSTED, src, 0);
-        let sp = self.mask_ptr(w);
-        self.inc_rc(sp);
-        self.drop_at(s);
         self.b.ins().store(TRUSTED, w, dst, 0);
         self.b.ins().jump(done, &[]);
     }
@@ -197,13 +174,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.ins().brif(differ, decided, &[zero.into()], slow, &[]);
         self.b.switch_to_block(decided);
         let v = self.b.block_params(decided)[0];
-        self.drop_at(a);
-        self.drop_at(b);
         let r = if eq { v } else { self.b.ins().bxor_imm(v, 1) };
         self.b.ins().jump(join, &[r.into()]);
-    }
-
-    pub(crate) fn copy_or_clone(&mut self, dst: Value, src: Value) {
-        self.copy_val(dst, src);
     }
 }

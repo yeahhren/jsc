@@ -221,7 +221,7 @@ pub unsafe extern "C" fn ov_b3_osr_exit(exit: *const OsrExit, saved: *const u64,
             ExitValue::Dead => continue,
             ExitValue::Clone(a) => {
                 if let ExitDest::Frame(i) = *dest {
-                    overture_engine::fast::ov_f_clone(frame.add(i as usize) as *mut _, arg(a) as *const _);
+                    *frame.add(i as usize) = *(arg(a) as *const u64);
                 }
                 continue;
             }

@@ -160,21 +160,15 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 self.b.switch_to_block(sb);
                 let ctx = self.ctx;
                 let e8 = self.str_eq_const(a, k as u32, true);
-                if let Opd::Mem = x {
-                    self.drop_at(a);
-                }
                 self.b.ins().jump(join, &[e8.into()]);
                 self.b.switch_to_block(other);
                 if strict {
-                    if let Opd::Mem = x {
-                        self.drop_at(a);
-                    }
                     let z = self.b.ins().iconst(types::I8, 0);
                     self.b.ins().jump(join, &[z.into()]);
                 } else {
                     let own = self.pos(xi);
                     if let Opd::Ref(_, src) = x {
-                        self.copy_or_clone(own, src);
+                        self.copy_val(own, src);
                     }
                     let kd = self.pos(xi + 1);
                     let kv = self.iconst32(k as i64);
@@ -216,9 +210,6 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 };
                 let w = self.b.ins().load(types::I64, TRUSTED, a, 0);
                 let r = self.typeof_index(a, w);
-                if let Opd::Mem = x {
-                    self.drop_at(a);
-                }
                 r
             }
         };
@@ -313,7 +304,6 @@ impl<'a, 'b> Emitter<'a, 'b> {
             Opd::Mem => {
                 let a = self.pos(i);
                 let r = self.typeof_at(a, t);
-                self.drop_at(a);
                 r
             }
         }
@@ -494,12 +484,6 @@ impl<'a, 'b> Emitter<'a, 'b> {
             }
             _ => return false,
         };
-        if let Opd::Mem = x {
-            if !matches!(self.konst_at(pc, xi), Some(Konst::Undef | Konst::Null)) {
-                let a = self.pos(xi);
-                self.drop_at(a);
-            }
-        }
         let r = if neg { self.b.ins().bxor_imm_u(r, 1) } else { r };
         self.stack.truncate(n - 2);
         self.stack.push(Opd::Bool(r));
@@ -542,21 +526,19 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.switch_to_block(strb);
         let pa = self.mask_ptr(wa);
         let pb = self.mask_ptr(wb);
-        let la = self.b.ins().load(types::I32, TRUSTED, pa, 8);
-        let lb = self.b.ins().load(types::I32, TRUSTED, pb, 8);
+        let la = self.b.ins().load(types::I32, TRUSTED, pa, overture_engine::string::LEN_OFF);
+        let lb = self.b.ins().load(types::I32, TRUSTED, pb, overture_engine::string::LEN_OFF);
         let leq = self.b.ins().icmp(IntCC::Equal, la, lb);
         let s2 = self.blk();
         self.b.ins().brif(leq, s2, &[], no, &[]);
         self.b.switch_to_block(s2);
-        let ma = self.b.ins().load(types::I32, TRUSTED, pa, 12);
-        let mb = self.b.ins().load(types::I32, TRUSTED, pb, 12);
+        let ma = self.b.ins().load(types::I32, TRUSTED, pa, overture_engine::string::META_OFF);
+        let mb = self.b.ins().load(types::I32, TRUSTED, pb, overture_engine::string::META_OFF);
         let m = self.b.ins().band(ma, mb);
         let atoms = self.b.ins().band_imm(m, 1);
         self.b.ins().brif(atoms, no, &[], call, &[]);
         for (blk, v) in [(yes, 1i64), (no, 0i64)] {
             self.b.switch_to_block(blk);
-            self.drop_at(a);
-            self.drop_at(b);
             let r = self.b.ins().iconst(types::I8, if neg { 1 - v } else { v });
             self.b.ins().jump(join, &[r.into()]);
         }
