@@ -19,3 +19,69 @@ pub use lower_relocatable_values::lower_relocatable_values;
 pub use move_constants::move_constants;
 pub use pure_cse::{legalize_memory_offsets, pure_cse, PureCSE};
 pub use reduce_strength::{reduce_strength, reduce_strength_pass, ReduceStrengthPass};
+
+use crate::procedure::Procedure;
+
+fn after_phase(proc: &Procedure) -> bool {
+    if proc.policy().validates_after_each_phase {
+        crate::validate::validate(proc);
+    }
+    proc.report().failure.is_none()
+}
+
+pub fn optimize(proc: &mut Procedure) -> bool {
+    let opt_level = proc.opt_level();
+    if proc.policy().validates_after_each_phase {
+        crate::validate::validate(proc);
+    }
+    if opt_level >= 1 {
+        reduce_strength_pass(proc, ReduceStrengthPass::Initial);
+        if !after_phase(proc) {
+            return false;
+        }
+    }
+    if opt_level >= 2 {
+        hoist_loop_invariant_values(proc);
+        if !after_phase(proc) {
+            return false;
+        }
+        pure_cse(proc);
+        if !after_phase(proc) {
+            return false;
+        }
+        if proc.policy().duplicates_tails {
+            duplicate_tails(proc);
+            if !after_phase(proc) {
+                return false;
+            }
+        }
+    }
+    fix_ssa(proc);
+    if !after_phase(proc) {
+        return false;
+    }
+    if opt_level >= 2 {
+        reduce_strength_pass(proc, ReduceStrengthPass::Final);
+        if !after_phase(proc) {
+            return false;
+        }
+    }
+    lower_relocatable_values(proc);
+    if !after_phase(proc) {
+        return false;
+    }
+    legalize_memory_offsets(proc);
+    move_constants(proc);
+    if !after_phase(proc) {
+        return false;
+    }
+    if !proc.data_sections().is_empty() {
+        lower_relocatable_values(proc);
+        if !after_phase(proc) {
+            return false;
+        }
+    }
+    legalize_memory_offsets(proc);
+    eliminate_dead_code(proc);
+    after_phase(proc)
+}

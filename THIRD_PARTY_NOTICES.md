@@ -52,11 +52,39 @@ Overture itself is licensed under MIT OR Apache-2.0. Code derived from LGPL-lice
 | crates/backend/air/src/lower_stack_args.rs | Source/JavaScriptCore/b3/air/AirLowerStackArgs.cpp | Apple Inc. | BSD-2-Clause |
 | crates/backend/air/src/optimize_block_order.rs | Source/JavaScriptCore/b3/air/AirOptimizeBlockOrder.cpp | Apple Inc. | BSD-2-Clause |
 | crates/backend/air/src/generate.rs | Source/JavaScriptCore/b3/air/AirGenerate.cpp | Apple Inc. | BSD-2-Clause |
+| crates/backend/b3/src/block.rs | Source/JavaScriptCore/b3/B3BasicBlock.h, B3BasicBlock.cpp, B3FrequencyClass.h, B3FrequentedBlock.h | Apple Inc. | BSD-2-Clause |
+| crates/backend/b3/src/dominators.rs | Source/JavaScriptCore/b3/B3Dominators.h, B3NaturalLoops.h, B3BackwardsDominators.h, B3BackwardsCFG.h, Source/WTF/wtf/Dominators.h, wtf/NaturalLoops.h, wtf/BackwardsGraph.h | Apple Inc. | BSD-2-Clause |
+| crates/backend/b3/src/effects.rs | Source/JavaScriptCore/b3/B3Effects.h, B3Effects.cpp | Apple Inc. | BSD-2-Clause |
+| crates/backend/b3/src/heap.rs | Source/JavaScriptCore/b3/B3HeapRange.h, B3HeapSet.h, B3HeapSet.cpp, Source/WTF/wtf/Range.h | Apple Inc. and Oven, Inc. | BSD-2-Clause |
+| crates/backend/b3/src/insertion_set.rs | Source/JavaScriptCore/b3/B3InsertionSet.h, B3InsertionSet.cpp, B3BlockInsertionSet.h, B3BlockInsertionSet.cpp, B3GenericBlockInsertionSet.h | Apple Inc. | BSD-2-Clause |
+| crates/backend/b3/src/int_range.rs | Source/JavaScriptCore/b3/B3IntRange.h, B3IntRange.cpp, B3ComputeDivisionMagic.h | Apple Inc., the V8 project authors and University of Illinois at Urbana-Champaign | BSD-2-Clause and NCSA |
+| crates/backend/b3/src/lib.rs | Source/JavaScriptCore/b3/B3ValueKey.cpp, B3UseCounts.cpp, B3PhiChildren.cpp | Apple Inc. | BSD-2-Clause |
+| crates/backend/b3/src/opcode.rs | Source/JavaScriptCore/b3/B3Opcode.h, B3Opcode.cpp, B3Kind.h, B3Kind.cpp | Apple Inc. | BSD-2-Clause |
+| crates/backend/b3/src/origin.rs | Source/JavaScriptCore/b3/B3Origin.h, B3Origin.cpp | Apple Inc. | BSD-2-Clause |
+| crates/backend/b3/src/phases/break_critical_edges.rs | Source/JavaScriptCore/b3/B3BreakCriticalEdges.cpp, B3EstimateStaticExecutionCounts.cpp | Apple Inc. | BSD-2-Clause |
+| crates/backend/b3/src/phases/duplicate_tails.rs | Source/JavaScriptCore/b3/B3DuplicateTails.cpp | Apple Inc. | BSD-2-Clause |
+| crates/backend/b3/src/phases/eliminate_dead_code.rs | Source/JavaScriptCore/b3/B3EliminateDeadCode.cpp | Apple Inc. | BSD-2-Clause |
+| crates/backend/b3/src/phases/fix_ssa.rs | Source/JavaScriptCore/b3/B3FixSSA.cpp, B3SSACalculator.h, B3VariableLiveness.h, Source/JavaScriptCore/dfg/DFGSSACalculator.cpp | Apple Inc. | BSD-2-Clause |
+| crates/backend/b3/src/phases/hoist_loop_invariant_values.rs | Source/JavaScriptCore/b3/B3HoistLoopInvariantValues.cpp, B3EnsureLoopPreHeaders.cpp | Apple Inc. and Oven, Inc. | BSD-2-Clause |
+| crates/backend/b3/src/phases/lower_relocatable_values.rs | Source/JavaScriptCore/b3/B3LowerRelocatableValues.cpp | Oven, Inc. | BSD-2-Clause |
+| crates/backend/b3/src/phases/mod.rs | Source/JavaScriptCore/b3/B3Generate.cpp | Apple Inc. | BSD-2-Clause |
+| crates/backend/b3/src/phases/move_constants.rs | Source/JavaScriptCore/b3/B3MoveConstants.cpp | Apple Inc. | BSD-2-Clause |
+| crates/backend/b3/src/phases/pure_cse.rs | Source/JavaScriptCore/b3/B3PureCSE.cpp, B3PureCSE.h, B3LegalizeMemoryOffsets.cpp, B3MemoryValue.cpp | Apple Inc. | BSD-2-Clause |
+| crates/backend/b3/src/phases/reduce_strength.rs | Source/JavaScriptCore/b3/B3ReduceStrength.cpp, B3ReduceStrength.h | Apple Inc. and Oven, Inc. | BSD-2-Clause |
+| crates/backend/b3/src/procedure.rs | Source/JavaScriptCore/b3/B3Procedure.h, B3Procedure.cpp, B3ProcedureInlines.h, B3BasicBlockInlines.h, B3BasicBlockUtils.h, B3Variable.h, B3SlotBaseValue.h | Apple Inc. and Oven, Inc. | BSD-2-Clause |
+| crates/backend/b3/src/relocatable.rs | Source/JavaScriptCore/b3/B3RelocatableValue.h, B3RelocatableValue.cpp, B3RelocationLowering.h | Oven, Inc. | BSD-2-Clause |
+| crates/backend/b3/src/stackmap.rs | Source/JavaScriptCore/b3/B3StackmapValue.h, B3StackmapValue.cpp, B3PatchpointValue.h, B3CheckValue.h, B3StackmapGenerationParams.h, B3ConstrainedValue.h | Apple Inc. | BSD-2-Clause |
+| crates/backend/b3/src/tests.rs | Source/JavaScriptCore/b3/testb3_1.cpp | Apple Inc. | BSD-2-Clause |
+| crates/backend/b3/src/types.rs | Source/JavaScriptCore/b3/B3Type.h, B3Bank.h, B3Width.h | Apple Inc. | BSD-2-Clause |
+| crates/backend/b3/src/validate.rs | Source/JavaScriptCore/b3/B3Validate.cpp, B3Validate.h | Apple Inc. | BSD-2-Clause |
+| crates/backend/b3/src/value.rs | Source/JavaScriptCore/b3/B3Value.h, B3Value.cpp, B3ValueInlines.h, B3*Value.h | Apple Inc. and Oven, Inc. | BSD-2-Clause |
+| crates/backend/b3/src/value_rep.rs | Source/JavaScriptCore/b3/B3ValueRep.h, B3ValueRep.cpp, Source/JavaScriptCore/jit/Reg.h, Source/JavaScriptCore/jit/RegisterSet.h | Apple Inc. | BSD-2-Clause |
 
 ## BSD-2-Clause
 
 Copyright (C) Apple Inc. All rights reserved.
 Copyright (C) Oven, Inc. All rights reserved.
+Copyright (C) the V8 project authors. All rights reserved.
 
 Redistribution and use in source and binary forms, with or without modification, are permitted provided that the following conditions are met:
 
@@ -64,6 +92,20 @@ Redistribution and use in source and binary forms, with or without modification,
 2. Redistributions in binary form must reproduce the above copyright notice, this list of conditions and the following disclaimer in the documentation and/or other materials provided with the distribution.
 
 THIS SOFTWARE IS PROVIDED BY APPLE INC. AND ITS CONTRIBUTORS ``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL APPLE INC. OR ITS CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+## NCSA
+
+Copyright (c) 2003-2014 University of Illinois at Urbana-Champaign. All rights reserved.
+
+Developed by: LLVM Team, University of Illinois at Urbana-Champaign, http://llvm.org
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal with the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+* Redistributions of source code must retain the above copyright notice, this list of conditions and the following disclaimers.
+* Redistributions in binary form must reproduce the above copyright notice, this list of conditions and the following disclaimers in the documentation and/or other materials provided with the distribution.
+* Neither the names of the LLVM Team, University of Illinois at Urbana-Champaign, nor the names of its contributors may be used to endorse or promote products derived from this Software without specific prior written permission.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE CONTRIBUTORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS WITH THE SOFTWARE.
 
 ## LGPL-2.0-or-later
 

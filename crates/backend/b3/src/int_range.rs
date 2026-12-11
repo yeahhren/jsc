@@ -1,4 +1,4 @@
-// Ported from JavaScriptCore b3/B3IntRange.h, B3IntRange.cpp, B3ComputeDivisionMagic.h, BSD-2-Clause, Copyright Apple Inc. and the V8 project authors
+// Ported from JavaScriptCore b3/B3IntRange.h, B3IntRange.cpp, B3ComputeDivisionMagic.h, BSD-2-Clause and NCSA, Copyright Apple Inc., the V8 project authors and University of Illinois at Urbana-Champaign
 
 use crate::types::Type;
 use std::fmt;
