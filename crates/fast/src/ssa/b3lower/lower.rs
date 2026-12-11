@@ -8,7 +8,7 @@ use crate::ssa::ir::*;
 use crate::ssa::lower::Layout;
 use overture_b3::{BlockId as B3Block, Origin, Reg, Type, ValueId, VariableId};
 use overture_engine::value::{CANON_NAN, EMPTY_BITS, INT_BASE, NULL_BITS, NUM_LIMIT, TAG_SHIFT, T_BOOL, UNDEFINED_BITS};
-use std::collections::{HashMap, HashSet};
+use overture_air::fx::{HashMap, HashSet};
 use std::sync::Arc;
 
 #[path = "heap_ops.rs"]
@@ -197,14 +197,14 @@ impl<'a, 'g> LowerDfgToB3<'a, 'g> {
             ctx_code,
             ocb,
             exit_sites: Vec::new(),
-            exit_index: HashMap::new(),
+            exit_index: HashMap::default(),
             block_map: vec![None; graph.blocks.len()],
-            phis: HashMap::new(),
-            js_value_values: HashMap::new(),
-            strict_int52_values: HashMap::new(),
-            int52_values: HashMap::new(),
-            double_values: HashMap::new(),
-            boolean_values: HashMap::new(),
+            phis: HashMap::default(),
+            js_value_values: HashMap::default(),
+            strict_int52_values: HashMap::default(),
+            int52_values: HashMap::default(),
+            double_values: HashMap::default(),
+            boolean_values: HashMap::default(),
             idom: Vec::new(),
             high_block: graph.entry,
             node: NodeId(0),
@@ -222,8 +222,8 @@ impl<'a, 'g> LowerDfgToB3<'a, 'g> {
             undef_slot: placeholder,
             exit_frame: placeholder,
             budget: None,
-            bounded: HashSet::new(),
-            neg_zero_ok: HashSet::new(),
+            bounded: HashSet::default(),
+            neg_zero_ok: HashSet::default(),
             force: overture_base::options().ssa_force_exit as u64,
             calls: call_ops::CallState::default(),
         }
@@ -847,7 +847,7 @@ impl<'a, 'g> LowerDfgToB3<'a, 'g> {
         let env = [self.vm, self.ctx0, self.args, self.argc, self.out_ptr, self.ctx].map(|v| ExitArgument::new(DataFormat::JS, live.push(v)));
         let mut values = Vec::with_capacity(state.slots.len());
         let mut materializations = Vec::new();
-        let mut memo = HashMap::new();
+        let mut memo = HashMap::default();
         let nl = state.nlocals as usize;
         for (k, e) in state.slots.iter().enumerate() {
             let dest = if k < nl {

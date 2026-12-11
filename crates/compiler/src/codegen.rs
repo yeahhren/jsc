@@ -13,7 +13,7 @@ use cranelift_codegen::Context;
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_module::{DataDescription, DataId, FuncId, Linkage, Module, ModuleReloc};
 use rayon::prelude::*;
-use std::collections::HashMap;
+use overture_fast::fxmap::HashMap;
 use std::str::FromStr;
 use std::sync::Arc;
 
@@ -133,7 +133,7 @@ pub fn declare_all<'m, M: Module>(
         let name = if f.name == "__main" { "js_main".to_string() } else { format!("f{}_{}", i, sanitize(&f.name)) };
         funcs.push(module.declare_function(&name, linkage, &sig)?);
     }
-    let mut rt = HashMap::new();
+    let mut rt = HashMap::default();
     for s in rtabi::SIGS {
         let sig = make_sig(cc, s.params, s.ret);
         rt.insert(s.name, module.declare_function(s.name, Linkage::Import, &sig)?);
@@ -232,10 +232,10 @@ pub fn translate(env: &Env, fid: Fid, fbctx: &mut FunctionBuilderContext) -> ir:
             f,
             vars: vec![],
             blocks: vec![],
-            rt_refs: HashMap::new(),
-            fn_refs: HashMap::new(),
-            str_gv: HashMap::new(),
-            glob_gv: HashMap::new(),
+            rt_refs: HashMap::default(),
+            fn_refs: HashMap::default(),
+            str_gv: HashMap::default(),
+            glob_gv: HashMap::default(),
         };
         tr.run(&reach);
     }

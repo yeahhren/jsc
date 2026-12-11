@@ -22,7 +22,7 @@ use crate::width::{
     for_each_bank, pointer_width, Bank, Width, FP, GP,
 };
 use std::cell::Cell;
-use std::collections::HashMap;
+use crate::fx::HashMap;
 use std::rc::Rc;
 
 #[derive(Clone, Copy, Default)]
@@ -102,7 +102,7 @@ impl GenerateAndAllocateRegisters {
             global_inst_index: 0,
             current_allocation: Vec::new(),
             live_range_end: TmpMap::new(code, 0),
-            tmps_to_release: HashMap::new(),
+            tmps_to_release: HashMap::default(),
             named_used_regs: RegisterSet::new(),
             named_defd_regs: RegisterSet::new(),
             early_clobber: RegisterSet::new(),
@@ -110,7 +110,7 @@ impl GenerateAndAllocateRegisters {
             clobbered_to_clear: RegisterSet::new(),
             allowed_registers: RegisterSet::new(),
             liveness: None,
-            blocks_after_terminal_patch_for_spilling: HashMap::new(),
+            blocks_after_terminal_patch_for_spilling: HashMap::default(),
         }
     }
 
@@ -798,7 +798,7 @@ impl GenerateAndAllocateRegisters {
                             defs_to_alloc.push((index, tmp, role));
                         }
                     });
-                    let mut assigned: HashMap<usize, Tmp> = HashMap::new();
+                    let mut assigned: HashMap<usize, Tmp> = HashMap::default();
                     let mut success = true;
                     for list in [&uses_to_alloc, &defs_to_alloc] {
                         let mut list_success = true;

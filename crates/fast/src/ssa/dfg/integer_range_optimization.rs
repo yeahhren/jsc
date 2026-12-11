@@ -1,6 +1,6 @@
 // Ported from JavaScriptCore dfg/DFGIntegerRangeOptimizationPhase.cpp, BSD-2-Clause, Copyright Apple Inc.
 use crate::ssa::ir::{BlockId, Graph, Kind, NodeId, SpecType, Term};
-use std::collections::{HashMap, HashSet};
+use overture_air::fx::{HashMap, HashSet};
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub enum RelKind {
@@ -437,7 +437,7 @@ fn int32_of_bits(bits: u64) -> Option<i32> {
 
 impl<'g> IntegerRangeOptimizationPhase<'g> {
     fn new(g: &'g Graph) -> Self {
-        let mut consts = HashMap::new();
+        let mut consts = HashMap::default();
         let mut zero = None;
         for (i, n) in g.nodes.iter().enumerate() {
             if n.dead {
@@ -456,9 +456,9 @@ impl<'g> IntegerRangeOptimizationPhase<'g> {
             g,
             consts: Consts(consts),
             zero,
-            relationships: HashMap::new(),
-            relationships_at_head: HashMap::new(),
-            seen_blocks: HashSet::new(),
+            relationships: HashMap::default(),
+            relationships_at_head: HashMap::default(),
+            seen_blocks: HashSet::default(),
             work: 0,
         }
     }
@@ -738,7 +738,7 @@ impl<'g> IntegerRangeOptimizationPhase<'g> {
 
     fn merge_to(&mut self, map: RelationshipMap, target: BlockId) -> bool {
         if self.seen_blocks.insert(target) {
-            let mut head = HashMap::new();
+            let mut head = HashMap::default();
             for (k, mut v) in map {
                 v.sort();
                 head.insert(k, v);
@@ -843,9 +843,9 @@ impl<'g> IntegerRangeOptimizationPhase<'g> {
 
     fn run(mut self) -> HashSet<NodeId> {
         let order = self.g.rpo();
-        let Some(&root) = order.first() else { return HashSet::new() };
+        let Some(&root) = order.first() else { return HashSet::default() };
         self.seen_blocks.insert(root);
-        self.relationships_at_head.insert(root, HashMap::new());
+        self.relationships_at_head.insert(root, HashMap::default());
         let mut changed = true;
         while changed && !self.out_of_work_budget() {
             changed = false;
@@ -861,7 +861,7 @@ impl<'g> IntegerRangeOptimizationPhase<'g> {
                 }
             }
         }
-        let mut bounded = HashSet::new();
+        let mut bounded = HashSet::default();
         if self.out_of_work_budget() {
             return bounded;
         }

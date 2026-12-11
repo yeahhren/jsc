@@ -5,7 +5,7 @@ use crate::phases::{break_critical_edges, fix_ssa::demote_values};
 use crate::procedure::Procedure;
 use crate::types::Type;
 use crate::value::{BlockId, ValueId};
-use std::collections::{HashMap, HashSet};
+use overture_air::fx::{HashMap, HashSet};
 
 const MAX_THREADABLE_BLOCK_SIZE: usize = 12;
 const MAX_THREADABLE_BLOCK_SUCCESSORS: usize = 4;
@@ -18,8 +18,8 @@ pub fn duplicate_tails(proc: &mut Procedure) {
     break_critical_edges(proc);
     proc.reset_value_owners();
 
-    let mut phis_with_constant_inputs: HashSet<ValueId> = HashSet::new();
-    let mut phis_with_non_constant_inputs: HashSet<ValueId> = HashSet::new();
+    let mut phis_with_constant_inputs: HashSet<ValueId> = HashSet::default();
+    let mut phis_with_non_constant_inputs: HashSet<ValueId> = HashSet::default();
     for id in proc.value_ids() {
         if proc.opcode(id) != Upsilon {
             continue;
@@ -54,7 +54,7 @@ pub fn duplicate_tails(proc: &mut Procedure) {
         (is_constant_phi(a) && proc.value(b).is_constant()) || (is_constant_phi(b) && proc.value(a).is_constant())
     };
 
-    let mut candidates: HashSet<BlockId> = HashSet::new();
+    let mut candidates: HashSet<BlockId> = HashSet::default();
     for block in proc.block_ids() {
         let threadable = branches_on_constant_phi(proc, block);
         if proc.block(block).size() > if threadable { MAX_THREADABLE_BLOCK_SIZE } else { max_size } {
@@ -72,7 +72,7 @@ pub fn duplicate_tails(proc: &mut Procedure) {
         }
     }
 
-    let mut values_to_demote: HashSet<ValueId> = HashSet::new();
+    let mut values_to_demote: HashSet<ValueId> = HashSet::default();
     for block in proc.block_ids() {
         for &v in &proc.block(block).values {
             if proc.opcode(v) == Phi && candidates.contains(&block) {
@@ -98,7 +98,7 @@ pub fn duplicate_tails(proc: &mut Procedure) {
         }
         candidates.remove(&block);
         proc.remove_last(block);
-        let mut map: HashMap<ValueId, ValueId> = HashMap::new();
+        let mut map: HashMap<ValueId, ValueId> = HashMap::default();
         for v in proc.block(tail).values.clone() {
             let clone = proc.clone_value(v);
             for ci in 0..proc.value(clone).num_children() {

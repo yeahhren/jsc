@@ -14,7 +14,7 @@ use crate::reg_liveness::RegLiveness;
 use crate::stack_slot::{StackSlotId, StackSlotKind};
 use crate::tmp::Tmp;
 use crate::width::{bytes_for_width, conservative_register_bytes, conservative_register_bytes_without_vectors, Bank, Width, FP, GP};
-use std::collections::HashMap;
+use crate::fx::HashMap;
 
 fn is_relevant(inst: &Inst) -> bool {
     inst.kind.opcode == Opcode::Shuffle || inst.kind.opcode == Opcode::ColdCCall
@@ -33,7 +33,7 @@ pub fn lower_after_reg_alloc(code: &mut Code) {
 
     pad_interference(code);
 
-    let mut used_registers: HashMap<(usize, usize), RegisterSet> = HashMap::new();
+    let mut used_registers: HashMap<(usize, usize), RegisterSet> = HashMap::default();
     {
         let liveness = RegLiveness::new(code);
         for block in code.blocks() {

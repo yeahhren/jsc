@@ -1,7 +1,8 @@
 use crate::plan::{self, effect, is_leader_boundary, local_of, target_of, Plan, HINT_RNUM};
 use overture_engine::bytecode::{FuncCode, Op};
 use overture_engine::object::ClosureKind;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
+use overture_air::fx::HashMap;
 use std::rc::Rc;
 
 pub const SYM_BASE: u64 = 0x7FFF_0000_0000_0000;
@@ -124,19 +125,19 @@ impl<'a> An<'a> {
         let n = all.len();
         let mut an = An {
             all,
-            names: Names { map: HashMap::new(), list: Vec::new() },
+            names: Names { map: HashMap::default(), list: Vec::new() },
             local: plans.iter().map(|p| p.as_ref().map(|p| p.locals.iter().map(|l| if l.special { T::Any } else { T::Bot }).collect()).unwrap_or_default()).collect(),
             plans,
             param: Vec::new(),
             ret: vec![T::Bot; n],
-            field: HashMap::new(),
-            by_name: HashMap::new(),
-            by_meth: HashMap::new(),
+            field: HashMap::default(),
+            by_name: HashMap::default(),
+            by_meth: HashMap::default(),
             tracked: vec![false; n],
-            loads_g: HashMap::new(),
-            calls_g: HashMap::new(),
-            loads_m: HashMap::new(),
-            calls_m: HashMap::new(),
+            loads_g: HashMap::default(),
+            calls_g: HashMap::default(),
+            loads_m: HashMap::default(),
+            calls_m: HashMap::default(),
             esc: vec![false; n],
             changed: false,
             hints: all.iter().map(|c| vec![0u8; c.ops.len()]).collect(),
@@ -745,7 +746,7 @@ fn scan_object(an: &mut An, sh: &mut Shapes, found: &mut Found, f: usize, start:
 }
 
 fn scan_shapes(an: &mut An, sh: &mut Shapes) -> Found {
-    let mut found = Found { finals: BTreeSet::new(), sites: HashMap::new() };
+    let mut found = Found { finals: BTreeSet::new(), sites: HashMap::default() };
     for f in 0..an.all.len() {
         let code = an.all[f].clone();
         if an.plans[f].is_none() && code.kind != ClosureKind::ClassConstructor {
@@ -768,10 +769,10 @@ fn scan_shapes(an: &mut An, sh: &mut Shapes) -> Found {
 pub fn run(all: &[Rc<FuncCode>]) -> Prediction {
     let mut an = An::new(all);
     an.solve();
-    let mut sh = Shapes { ids: HashMap::new(), keys: Vec::new() };
+    let mut sh = Shapes { ids: HashMap::default(), keys: Vec::new() };
     let found = scan_shapes(&mut an, &mut sh);
     let finals: Vec<u32> = found.finals.iter().copied().collect();
-    let mut props: Vec<HashMap<usize, SitePred>> = (0..all.len()).map(|_| HashMap::new()).collect();
+    let mut props: Vec<HashMap<usize, SitePred>> = (0..all.len()).map(|_| HashMap::default()).collect();
     for ((f, pc), sp) in &found.sites {
         if let Some(sp) = sp {
             let kid = key_at(&mut an, *f, *pc);
@@ -820,7 +821,7 @@ pub fn run(all: &[Rc<FuncCode>]) -> Prediction {
     let shapes: Vec<Vec<String>> = used.iter().map(|s| sh.keys[*s as usize].iter().map(|k| an.names.get(*k).to_string()).collect()).collect();
     let funcs = (0..all.len())
         .map(|f| {
-            let mut p = FnPred { hints: std::mem::take(&mut an.hints[f]), props: HashMap::new() };
+            let mut p = FnPred { hints: std::mem::take(&mut an.hints[f]), props: HashMap::default() };
             for (pc, sp) in &props[f] {
                 p.props.insert(*pc, SitePred { shape: remap[&sp.shape], idx: sp.idx, write: sp.write });
             }

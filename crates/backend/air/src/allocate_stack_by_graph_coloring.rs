@@ -18,7 +18,8 @@ use crate::stack_allocator_stats::AirStackAllocatorStats;
 use crate::stack_coloring::{StackColoring, UnitRange};
 use crate::stack_slot::{StackSlotId, StackSlotKind};
 use crate::width::{bytes_for_width, pointer_width, Width};
-use std::collections::{BTreeSet, HashSet};
+use std::collections::BTreeSet;
+use crate::fx::HashSet;
 use std::ops::Bound;
 
 fn is_coalescable_move(code: &Code, inst: &Inst, coalesce_spill_slots: bool) -> bool {
@@ -622,7 +623,7 @@ impl InterferenceGraph for LargeIterableInterferenceGraph {
     const MAX_INDEX: usize = u16::MAX as usize;
 
     fn with_max_index(n: usize) -> Self {
-        LargeIterableInterferenceGraph { adjacency: vec![HashSet::new(); n] }
+        LargeIterableInterferenceGraph { adjacency: vec![HashSet::default(); n] }
     }
 
     fn add(&mut self, u: u32, v: u32) {
@@ -669,7 +670,7 @@ impl InterferenceGraph for LargeIterableInterferenceGraph {
     }
 
     fn may_clear(&mut self, u: u32) {
-        self.adjacency[u as usize] = HashSet::new();
+        self.adjacency[u as usize] = HashSet::default();
     }
 
     fn count_interfering_in(&self, u: u32, mask: &[u64]) -> usize {

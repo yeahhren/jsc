@@ -16,7 +16,7 @@ use crate::stackmap::ConstrainedValue;
 use crate::types::Type;
 use crate::value::*;
 use crate::PhiChildren;
-use std::collections::HashMap;
+use overture_air::fx::HashMap;
 use std::sync::Arc;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -2025,7 +2025,7 @@ pub fn reduce_strength_pass(proc: &mut Procedure, _pass: ReduceStrengthPass) -> 
         proc,
         insertion_set: InsertionSet::new(),
         root,
-        value_for_constant: HashMap::new(),
+        value_for_constant: HashMap::default(),
         block: root,
         index: 0,
         value: ValueId(0),

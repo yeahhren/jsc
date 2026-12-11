@@ -9,7 +9,7 @@ use crate::opcode::*;
 use crate::procedure::Procedure;
 use crate::types::Type;
 use crate::value::{BlockId, Value};
-use std::collections::HashSet;
+use overture_air::fx::HashSet;
 
 pub fn ensure_loop_pre_headers(proc: &mut Procedure) -> bool {
     let loops = proc.natural_loops();
@@ -63,7 +63,7 @@ fn is_reached_without_trap_barrier(proc: &Procedure, loops: &NaturalLoops, l: &N
         return true;
     }
     let mut worklist: Vec<BlockId> = Vec::new();
-    let mut seen: HashSet<BlockId> = HashSet::new();
+    let mut seen: HashSet<BlockId> = HashSet::default();
     let mut push = |p: BlockId, worklist: &mut Vec<BlockId>| -> bool {
         if loops.belongs_to(p, l) && seen.insert(p) {
             if block_barriers.contains(&p) {
@@ -118,7 +118,7 @@ pub fn hoist_loop_invariant_values(proc: &mut Procedure) -> bool {
     let backwards_dominators = proc.backwards_dominators();
 
     let mut data: Vec<LoopData> = vec![LoopData::default(); loops.num_loops()];
-    let mut block_barriers: HashSet<BlockId> = HashSet::new();
+    let mut block_barriers: HashSet<BlockId> = HashSet::default();
 
     for loop_index in (0..loops.num_loops()).rev() {
         let l = loops.loop_at(loop_index);

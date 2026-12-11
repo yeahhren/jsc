@@ -1,6 +1,6 @@
 // Ported from JavaScriptCore dfg/DFGBackwardsPropagationPhase.cpp, BSD-2-Clause, Copyright Apple Inc.
 use crate::ssa::ir::{Graph, Kind, NodeId, SpecType};
-use std::collections::HashSet;
+use overture_air::fx::HashSet;
 
 const NEEDS_NEG_ZERO: u8 = 1;
 
@@ -100,7 +100,7 @@ impl<'g> BackwardsPropagationPhase<'g> {
                 }
             }
         }
-        let mut out = HashSet::new();
+        let mut out = HashSet::default();
         for &b in &live {
             for &n in &self.g.blocks[b.idx()].insts {
                 let node = self.g.node(n);

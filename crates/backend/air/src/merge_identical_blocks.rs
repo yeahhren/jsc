@@ -5,7 +5,7 @@ use crate::code::Code;
 use crate::frame_states::FrameStates;
 use crate::opcode::Opcode;
 use crate::optimize_block_order::{can_invert_branch, invert_branch};
-use std::collections::HashMap;
+use crate::fx::HashMap;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FallThroughBlocks {
@@ -28,10 +28,10 @@ impl IdenticalBlockMerger {
         IdenticalBlockMerger {
             frame_states: None,
             candidate_keys: Vec::new(),
-            candidates: HashMap::new(),
+            candidates: HashMap::default(),
             fall_through_predecessors: Vec::new(),
             replacement_order: Vec::new(),
-            replacements: HashMap::new(),
+            replacements: HashMap::default(),
             branches_to_invert: Vec::new(),
         }
     }

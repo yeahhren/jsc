@@ -1,6 +1,6 @@
 use super::{cfi, Arch, Object, RelocKind, Sec, Sym};
 use anyhow::{bail, Result};
-use std::collections::HashMap;
+use overture_fast::fxmap::HashMap;
 
 pub const MH_MAGIC_64: u32 = 0xfeed_facf;
 pub const CPU_TYPE_X86_64: u32 = 0x0100_0007;
@@ -99,7 +99,7 @@ pub fn write(obj: &Object, platform: u32, minos: u32) -> Result<Vec<u8>> {
         at
     };
     let mut symbols = Vec::new();
-    let mut by_name: HashMap<&str, u32> = HashMap::new();
+    let mut by_name: HashMap<&str, u32> = HashMap::default();
     let mut count = 0u32;
     for (k, s) in [Sec::Text, Sec::Rdata, Sec::Data].into_iter().enumerate() {
         let n = add_str(&format!("ltmp{k}"));

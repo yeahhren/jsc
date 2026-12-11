@@ -1,7 +1,7 @@
 // Ported from JavaScriptCore dfg/DFGObjectAllocationSinkingPhase.cpp, BSD-2-Clause, Copyright Apple Inc.
 use crate::ssa::ir::{BlockId, Edge, FsId, Graph, Kind, NodeId, SpecType, Term};
 use overture_engine::fast_ic::KIND_ADD_PLAIN;
-use std::collections::{HashMap, HashSet};
+use overture_air::fx::{HashMap, HashSet};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum Site {
@@ -169,7 +169,7 @@ impl<'g> ObjectAllocationSinkingPhase<'g> {
     }
 
     fn region(&self, home: BlockId, at: BlockId, pos: usize) -> Region {
-        let mut full = HashSet::new();
+        let mut full = HashSet::default();
         let mut work: Vec<BlockId> = self.g.succs(at);
         while let Some(s) = work.pop() {
             if s == home || !full.insert(s) {
@@ -188,7 +188,7 @@ impl<'g> ObjectAllocationSinkingPhase<'g> {
             _ => return false,
         };
         let home = self.g.nodes[a.idx()].block;
-        let mut pos: HashMap<NodeId, (BlockId, usize)> = HashMap::new();
+        let mut pos: HashMap<NodeId, (BlockId, usize)> = HashMap::default();
         let live = self.g.live_blocks();
         for &b in &live {
             for (i, &n) in self.g.blocks[b.idx()].insts.iter().enumerate() {
@@ -197,7 +197,7 @@ impl<'g> ObjectAllocationSinkingPhase<'g> {
         }
         let Some(&(_, home_pos)) = pos.get(&a) else { return false };
 
-        let mut objs: HashSet<NodeId> = HashSet::new();
+        let mut objs: HashSet<NodeId> = HashSet::default();
         objs.insert(a);
         loop {
             let before = objs.len();
@@ -247,9 +247,9 @@ impl<'g> ObjectAllocationSinkingPhase<'g> {
                 }
             }
         }
-        let mut pr = Promotion { home, chain, defs: HashMap::new(), entry: HashMap::new(), undef: Edge::of(self.g.undef) };
+        let mut pr = Promotion { home, chain, defs: HashMap::default(), entry: HashMap::default(), undef: Edge::of(self.g.undef) };
 
-        let mut sites: HashMap<Site, SiteInfo> = HashMap::new();
+        let mut sites: HashMap<Site, SiteInfo> = HashMap::default();
         for &b in &live {
             let insts = self.g.blocks[b.idx()].insts.clone();
             for (i, &n) in insts.iter().enumerate() {
@@ -335,7 +335,7 @@ impl<'g> ObjectAllocationSinkingPhase<'g> {
                 return false;
             }
         }
-        let mut assign: HashMap<Site, Site> = HashMap::new();
+        let mut assign: HashMap<Site, Site> = HashMap::default();
         for (&k, s) in &sites {
             let owners: Vec<Site> = roots.iter().copied().filter(|r| regions[r].contains(s.block, s.pos)).collect();
             match owners.len() {
@@ -348,7 +348,7 @@ impl<'g> ObjectAllocationSinkingPhase<'g> {
             }
         }
 
-        let mut real_alias: HashSet<NodeId> = HashSet::new();
+        let mut real_alias: HashSet<NodeId> = HashSet::default();
         for &c in objs.iter().filter(|&&c| c != a) {
             if let Some(&r) = assign.get(&Site::Node(c)) {
                 real_alias.insert(c);
@@ -396,7 +396,7 @@ impl<'g> ObjectAllocationSinkingPhase<'g> {
             (0..n).map(|s| Edge::of(read(g, pr, b, p, s).node())).collect()
         };
 
-        let mut materialized: HashMap<Site, NodeId> = HashMap::new();
+        let mut materialized: HashMap<Site, NodeId> = HashMap::default();
         let mut root_list: Vec<Site> = roots.clone();
         root_list.sort_by_key(|r| match r {
             Site::Node(n) => (0, n.0),
@@ -420,7 +420,7 @@ impl<'g> ObjectAllocationSinkingPhase<'g> {
         }
 
         let mut map: Vec<NodeId> = (0..self.g.nodes.len()).map(|i| NodeId(i as u32)).collect();
-        let mut kill: HashSet<NodeId> = HashSet::new();
+        let mut kill: HashSet<NodeId> = HashSet::default();
         let mut phantoms: Vec<(Site, Vec<Edge>, u64)> = Vec::new();
         let mut virtual_sites: Vec<(Site, SiteInfo)> = sites.iter().filter(|(k, _)| !assign.contains_key(k)).map(|(k, s)| (*k, s.clone())).collect();
         virtual_sites.sort_by_key(|(_, s)| (s.block, s.pos));

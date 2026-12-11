@@ -6,13 +6,13 @@ use crate::phases::break_critical_edges;
 use crate::procedure::Procedure;
 use crate::types::Type;
 use crate::value::{BlockId, Value, ValueData, ValueId, VariableId};
-use std::collections::{HashMap, HashSet};
+use overture_air::fx::{HashMap, HashSet};
 
 fn fix_ssa_locally(proc: &mut Procedure, values_to_delete: &mut HashSet<ValueId>) -> bool {
-    let mut live_variables: HashSet<VariableId> = HashSet::new();
+    let mut live_variables: HashSet<VariableId> = HashSet::default();
     let mut sets: Vec<ValueId> = Vec::new();
     for block in proc.block_ids() {
-        let mut mapping: HashMap<VariableId, ValueId> = HashMap::new();
+        let mut mapping: HashMap<VariableId, ValueId> = HashMap::default();
         for v in proc.block(block).values.clone() {
             match proc.opcode(v) {
                 Get => {
@@ -55,9 +55,9 @@ fn fix_ssa_locally(proc: &mut Procedure, values_to_delete: &mut HashSet<ValueId>
 fn fix_ssa_globally(proc: &mut Procedure) {
     let dominators = proc.dominators();
     let n = proc.num_block_slots();
-    let mut upward_exposed: HashMap<VariableId, Vec<BlockId>> = HashMap::new();
+    let mut upward_exposed: HashMap<VariableId, Vec<BlockId>> = HashMap::default();
     for &block in proc.block_order() {
-        let mut defined_here: HashSet<VariableId> = HashSet::new();
+        let mut defined_here: HashSet<VariableId> = HashSet::default();
         for &v in &proc.block(block).values {
             match proc.opcode(v) {
                 Get => {
@@ -82,7 +82,7 @@ fn fix_ssa_globally(proc: &mut Procedure) {
     let mut live_worklist: Vec<BlockId> = Vec::new();
     let variables: Vec<VariableId> = proc.variables().map(|v| VariableId(v.index)).collect();
 
-    let mut def_blocks: HashMap<VariableId, Vec<BlockId>> = HashMap::new();
+    let mut def_blocks: HashMap<VariableId, Vec<BlockId>> = HashMap::default();
     for block in proc.block_ids() {
         for &v in &proc.block(block).values {
             if proc.opcode(v) == Set {
@@ -95,7 +95,7 @@ fn fix_ssa_globally(proc: &mut Procedure) {
         }
     }
 
-    let mut phis_for_block: HashMap<BlockId, Vec<(VariableId, ValueId)>> = HashMap::new();
+    let mut phis_for_block: HashMap<BlockId, Vec<(VariableId, ValueId)>> = HashMap::default();
     for &var in &variables {
         let Some(exposed) = upward_exposed.get(&var) else {
             continue;
@@ -123,7 +123,7 @@ fn fix_ssa_globally(proc: &mut Procedure) {
             }
         }
         let mut worklist: Vec<BlockId> = def_blocks.get(&var).cloned().unwrap_or_default();
-        let mut has_phi: HashSet<BlockId> = HashSet::new();
+        let mut has_phi: HashSet<BlockId> = HashSet::default();
         while let Some(block) = worklist.pop() {
             for frontier in dominators.dominance_frontier_of(block) {
                 if has_phi.contains(&frontier) {
@@ -152,7 +152,7 @@ fn fix_ssa_globally(proc: &mut Procedure) {
 
     let var_slots = variables.iter().map(|v| v.0 as usize + 1).max().unwrap_or(0);
     let mut current: Vec<Option<ValueId>> = vec![None; var_slots];
-    let mut children: HashMap<BlockId, Vec<BlockId>> = HashMap::new();
+    let mut children: HashMap<BlockId, Vec<BlockId>> = HashMap::default();
     let order = proc.blocks_in_pre_order();
     for &block in &order {
         if let Some(parent) = dominators.idom(block) {
@@ -240,8 +240,8 @@ pub fn add_variable_for_demoted_value(proc: &mut Procedure, value: ValueId) -> V
 }
 
 pub fn demote_values(proc: &mut Procedure, values: &HashSet<ValueId>) {
-    let mut map: HashMap<ValueId, VariableId> = HashMap::new();
-    let mut phi_map: HashMap<ValueId, VariableId> = HashMap::new();
+    let mut map: HashMap<ValueId, VariableId> = HashMap::default();
+    let mut phi_map: HashMap<ValueId, VariableId> = HashMap::default();
     let mut ordered: Vec<ValueId> = values.iter().copied().collect();
     ordered.sort();
     for &v in &ordered {
@@ -310,7 +310,7 @@ pub fn fix_ssa(proc: &mut Procedure) -> bool {
     if proc.variables().next().is_none() {
         return false;
     }
-    let mut values_to_delete: HashSet<ValueId> = HashSet::new();
+    let mut values_to_delete: HashSet<ValueId> = HashSet::default();
     if fix_ssa_locally(proc, &mut values_to_delete) {
         for v in proc.value_ids() {
             proc.perform_substitution(v);

@@ -1,5 +1,5 @@
 // Ported from JavaScriptCore bytecode/ExitKind.h, bytecode/ExitKind.cpp, bytecode/DFGExitProfile.h and bytecode/DFGExitProfile.cpp, BSD-2-Clause, Copyright Apple Inc.
-use std::collections::HashMap;
+use overture_air::fx::HashMap;
 use std::sync::Mutex;
 
 #[repr(u8)]
@@ -135,7 +135,7 @@ impl ExitProfile {
         assert!(site.jit_type() != ExitingJitType::ExitFromAnything);
         assert!(site.inline_kind() != ExitingInlineKind::ExitFromAnyInlineKind);
         let mut g = PROFILES.lock().unwrap_or_else(|e| e.into_inner());
-        let profile = g.get_or_insert_with(HashMap::new).entry(owner).or_default();
+        let profile = g.get_or_insert_with(HashMap::default).entry(owner).or_default();
         if overture_base::log::enabled(overture_base::log::Level::Debug, "ssa") {
             overture_base::log::debug("ssa", format_args!("exit profile {owner:#x}: adding exit site {}: {:?}", site.bytecode_index, site.kind));
         }
@@ -163,7 +163,7 @@ impl ExitProfile {
 
 #[derive(Default, Clone)]
 pub struct QueryableExitProfile {
-    frequent_exit_sites: std::collections::HashSet<FrequentExitSite>,
+    frequent_exit_sites: overture_air::fx::HashSet<FrequentExitSite>,
     by_index: HashMap<u32, Vec<ExitKind>>,
 }
 

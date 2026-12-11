@@ -4,7 +4,7 @@ use crate::{CompileOptions, Timings};
 use anyhow::{anyhow, Result};
 use cranelift_jit::{JITBuilder, JITModule};
 use cranelift_module::default_libcall_names;
-use std::collections::HashMap;
+use overture_fast::fxmap::HashMap;
 use std::hash::{Hash, Hasher};
 use std::time::Instant;
 
@@ -77,9 +77,9 @@ impl HotSession {
             isa,
             table,
             globals,
-            global_slots: HashMap::new(),
-            slots: HashMap::new(),
-            hashes: HashMap::new(),
+            global_slots: HashMap::default(),
+            slots: HashMap::default(),
+            hashes: HashMap::default(),
             layout_sig: String::new(),
             modules: vec![],
             opts,

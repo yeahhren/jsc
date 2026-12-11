@@ -1,6 +1,6 @@
 // Ported from JavaScriptCore b3/B3HeapRange.h, B3HeapSet.h, B3HeapSet.cpp and wtf/Range.h, BSD-2-Clause, Copyright Apple Inc. and Oven, Inc.
 
-use std::collections::HashMap;
+use overture_air::fx::HashMap;
 use std::fmt;
 use std::sync::Arc;
 

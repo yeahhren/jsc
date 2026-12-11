@@ -4,7 +4,7 @@ use crate::basic_block::{BlockId, FrequencyClass};
 use crate::code::Code;
 use crate::inst::Inst;
 use crate::opcode::Opcode;
-use std::collections::HashMap;
+use crate::fx::HashMap;
 
 pub const MIN_PREDECESSORS_FOR_INDEXED_LIST: usize = 64;
 
@@ -91,7 +91,7 @@ impl LargePredecessorLists {
             if is_small {
                 return None;
             }
-            let mut list = IndexedList { indices: HashMap::new(), has_duplicate_predecessor: false };
+            let mut list = IndexedList { indices: HashMap::default(), has_duplicate_predecessor: false };
             let predecessors = &code.block(block).predecessors;
             for (i, &p) in predecessors.iter().enumerate() {
                 if list.indices.contains_key(&p) {

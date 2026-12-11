@@ -6,7 +6,7 @@ use crate::code::Code;
 use crate::inst::Inst;
 use crate::stack_slot::StackSlotId;
 use crate::tmp::Tmp;
-use std::collections::HashSet;
+use crate::fx::HashSet;
 
 struct State<'a> {
     code: &'a Code,
@@ -89,7 +89,7 @@ pub fn eliminate_dead_code(code: &mut Code) -> bool {
 
     let dead_candidates_in_backward_order: Vec<(BlockId, usize)> = {
         let code: &Code = code;
-        let mut state = State { code, live_tmps: HashSet::new(), live_stack_slots: HashSet::new() };
+        let mut state = State { code, live_tmps: HashSet::default(), live_stack_slots: HashSet::default() };
         let mut backing_store: Vec<(BlockId, usize)> = Vec::new();
 
         for block_index in (0..code.size()).rev() {

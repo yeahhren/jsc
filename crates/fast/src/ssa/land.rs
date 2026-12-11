@@ -1,5 +1,5 @@
 use crate::SiteAddrs;
-use std::collections::HashMap;
+use overture_air::fx::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
@@ -24,7 +24,7 @@ struct Shared {
     pcs: Vec<usize>,
     addr: usize,
     entries: HashMap<u32, (usize, usize)>,
-    requested: std::collections::HashSet<u32>,
+    requested: overture_air::fx::HashSet<u32>,
 }
 
 static CACHE: Mutex<Option<HashMap<Key, Shared>>> = Mutex::new(None);
@@ -54,7 +54,7 @@ pub fn wanted_pcs(c: &Cell) -> Vec<usize> {
 
 pub fn publish(c: &Cell, pcs: Vec<usize>, addr: usize) {
     let mut g = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    let m = g.get_or_insert_with(HashMap::new);
+    let m = g.get_or_insert_with(HashMap::default);
     let keep = m.get(&c.key).is_some_and(|s| covers(&s.pcs, &pcs) && s.addr != 0);
     if !keep {
         let (entries, requested) = m.remove(&c.key).map(|s| (s.entries, s.requested)).unwrap_or_default();

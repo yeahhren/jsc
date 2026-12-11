@@ -715,9 +715,9 @@ pub mod frontend {
         globals: Vec<u32>,
         root: BlockId,
         entry: Option<Block>,
-        b01: std::collections::HashSet<Value>,
-        kcache: std::collections::HashMap<(u8, u64), ValueId>,
-        scache: std::collections::HashMap<(BlockId, u32, i32), ValueId>,
+        b01: overture_air::fx::HashSet<Value>,
+        kcache: overture_air::fx::HashMap<(u8, u64), ValueId>,
+        scache: overture_air::fx::HashMap<(BlockId, u32, i32), ValueId>,
     }
 
     pub(crate) fn bty(t: Type) -> BType {
@@ -750,9 +750,9 @@ pub mod frontend {
                 globals: Vec::new(),
                 root,
                 entry: None,
-                b01: std::collections::HashSet::new(),
-                kcache: std::collections::HashMap::new(),
-                scache: std::collections::HashMap::new(),
+                b01: overture_air::fx::HashSet::default(),
+                kcache: overture_air::fx::HashMap::default(),
+                scache: overture_air::fx::HashMap::default(),
             }
         }
 

@@ -10,7 +10,6 @@ use crate::masm::{Jump, MacroAssembler, RelationalCondition};
 use crate::opcode::Opcode;
 use crate::reg::{RegisterSet, IGNORE_VECTORS};
 use crate::width::{conservative_width_without_vectors, pointer_width, Bank, Width, FP, GP};
-use std::collections::HashSet;
 
 pub struct PatchCustom;
 
@@ -289,7 +288,7 @@ impl ShuffleCustom {
         if inst.args.len() % 3 != 0 {
             return false;
         }
-        let mut dsts: HashSet<Arg> = HashSet::new();
+        let mut dsts: Vec<Arg> = Vec::with_capacity(inst.args.len() / 3);
         for i in 0..inst.args.len() {
             let arg = inst.args[i];
             let mode = i % 3;
@@ -306,12 +305,17 @@ impl ShuffleCustom {
                 if !arg.is_compatible_bank(&inst.args[i + 1]) {
                     return false;
                 }
-            } else if !dsts.insert(arg) {
-                return false;
+            } else {
+                dsts.push(arg);
             }
             if arg.is_tmp() || arg.is_memory() {
                 continue;
             }
+            return false;
+        }
+        let key = |a: &Arg| a.sort_key();
+        dsts.sort_unstable_by_key(key);
+        if dsts.windows(2).any(|w| w[0] == w[1]) {
             return false;
         }
         for arg in &inst.args {
@@ -320,7 +324,8 @@ impl ShuffleCustom {
             }
             let mut ok = true;
             arg.for_each_tmp_fast_ref(|tmp| {
-                if dsts.contains(&Arg::from(tmp)) {
+                let t = Arg::from(tmp);
+                if dsts.binary_search_by_key(&key(&t), key).is_ok() {
                     ok = false;
                 }
             });

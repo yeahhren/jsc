@@ -1,7 +1,7 @@
 // Ported from JavaScriptCore b3/air/AirStackColoring.h, BSD-2-Clause, Copyright Oven, Inc.
 
 use crate::inst::Origin;
-use std::collections::HashMap;
+use crate::fx::HashMap;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct UnitRange {

@@ -1,5 +1,5 @@
 use crate::mir::*;
-use std::collections::HashSet;
+use overture_fast::fxmap::HashSet;
 
 pub struct OptConfig {
     pub inline: bool,
@@ -108,7 +108,7 @@ fn simplify_cfg(f: &mut Func) {
 }
 
 fn borrow_params(f: &mut Func) {
-    let mut defined: HashSet<V> = HashSet::new();
+    let mut defined: HashSet<V> = HashSet::default();
     for b in &f.blocks {
         for i in &b.insts {
             if let Some(d) = i.def() {

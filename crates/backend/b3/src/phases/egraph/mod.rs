@@ -3,13 +3,13 @@ mod graph;
 mod rules;
 
 use self::graph::{is_commutative, result_type, ClassId, EGraph, ENode, Op};
-use self::rules::{instantiate, search, Match, RULES};
+use self::rules::{instantiate, node_mask, root_mask, search, Match, RULES};
 use crate::opcode::*;
 use crate::origin::Origin;
 use crate::procedure::Procedure;
 use crate::types::Type;
 use crate::value::{BlockId, ValueId};
-use std::collections::{HashMap, HashSet};
+use overture_air::fx::{HashMap, HashSet};
 
 const ITERATION_LIMIT: usize = 8;
 const NODE_LIMIT: usize = 60_000;
@@ -109,14 +109,23 @@ impl Builder {
     }
 }
 
+fn root_masks() -> &'static [u128] {
+    static M: std::sync::OnceLock<Vec<u128>> = std::sync::OnceLock::new();
+    M.get_or_init(|| RULES.iter().map(|r| root_mask(&r.lhs)).collect())
+}
+
 fn saturate(graph: &mut EGraph) {
     let node_limit = (graph.node_count * NODE_GROWTH + 1_000).min(NODE_LIMIT);
     for _ in 0..ITERATION_LIMIT {
         let classes = graph.class_ids();
+        let masks: Vec<u128> = classes.iter().map(|&c| graph.class(c).nodes.iter().fold(0u128, |m, n| m | node_mask(n.op))).collect();
         let mut matches: Vec<Match> = Vec::new();
-        for rule in 0..RULES.len() {
+        for (rule, &want) in root_masks().iter().enumerate() {
             let before = matches.len();
-            for &c in &classes {
+            for (ci, &c) in classes.iter().enumerate() {
+                if masks[ci] & want == 0 {
+                    continue;
+                }
                 let used = matches.len() - before;
                 if used >= MATCH_LIMIT {
                     break;
@@ -419,11 +428,11 @@ pub fn rewrite_with_egraph(proc: &mut Procedure) -> bool {
         graph: &graph,
         pure,
         users,
-        retained: HashMap::new(),
-        avail: HashMap::new(),
+        retained: HashMap::default(),
+        avail: HashMap::default(),
         undo: Vec::new(),
-        memo: HashMap::new(),
-        in_progress: HashSet::new(),
+        memo: HashMap::default(),
+        in_progress: HashSet::default(),
         steps: 0,
         emitted: Vec::new(),
         changed: false,

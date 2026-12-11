@@ -1,6 +1,6 @@
 // Ported from JavaScriptCore dfg/DFGIntegerCheckCombiningPhase.cpp, BSD-2-Clause, Copyright Apple Inc.
 use crate::ssa::ir::{BlockId, Graph, Kind, NodeId, SpecType};
-use std::collections::{HashMap, HashSet};
+use overture_air::fx::{HashMap, HashSet};
 
 #[derive(Clone, Copy)]
 struct RangeKeyAndAddend {
@@ -68,7 +68,7 @@ impl<'g> IntegerCheckCombiningPhase<'g> {
     }
 
     fn run(&self) -> HashSet<NodeId> {
-        let mut ranges: HashMap<NodeId, Vec<RangeKeyAndAddend>> = HashMap::new();
+        let mut ranges: HashMap<NodeId, Vec<RangeKeyAndAddend>> = HashMap::default();
         for b in self.g.rpo() {
             for (index, &n) in self.g.blocks[b.idx()].insts.iter().enumerate() {
                 if let Some((source, addend)) = self.range_key_and_addend(n) {
@@ -76,7 +76,7 @@ impl<'g> IntegerCheckCombiningPhase<'g> {
                 }
             }
         }
-        let mut unchecked = HashSet::new();
+        let mut unchecked = HashSet::default();
         for list in ranges.values() {
             if list.len() < 2 {
                 continue;

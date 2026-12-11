@@ -280,9 +280,9 @@ pub fn run_steps(proc: &mut Procedure, mut observer: Option<&mut dyn FnMut(&Proc
         if !did_run_step {
             continue;
         }
-        state.pending_cleanups = (step.run)(proc, &mut state);
+        state.pending_cleanups = overture_air::timing::time(step.name, || (step.run)(proc, &mut state));
         if !state.pending_cleanups.is_empty() {
-            run_cleanups(proc, &mut state);
+            overture_air::timing::time("cleanups", || run_cleanups(proc, &mut state));
         }
         if let Some(observer) = observer.as_mut() {
             observer(proc, step.name);

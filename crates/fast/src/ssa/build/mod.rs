@@ -5,7 +5,7 @@ use crate::SiteAddrs;
 use overture_engine::bytecode::{FuncCode, Op};
 use overture_engine::object::ClosureKind;
 use overture_engine::value::{EMPTY_BITS, NULL_BITS, TAG_SHIFT, T_BOOL, UNDEFINED_BITS};
-use std::collections::{HashMap, HashSet};
+use overture_air::fx::{HashMap, HashSet};
 
 pub struct Builder<'a> {
     code: &'a FuncCode,
@@ -24,7 +24,7 @@ pub struct Builder<'a> {
     pending: Vec<usize>,
     shapes: HashMap<NodeId, (u64, bool, NodeId)>,
     env_cells: HashMap<u32, (Edge, usize, usize)>,
-    env_num: std::collections::HashSet<(NodeId, u32, u32)>,
+    env_num: overture_air::fx::HashSet<(NodeId, u32, u32)>,
     fields: HashMap<(NodeId, u32), NodeId>,
     inline_props: bool,
     props_base: bool,
@@ -174,24 +174,24 @@ pub fn build(code: &FuncCode, plan: &Plan, sites: &SiteAddrs, osr: Option<usize>
         plan,
         sites,
         g,
-        blocks: HashMap::new(),
+        blocks: HashMap::default(),
         cur: entry,
         locals: Vec::new(),
         stack: Vec::new(),
         nl: plan.locals.len(),
         force: overture_base::options().ssa_force_exit > 0,
-        consts: HashMap::new(),
-        args: HashMap::new(),
+        consts: HashMap::default(),
+        args: HashMap::default(),
         rank,
         pending: Vec::new(),
-        shapes: HashMap::new(),
-        env_cells: HashMap::new(),
-        env_num: std::collections::HashSet::new(),
-        fields: HashMap::new(),
+        shapes: HashMap::default(),
+        env_cells: HashMap::default(),
+        env_num: overture_air::fx::HashSet::default(),
+        fields: HashMap::default(),
         inline_props: overture_base::options().ssa_spec && crate::layout().is_some(),
         props_base: overture_base::options().ssa_spec && crate::layout().is_some(),
         spec: overture_base::options().ssa_spec,
-        nospec_locals: HashSet::new(),
+        nospec_locals: HashSet::default(),
         live: if overture_base::options().ssa_live { live_in(code, plan) } else { Vec::new() },
         exits,
     };
@@ -419,7 +419,7 @@ impl<'a> Builder<'a> {
     fn drain(&mut self) -> R<()> {
         let plan = self.plan;
         let n = self.code.ops.len();
-        let mut done = std::collections::HashSet::new();
+        let mut done = overture_air::fx::HashSet::default();
         while let Some(s) = self.pending.pop() {
             if !done.insert(s) {
                 continue;

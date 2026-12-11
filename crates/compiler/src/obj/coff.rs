@@ -1,6 +1,6 @@
 use super::{align, Arch, Object, RelocKind, Sec, Sym};
 use anyhow::{bail, Result};
-use std::collections::HashMap;
+use overture_fast::fxmap::HashMap;
 
 const MACHINE_AMD64: u16 = 0x8664;
 const REL_ADDR64: u16 = 0x0001;
@@ -32,7 +32,7 @@ struct Symbols {
 
 impl Symbols {
     fn new() -> Self {
-        Symbols { table: Vec::new(), strings: Vec::new(), count: 0, by_name: HashMap::new() }
+        Symbols { table: Vec::new(), strings: Vec::new(), count: 0, by_name: HashMap::default() }
     }
 
     fn name(&mut self, name: &str) -> [u8; 8] {

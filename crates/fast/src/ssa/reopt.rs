@@ -1,7 +1,7 @@
 // Ported from JavaScriptCore bytecode/CodeBlock.cpp, bytecode/ExecutionCounter.cpp, dfg/DFGOSRExitCompilerCommon.cpp and dfg/DFGOperations.cpp, BSD-2-Clause, Copyright Apple Inc.
 use super::exit_profile::{exit_kind_may_jettison, ExitKind, ExitProfile, ExitingInlineKind, ExitingJitType, FrequentExitSite};
 use overture_engine::bytecode::FuncCode;
-use std::collections::HashMap;
+use overture_air::fx::HashMap;
 use std::sync::Mutex;
 
 #[derive(Clone, Copy)]
@@ -266,7 +266,7 @@ static ENTRIES: Mutex<Option<HashMap<usize, usize>>> = Mutex::new(None);
 
 fn with_baseline<R>(owner: usize, f: impl FnOnce(&mut BaselineCodeBlock) -> R) -> R {
     let mut g = BASELINES.lock().unwrap_or_else(|e| e.into_inner());
-    let b = g.get_or_insert_with(HashMap::new).entry(owner).or_insert_with(|| BaselineCodeBlock {
+    let b = g.get_or_insert_with(HashMap::default).entry(owner).or_insert_with(|| BaselineCodeBlock {
         bytecode_cost: unsafe { (*(owner as *const FuncCode)).ops.len() },
         ..Default::default()
     });
@@ -282,7 +282,7 @@ fn name_of(owner: usize) -> String {
 }
 
 pub fn did_compile(entry: usize, ocb: *mut OptimizedCodeBlock) {
-    ENTRIES.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(entry, ocb as usize);
+    ENTRIES.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::default).insert(entry, ocb as usize);
 }
 
 pub fn take_ocb(entry: usize) -> usize {

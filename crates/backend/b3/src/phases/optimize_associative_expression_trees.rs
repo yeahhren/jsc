@@ -5,7 +5,7 @@ use crate::opcode::*;
 use crate::procedure::Procedure;
 use crate::types::Type;
 use crate::value::{BlockId, ValueId};
-use std::collections::{HashMap, HashSet};
+use overture_air::fx::{HashMap, HashSet};
 
 fn neutral_element(op: Opcode) -> i64 {
     match op {
@@ -135,8 +135,8 @@ fn optimize_rooted_tree(proc: &mut Procedure, root: ValueId, insertion_set: &mut
                 None
             }
         };
-        let mut shl_indices: HashMap<ValueId, Vec<usize>> = HashMap::new();
-        let mut zshr_indices: HashMap<ValueId, Vec<usize>> = HashMap::new();
+        let mut shl_indices: HashMap<ValueId, Vec<usize>> = HashMap::default();
+        let mut zshr_indices: HashMap<ValueId, Vec<usize>> = HashMap::default();
         let mut shl_bases: Vec<ValueId> = Vec::new();
         for (i, &leaf) in leaves.iter().enumerate() {
             if let Some(base) = shift_info(proc, leaf, Shl) {
@@ -259,8 +259,8 @@ pub fn optimize_associative_expression_trees(proc: &mut Procedure) -> bool {
     }
     proc.reset_value_owners();
     let mut use_counts = vec![0u32; proc.num_value_slots()];
-    let mut roots: HashSet<ValueId> = HashSet::new();
-    let mut root_owners: HashSet<BlockId> = HashSet::new();
+    let mut roots: HashSet<ValueId> = HashSet::default();
+    let mut root_owners: HashSet<BlockId> = HashSet::default();
     for &block in &blocks {
         for &value in &proc.block(block).values {
             let value_op = proc.opcode(value);

@@ -16,7 +16,7 @@ pub fn generate_to_air(proc: &mut Procedure, code: &mut Code) -> bool {
         eprintln!("{proc}");
     }
     let _scope = CurrentCodeScope::new(code);
-    lower_to_air(proc, code);
+    overture_air::timing::time("lowerToAir", || lower_to_air(proc, code));
     true
 }
 
@@ -32,7 +32,7 @@ pub fn prepare_for_generation(proc: &mut Procedure, options: &PipelineOptions) -
 
 pub fn generate(code: &mut Code, jit: &mut dyn MacroAssembler) {
     let _scope = CurrentCodeScope::new(code);
-    overture_air::generate::generate(code, jit);
+    overture_air::timing::time("airGenerate", || overture_air::generate::generate(code, jit));
 }
 
 pub fn compile(proc: &mut Procedure, options: &PipelineOptions, jit: &mut dyn MacroAssembler) -> Option<Code> {

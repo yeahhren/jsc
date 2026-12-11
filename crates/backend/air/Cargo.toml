@@ -8,4 +8,5 @@ license.workspace = true
 name = "overture_air"
 
 [dependencies]
+rustc-hash = "2.1.4"
 overture-assembler = { path = "../assembler" }

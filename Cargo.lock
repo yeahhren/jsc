@@ -2639,6 +2639,7 @@ name = "overture-air"
 version = "0.1.0"
 dependencies = [
  "overture-assembler",
+ "rustc-hash",
 ]
 
 [[package]]

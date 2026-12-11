@@ -305,6 +305,21 @@ pub struct Match {
     pub subst: Subst,
 }
 
+pub fn node_mask(op: Op) -> u128 {
+    match op {
+        Op::Pure(o) => 1u128 << (o as u8 as u32 & 127),
+        _ => 0,
+    }
+}
+
+pub fn root_mask(p: &P) -> u128 {
+    match *p {
+        P::Op(op, _) => 1u128 << (op as u8 as u32 & 127),
+        P::Cmp(..) => (0..crate::opcode::NUMBER_OF_OPCODES).filter(|&i| is_compare(crate::opcode::opcode_from_index(i))).fold(0u128, |m, i| m | (1u128 << (i as u32 & 127))),
+        _ => u128::MAX,
+    }
+}
+
 pub fn search(graph: &EGraph, rule: usize, class: ClassId, limit: usize, out: &mut Vec<Match>) {
     let mut found = Vec::new();
     let subst = Subst { root_ty: Some(graph.ty(class)), ..Subst::default() };

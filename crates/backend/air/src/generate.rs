@@ -61,8 +61,14 @@ fn begin(code: &mut Code, options: &PipelineOptions) {
     }
 }
 
+#[track_caller]
 fn run_phase(code: &mut Code, options: &PipelineOptions, phase: impl FnOnce(&mut Code)) {
-    phase(code);
+    if crate::timing::enabled() {
+        let line = std::panic::Location::caller().line();
+        crate::timing::time(&format!("air:{line}"), || phase(code));
+    } else {
+        phase(code);
+    }
     if options.validate_each_phase {
         validate(code);
     }

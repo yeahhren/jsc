@@ -113,7 +113,7 @@ pub fn native_object(root: &Rc<FuncCode>, image: &[u8], inline_targets: &[Vec<us
         }
     }
     let sizes = overture_base::options().dumps("sizes");
-    let mut kinds: std::collections::HashMap<cranelift_module::FuncId, (usize, u8)> = std::collections::HashMap::new();
+    let mut kinds: overture_fast::fxmap::HashMap<cranelift_module::FuncId, (usize, u8)> = overture_fast::fxmap::HashMap::default();
     phase("arity", &mut tp);
     let compact: Vec<bool> = (0..all.len()).map(|i| cold.get(i).copied().unwrap_or(false)).collect();
     let _ = module.declare_data(overture_engine::inline_alloc::SYMBOL, Linkage::Import, true, false);
@@ -670,7 +670,7 @@ fn emit_job<M: Module>(
     module: &mut M,
     ctx: &mut Context,
     fbc: &mut FunctionBuilderContext,
-    helpers: &std::collections::HashMap<&'static str, cranelift_module::FuncId>,
+    helpers: &overture_fast::fxmap::HashMap<&'static str, cranelift_module::FuncId>,
     code: &FuncCode,
     job: &Job,
     pred: Option<Rc<crate::fast::predict::FnPred>>,
@@ -827,7 +827,7 @@ fn compact_set(all: &[Rc<FuncCode>]) -> (Vec<bool>, Vec<bool>) {
     let own = |c: &FuncCode| Rc::ptr_eq(&c.source, &root.source) || c.source.len() == root.source.len();
     let mut region: Vec<Option<usize>> = vec![None; n];
     let mut wrapper = vec![false; n];
-    let mut first: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
+    let mut first: overture_fast::fxmap::HashMap<usize, usize> = overture_fast::fxmap::HashMap::default();
     for (i, c) in all.iter().enumerate() {
         if !own(c) {
             continue;

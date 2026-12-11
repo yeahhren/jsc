@@ -6,7 +6,7 @@ use crate::inst::{Inst, Origin};
 use crate::opcode::{is_valid_form_static, Opcode};
 use crate::tmp::Tmp;
 use crate::width::{conservative_width, conservative_width_without_vectors, pointer_width, Bank, Width, FP, GP};
-use std::collections::HashMap;
+use crate::fx::HashMap;
 
 pub fn move_for(bank: Bank, width: Width) -> Opcode {
     match width {
@@ -134,7 +134,7 @@ struct OrderedArgMap<V> {
 
 impl<V> OrderedArgMap<V> {
     fn new() -> Self {
-        OrderedArgMap { keys: Vec::new(), map: HashMap::new() }
+        OrderedArgMap { keys: Vec::new(), map: HashMap::default() }
     }
 
     fn entry_or_insert(&mut self, key: Arg, value: impl FnOnce() -> V) -> &mut V {
@@ -276,7 +276,7 @@ pub fn emit_shuffle(code: &mut Code, mut pairs: Vec<ShufflePair>, scratches: [Ar
             debug_assert!(!shifts.contains(&original_src));
 
             let mut worklist: Vec<Arg> = vec![original_src];
-            let mut seen: std::collections::HashSet<Arg> = std::collections::HashSet::new();
+            let mut seen: std::collections::HashSet<Arg> = std::collections::HashSet::default();
             seen.insert(original_src);
             while let Some(src) = worklist.pop() {
                 match mapping.take(&src) {
@@ -318,7 +318,7 @@ pub fn emit_shuffle(code: &mut Code, mut pairs: Vec<ShufflePair>, scratches: [Ar
                 if ok {
                     rotate.loop_ = std::mem::take(&mut current_pairs);
                 } else {
-                    let mut dst_mapping: HashMap<Arg, ShufflePair> = HashMap::new();
+                    let mut dst_mapping: HashMap<Arg, ShufflePair> = HashMap::default();
                     for pair in &current_pairs {
                         dst_mapping.entry(pair.dst()).or_insert(*pair);
                     }

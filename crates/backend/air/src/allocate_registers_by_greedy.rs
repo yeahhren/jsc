@@ -17,7 +17,6 @@ mod greedy {
     use crate::ensure_dedicated_loop_entry_exit_blocks::ensure_dedicated_loop_entry_exit_blocks;
     use crate::fix_spills_after_terminals::fix_spills_after_terminals;
     use crate::form_traits::{admits_stack_only_in_extended_form, is_extended_form, Mentions, FORM_BANK_SHIFT, FORM_ROLE_SHIFT, FORM_TRAITS, FORM_WIDTH_SHIFT};
-    use crate::inst::decode_form_width;
     use crate::insertion_set::{BlockInsertionSet, InsertionSet};
     use crate::liveness::Liveness;
     use crate::masm::V128;
@@ -43,7 +42,8 @@ mod greedy {
     use crate::tmp::Tmp;
     use crate::width::{bytes_for_width, conservative_width, Bank, Width, FP, GP, NUM_BANKS};
     use std::cmp::Ordering;
-    use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
+    use std::collections::{BTreeMap, BinaryHeap};
+    use crate::fx::{HashMap, HashSet};
 
     macro_rules! cost_type {
         ($name:ident) => {
@@ -1948,7 +1948,7 @@ mod greedy {
                 gp_indices_end: 0,
                 number_of_linear_indices: 0,
                 small_constant_defs: Vec::new(),
-                remat_defs: HashMap::new(),
+                remat_defs: HashMap::default(),
                 block_ends: Vec::new(),
                 exposed_uses: Vec::new(),
                 defs_in_blocks: Vec::new(),
@@ -1965,7 +1965,7 @@ mod greedy {
                 mentions_in_large_insts: Vec::new(),
                 further_mentions_in_large_insts: Vec::new(),
                 gp_use_def_lists_end: 0,
-                new_tmp_use_def_lists: HashMap::new(),
+                new_tmp_use_def_lists: HashMap::default(),
                 newly_spilled_tmps: Vec::new(),
                 representatives: Vec::new(),
                 around_clobbers_metadata: vec![AroundClobbersSplitMetadata::default()],
@@ -1978,7 +1978,7 @@ mod greedy {
                 blocks_visited_to_pass_tmps_on_stack: 0,
                 borders_of_cycles: Vec::new(),
                 costs_of_spill: [Vec::new(), Vec::new()],
-                frequency_if_spilled_in_cycle: HashMap::new(),
+                frequency_if_spilled_in_cycle: HashMap::default(),
                 spill_slot_table: vec![None],
                 occupancy: RegisterOccupancy::new(),
                 visited: GenerationalSet::default(),
@@ -4402,7 +4402,7 @@ mod greedy {
                 }
                 a.tmp1.tmp_index_for_bank(bank).cmp(&b.tmp1.tmp_index_for_bank(bank))
             });
-            let mut interfering_groups: HashSet<(GroupIndex, GroupIndex)> = HashSet::new();
+            let mut interfering_groups: HashSet<(GroupIndex, GroupIndex)> = HashSet::default();
             for mv in &moves {
                 let group_index0 = tmp_to_group.get(mv.tmp0);
                 let group_index1 = tmp_to_group.get(mv.tmp1);
@@ -5984,7 +5984,7 @@ mod greedy {
                 }
             }
 
-            let mut blocks_on_edges: HashMap<(u32, u32), BlockId> = HashMap::new();
+            let mut blocks_on_edges: HashMap<(u32, u32), BlockId> = HashMap::default();
             let root = self.code.at(0).unwrap();
             let mut place = |this: &mut Self, entry: MoveOnEdge, phase_at_tail: InsertionPhase, phase_at_head: InsertionPhase| {
                 let MoveOnEdge { from, to, mv } = entry;
@@ -7569,6 +7569,10 @@ mod greedy {
                             let value = self.use_counts.gp_constant(tmp_index);
                             let old_arg = inst.args[arg_index];
                             inst.args[arg_index] = if Arg::is_valid_imm_form(value) { Arg::imm(value) } else { Arg::big_imm(value) };
+                            if inst.kind.opcode == Opcode::Shuffle && arg_index % 3 == 0 {
+                                self.stats[bank as usize].counters.num_rematerialize_const += 1;
+                                continue;
+                            }
                             let kinds: Vec<ArgKind> = inst.args.iter().map(|a| a.kind()).collect();
                             let is_in_extended_form = (kinds.len() == 2 || kinds.len() == 3) && is_extended_form(inst.kind.opcode, &kinds);
                             if inst.is_valid_form(features) && (self.uses_extended_forms || !is_in_extended_form) {
@@ -7778,7 +7782,7 @@ mod greedy {
                 self.insert_split_intra_block_fixup_code(i);
             }
             if self.split_policy.splits_around_loops {
-                let mut loop_tmp_to_metadata_index: HashMap<Tmp, usize> = HashMap::new();
+                let mut loop_tmp_to_metadata_index: HashMap<Tmp, usize> = HashMap::default();
                 for (index, metadata) in self.around_loop_metadata.iter().enumerate() {
                     loop_tmp_to_metadata_index.entry(metadata.loop_tmp).or_insert(index);
                 }
@@ -7991,7 +7995,7 @@ mod greedy {
                     push(entry_fixups, pred, ShufflePair::new(non_loop_arg, loop_arg, width));
                 }
             }
-            let mut visited_exit_successors: HashSet<BlockId> = HashSet::new();
+            let mut visited_exit_successors: HashSet<BlockId> = HashSet::default();
             for i in 0..natural_loop.size() {
                 let loop_block = natural_loop.at(i);
                 if !loop_live_range.contains(self.position_of_tail(loop_block)) {
@@ -8176,7 +8180,7 @@ mod greedy {
                 }
             }
         }
-        let mut came_in: HashMap<Tmp, Reg> = HashMap::new();
+        let mut came_in: HashMap<Tmp, Reg> = HashMap::default();
         let is_move = |inst: &Inst| (inst.kind.opcode == Opcode::Move || inst.kind.opcode == Opcode::MoveDouble) && inst.args.len() == 2;
         for block in code.blocks() {
             if !fast_blocks.saw(block) {

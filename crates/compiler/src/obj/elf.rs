@@ -1,6 +1,6 @@
 use super::{cfi, Arch, Object, RelocKind, Sec, Sym};
 use anyhow::{bail, Result};
-use std::collections::HashMap;
+use overture_fast::fxmap::HashMap;
 
 pub const EM_X86_64: u16 = 62;
 pub const EM_AARCH64: u16 = 183;
@@ -140,7 +140,7 @@ pub fn write(obj: &Object) -> Result<Vec<u8>> {
         sym(&mut syms, 0, STB_LOCAL, STT_SECTION, idx, 0, 0);
     }
     let mut count = 4u32;
-    let mut by_name: HashMap<&str, u32> = HashMap::new();
+    let mut by_name: HashMap<&str, u32> = HashMap::default();
     for (i, f) in obj.funcs.iter().enumerate().filter(|(_, f)| !f.global) {
         let n = strtab.add(&f.name);
         sym(&mut syms, n, STB_LOCAL, STT_FUNC, TEXT, lay.starts[i] as u64, f.code.len() as u64);

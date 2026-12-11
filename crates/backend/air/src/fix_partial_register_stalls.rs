@@ -9,7 +9,7 @@ use crate::opcode::Opcode;
 use crate::reg::{Reg, RegisterSet, IGNORE_VECTORS, NUMBER_OF_FPRS};
 use crate::tmp::Tmp;
 use crate::width::Width;
-use std::collections::HashSet;
+use crate::fx::HashSet;
 
 fn has_partial_xmm_reg_update(inst: &Inst) -> bool {
     use Opcode::*;
@@ -110,7 +110,7 @@ pub fn fix_partial_register_stalls(code: &mut Code) {
         return;
     }
     let mut last_def_distance = vec![FPDefDistance::default(); code.size()];
-    let mut dirty: HashSet<usize> = HashSet::new();
+    let mut dirty: HashSet<usize> = HashSet::default();
     for &b in &blocks {
         let block = code.block(b);
         let mut local = FPDefDistance::default();

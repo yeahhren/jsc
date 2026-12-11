@@ -15,7 +15,7 @@ pub(super) struct ExitState {
     pub cell: Arc<AtomicUsize>,
     pub pcs: Vec<usize>,
     pub count: usize,
-    pub i32s: std::collections::HashSet<Value>,
+    pub i32s: overture_air::fx::HashSet<Value>,
 }
 
 impl Default for ExitState {

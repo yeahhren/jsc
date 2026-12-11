@@ -134,7 +134,7 @@ impl Object {
     }
 
     pub fn add_b3(&mut self, name: &str, code: ObjCode) -> Result<()> {
-        let mut blobs = std::collections::HashMap::new();
+        let mut blobs = overture_fast::fxmap::HashMap::default();
         for (idx, bytes) in code.data {
             blobs.entry(idx).or_insert_with(|| {
                 self.rdata.push(Blob { bytes, align: 16 });
@@ -222,7 +222,7 @@ impl Object {
 
     pub(crate) fn undefined(&self) -> Vec<&str> {
         let mut out: Vec<&str> = Vec::new();
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = overture_fast::fxmap::HashSet::default();
         for f in &self.funcs {
             for r in &f.relocs {
                 if let Target::Symbol(n) = &r.target {

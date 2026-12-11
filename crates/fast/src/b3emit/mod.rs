@@ -7,7 +7,7 @@ use crate::b3emit::cl::ir::{
 use crate::b3emit::cl::isa::CallConv;
 use crate::b3emit::cl::frontend::{FunctionBuilder, Variable};
 use overture_engine::bytecode::{FuncCode, Op};
-use std::collections::HashMap;
+use overture_air::fx::HashMap;
 
 mod alloc;
 mod envalloc;
@@ -185,10 +185,10 @@ pub struct Emitter<'a, 'b> {
     osr_ss: Option<StackSlot>,
     osr_list: Vec<usize>,
     known: HashMap<usize, (u64, Value)>,
-    wchk: std::collections::HashSet<usize>,
+    wchk: overture_air::fx::HashSet<usize>,
     fwd: HashMap<(usize, u32), Fwd>,
-    tdz_ok: std::collections::HashSet<usize>,
-    clean: std::collections::HashSet<usize>,
+    tdz_ok: overture_air::fx::HashSet<usize>,
+    clean: overture_air::fx::HashSet<usize>,
     pub(super) hof_skip: Option<u32>,
     skip_to: Option<usize>,
     fused_join: Option<usize>,
@@ -234,7 +234,7 @@ pub struct Emitter<'a, 'b> {
     hmemo: HashMap<(usize, u32), hoist::HasMemo>,
     loop_latch: HashMap<usize, usize>,
     elem_ref: Option<usize>,
-    memo_ready: std::collections::HashSet<usize>,
+    memo_ready: overture_air::fx::HashSet<usize>,
     math_shapes: Vec<u64>,
     fcache: HashMap<(usize, Vec<u16>), FieldMemo>,
     evc: HashMap<(u32, u32, u32), (Variable, Variable, Variable)>,
@@ -251,7 +251,7 @@ pub struct Emitter<'a, 'b> {
     tjoin: HashMap<usize, (ir::Block, Value, u8)>,
     jump_preds: Vec<u32>,
     jfwd: Vec<bool>,
-    tgen: std::collections::HashSet<usize>,
+    tgen: overture_air::fx::HashSet<usize>,
     no_tjoin: bool,
     ret_idx: Option<usize>,
     resumable: bool,
@@ -378,7 +378,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             budget,
             ctx_ss,
             cc: CallConv::SystemV,
-            blocks: HashMap::new(),
+            blocks: HashMap::default(),
             unwind,
             unwind_exit: unwind,
             pads: Vec::new(),
@@ -392,7 +392,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             prof_site: None,
             inline_codes: None,
             fb: None,
-            accs: HashMap::new(),
+            accs: HashMap::default(),
             tier2: false,
             compact: false,
             compact_mask: None,
@@ -405,19 +405,19 @@ impl<'a, 'b> Emitter<'a, 'b> {
             osr_xfer: dummy,
             osr_ss,
             osr_list,
-            known: HashMap::new(),
-            wchk: std::collections::HashSet::new(),
-            fwd: HashMap::new(),
-            tdz_ok: std::collections::HashSet::new(),
-            clean: std::collections::HashSet::new(),
+            known: HashMap::default(),
+            wchk: overture_air::fx::HashSet::default(),
+            fwd: HashMap::default(),
+            tdz_ok: overture_air::fx::HashSet::default(),
+            clean: overture_air::fx::HashSet::default(),
             hof_skip: None,
             skip_to: None,
             fused_join: None,
             math_fused: None,
             cold: 0,
             env_ovr: None,
-            ovr_vars: HashMap::new(),
-            hold_slots: HashMap::new(),
+            ovr_vars: HashMap::default(),
+            hold_slots: HashMap::default(),
             ctx_code: None,
             osr_map: None,
             layout: None,
@@ -425,7 +425,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             skip: None,
             env_mode: plan.env_mode,
             cur_env,
-            try_env: HashMap::new(),
+            try_env: HashMap::default(),
             synth: None,
             landing: None,
             land_cell: None,
@@ -437,28 +437,28 @@ impl<'a, 'b> Emitter<'a, 'b> {
             ivar: Vec::new(),
             has_ints: false,
             in_select: false,
-            gmap: HashMap::new(),
-            fmap: HashMap::new(),
-            fpads: HashMap::new(),
+            gmap: HashMap::default(),
+            fmap: HashMap::default(),
+            fpads: HashMap::default(),
             da: Vec::new(),
             cur_pc: 0,
-            memo: HashMap::new(),
+            memo: HashMap::default(),
             flag_site: None,
             bails: 0,
             inline_refs: Vec::new(),
-            lenmemo: HashMap::new(),
-            objmemo: HashMap::new(),
-            cgmemo: HashMap::new(),
-            mathmemo: HashMap::new(),
-            elmemo: HashMap::new(),
-            pmemo: HashMap::new(),
-            hmemo: HashMap::new(),
-            loop_latch: HashMap::new(),
+            lenmemo: HashMap::default(),
+            objmemo: HashMap::default(),
+            cgmemo: HashMap::default(),
+            mathmemo: HashMap::default(),
+            elmemo: HashMap::default(),
+            pmemo: HashMap::default(),
+            hmemo: HashMap::default(),
+            loop_latch: HashMap::default(),
             elem_ref: None,
-            memo_ready: std::collections::HashSet::new(),
+            memo_ready: overture_air::fx::HashSet::default(),
             math_shapes: Vec::new(),
-            fcache: HashMap::new(),
-            evc: HashMap::new(),
+            fcache: HashMap::default(),
+            evc: HashMap::default(),
             evkey: None,
             undef_at: None,
             cur_ref: None,
@@ -469,7 +469,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             pure_self: None,
             pure_target: None,
             pure_fail: false,
-            tjoin: HashMap::new(),
+            tjoin: HashMap::default(),
             jump_preds: Vec::new(),
             jfwd: Vec::new(),
             tgen: Default::default(),
@@ -481,8 +481,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
             tries: Vec::new(),
             pads_done: Vec::new(),
             gpads: Vec::new(),
-            dloop: HashMap::new(),
-            forin_vars: HashMap::new(),
+            dloop: HashMap::default(),
+            forin_vars: HashMap::default(),
             co_spill,
             exits: exits::ExitState::default(),
             regs: regs::Hints::default(),
@@ -607,7 +607,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let n = self.code.ops.len();
         let entry = self.blk();
         self.b.append_block_params_for_function_params(entry);
-        let mut smap = HashMap::new();
+        let mut smap = HashMap::default();
         for pc in 0..n {
             if self.plan.leaders[pc] && self.plan.depth[pc] >= 0 {
                 let sb = self.blk();
@@ -1887,7 +1887,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let entry = self.blk();
         self.b.append_block_params_for_function_params(entry);
         let spec_on = self.plan.spec && self.landing.is_none();
-        let mut smap = HashMap::new();
+        let mut smap = HashMap::default();
         for pc in 0..n {
             if self.plan.leaders[pc] && self.plan.depth[pc] >= 0 {
                 let blk = self.blk();

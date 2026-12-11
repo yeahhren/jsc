@@ -78,8 +78,8 @@ fn transfer(g: &Graph, n: NodeId) -> SpecType {
     }
 }
 
-fn incoming(g: &Graph) -> std::collections::HashMap<NodeId, Vec<NodeId>> {
-    let mut m: std::collections::HashMap<NodeId, Vec<NodeId>> = std::collections::HashMap::new();
+fn incoming(g: &Graph) -> overture_air::fx::HashMap<NodeId, Vec<NodeId>> {
+    let mut m: overture_air::fx::HashMap<NodeId, Vec<NodeId>> = overture_air::fx::HashMap::default();
     for b in g.live_blocks() {
         for t in g.blocks[b.idx()].term.targets() {
             let ps = &g.blocks[t.block.idx()].params;
@@ -93,7 +93,7 @@ fn incoming(g: &Graph) -> std::collections::HashMap<NodeId, Vec<NodeId>> {
     m
 }
 
-fn unbounded(g: &Graph, inc: &std::collections::HashMap<NodeId, Vec<NodeId>>, n: NodeId) -> bool {
+fn unbounded(g: &Graph, inc: &overture_air::fx::HashMap<NodeId, Vec<NodeId>>, n: NodeId) -> bool {
     let node = g.node(n);
     let Kind::NumBinop(c) = node.kind else { return false };
     for (i, e) in node.kids.iter().enumerate() {
@@ -108,7 +108,7 @@ fn unbounded(g: &Graph, inc: &std::collections::HashMap<NodeId, Vec<NodeId>>, n:
     false
 }
 
-fn wants_int(g: &Graph, inc: &std::collections::HashMap<NodeId, Vec<NodeId>>) -> Vec<bool> {
+fn wants_int(g: &Graph, inc: &overture_air::fx::HashMap<NodeId, Vec<NodeId>>) -> Vec<bool> {
     let mut want = vec![false; g.nodes.len()];
     let mut work = Vec::new();
     for b in g.live_blocks() {
@@ -166,8 +166,8 @@ fn integral(g: &Graph, n: NodeId) -> bool {
     !t.is_none() && t.within(SpecType::INTEGRAL)
 }
 
-pub fn bounded_steps(g: &Graph) -> std::collections::HashSet<NodeId> {
-    let mut out = std::collections::HashSet::new();
+pub fn bounded_steps(g: &Graph) -> overture_air::fx::HashSet<NodeId> {
+    let mut out = overture_air::fx::HashSet::default();
     let (_, idom) = g.idom();
     let mut facts: Vec<(BlockId, NodeId, u8)> = Vec::new();
     for h in g.live_blocks() {

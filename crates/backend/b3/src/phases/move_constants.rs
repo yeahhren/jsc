@@ -6,7 +6,7 @@ use crate::opcode::*;
 use crate::phases::legalize_memory_offsets::{is_legal_offset_for_width, is_x86};
 use crate::procedure::Procedure;
 use crate::value::{BlockId, Value, ValueId, ValueKey};
-use std::collections::{HashMap, HashSet};
+use overture_air::fx::{HashMap, HashSet};
 
 struct ConstantUse {
     block: BlockId,
@@ -65,7 +65,7 @@ impl<'a> MoveConstants<'a> {
     fn hoist_constants(&mut self, filter: &dyn Fn(&Value) -> bool) {
         let proc = &mut *self.proc;
         let dominators = proc.dominators();
-        let mut value_for_constant: HashMap<ValueKey, ValueId> = HashMap::new();
+        let mut value_for_constant: HashMap<ValueKey, ValueId> = HashMap::default();
         let mut key_order: Vec<ValueKey> = Vec::new();
         let mut placement = ConstantPlacement::default();
         let mut ordered_uses: Vec<ConstantUse> = Vec::new();
@@ -121,7 +121,7 @@ impl<'a> MoveConstants<'a> {
             placement.add(proc, value, owner);
         }
 
-        let mut placed_values: HashSet<ValueId> = HashSet::new();
+        let mut placed_values: HashSet<ValueId> = HashSet::default();
         for &(block, index) in &ordered_locations {
             let value = proc.block(block).at(index);
             if placement.block_of.contains_key(&value) {
@@ -211,7 +211,7 @@ impl<'a> MoveConstants<'a> {
         let proc = &mut *self.proc;
         let mut double_size = 0usize;
         let mut v128_size = 0usize;
-        let mut const_table: HashMap<ValueKey, usize> = HashMap::new();
+        let mut const_table: HashMap<ValueKey, usize> = HashMap::default();
         for id in proc.value_ids() {
             let value = proc.value(id);
             if !goes_in_table(value) {
@@ -254,7 +254,7 @@ impl<'a> MoveConstants<'a> {
             }
         }
 
-        let mut off_limits: HashSet<ValueId> = HashSet::new();
+        let mut off_limits: HashSet<ValueId> = HashSet::default();
         for block in proc.block_ids() {
             for value_index in 0..proc.block(block).size() {
                 let v = proc.block(block).at(value_index);

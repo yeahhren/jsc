@@ -4,7 +4,7 @@ use overture_engine::bytecode::{FuncCode, Op};
 use overture_engine::object::ClosureKind;
 use overture_engine::string::JsStr;
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use overture_air::fx::{HashMap, HashSet};
 use std::rc::Rc;
 
 pub type Name = Vec<u16>;
@@ -80,11 +80,11 @@ impl Prog {
             number(root, &mut children, &mut next);
         }
         let mut parent: Vec<Option<(usize, Vec<u32>)>> = vec![None; all.len()];
-        let mut classes: HashMap<Name, Vec<usize>> = HashMap::new();
-        let mut funcs: HashMap<Name, Vec<usize>> = HashMap::new();
-        let mut methods: HashMap<Name, Vec<usize>> = HashMap::new();
-        let mut assigned = HashSet::new();
-        let mut global_lex = HashSet::new();
+        let mut classes: HashMap<Name, Vec<usize>> = HashMap::default();
+        let mut funcs: HashMap<Name, Vec<usize>> = HashMap::default();
+        let mut methods: HashMap<Name, Vec<usize>> = HashMap::default();
+        let mut assigned = HashSet::default();
+        let mut global_lex = HashSet::default();
         for (i, c) in all.iter().enumerate() {
             let name = name_of(&c.name);
             if !name.is_empty() {
@@ -135,8 +135,8 @@ impl Prog {
             methods,
             assigned,
             global_lex,
-            plans: RefCell::new(HashMap::new()),
-            sites: RefCell::new(HashMap::new()),
+            plans: RefCell::new(HashMap::default()),
+            sites: RefCell::new(HashMap::default()),
         }
     }
 
@@ -265,7 +265,7 @@ impl Prog {
     }
 
     fn find_sites(&self, idx: usize) -> HashMap<usize, SiteInfo> {
-        let mut out = HashMap::new();
+        let mut out = HashMap::default();
         let Some(p) = self.plan(idx) else { return out };
         let code = &*self.all[idx];
         for pc in 0..code.ops.len() {

@@ -3,7 +3,7 @@ use super::plan::{self, local_of, Plan};
 use overture_engine::bytecode::{FuncCode, Op};
 use overture_engine::string::JsStr;
 use overture_engine::vecloop::{encode, Kernel, Stmt, Tok};
-use std::collections::HashMap;
+use overture_air::fx::HashMap;
 
 const MAX_LOOPS: usize = 4;
 const MAX_OPERANDS: usize = 40;
@@ -195,8 +195,8 @@ impl Ctx<'_> {
 
 fn analyze(code: &FuncCode, p: &Plan, top: usize, pj: usize) -> Option<Cand> {
     let mut st: Vec<E> = Vec::new();
-    let mut cur: HashMap<usize, E> = HashMap::new();
-    let mut assigned: HashMap<usize, usize> = HashMap::new();
+    let mut cur: HashMap<usize, E> = HashMap::default();
+    let mut assigned: HashMap<usize, usize> = HashMap::default();
     let mut order: Vec<usize> = Vec::new();
     let mut events: Vec<Ev> = Vec::new();
     let mut test: Option<(bool, E, E)> = None;
@@ -431,7 +431,7 @@ fn analyze(code: &FuncCode, p: &Plan, top: usize, pj: usize) -> Option<Cand> {
         _ => return None,
     }
     let mut accs: Vec<usize> = Vec::new();
-    let mut reduces: HashMap<usize, E> = HashMap::new();
+    let mut reduces: HashMap<usize, E> = HashMap::default();
     for l in &order {
         if *l == i || inside(*l) {
             continue;

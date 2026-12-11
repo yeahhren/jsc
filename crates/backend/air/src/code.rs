@@ -15,7 +15,7 @@ use crate::frame_layout::FrameLayout;
 use crate::inst::Inst;
 use crate::masm::Address;
 use crate::procedure::{DefaultProcedure, Procedure};
-use std::collections::HashMap;
+use crate::fx::HashMap;
 use std::rc::Rc;
 
 struct WeakRandom {
@@ -195,7 +195,7 @@ impl Code {
             stack_slots: Vec::new(),
             specials: Vec::new(),
             c_call_special: None,
-            direct_c_call_specials: std::collections::HashMap::new(),
+            direct_c_call_specials: std::collections::HashMap::default(),
             num_gp_tmps: 0,
             num_fp_tmps: 0,
             frame_size: 0,
@@ -226,8 +226,8 @@ impl Code {
             frame_ranges: Vec::new(),
             frame_marks: std::cell::RefCell::new(FrameMarks::default()),
             stack_check_generator: None,
-            forms_of_patches: HashMap::new(),
-            origins_of_accesses_that_took_traps: HashMap::new(),
+            forms_of_patches: HashMap::default(),
+            origins_of_accesses_that_took_traps: HashMap::default(),
             inst_observer: None,
             number_of_blocks_in_chains: u32::MAX,
             rare_code_start: Label::default(),

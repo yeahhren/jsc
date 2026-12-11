@@ -1,5 +1,5 @@
 use crate::ssa::ir::*;
-use std::collections::HashMap;
+use overture_air::fx::HashMap;
 
 #[derive(Copy, Clone, PartialEq)]
 enum Class {
@@ -89,7 +89,7 @@ pub fn run(g: &mut Graph) {
     }
     let mut map: Vec<NodeId> = (0..g.nodes.len()).map(|i| NodeId(i as u32)).collect();
     let mut any = false;
-    let mut work: Vec<(BlockId, HashMap<Key, NodeId>, HashMap<Key, NodeId>)> = vec![(g.entry, HashMap::new(), HashMap::new())];
+    let mut work: Vec<(BlockId, HashMap<Key, NodeId>, HashMap<Key, NodeId>)> = vec![(g.entry, HashMap::default(), HashMap::default())];
     while let Some((b, mut pure, mut heap)) = work.pop() {
         let preds = &g.blocks[b.idx()].preds;
         if b == g.entry || preds.len() != 1 || Some(preds[0]) != idom[b.idx()] {

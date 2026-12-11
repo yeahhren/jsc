@@ -10,7 +10,8 @@ use overture_engine::bytecode::{InlRow, Op};
 use overture_engine::object::ClosureKind;
 use overture_engine::string::JsStr;
 use sim::{retarget, Sim};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
+use overture_air::fx::HashSet;
 
 fn intern(strs: &mut Vec<JsStr>, s: &JsStr) -> u32 {
     if let Some(i) = strs.iter().position(|x| x.units() == s.units()) {
@@ -138,7 +139,7 @@ pub fn run(prog: &Prog, idx: usize) -> Option<Expanded> {
     let mut strs = sim.strs.clone();
     let mut guards: Vec<Op> = Vec::new();
     let proto = JsStr::from("prototype");
-    let mut seen_prop: HashSet<(Vec<u16>, Vec<u16>)> = HashSet::new();
+    let mut seen_prop: HashSet<(Vec<u16>, Vec<u16>)> = HashSet::default();
     let mut prop_guards: Vec<(JsStr, JsStr)> = Vec::new();
     for (g, names) in sim.f.names.iter() {
         if let Some(c) = sim.f.class.get(g) {

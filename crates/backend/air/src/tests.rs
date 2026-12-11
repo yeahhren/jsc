@@ -244,3 +244,53 @@ fn greedy_rematerializes_frame_addresses_instead_of_spilling() {
     assert_eq!(count_spill_slot_args(&code), 0);
     assert!(count_opcode(&code, Opcode::Lea64) >= n);
 }
+
+fn shuffle(code: &mut Code, triples: &[(Arg, Arg)]) -> Inst {
+    let _ = code;
+    let mut args = Vec::new();
+    for (src, dst) in triples {
+        args.push(*src);
+        args.push(*dst);
+        args.push(Arg::width_arg(crate::width::Width::W64));
+    }
+    Inst::with_vec(Opcode::Shuffle, Origin(0), args)
+}
+
+#[test]
+fn shuffle_form_accepts_distinct_destinations() {
+    let mut code = Code::new(1);
+    let a = code.new_tmp(GP);
+    let b = code.new_tmp(GP);
+    let c = code.new_tmp(GP);
+    let i = shuffle(&mut code, &[(a.into(), b.into()), (b.into(), c.into()), (Arg::imm(7), a.into())]);
+    assert!(crate::custom::ShuffleCustom::is_valid_form(&i));
+}
+
+#[test]
+fn shuffle_form_rejects_duplicate_destinations() {
+    let mut code = Code::new(1);
+    let a = code.new_tmp(GP);
+    let b = code.new_tmp(GP);
+    let c = code.new_tmp(GP);
+    let i = shuffle(&mut code, &[(a.into(), c.into()), (b.into(), c.into())]);
+    assert!(!crate::custom::ShuffleCustom::is_valid_form(&i));
+}
+
+#[test]
+fn shuffle_form_rejects_address_based_on_destination() {
+    let mut code = Code::new(1);
+    let a = code.new_tmp(GP);
+    let b = code.new_tmp(GP);
+    let i = shuffle(&mut code, &[(Arg::addr(b, 8), a.into()), (a.into(), b.into())]);
+    assert!(!crate::custom::ShuffleCustom::is_valid_form(&i));
+}
+
+#[test]
+fn shuffle_form_rejects_many_duplicates_late_in_list() {
+    let mut code = Code::new(1);
+    let tmps: Vec<Tmp> = (0..64).map(|_| code.new_tmp(GP)).collect();
+    let mut pairs: Vec<(Arg, Arg)> = (0..63).map(|k| (tmps[k].into(), tmps[k + 1].into())).collect();
+    assert!(crate::custom::ShuffleCustom::is_valid_form(&shuffle(&mut code, &pairs)));
+    pairs.push((Arg::imm(1), tmps[5].into()));
+    assert!(!crate::custom::ShuffleCustom::is_valid_form(&shuffle(&mut code, &pairs)));
+}

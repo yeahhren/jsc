@@ -78,3 +78,5 @@ pub mod validate;
 pub mod width;
 #[cfg(test)]
 mod tests;
+pub mod timing;
+pub mod fx;

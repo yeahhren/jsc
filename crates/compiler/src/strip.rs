@@ -1,5 +1,6 @@
 use overture_engine::bytecode::{FuncCode, Op};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
+use overture_fast::fxmap::HashSet;
 
 const ALWAYS: &[&str] = &[
     "__proto__", "add", "apply", "arguments", "bind", "buffer", "byteLength", "byteOffset", "call", "callee", "caller", "cause", "close", "constructor",
@@ -134,7 +135,7 @@ pub fn analyze(code: &FuncCode) -> Facts {
         let protos: Vec<String> = f.builtin_protos.iter().cloned().collect();
         f.families.extend(protos);
     }
-    let mut rt = HashSet::new();
+    let mut rt = HashSet::default();
     for s in overture_engine::builtins::prelude::sources() {
         tokens(s, &mut rt);
     }

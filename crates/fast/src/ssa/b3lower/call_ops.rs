@@ -10,7 +10,7 @@ use overture_engine::gc::handle::{F_OLD, F_REMEMBERED};
 use overture_engine::layout::Layout as ObjectLayout;
 use overture_engine::property::T_ACC;
 use overture_engine::value::{EMPTY_BITS, INT_BASE, PTR_MASK, TAG_SHIFT, T_OBJ, T_STR, T_SYM, UNDEFINED_BITS};
-use std::collections::HashMap;
+use overture_air::fx::HashMap;
 use std::sync::Arc;
 
 #[derive(Default)]

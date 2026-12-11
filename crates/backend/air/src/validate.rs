@@ -11,7 +11,7 @@ use crate::liveness::Liveness;
 use crate::opcode::{defines_flags, preserves_flags, uses_flags, Opcode};
 use crate::tmp::Tmp;
 use crate::width::{Bank, Width};
-use std::collections::HashSet;
+use crate::fx::HashSet;
 
 pub struct ValidationFailure {
     pub message: String,
@@ -189,7 +189,7 @@ pub fn find_use_of_undefined_flags(code: &Code) -> Option<&Inst> {
     if !blocks.iter().any(|&b| code.block(b).insts.iter().any(|i| uses_flags(i.kind.opcode))) {
         return None;
     }
-    let mut defined_at_head: HashSet<BlockId> = HashSet::new();
+    let mut defined_at_head: HashSet<BlockId> = HashSet::default();
     let mut worklist: Vec<BlockId> = Vec::new();
     for &b in &blocks {
         worklist.push(b);

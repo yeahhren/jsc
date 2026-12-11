@@ -1,6 +1,6 @@
 use crate::opcode::*;
 use crate::types::Type;
-use std::collections::HashMap;
+use overture_air::fx::HashMap;
 
 pub type ClassId = u32;
 
@@ -162,7 +162,7 @@ pub struct EGraph {
 
 impl EGraph {
     pub fn new() -> EGraph {
-        EGraph { parent: Vec::new(), classes: Vec::new(), memo: HashMap::new(), pending: Vec::new(), node_count: 0 }
+        EGraph { parent: Vec::new(), classes: Vec::new(), memo: HashMap::default(), pending: Vec::new(), node_count: 0 }
     }
 
     pub fn find(&self, mut c: ClassId) -> ClassId {
@@ -296,7 +296,7 @@ impl EGraph {
         for (node, _) in &parents {
             self.memo.remove(node);
         }
-        let mut seen: HashMap<ENode, ClassId> = HashMap::new();
+        let mut seen: HashMap<ENode, ClassId> = HashMap::default();
         for (node, pc) in parents {
             let node = self.canon(node);
             let pc = self.find(pc);

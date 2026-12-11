@@ -70,7 +70,7 @@ pub fn arms(op: Access, mono: Option<crate::IcSnap>, poly: Option<&crate::PolySn
         return Vec::new();
     }
     let mut v: Vec<Arm> = Vec::new();
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = overture_air::fx::HashSet::default();
     let mut add = |a: Option<Arm>| {
         if let Some(a) = a.filter(|a| seen.insert((a.shape, a.via))) {
             v.push(a);
@@ -89,7 +89,7 @@ pub fn arms(op: Access, mono: Option<crate::IcSnap>, poly: Option<&crate::PolySn
 }
 
 pub fn shape_count(mono: Option<crate::IcSnap>, poly: Option<&crate::PolySnap>) -> usize {
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = overture_air::fx::HashSet::default();
     if let Some(c) = mono.filter(|c| c.shape != 0 && c.kind != 0) {
         seen.insert((c.shape, 0));
     }

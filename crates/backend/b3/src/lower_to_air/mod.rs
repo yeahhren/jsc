@@ -26,7 +26,7 @@ use overture_air::stack_slot::{StackSlotId as AirStackSlotId, StackSlotKind};
 use overture_air::tmp::Tmp;
 use overture_air::width::{Bank as AirBank, Width as AirWidth};
 use specials::{air_bank, BlockEntryClobberSpecial};
-use std::collections::{HashMap, HashSet};
+use overture_air::fx::{HashMap, HashSet};
 use std::sync::Arc;
 
 pub(crate) const IS_X86: bool = cfg!(target_arch = "x86_64");
@@ -265,12 +265,12 @@ impl<'a> LowerToAir<'a> {
             phi_to_tmp: vec![Tmp::none(); num_values],
             block_to_block: Vec::new(),
             stack_slots: Vec::new(),
-            tuple_value_to_tmps: HashMap::new(),
-            tuple_phi_to_tmps: HashMap::new(),
+            tuple_value_to_tmps: HashMap::default(),
+            tuple_phi_to_tmps: HashMap::default(),
             use_counts,
             dominators,
             locked: vec![false; num_values],
-            phis_kept_zero_extended: HashSet::new(),
+            phis_kept_zero_extended: HashSet::default(),
             phi_children: None,
             insts: Vec::new(),
             starts: Vec::new(),
@@ -1145,7 +1145,7 @@ impl<'a> LowerToAir<'a> {
 
     fn find_phis_kept_zero_extended(&mut self) {
         let mut candidates: Vec<(ValueId, f64)> = Vec::new();
-        let mut candidate_of_phi: HashMap<ValueId, usize> = HashMap::new();
+        let mut candidate_of_phi: HashMap<ValueId, usize> = HashMap::default();
         for block in self.proc.block_ids() {
             let frequency = self.proc.block(block).frequency;
             for &v in &self.proc.block(block).values {
@@ -1280,7 +1280,7 @@ impl<'a> LowerToAir<'a> {
         }
         let children = self.phi_children.as_ref().unwrap();
         let mut worklist = vec![phi];
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         while let Some(p) = worklist.pop() {
             if !seen.insert(p) {
                 continue;

@@ -17,7 +17,7 @@ use overture_engine::property::T_ACC;
 use overture_engine::value::{
     EMPTY_BITS, NULL_BITS, NUM_LIMIT, PTR_MASK, TAG_SHIFT, T_BOOL, T_OBJ, T_STR, T_SYM, UNDEFINED_BITS,
 };
-use std::collections::HashMap;
+use overture_air::fx::HashMap;
 
 pub mod poly;
 
@@ -106,14 +106,14 @@ pub struct Lower<'a, 'b> {
     trace_exits: bool,
     meta: MemFlagsData,
     heap: MemFlagsData,
-    numeric: std::collections::HashSet<NodeId>,
+    numeric: overture_air::fx::HashSet<NodeId>,
     optr: HashMap<NodeId, (Value, Option<Value>)>,
     exit_blocks: HashMap<NodeId, ir::Block>,
     casts: HashMap<Value, Value>,
     ints: HashMap<NodeId, Value>,
     floats: HashMap<NodeId, Value>,
-    bounded: std::collections::HashSet<NodeId>,
-    neg_zero_ok: std::collections::HashSet<NodeId>,
+    bounded: overture_air::fx::HashSet<NodeId>,
+    neg_zero_ok: overture_air::fx::HashSet<NodeId>,
     force: u64,
     srcloc: bool,
 }
@@ -195,21 +195,21 @@ impl<'a, 'b> Lower<'a, 'b> {
             cx: None,
             fb,
             vals: vec![None; g.nodes.len()],
-            bools: HashMap::new(),
+            bools: HashMap::default(),
             blocks: vec![None; g.blocks.len()],
             budget,
             layout: crate::layout(),
             trace_exits: o.ssa_dump.iter().any(|d| d == "exits"),
             meta: T.with_alias_region(Some(mr)),
             heap: T.with_alias_region(Some(hr)),
-            numeric: std::collections::HashSet::new(),
-            optr: HashMap::new(),
-            exit_blocks: HashMap::new(),
-            casts: HashMap::new(),
-            ints: HashMap::new(),
-            floats: HashMap::new(),
-            bounded: std::collections::HashSet::new(),
-            neg_zero_ok: std::collections::HashSet::new(),
+            numeric: overture_air::fx::HashSet::default(),
+            optr: HashMap::default(),
+            exit_blocks: HashMap::default(),
+            casts: HashMap::default(),
+            ints: HashMap::default(),
+            floats: HashMap::default(),
+            bounded: overture_air::fx::HashSet::default(),
+            neg_zero_ok: overture_air::fx::HashSet::default(),
             force: o.ssa_force_exit as u64,
             srcloc: crate::pcmap::enabled(),
         }
@@ -1165,7 +1165,7 @@ impl<'a, 'b> Lower<'a, 'b> {
         let xs = self.xfer;
         let xa = self.addr(xs, 0);
         let nl = s.nlocals as usize;
-        let mut memo: HashMap<NodeId, Value> = HashMap::new();
+        let mut memo: HashMap<NodeId, Value> = HashMap::default();
         for e in s.slots.iter() {
             if self.g.node(e.node()).kind.phantom() {
                 self.phantom(e.node(), &mut memo, 0);

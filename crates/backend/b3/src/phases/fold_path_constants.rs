@@ -5,7 +5,7 @@ use crate::insertion_set::InsertionSet;
 use crate::opcode::*;
 use crate::procedure::Procedure;
 use crate::value::{BlockId, ValueId};
-use std::collections::HashMap;
+use overture_air::fx::HashMap;
 
 #[derive(Clone, Copy, Default, Debug)]
 struct Override {
@@ -38,7 +38,7 @@ pub fn fold_path_constants(proc: &mut Procedure) {
     proc.set_last_phase_name("foldPathConstants");
     let mut insertion_set = InsertionSet::new();
     let mut changed = false;
-    let mut overrides: HashMap<ValueId, Vec<Override>> = HashMap::new();
+    let mut overrides: HashMap<ValueId, Vec<Override>> = HashMap::default();
     let mut override_order: Vec<ValueId> = Vec::new();
     let dominators = proc.dominators();
 
@@ -72,7 +72,7 @@ pub fn fold_path_constants(proc: &mut Procedure) {
             Switch => {
                 let child = proc.child(branch, 0);
                 let case_values = proc.value(branch).case_values().to_vec();
-                let mut target_uses: HashMap<BlockId, u32> = HashMap::new();
+                let mut target_uses: HashMap<BlockId, u32> = HashMap::default();
                 for i in 0..case_values.len() {
                     *target_uses.entry(proc.block(block).successor_block(i)).or_insert(0) += 1;
                 }

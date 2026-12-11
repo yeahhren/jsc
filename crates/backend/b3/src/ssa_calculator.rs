@@ -3,7 +3,7 @@
 use crate::dominators::Dominators;
 use crate::procedure::Procedure;
 use crate::value::{BlockId, ValueId};
-use std::collections::HashMap;
+use overture_air::fx::HashMap;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct SsaVariable(pub u32);
@@ -77,7 +77,7 @@ impl SsaCalculator {
         for variable_index in 0..self.variables.len() {
             let variable = SsaVariable(variable_index as u32);
             let mut worklist: Vec<BlockId> = self.variables[variable_index].clone();
-            let mut has_phi: std::collections::HashSet<BlockId> = std::collections::HashSet::new();
+            let mut has_phi: std::collections::HashSet<BlockId> = std::collections::HashSet::default();
             let mut seen: std::collections::HashSet<BlockId> = worklist.iter().copied().collect();
             while let Some(block) = worklist.pop() {
                 for frontier in dominators.dominance_frontier_of(block) {

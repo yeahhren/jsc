@@ -188,6 +188,12 @@ pub struct Arg {
     extend: Extend,
 }
 
+impl Arg {
+    pub fn sort_key(&self) -> (ArgKind, i64, Tmp, Tmp, i32, u8, u8) {
+        (self.kind, self.value, self.base, self.index, self.offset, self.log_scale, self.extend as u8)
+    }
+}
+
 impl From<Tmp> for Arg {
     fn from(tmp: Tmp) -> Self {
         Arg { kind: ArgKind::Tmp, base: tmp, ..Default::default() }

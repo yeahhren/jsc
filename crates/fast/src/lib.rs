@@ -1,5 +1,6 @@
 pub mod argelim;
 pub mod b3emit;
+pub use overture_air::fx as fxmap;
 pub mod emit;
 pub mod facts;
 pub mod pcmap;
@@ -32,7 +33,7 @@ use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_module::{DataId, FuncId, Linkage, Module};
 use overture_engine::bytecode::Op;
 use overture_engine::bytecode::FuncCode;
-use std::collections::HashMap;
+use overture_air::fx::HashMap;
 use std::rc::Rc;
 
 pub const HELPERS: &[(&str, &str, bool)] = &[
@@ -164,7 +165,7 @@ fn helper_sig(cc: CallConv, params: &str, ret: bool) -> Signature {
 }
 
 pub fn declare_helpers<M: Module>(module: &mut M, cc: CallConv) -> Result<HashMap<&'static str, FuncId>> {
-    let mut m = HashMap::new();
+    let mut m = HashMap::default();
     for (name, params, ret) in HELPERS {
         m.insert(*name, module.declare_function(name, Linkage::Import, &helper_sig(cc, params, *ret))?);
     }
@@ -602,7 +603,7 @@ pub const GLOBAL_STRIDE: usize = std::mem::size_of::<overture_engine::fast::Glob
 pub const PROP_STRIDE: usize = overture_engine::fast_ic::PROP_CACHE_SIZE;
 
 pub fn write_globals(code: &FuncCode) -> Vec<usize> {
-    let read: std::collections::HashSet<std::borrow::Cow<[u16]>> = code.ops.iter().filter_map(|o| match o {
+    let read: overture_air::fx::HashSet<std::borrow::Cow<[u16]>> = code.ops.iter().filter_map(|o| match o {
         Op::GetGlobal(i) => code.strs.get(*i as usize).map(|s| s.units()),
         _ => None,
     }).collect();
@@ -681,7 +682,7 @@ pub fn define<M: Module>(
     let t_ir = std::time::Instant::now();
     {
         let mut b = FunctionBuilder::new(&mut ctx.func, fbc);
-        let mut hrefs = HashMap::new();
+        let mut hrefs = HashMap::default();
         for (name, fid) in helpers {
             hrefs.insert(*name, module.declare_func_in_func(*fid, b.func));
         }

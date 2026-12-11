@@ -4,7 +4,7 @@ use crate::dominators::Dominators;
 use crate::opcode::*;
 use crate::procedure::Procedure;
 use crate::value::{BlockId, ValueId, ValueKey};
-use std::collections::HashMap;
+use overture_air::fx::HashMap;
 
 #[derive(Default)]
 pub struct PureCSE {

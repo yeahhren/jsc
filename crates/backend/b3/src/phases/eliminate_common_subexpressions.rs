@@ -12,7 +12,7 @@ use crate::procedure::Procedure;
 use crate::ssa_calculator::{SsaCalculator, SsaVariable};
 use crate::types::Type;
 use crate::value::{BlockId, ValueId};
-use std::collections::{HashMap, HashSet};
+use overture_air::fx::{HashMap, HashSet};
 use std::sync::Arc;
 
 type MemoryMatches = Vec<ValueId>;
@@ -96,7 +96,7 @@ struct BlockWorklist {
 
 impl BlockWorklist {
     fn new() -> BlockWorklist {
-        BlockWorklist { seen: HashSet::new(), stack: Vec::new() }
+        BlockWorklist { seen: HashSet::default(), stack: Vec::new() }
     }
     fn push_all(&mut self, blocks: impl IntoIterator<Item = BlockId>) {
         for block in blocks {
@@ -184,7 +184,7 @@ impl<'a> Cse<'a> {
 
         let loops = self.proc.natural_loops();
         if loops.num_loops() != 0 {
-            let mut loop_blocks: HashSet<BlockId> = HashSet::new();
+            let mut loop_blocks: HashSet<BlockId> = HashSet::default();
             for l in loops.loops() {
                 loop_blocks.insert(l.header);
                 for j in 0..l.size() {
@@ -681,9 +681,9 @@ pub fn eliminate_common_subexpressions(proc: &mut Procedure) -> bool {
         block: root,
         index: 0,
         value: ValueId(0),
-        sets: HashMap::new(),
-        matched: HashSet::new(),
-        blocks_with_sets: HashSet::new(),
+        sets: HashMap::default(),
+        matched: HashSet::default(),
+        blocks_with_sets: HashSet::default(),
         insertion_set: InsertionSet::new(),
         ssa,
         pending_resolutions: Vec::new(),

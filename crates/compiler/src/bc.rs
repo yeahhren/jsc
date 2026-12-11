@@ -101,7 +101,7 @@ pub fn define_function<M: Module>(
 pub struct NativeJit {
     module: JITModule,
     step: FuncId,
-    helpers: std::collections::HashMap<&'static str, FuncId>,
+    helpers: overture_fast::fxmap::HashMap<&'static str, FuncId>,
     cc: CallConv,
     frontend: cranelift_codegen::isa::TargetFrontendConfig,
     counter: usize,

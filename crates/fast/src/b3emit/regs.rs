@@ -3,7 +3,7 @@ use overture_b3::opcode::*;
 use overture_b3::stackmap::ConstrainedValue;
 use overture_b3::value_rep::{ValueRep, ValueRepKind};
 use overture_b3::{BlockId, HeapRange, InsertionSet, Kind, Origin, Procedure, StackSlotId, Type, ValueId, VariableId, Width};
-use std::collections::{HashMap, HashSet};
+use overture_air::fx::{HashMap, HashSet};
 use std::sync::Arc;
 
 #[derive(Default)]
@@ -211,7 +211,7 @@ pub(super) fn promote(proc: &mut Procedure, slot: StackSlotId, hints: &Hints) ->
     }
     let root = proc.root();
     let mut order = Vec::new();
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     let mut work = vec![root];
     seen.insert(root);
     while let Some(b) = work.pop() {
@@ -222,13 +222,13 @@ pub(super) fn promote(proc: &mut Procedure, slot: StackSlotId, hints: &Hints) ->
             }
         }
     }
-    let mut preds: HashMap<BlockId, Vec<BlockId>> = HashMap::new();
+    let mut preds: HashMap<BlockId, Vec<BlockId>> = HashMap::default();
     for &b in &order {
         for s in proc.block(b).successor_blocks() {
             preds.entry(s).or_default().push(b);
         }
     }
-    let mut hot = HashSet::new();
+    let mut hot = HashSet::default();
     let mut hw = vec![root];
     hot.insert(root);
     while let Some(b) = hw.pop() {
@@ -243,7 +243,7 @@ pub(super) fn promote(proc: &mut Procedure, slot: StackSlotId, hints: &Hints) ->
 
     let nv = proc.num_value_slots();
     let nvar = proc.num_variable_slots();
-    let mut cx = Cx { proc, slot, lat: vec![P::No; nv], vlat: vec![P::No; nvar], taint: HashMap::new() };
+    let mut cx = Cx { proc, slot, lat: vec![P::No; nv], vlat: vec![P::No; nvar], taint: HashMap::default() };
     loop {
         let mut changed = false;
         for &b in &order {
@@ -370,7 +370,7 @@ pub(super) fn promote(proc: &mut Procedure, slot: StackSlotId, hints: &Hints) ->
         b.and(&prom);
         b
     };
-    let mut evs: HashMap<BlockId, Vec<Ev>> = HashMap::new();
+    let mut evs: HashMap<BlockId, Vec<Ev>> = HashMap::default();
     let mut eid = 0usize;
     let mut next = || {
         eid += 1;
@@ -566,7 +566,7 @@ pub(super) fn promote(proc: &mut Procedure, slot: StackSlotId, hints: &Hints) ->
             break;
         }
     }
-    let mut wt: HashMap<ValueId, bool> = HashMap::new();
+    let mut wt: HashMap<ValueId, bool> = HashMap::default();
     for &b in &order {
         let mut out = Bits::new(n);
         for s in &succs[&b] {
@@ -632,8 +632,8 @@ pub(super) fn promote(proc: &mut Procedure, slot: StackSlotId, hints: &Hints) ->
             break;
         }
     }
-    let mut syncs: HashMap<usize, Bits> = HashMap::new();
-    let mut extras: HashMap<ValueId, Bits> = HashMap::new();
+    let mut syncs: HashMap<usize, Bits> = HashMap::default();
+    let mut extras: HashMap<ValueId, Bits> = HashMap::default();
     for &b in &order {
         cl_through(&evs[&b], cl_in[&b].clone(), Some(&mut syncs), Some(&mut extras));
     }
@@ -691,7 +691,7 @@ pub(super) fn promote(proc: &mut Procedure, slot: StackSlotId, hints: &Hints) ->
             break;
         }
     }
-    let mut reloads: HashMap<usize, Bits> = HashMap::new();
+    let mut reloads: HashMap<usize, Bits> = HashMap::default();
     for &b in &order {
         let out = lv_out(b, &lv_in);
         lv_through(&evs[&b], out, Some(&mut reloads));
@@ -774,7 +774,7 @@ pub(super) fn promote(proc: &mut Procedure, slot: StackSlotId, hints: &Hints) ->
 }
 
 fn rpo_sort(order: &mut Vec<BlockId>, succs: &HashMap<BlockId, Vec<BlockId>>, root: BlockId) {
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     let mut post = Vec::new();
     let mut stack = vec![(root, 0usize)];
     seen.insert(root);

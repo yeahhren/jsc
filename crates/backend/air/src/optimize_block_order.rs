@@ -9,7 +9,8 @@ use crate::limits::{
     MAX_RATIO_OF_BLOCK_TO_LIKELY_PREDECESSOR, MAX_SUCCESSORS_TO_BUBBLE_SORT, MIN_RATIO_OF_LIKELIER_EDGE,
 };
 use crate::opcode::Opcode;
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
+use crate::fx::HashMap;
 
 fn is_x86() -> bool {
     cfg!(target_arch = "x86_64")
@@ -1058,9 +1059,9 @@ impl<'a> RareBranchRouter<'a> {
             first_rare_position: 0,
             branches: Vec::new(),
             gaps: Vec::new(),
-            jumps_to: HashMap::new(),
-            split_jumps: HashMap::new(),
-            blocks_behind: HashMap::new(),
+            jumps_to: HashMap::default(),
+            split_jumps: HashMap::default(),
+            blocks_behind: HashMap::default(),
         }
     }
 
@@ -1234,7 +1235,7 @@ impl<'a> RareBranchRouter<'a> {
     }
 
     fn route_through_new_jumps(&mut self) {
-        let mut branches_to: HashMap<BlockId, Vec<u32>> = HashMap::new();
+        let mut branches_to: HashMap<BlockId, Vec<u32>> = HashMap::default();
         for index in 0..self.branches.len() {
             if !self.branches[index].is_routed {
                 branches_to.entry(self.branches[index].target).or_default().push(index as u32);

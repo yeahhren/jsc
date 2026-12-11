@@ -15,7 +15,7 @@ use overture_b3::relocatable::{DirectCallee, RelocationLowering, RuntimeFunction
 use overture_b3::stackmap::{StackmapGenerationParams, StackmapGenerator};
 use overture_b3::value_rep::{ValueRep, ValueRepKind};
 use overture_b3::{Effects, Opcode, Procedure, Type as BType, ValueId};
-use std::collections::HashMap;
+use overture_air::fx::HashMap;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -252,7 +252,7 @@ fn jump_table_bytes(proc: &Procedure) -> usize {
 fn place_jump_tables(proc: &Procedure, tables: &[(u32, u32)], code_size: usize, mut write: impl FnMut(usize, &[u8])) -> (usize, Vec<(usize, usize)>) {
     let mut end = code_size;
     let mut sites = Vec::with_capacity(tables.len());
-    let mut placed: HashMap<u32, usize> = HashMap::new();
+    let mut placed: HashMap<u32, usize> = HashMap::default();
     for &(site, table) in tables {
         let at = match placed.get(&table) {
             Some(at) => *at,
@@ -384,8 +384,10 @@ impl Session {
     }
 
     pub fn generate<M: AirMasm>(&mut self, masm: &mut M) -> Result<Option<FrameLabels>> {
+        let n = self.proc.num_value_slots();
         let (mut code, marks) = self.prepare()?;
         overture_b3::generate::generate(&mut code, masm);
+        overture_air::timing::flush(if self.target == Target::Jit { "jit" } else { "obj" }, n);
         let fm = code.frame_marks();
         let pops: Vec<(Label, Option<Label>)> = fm.epilogues.clone();
         if let Some(m) = marks.borrow_mut().take() {

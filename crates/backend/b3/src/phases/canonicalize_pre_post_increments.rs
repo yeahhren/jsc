@@ -5,7 +5,7 @@ use crate::opcode::*;
 use crate::procedure::Procedure;
 use crate::types::Type;
 use crate::value::{BlockId, ValueId};
-use std::collections::{HashMap, HashSet};
+use overture_air::fx::{HashMap, HashSet};
 
 fn is_arm64() -> bool {
     cfg!(target_arch = "aarch64")
@@ -23,7 +23,7 @@ struct OrderedMap<K: std::hash::Hash + Eq + Copy, V: Default> {
 
 impl<K: std::hash::Hash + Eq + Copy, V: Default> OrderedMap<K, V> {
     fn new() -> Self {
-        OrderedMap { index: HashMap::new(), entries: Vec::new() }
+        OrderedMap { index: HashMap::default(), entries: Vec::new() }
     }
     fn entry(&mut self, key: K) -> &mut V {
         let i = *self.index.entry(key).or_insert_with(|| {
@@ -50,12 +50,12 @@ pub fn canonicalize_pre_post_increments(proc: &mut Procedure) -> bool {
     let dominators = proc.dominators();
     let backwards_dominators = proc.backwards_dominators();
 
-    let mut base_to_memories: HashMap<ValueId, Vec<ValueId>> = HashMap::new();
-    let mut post_index_candidates: HashMap<ValueId, Vec<ValueId>> = HashMap::new();
+    let mut base_to_memories: HashMap<ValueId, Vec<ValueId>> = HashMap::default();
+    let mut post_index_candidates: HashMap<ValueId, Vec<ValueId>> = HashMap::default();
     let mut address_uses: OrderedMap<ValueId, Vec<ValueId>> = OrderedMap::new();
-    let mut base_offset_to_addresses: HashMap<(ValueId, i32), Vec<ValueId>> = HashMap::new();
-    let mut pre_index_candidates: HashMap<ValueId, Vec<ValueId>> = HashMap::new();
-    let mut memory_to_index: HashMap<ValueId, usize> = HashMap::new();
+    let mut base_offset_to_addresses: HashMap<(ValueId, i32), Vec<ValueId>> = HashMap::default();
+    let mut pre_index_candidates: HashMap<ValueId, Vec<ValueId>> = HashMap::default();
+    let mut memory_to_index: HashMap<ValueId, usize> = HashMap::default();
     let mut block_to_pre_post_index_candidates: OrderedMap<BlockId, Vec<ValueId>> = OrderedMap::new();
 
     for basic_block in proc.blocks_in_pre_order() {
@@ -132,7 +132,7 @@ pub fn canonicalize_pre_post_increments(proc: &mut Procedure) -> bool {
         dominators.dominates(o1, o2) && backwards_dominators.dominates(o2, o1)
     };
 
-    let mut handled_values: HashSet<ValueId> = HashSet::new();
+    let mut handled_values: HashSet<ValueId> = HashSet::default();
     let blocks: Vec<(BlockId, Vec<ValueId>)> = block_to_pre_post_index_candidates.entries.drain(..).collect();
     for (block, memories) in blocks {
         for memory in memories {

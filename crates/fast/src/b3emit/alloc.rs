@@ -5,7 +5,7 @@ use crate::b3emit::cl::ir::{self, types, InstBuilder, InstructionData, MemFlagsD
 use overture_engine::bytecode::Op;
 use overture_engine::inline_alloc as ia;
 use overture_engine::layout::Layout;
-use std::collections::HashMap;
+use overture_air::fx::HashMap;
 
 const RO: MemFlagsData = MemFlagsData::trusted().with_readonly(true).with_can_move(true);
 const PROP: usize = 8;

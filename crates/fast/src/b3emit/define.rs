@@ -6,7 +6,7 @@ use super::{Emitter, OsrMap, Pool};
 use crate::{plan, predict, SiteAddrs, CALL_STRIDE, GLOBAL_STRIDE, HELPERS, PROP_STRIDE};
 use anyhow::{anyhow, Result};
 use overture_engine::bytecode::FuncCode;
-use std::collections::HashMap;
+use overture_air::fx::HashMap;
 use std::rc::Rc;
 
 pub enum Mode {
@@ -220,7 +220,7 @@ fn attempt(target: Target, code: &FuncCode, sites: Option<&Sites>, targets: &[St
     let mut pure_ok = true;
     {
         let mut b = FunctionBuilder::new(&mut session.proc, sig, session.syms.clone());
-        let mut hrefs = HashMap::new();
+        let mut hrefs = HashMap::default();
         for (name, params, ret) in HELPERS {
             let r = b.declare_func(name, helper_sig(cc, params, *ret));
             hrefs.insert(*name, r);

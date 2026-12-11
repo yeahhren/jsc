@@ -1,6 +1,6 @@
 // Ported from JavaScriptCore dfg/DFGCSEPhase.cpp, dfg/DFGClobberize.h and dfg/DFGAbstractHeap.h, BSD-2-Clause, Copyright Apple Inc.
 use crate::ssa::ir::{BlockId, Graph, Kind, NodeId, SpecType};
-use std::collections::HashMap;
+use overture_air::fx::HashMap;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum AbstractHeap {
@@ -266,7 +266,7 @@ pub fn run(g: &mut Graph) -> bool {
     let (_, idom) = g.idom();
     let impure = vec![ImpureBlockData::default(); g.blocks.len()];
     let map = (0..g.nodes.len() as u32).map(NodeId).collect();
-    let changed = GlobalCSEPhase { g, idom, impure, pure_values: HashMap::new(), map, writes_so_far: Vec::new(), changed: false }.run();
+    let changed = GlobalCSEPhase { g, idom, impure, pure_values: HashMap::default(), map, writes_so_far: Vec::new(), changed: false }.run();
     crate::ssa::passes::gvn::dce(g);
     changed
 }

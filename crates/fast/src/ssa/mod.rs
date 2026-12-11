@@ -7,7 +7,7 @@ use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use cranelift_jit::JITModule;
 use cranelift_module::{FuncId, Linkage, Module};
 use overture_engine::bytecode::{FuncCode, Op};
-use std::collections::HashMap;
+use overture_air::fx::HashMap;
 
 pub struct Jit<'a> {
     pub module: &'a mut JITModule,
@@ -148,7 +148,7 @@ fn define_ssa(
     }
     {
         let b = FunctionBuilder::new(&mut j.ctx.func, j.fbc);
-        let mut hrefs = HashMap::new();
+        let mut hrefs = HashMap::default();
         for (name, fid) in j.helpers.iter() {
             hrefs.insert(*name, j.module.declare_func_in_func(*fid, b.func));
         }

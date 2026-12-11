@@ -3,7 +3,7 @@ use cranelift_codegen::CompiledCode;
 use cranelift_module::FuncId;
 use overture_engine::stackmap::Row;
 use std::cell::RefCell;
-use std::collections::HashMap;
+use overture_air::fx::HashMap;
 
 pub struct Unit {
     pub size: usize,
@@ -11,7 +11,7 @@ pub struct Unit {
 }
 
 thread_local! {
-    static UNITS: RefCell<HashMap<u32, Unit>> = RefCell::new(HashMap::new());
+    static UNITS: RefCell<HashMap<u32, Unit>> = RefCell::new(HashMap::default());
 }
 
 pub fn enabled() -> bool {

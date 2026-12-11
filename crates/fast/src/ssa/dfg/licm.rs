@@ -1,7 +1,7 @@
 // Ported from JavaScriptCore dfg/DFGLICMPhase.cpp, BSD-2-Clause, Copyright Apple Inc.
 use super::cse::{reads, writes, AbstractHeap, Clobber};
 use crate::ssa::ir::{BlockId, FsId, Graph, Kind, NodeId, Repr, Term};
-use std::collections::HashSet;
+use overture_air::fx::HashSet;
 
 struct LoopData {
     header: BlockId,
@@ -43,7 +43,7 @@ impl<'g> LICMPhase<'g> {
                 continue;
             }
             let entries: Vec<BlockId> = preds.iter().copied().filter(|p| !latches.contains(p)).collect();
-            let mut body = HashSet::new();
+            let mut body = HashSet::default();
             body.insert(h);
             let mut work = latches.clone();
             while let Some(b) = work.pop() {
