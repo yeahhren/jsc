@@ -1,11 +1,6 @@
-use crate::{emit, Feedback, SiteAddrs, Sites};
+use crate::b3emit::OsrMap;
+use crate::{Feedback, SiteAddrs};
 use anyhow::{anyhow, Result};
-use cranelift_codegen::isa::{CallConv, OwnedTargetIsa, TargetFrontendConfig};
-use cranelift_codegen::settings::{self, Configurable};
-use cranelift_codegen::Context;
-use cranelift_frontend::FunctionBuilderContext;
-use cranelift_jit::{JITBuilder, JITModule};
-use cranelift_module::{default_libcall_names, FuncId, Linkage, Module};
 use overture_engine::bytecode::{FuncCode, Op};
 use overture_engine::fast::{CallCache, FastFn};
 use std::cell::RefCell;
@@ -37,7 +32,7 @@ struct Pending {
 struct Attempt {
     fc: usize,
     sites: SiteAddrs,
-    osr: Option<(usize, Option<emit::OsrMap>)>,
+    osr: Option<(usize, Option<OsrMap>)>,
 }
 
 enum Work {
@@ -155,16 +150,7 @@ struct Main {
     retries: HashMap<usize, u32>,
 }
 
-struct Worker {
-    module: JITModule,
-    helpers: HashMap<&'static str, FuncId>,
-    cc: CallConv,
-    frontend: TargetFrontendConfig,
-    ctx: Context,
-    fbc: FunctionBuilderContext,
-    counter: usize,
-    _isa: OwnedTargetIsa,
-}
+struct Worker;
 
 thread_local! {
     static MAIN: RefCell<Option<Main>> = const { RefCell::new(None) };
@@ -175,73 +161,21 @@ fn verbose() -> bool {
     *V.get_or_init(|| overture_base::log::enabled(overture_base::log::Level::Debug, "tier"))
 }
 
-fn make_isa() -> Result<OwnedTargetIsa> {
-    let mut flags = settings::builder();
-    let opt = overture_base::options().tier_opt.clone();
-    flags.set("opt_level", &opt)?;
-    flags.set("is_pic", "false")?;
-    flags.set("enable_verifier", "false")?;
-    flags.set("enable_probestack", "true")?;
-    flags.set("probestack_strategy", "inline")?;
-    flags.set("preserve_frame_pointers", if overture_base::options().stack_frames { "true" } else { "false" })?;
-    let ra = overture_base::options().tier_regalloc.clone();
-    flags.set("regalloc_algorithm", &ra)?;
-    let flags = settings::Flags::new(flags);
-    let b = cranelift_native::builder().map_err(|e| anyhow!("host not supported: {e}"))?;
-    Ok(b.finish(flags)?)
-}
-
 impl Worker {
     fn new() -> Result<Self> {
-        let isa = make_isa()?;
-        let mut jb = JITBuilder::with_isa(isa.clone(), default_libcall_names());
-        for (name, addr) in overture_engine::aot::helper_symbols() {
-            jb.symbol(name, addr as *const u8);
-        }
-        let mut module = JITModule::new(jb);
-        let cc = isa.default_call_conv();
-        let frontend = isa.frontend_config();
-        let helpers = crate::declare_helpers(&mut module, cc)?;
-        let ctx = module.make_context();
-        Ok(Worker { module, helpers, cc, frontend, ctx, fbc: FunctionBuilderContext::new(), counter: 0, _isa: isa })
-    }
-
-    fn build(&mut self, fc: &FuncCode, sites: &SiteAddrs, mode: crate::Mode, owner: usize) -> Result<usize> {
-        if overture_base::options().jit_backend == "b3" {
-            return build_b3(fc, sites, mode, owner);
-        }
-        self.counter += 1;
-        let osr = matches!(mode, crate::Mode::Osr { .. });
-        let sig = match &mode {
-            crate::Mode::Osr { .. } => emit::osr_sig(self.cc),
-            _ => emit::fast_sig(self.cc),
-        };
-        let id = self.module.declare_function(&format!("ov_t2_{}", self.counter), Linkage::Local, &sig)?;
-        let wrapped = Sites::Addrs(sites);
-        let ok = crate::define(&mut self.module, &mut self.ctx, &mut self.fbc, id, &self.helpers, fc, self.cc, self.frontend, Some(&wrapped), &[], mode)?;
-        if !ok {
-            return Err(anyhow!("not definable"));
-        }
-        self.module.finalize_definitions()?;
-        let start = self.module.get_finalized_function(id) as usize;
-        if let Some(unit) = crate::pcmap::take(id) {
-            overture_engine::stackmap::register_at(start, unit.size, owner as *const FuncCode, fc as *const FuncCode, osr, overture_engine::stackmap::Table::Owned(unit.rows));
-        }
-        Ok(start)
+        Ok(Worker)
     }
 
     fn attempt(&mut self, a: Attempt, owner: usize) -> Result<usize> {
         let mode = match a.osr {
-            Some((pc, map)) => crate::Mode::Osr { pc, map },
-            None => crate::Mode::Fast,
+            Some((pc, map)) => crate::b3emit::define::Mode::Osr { pc, map },
+            None => crate::b3emit::define::Mode::Fast,
         };
         let fc = unsafe { &*(a.fc as *const FuncCode) };
-        let r = overture_base::crash::guarded(AssertUnwindSafe(|| self.build(fc, &a.sites, mode, owner)));
+        let r = overture_base::crash::guarded(AssertUnwindSafe(|| build_b3(fc, &a.sites, mode, owner)));
         match r {
             Ok(r) => r,
             Err(_) => {
-                self.ctx = self.module.make_context();
-                self.fbc = FunctionBuilderContext::new();
                 Err(anyhow!("codegen panicked"))
             }
         }
@@ -255,17 +189,12 @@ impl Worker {
             }
             let fc = unsafe { &*(a.fc as *const FuncCode) };
             let r = overture_base::crash::guarded(AssertUnwindSafe(|| {
-                let mut j = crate::ssa::Jit { module: &mut self.module, ctx: &mut self.ctx, fbc: &mut self.fbc, helpers: &self.helpers, cc: self.cc, frontend: self.frontend, counter: &mut self.counter };
-                crate::ssa::compile_jit(&mut j, fc, &a.sites, owner, None, None, 0)
+                crate::ssa::compile_jit(fc, &a.sites, owner, None, None, 0)
             }));
             match r {
                 Ok(Ok(f)) => return (Ok(Output::Ssa(f)), Some(a.sites.fb.clone())),
                 Ok(Err(e)) => last = e.to_string(),
-                Err(_) => {
-                    self.ctx = self.module.make_context();
-                    self.fbc = FunctionBuilderContext::new();
-                    last = "ssa codegen panicked".to_string();
-                }
+                Err(_) => last = "ssa codegen panicked".to_string(),
             }
         }
         (Err(last), None)
@@ -279,8 +208,7 @@ impl Worker {
         }
         let pc = *pc;
         let r = overture_base::crash::guarded(AssertUnwindSafe(|| {
-            let mut j = crate::ssa::Jit { module: &mut self.module, ctx: &mut self.ctx, fbc: &mut self.fbc, helpers: &self.helpers, cc: self.cc, frontend: self.frontend, counter: &mut self.counter };
-            crate::ssa::compile_jit(&mut j, fc, &a.sites, owner, Some(pc), remap.as_ref(), 0)
+            crate::ssa::compile_jit(fc, &a.sites, owner, Some(pc), remap.as_ref(), 0)
         }));
         match r {
             Ok(Ok(f)) => Some(f),
@@ -291,8 +219,6 @@ impl Worker {
                 None
             }
             Err(_) => {
-                self.ctx = self.module.make_context();
-                self.fbc = FunctionBuilderContext::new();
                 None
             }
         }
@@ -301,15 +227,12 @@ impl Worker {
     fn run_land(&mut self, a: Attempt, owner: usize, cell: usize, pc: u32) -> (std::result::Result<Output, String>, Option<Arc<Feedback>>) {
         let fc = unsafe { &*(a.fc as *const FuncCode) };
         let r = overture_base::crash::guarded(AssertUnwindSafe(|| {
-            let mut j = crate::ssa::Jit { module: &mut self.module, ctx: &mut self.ctx, fbc: &mut self.fbc, helpers: &self.helpers, cc: self.cc, frontend: self.frontend, counter: &mut self.counter };
-            crate::ssa::compile_jit(&mut j, fc, &a.sites, owner, Some(pc as usize), None, cell)
+            crate::ssa::compile_jit(fc, &a.sites, owner, Some(pc as usize), None, cell)
         }));
         match r {
             Ok(Ok(f)) => (Ok(Output::Land(f, cell)), None),
             Ok(Err(e)) => (Err(e.to_string()), None),
             Err(_) => {
-                self.ctx = self.module.make_context();
-                self.fbc = FunctionBuilderContext::new();
                 (Err("ssa codegen panicked".to_string()), None)
             }
         }
@@ -338,16 +261,10 @@ impl Worker {
     }
 }
 
-fn build_b3(fc: &FuncCode, sites: &SiteAddrs, mode: crate::Mode, owner: usize) -> Result<usize> {
+fn build_b3(fc: &FuncCode, sites: &SiteAddrs, m: crate::b3emit::define::Mode, owner: usize) -> Result<usize> {
     use crate::b3emit::backend::Target;
     use crate::b3emit::define as b3;
-    let osr = matches!(mode, crate::Mode::Osr { .. });
-    let m = match mode {
-        crate::Mode::Fast => b3::Mode::Fast,
-        crate::Mode::Osr { pc, map } => b3::Mode::Osr { pc, map },
-        crate::Mode::Landing { pcs, cell } => b3::Mode::Landing { pcs, cell },
-        _ => return Err(anyhow!("mode not supported by the b3 tier")),
-    };
+    let osr = matches!(m, b3::Mode::Osr { .. });
     let wrapped = b3::Sites::Addrs(sites);
     let built = b3::define(Target::Jit, fc, Some(&wrapped), &[], m)?.ok_or_else(|| anyhow!("not definable"))?;
     let code = b3::compile_jit(built)?;
@@ -540,7 +457,7 @@ impl Main {
         (cv, gv, pv)
     }
 
-    fn plan_fb(&mut self, i: usize, osr: Option<usize>) -> Option<(Rc<FuncCode>, SiteAddrs, Option<(usize, emit::OsrMap)>)> {
+    fn plan_fb(&mut self, i: usize, osr: Option<usize>) -> Option<(Rc<FuncCode>, SiteAddrs, Option<(usize, OsrMap)>)> {
         if !overture_base::options().tier_fb_inline {
             return None;
         }
@@ -630,7 +547,7 @@ impl Main {
                 };
                 let (om, on) = mem_idx(&old);
                 let (nm, nn) = mem_idx(&new);
-                let mut map = emit::OsrMap { mem: Vec::new(), num: Vec::new() };
+                let mut map = OsrMap { mem: Vec::new(), num: Vec::new() };
                 let mut k = 0;
                 for (l, info) in old.locals.iter().enumerate() {
                     let nsid = if info.sid == crate::plan::FN_SID { info.sid } else { ex.newpc[info.sid] };
@@ -938,16 +855,11 @@ pub fn compile_landing(c: &crate::ssa::land::Cell) -> Option<usize> {
     let pcs = crate::ssa::land::wanted_pcs(c);
     let n = pcs.len();
     let r = overture_base::crash::guarded(AssertUnwindSafe(|| {
-        let mut j = crate::ssa::Jit { module: &mut w.module, ctx: &mut w.ctx, fbc: &mut w.fbc, helpers: &w.helpers, cc: w.cc, frontend: w.frontend, counter: &mut w.counter };
-        crate::ssa::place_landing(&mut j, fc, &c.sites, c.owner, pcs.clone(), c as *const crate::ssa::land::Cell as usize)
+        crate::ssa::place_landing(fc, &c.sites, c.owner, pcs.clone(), c as *const crate::ssa::land::Cell as usize)
     }));
     let addr = match r {
         Ok(Ok(a)) => a,
-        _ => {
-            w.ctx = w.module.make_context();
-            w.fbc = FunctionBuilderContext::new();
-            return None;
-        }
+        _ => return None,
     };
     crate::ssa::land::publish(c, pcs, addr);
     if verbose() {
@@ -1038,6 +950,7 @@ fn start(root: &Rc<FuncCode>, site_table: *const usize, targets: &[u8]) {
 #[no_mangle]
 pub extern "C" fn ov_feature_jit() {
     crate::regex::install();
+    crate::wasm::install();
     overture_engine::features::register_tier("jit", start);
 }
 

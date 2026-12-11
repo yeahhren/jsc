@@ -325,6 +325,7 @@ impl Session {
         let mut policy = Policy::default();
         policy.opt_level = opt_level();
         policy.addressing.is_position_independent = true;
+        policy.addressing.allows_absolute_callees = target == Target::Jit;
         policy.addressing.data_section_space = 1;
         policy.addressing.jump_table_space = JUMP_TABLE_SPACE;
         policy.uses_jump_tables = true;

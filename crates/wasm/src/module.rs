@@ -1,4 +1,3 @@
-use crate::compile;
 use crate::info::{self, ExportKind, ImportKind};
 use crate::runtime::{Instance, ImportValue, ModuleData};
 use crate::types::*;
@@ -21,7 +20,7 @@ impl Module {
         let mut v = wp::Validator::new_with_features(info::features());
         v.validate_all(bytes).map_err(|e| CompileError(e.to_string()))?;
         let (info, bodies) = info::parse(bytes)?;
-        let compiled = compile::compile(&info, &bodies, verify)?;
+        let compiled = crate::compile(&info, &bodies, verify)?;
         let imports = info
             .imports
             .iter()

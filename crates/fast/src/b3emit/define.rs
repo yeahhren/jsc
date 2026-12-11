@@ -305,10 +305,11 @@ fn attempt(target: Target, code: &FuncCode, sites: Option<&Sites>, targets: &[St
     (session, pure_ok)
 }
 
-#[cfg(feature = "b3-host")]
+#[cfg(target_arch = "aarch64")]
+type HostMasm = overture_assembler::arm64::macro_assembler::MacroAssemblerARM64;
+#[cfg(not(target_arch = "aarch64"))]
 type HostMasm = overture_assembler::x86::macro_assembler::MacroAssemblerX86_64;
 
-#[cfg(feature = "b3-host")]
 pub fn compile_object(built: Built) -> Result<ObjCode> {
     let mut s = built.session;
     let mut masm = HostMasm::new();
@@ -316,20 +317,9 @@ pub fn compile_object(built: Built) -> Result<ObjCode> {
     s.finish_object(&mut masm, frame)
 }
 
-#[cfg(not(feature = "b3-host"))]
-pub fn compile_object(_built: Built) -> Result<ObjCode> {
-    Err(anyhow!("the b3 backend is not linked into this build (enable the b3-host feature of overture-fast)"))
-}
-
-#[cfg(feature = "b3-host")]
 pub fn compile_jit(built: Built) -> Result<super::backend::JitCode> {
     let mut s = built.session;
     let mut masm = HostMasm::new();
     let frame = s.generate(&mut masm)?;
     s.finish_jit(&mut masm, frame)
-}
-
-#[cfg(not(feature = "b3-host"))]
-pub fn compile_jit(_built: Built) -> Result<super::backend::JitCode> {
-    Err(anyhow!("the b3 backend is not linked into this build (enable the b3-host feature of overture-fast)"))
 }

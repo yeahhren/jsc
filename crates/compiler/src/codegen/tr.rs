@@ -1,15 +1,5 @@
 use super::*;
 
-trait WindowsArm {
-    fn is_windows_arm(&self) -> bool;
-}
-
-impl WindowsArm for target_lexicon::Triple {
-    fn is_windows_arm(&self) -> bool {
-        self.operating_system == target_lexicon::OperatingSystem::Windows && matches!(self.architecture, target_lexicon::Architecture::Aarch64(_))
-    }
-}
-
 fn fcc(op: CmpOp) -> FloatCC {
     match op {
         CmpOp::Eq => FloatCC::Equal,
@@ -61,8 +51,7 @@ impl<'a, 'b> Tr<'a, 'b> {
             self.term(&f.blocks[bi].term);
         }
         self.b.seal_all_blocks();
-        let cfg = self.env.isa.frontend_config();
-        self.b.finalize(cfg);
+        self.b.finalize(TargetFrontendConfig::host());
     }
 
     fn val(&mut self, v: V) -> Value {
@@ -75,32 +64,27 @@ impl<'a, 'b> Tr<'a, 'b> {
         self.f.vtys[v as usize]
     }
 
-    fn import(&mut self, id: FuncId, sig: Signature, colocated: bool) -> ir::FuncRef {
-        let func = &mut *self.b.func;
-        let sigref = func.import_signature(sig);
-        let nref = func.declare_imported_user_function(UserExternalName { namespace: 0, index: id.as_u32() });
-        func.import_function(ExtFuncData {
-            name: ExternalName::user(nref),
-            signature: sigref,
-            colocated,
-            patchable: false,
-        })
-    }
-
-    fn rt_ref(&mut self, name: &'static str) -> ir::FuncRef {
-        if let Some(r) = self.rt_refs.get(name) {
-            return *r;
-        }
+    fn call_rt(&mut self, name: &'static str, args: &[Value]) -> Option<Value> {
         let s = rtabi::lookup(name);
         let sig = make_sig(self.env.call_conv, s.params, s.ret);
-        let r = self.import(self.env.rt[name], sig, false);
-        self.rt_refs.insert(name, r);
-        r
-    }
-
-    fn call_rt(&mut self, name: &'static str, args: &[Value]) -> Option<Value> {
-        let r = self.rt_ref(name);
-        let c = self.b.ins().call(r, args);
+        let c = match self.env.rt_addrs.as_ref().and_then(|m| m.get(name).copied()) {
+            Some(addr) => {
+                let sr = self.b.import_signature(sig);
+                let fp = self.b.ins().iconst(types::I64, addr as i64);
+                self.b.ins().call_indirect(sr, fp, args)
+            }
+            None => {
+                let r = match self.rt_refs.get(name) {
+                    Some(r) => *r,
+                    None => {
+                        let r = self.b.declare_func(name, sig);
+                        self.rt_refs.insert(name, r);
+                        r
+                    }
+                };
+                self.b.ins().call(r, args)
+            }
+        };
         self.b.inst_results(c).first().copied()
     }
 
@@ -109,33 +93,17 @@ impl<'a, 'b> Tr<'a, 'b> {
             return *r;
         }
         let sig = func_sig(self.env.call_conv, &self.env.m.funcs[fid as usize]);
-        let r = self.import(self.env.funcs[fid as usize], sig, true);
+        let r = self.b.declare_func(&self.env.funcs[fid as usize], sig);
         self.fn_refs.insert(fid, r);
         r
     }
 
-    fn data_addr(&mut self, id: DataId, cache_key: (bool, u32)) -> Value {
-        let cache = if cache_key.0 { &mut self.str_gv } else { &mut self.glob_gv };
-        let gv = match cache.get(&cache_key.1) {
-            Some(g) => *g,
-            None => {
-                let func = &mut *self.b.func;
-                let nref = func.declare_imported_user_function(UserExternalName { namespace: 1, index: id.as_u32() });
-                let paged = !self.env.isa.triple().is_windows_arm();
-                let g = func.create_global_value(ir::GlobalValueData::Symbol {
-                    name: ExternalName::user(nref),
-                    offset: ir::immediates::Imm64::new(0),
-                    colocated: paged,
-                    tls: false,
-                });
-                if cache_key.0 {
-                    self.str_gv.insert(cache_key.1, g);
-                } else {
-                    self.glob_gv.insert(cache_key.1, g);
-                }
-                g
-            }
-        };
+    fn string_addr(&mut self, id: u32) -> Value {
+        if let Some(a) = &self.env.string_addrs {
+            let a = a[id as usize] as i64;
+            return self.b.ins().iconst(types::I64, a);
+        }
+        let gv = self.b.declare_data(&self.env.strings[id as usize]);
         self.b.ins().symbol_value(types::I64, gv)
     }
 
@@ -144,8 +112,8 @@ impl<'a, 'b> Tr<'a, 'b> {
             let a = abs[g as usize] as i64;
             return self.b.ins().iconst(types::I64, a);
         }
-        let id = self.env.globals[g as usize];
-        self.data_addr(id, (false, g))
+        let gv = self.b.declare_data(&self.env.globals[g as usize]);
+        self.b.ins().symbol_value(types::I64, gv)
     }
 
     fn to_slot(&mut self, v: Value, m: MTy) -> Value {
@@ -247,7 +215,7 @@ impl<'a, 'b> Tr<'a, 'b> {
                 self.set(*d, v);
             }
             Inst::Str(d, id) => {
-                let a = self.data_addr(self.env.strings[*id as usize], (true, *id));
+                let a = self.string_addr(*id);
                 self.set(*d, a);
             }
             Inst::FuncAddr(d, fid) => {
@@ -256,12 +224,7 @@ impl<'a, 'b> Tr<'a, 'b> {
                     let p = self.b.ins().iconst(types::I64, addr);
                     self.b.ins().load(types::I64, TRUSTED, p, 0)
                 } else {
-                    let r = if self.env.isa.triple().is_windows_arm() {
-                        let sig = func_sig(self.env.call_conv, &self.env.m.funcs[*fid as usize]);
-                        self.import(self.env.funcs[*fid as usize], sig, false)
-                    } else {
-                        self.fn_ref(*fid)
-                    };
+                    let r = self.fn_ref(*fid);
                     self.b.ins().func_addr(types::I64, r)
                 };
                 self.set(*d, a);
@@ -495,7 +458,7 @@ impl<'a, 'b> Tr<'a, 'b> {
                 let bad = self.cold_block();
                 self.b.ins().brif(p, ok, &[], bad, &[]);
                 self.b.switch_to_block(bad);
-                let s = self.data_addr(self.env.strings[*msg as usize], (true, *msg));
+                let s = self.string_addr(*msg);
                 self.call_rt("rt_throw", &[s]);
                 self.b.ins().trap(TrapCode::unwrap_user(1));
                 self.b.switch_to_block(ok);

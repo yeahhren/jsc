@@ -16,10 +16,6 @@ use lower::{LowerDfgToB3, Unsupported};
 use output::Output;
 use overture_b3::Procedure;
 
-pub fn wanted() -> bool {
-    cfg!(feature = "b3-host") && overture_base::options().ssa_backend == "b3"
-}
-
 pub fn lower_into(proc: &mut Procedure, g: &Graph, lay: &Layout, landing: usize, ctx_code: Option<usize>, ocb: usize) -> Result<Vec<(u32, ExitKind)>, Unsupported> {
     let layout = crate::layout();
     let heaps = AbstractHeapRepository::new(layout.as_ref());
@@ -36,7 +32,7 @@ pub struct Compiled {
     pub exits: Vec<(u32, ExitKind)>,
 }
 
-pub fn compile_jit(g: &Graph, plan: &crate::plan::Plan, landing: usize, ctx_code: Option<usize>, ocb: usize, remap: Option<&crate::emit::OsrMap>) -> anyhow::Result<Compiled> {
+pub fn compile_jit(g: &Graph, plan: &crate::plan::Plan, landing: usize, ctx_code: Option<usize>, ocb: usize, remap: Option<&crate::b3emit::OsrMap>) -> anyhow::Result<Compiled> {
     use crate::b3emit::backend::{Session, Target};
     use crate::b3emit::define::{compile_jit as generate, Built};
     lower::can_compile(g).map_err(|e| anyhow::anyhow!(e.0))?;

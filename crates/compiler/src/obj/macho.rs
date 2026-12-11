@@ -14,6 +14,7 @@ pub const LC_BUILD_VERSION: u32 = 0x32;
 const S_ATTR_PURE_INSTRUCTIONS: u32 = 0x8000_0000;
 const S_ATTR_SOME_INSTRUCTIONS: u32 = 0x400;
 const S_EH_FRAME: u32 = 0x6800_000b;
+const S_ZEROFILL: u32 = 0x1;
 const N_SECT: u8 = 0xe;
 const N_EXT: u8 = 0x1;
 pub const X86_64_RELOC_UNSIGNED: u8 = 0;
@@ -72,10 +73,18 @@ pub fn write(obj: &Object, platform: u32, minos: u32) -> Result<Vec<u8>> {
     let mut sections = vec![
         Section { sect: "__text", seg: "__TEXT", data: Vec::new(), align: 4, flags: S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS, addr: 0, relocs: Vec::new(), nreloc: 0 },
         Section { sect: "__const", seg: "__TEXT", data: std::mem::take(&mut lay.rdata), align: lay.rdata_align.trailing_zeros(), flags: 0, addr: 0, relocs: Vec::new(), nreloc: 0 },
-        Section { sect: "__data", seg: "__DATA", data: std::mem::take(&mut lay.data), align: lay.data_align.trailing_zeros(), flags: 0, addr: 0, relocs: Vec::new(), nreloc: 0 },
+        Section { sect: "__data", seg: "__DATA", data: lay.data.clone(), align: lay.data_align.trailing_zeros(), flags: 0, addr: 0, relocs: Vec::new(), nreloc: 0 },
     ];
-    if !eh.bytes.is_empty() {
+    let eh_at = if !eh.bytes.is_empty() {
         sections.push(Section { sect: "__eh_frame", seg: "__TEXT", data: Vec::new(), align: 3, flags: S_EH_FRAME, addr: 0, relocs: Vec::new(), nreloc: 0 });
+        Some(sections.len() - 1)
+    } else {
+        None
+    };
+    let bss_at = sections.len();
+    let has_bss = lay.bss > 0;
+    if has_bss {
+        sections.push(Section { sect: "__bss", seg: "__DATA", data: Vec::new(), align: lay.bss_align.trailing_zeros(), flags: S_ZEROFILL, addr: 0, relocs: Vec::new(), nreloc: 0 });
     }
     let mut addr = 0u64;
     let text_len = lay.text.len();
@@ -83,14 +92,24 @@ pub fn write(obj: &Object, platform: u32, minos: u32) -> Result<Vec<u8>> {
         let a = 1u64 << s.align;
         addr = addr.div_ceil(a) * a;
         s.addr = addr;
-        addr += if n == 0 { text_len } else if s.sect == "__eh_frame" { eh.bytes.len() } else { s.data.len() } as u64;
+        addr += if n == 0 {
+            text_len
+        } else if Some(n) == eh_at {
+            eh.bytes.len()
+        } else if n == bss_at {
+            lay.bss
+        } else {
+            s.data.len()
+        } as u64;
     }
     let vmsize = addr;
-    let sec_addr = |s: Sec| match s {
-        Sec::Text => sections[0].addr,
-        Sec::Rdata => sections[1].addr,
-        Sec::Data => sections[2].addr,
+    let sec_no = |s: Sec| match s {
+        Sec::Text => 0usize,
+        Sec::Rdata => 1,
+        Sec::Data => 2,
+        Sec::Bss => bss_at,
     };
+    let sec_addr = |s: Sec| sections[sec_no(s)].addr;
     let mut strtab = vec![0u8];
     let mut add_str = |s: &str| {
         let at = strtab.len() as u32;
@@ -101,30 +120,39 @@ pub fn write(obj: &Object, platform: u32, minos: u32) -> Result<Vec<u8>> {
     let mut symbols = Vec::new();
     let mut by_name: HashMap<&str, u32> = HashMap::default();
     let mut count = 0u32;
-    for (k, s) in [Sec::Text, Sec::Rdata, Sec::Data].into_iter().enumerate() {
+    let local_secs: &[Sec] = if has_bss { &[Sec::Text, Sec::Rdata, Sec::Data, Sec::Bss] } else { &[Sec::Text, Sec::Rdata, Sec::Data] };
+    for (k, s) in local_secs.iter().copied().enumerate() {
         let n = add_str(&format!("ltmp{k}"));
-        nlist(&mut symbols, n, N_SECT, k as u8 + 1, sec_addr(s));
+        nlist(&mut symbols, n, N_SECT, sec_no(s) as u8 + 1, sec_addr(s));
         count += 1;
     }
     let sec_sym = |s: Sec| match s {
         Sec::Text => 0u32,
         Sec::Rdata => 1,
         Sec::Data => 2,
+        Sec::Bss => 3,
     };
-    for (i, f) in obj.funcs.iter().enumerate().filter(|(_, f)| !f.global) {
-        let n = add_str(&format!("_{}", f.name));
-        nlist(&mut symbols, n, N_SECT, 1, sections[0].addr + lay.starts[i] as u64);
-        by_name.insert(&f.name, count);
+    let mut defs: Vec<(&str, bool, usize, u64)> = Vec::with_capacity(obj.funcs.len() + obj.syms.len());
+    for (i, f) in obj.funcs.iter().enumerate() {
+        defs.push((f.name.as_str(), f.global, 0, sections[0].addr + lay.starts[i] as u64));
+    }
+    for (d, (sec, at)) in obj.syms.iter().zip(lay.placed.iter()) {
+        let k = sec_no(*sec);
+        defs.push((d.name.as_str(), d.global, k, sections[k].addr + *at as u64));
+    }
+    for (name, _, k, value) in defs.iter().filter(|d| !d.1) {
+        let n = add_str(&format!("_{name}"));
+        nlist(&mut symbols, n, N_SECT, *k as u8 + 1, *value);
+        by_name.insert(name, count);
         count += 1;
     }
     let nlocal = count;
-    let mut globals: Vec<usize> = (0..obj.funcs.len()).filter(|i| obj.funcs[*i].global).collect();
-    globals.sort_by(|a, b| obj.funcs[*a].name.cmp(&obj.funcs[*b].name));
-    for i in globals {
-        let f = &obj.funcs[i];
-        let n = add_str(&format!("_{}", f.name));
-        nlist(&mut symbols, n, N_SECT | N_EXT, 1, sections[0].addr + lay.starts[i] as u64);
-        by_name.insert(&f.name, count);
+    let mut globals: Vec<&(&str, bool, usize, u64)> = defs.iter().filter(|d| d.1).collect();
+    globals.sort_by(|a, b| a.0.cmp(b.0));
+    for (name, _, k, value) in globals {
+        let n = add_str(&format!("_{name}"));
+        nlist(&mut symbols, n, N_SECT | N_EXT, *k as u8 + 1, *value);
+        by_name.insert(name, count);
         count += 1;
     }
     let nextdef = count - nlocal;
@@ -187,7 +215,21 @@ pub fn write(obj: &Object, platform: u32, minos: u32) -> Result<Vec<u8>> {
     sections[0].data = std::mem::take(&mut lay.text);
     sections[0].relocs = text_relocs;
     sections[0].nreloc = nreloc;
-    if let Some(s) = sections.get_mut(3) {
+    let data_fixups = std::mem::take(&mut lay.data_fixups);
+    let mut data_relocs = Vec::new();
+    for fx in data_fixups.iter().rev() {
+        let idx = match fx.sym {
+            Sym::Named(n) => by_name[n],
+            Sym::Sec(s) => sec_sym(s),
+        };
+        lay.put_data(fx.at, fx.addend);
+        let ty = if obj.arch == Arch::X64 { X86_64_RELOC_UNSIGNED } else { ARM64_RELOC_UNSIGNED };
+        reloc(&mut data_relocs, fx.at, idx, false, 3, true, ty);
+    }
+    sections[2].data = std::mem::take(&mut lay.data);
+    sections[2].nreloc = data_fixups.len() as u32;
+    sections[2].relocs = data_relocs;
+    if let Some(s) = eh_at.map(|k| &mut sections[k]) {
         let mut bytes = eh.bytes;
         for f in &eh.fdes {
             let target = lay.starts[f.func] as i64;
@@ -204,6 +246,10 @@ pub fn write(obj: &Object, platform: u32, minos: u32) -> Result<Vec<u8>> {
     let mut cursor = header as u64;
     let mut offs = Vec::with_capacity(sections.len());
     for s in &sections {
+        if s.flags == S_ZEROFILL {
+            offs.push(0);
+            continue;
+        }
         let a = 1u64 << s.align;
         cursor = cursor.div_ceil(a) * a;
         offs.push(cursor);
@@ -233,7 +279,8 @@ pub fn write(obj: &Object, platform: u32, minos: u32) -> Result<Vec<u8>> {
         out.extend_from_slice(&name16(s.sect));
         out.extend_from_slice(&name16(s.seg));
         out.extend_from_slice(&s.addr.to_le_bytes());
-        out.extend_from_slice(&(s.data.len() as u64).to_le_bytes());
+        let size = if s.flags == S_ZEROFILL { lay.bss as u64 } else { s.data.len() as u64 };
+        out.extend_from_slice(&size.to_le_bytes());
         u32s(&mut out, &[offs[n] as u32, s.align, reloffs[n], s.nreloc, s.flags, 0, 0, 0]);
     }
     u32s(&mut out, &[LC_BUILD_VERSION, 24, platform, minos, 0, 0]);
@@ -242,6 +289,9 @@ pub fn write(obj: &Object, platform: u32, minos: u32) -> Result<Vec<u8>> {
     u32s(&mut out, &[0; 12]);
     debug_assert_eq!(out.len(), header as usize);
     for (n, s) in sections.iter().enumerate() {
+        if s.flags == S_ZEROFILL {
+            continue;
+        }
         out.resize(offs[n] as usize, 0);
         out.extend_from_slice(&s.data);
     }

@@ -8,7 +8,7 @@ use crate::types::Type;
 pub fn lower_relocatable_values(proc: &mut Procedure) -> bool {
     proc.set_last_phase_name("lowerRelocatableValues");
     let has_relocatables = proc.has_ever_added(Relocatable);
-    let checks_callees = proc.policy().addressing.is_position_independent && proc.has_ever_added(CCall);
+    let checks_callees = proc.policy().addressing.is_position_independent && !proc.policy().addressing.allows_absolute_callees && proc.has_ever_added(CCall);
     if !has_relocatables && !checks_callees {
         return false;
     }

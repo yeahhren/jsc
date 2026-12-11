@@ -4,7 +4,7 @@ use std::sync::{Mutex, OnceLock};
 use wasmparser as wp;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum Ty {
+pub enum Ty {
     I32,
     I64,
     F32,
@@ -13,7 +13,7 @@ pub(crate) enum Ty {
 }
 
 impl Ty {
-    pub(crate) fn public(self) -> Option<ValType> {
+    pub fn public(self) -> Option<ValType> {
         match self {
             Ty::I32 => Some(ValType::I32),
             Ty::I64 => Some(ValType::I64),
@@ -24,7 +24,7 @@ impl Ty {
     }
 }
 
-pub(crate) fn intern_type(ft: &FuncType) -> u64 {
+pub fn intern_type(ft: &FuncType) -> u64 {
     static TABLE: OnceLock<Mutex<HashMap<FuncType, u64>>> = OnceLock::new();
     let m = TABLE.get_or_init(|| Mutex::new(HashMap::new()));
     let mut g = match m.lock() {
@@ -36,7 +36,7 @@ pub(crate) fn intern_type(ft: &FuncType) -> u64 {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) enum ConstInit {
+pub enum ConstInit {
     I32(i32),
     I64(i64),
     F32(u32),
@@ -47,73 +47,73 @@ pub(crate) enum ConstInit {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct TableTy {
+pub struct TableTy {
     pub min: u32,
     pub max: Option<u32>,
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct MemTy {
+pub struct MemTy {
     pub min: u32,
     pub max: Option<u32>,
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct GlobalTy {
+pub struct GlobalTy {
     pub ty: ValType,
     pub mutable: bool,
 }
 
-pub(crate) enum ElemMode {
+pub enum ElemMode {
     Active { table: u32, offset: ConstInit },
     Passive,
     Declared,
 }
 
-pub(crate) struct ElemSeg {
+pub struct ElemSeg {
     pub mode: ElemMode,
     pub items: Vec<Option<ConstInit>>,
 }
 
-pub(crate) enum DataMode {
+pub enum DataMode {
     Active { memory: u32, offset: ConstInit },
     Passive,
 }
 
-pub(crate) struct DataSeg {
+pub struct DataSeg {
     pub mode: DataMode,
     pub bytes: Vec<u8>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum ExportKind {
+pub enum ExportKind {
     Func,
     Table,
     Memory,
     Global,
 }
 
-pub(crate) struct ExportInfo {
+pub struct ExportInfo {
     pub name: String,
     pub kind: ExportKind,
     pub index: u32,
 }
 
-pub(crate) enum ImportKind {
+pub enum ImportKind {
     Func(u32),
     Table(TableTy),
     Memory(MemTy),
     Global(GlobalTy),
 }
 
-pub(crate) struct ImportInfo {
+pub struct ImportInfo {
     pub module: String,
     pub name: String,
     pub kind: ImportKind,
 }
 
 #[derive(Default)]
-pub(crate) struct ModuleInfo {
+pub struct ModuleInfo {
     pub types: Vec<FuncType>,
     pub type_ids: Vec<u64>,
     pub func_types: Vec<u32>,
@@ -135,16 +135,16 @@ pub(crate) struct ModuleInfo {
 }
 
 impl ModuleInfo {
-    pub(crate) fn sig_of_func(&self, f: u32) -> &FuncType {
+    pub fn sig_of_func(&self, f: u32) -> &FuncType {
         &self.types[self.func_types[f as usize] as usize]
     }
 
-    pub(crate) fn type_id_of_func(&self, f: u32) -> u64 {
+    pub fn type_id_of_func(&self, f: u32) -> u64 {
         self.type_ids[self.func_types[f as usize] as usize]
     }
 }
 
-pub(crate) fn features() -> wp::WasmFeatures {
+pub fn features() -> wp::WasmFeatures {
     let mut f = wp::WasmFeatures::WASM2;
     f.remove(wp::WasmFeatures::SIMD);
     f
@@ -210,7 +210,7 @@ fn mem_ty(m: &wp::MemoryType) -> Result<MemTy, CompileError> {
     Ok(MemTy { min: lim32(m.initial)?, max: m.maximum.map(lim32).transpose()? })
 }
 
-pub(crate) fn parse(bytes: &[u8]) -> Result<(ModuleInfo, Vec<wp::FunctionBody<'_>>), CompileError> {
+pub fn parse(bytes: &[u8]) -> Result<(ModuleInfo, Vec<wp::FunctionBody<'_>>), CompileError> {
     let mut info = ModuleInfo::default();
     let mut bodies = Vec::new();
     let mut defined_funcs: Vec<u32> = Vec::new();

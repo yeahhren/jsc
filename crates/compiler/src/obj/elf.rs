@@ -8,6 +8,7 @@ const SHT_PROGBITS: u32 = 1;
 const SHT_SYMTAB: u32 = 2;
 const SHT_STRTAB: u32 = 3;
 const SHT_RELA: u32 = 4;
+const SHT_NOBITS: u32 = 8;
 const SHT_X86_64_UNWIND: u32 = 0x7000_0001;
 const SHF_WRITE: u64 = 1;
 const SHF_ALLOC: u64 = 2;
@@ -16,6 +17,7 @@ const SHF_INFO_LINK: u64 = 0x40;
 const STB_LOCAL: u8 = 0;
 const STB_GLOBAL: u8 = 1;
 const STT_NOTYPE: u8 = 0;
+const STT_OBJECT: u8 = 1;
 const STT_FUNC: u8 = 2;
 const STT_SECTION: u8 = 3;
 
@@ -50,11 +52,12 @@ struct Section {
     link: u32,
     info: u32,
     entsize: u64,
+    nobits: u64,
 }
 
 impl Section {
     fn new(name: &'static str, ty: u32, flags: u64, data: Vec<u8>, align: u64) -> Self {
-        Section { name, ty, flags, data, align, link: 0, info: 0, entsize: 0 }
+        Section { name, ty, flags, data, align, link: 0, info: 0, entsize: 0, nobits: 0 }
     }
 }
 
@@ -120,40 +123,45 @@ fn reloc_type(arch: Arch, kind: RelocKind, word: u32, local: bool) -> Result<(u3
 pub fn write(obj: &Object) -> Result<Vec<u8>> {
     let mut lay = obj.layout()?;
     let eh = cfi::build(obj);
-    let (machine, eh_ty, eh_reloc) = match obj.arch {
-        Arch::X64 => (EM_X86_64, SHT_X86_64_UNWIND, R_X86_64_PC32),
-        Arch::Arm64 => (EM_AARCH64, SHT_PROGBITS, R_AARCH64_PREL32),
+    let (machine, eh_ty, eh_reloc, abs64) = match obj.arch {
+        Arch::X64 => (EM_X86_64, SHT_X86_64_UNWIND, R_X86_64_PC32, R_X86_64_64),
+        Arch::Arm64 => (EM_AARCH64, SHT_PROGBITS, R_AARCH64_PREL32, R_AARCH64_ABS64),
     };
     const TEXT: u16 = 1;
     const RODATA: u16 = 2;
     const DATA: u16 = 3;
+    const BSS: u16 = 4;
     let has_eh = !eh.bytes.is_empty();
     let mut strtab = Strings { bytes: vec![0] };
     let mut syms = Vec::new();
     sym(&mut syms, 0, 0, 0, 0, 0, 0);
-    let sec_sym = |s: Sec| match s {
-        Sec::Text => 1u32,
-        Sec::Rdata => 2,
-        Sec::Data => 3,
+    let shndx = |s: Sec| match s {
+        Sec::Text => TEXT,
+        Sec::Rdata => RODATA,
+        Sec::Data => DATA,
+        Sec::Bss => BSS,
     };
-    for idx in [TEXT, RODATA, DATA] {
+    let sec_sym = |s: Sec| shndx(s) as u32;
+    for idx in [TEXT, RODATA, DATA, BSS] {
         sym(&mut syms, 0, STB_LOCAL, STT_SECTION, idx, 0, 0);
     }
-    let mut count = 4u32;
+    let mut count = 5u32;
     let mut by_name: HashMap<&str, u32> = HashMap::default();
-    for (i, f) in obj.funcs.iter().enumerate().filter(|(_, f)| !f.global) {
-        let n = strtab.add(&f.name);
-        sym(&mut syms, n, STB_LOCAL, STT_FUNC, TEXT, lay.starts[i] as u64, f.code.len() as u64);
-        by_name.insert(&f.name, count);
-        count += 1;
+    for pass in [false, true] {
+        for (i, f) in obj.funcs.iter().enumerate().filter(|(_, f)| f.global == pass) {
+            let n = strtab.add(&f.name);
+            sym(&mut syms, n, if pass { STB_GLOBAL } else { STB_LOCAL }, STT_FUNC, TEXT, lay.starts[i] as u64, f.code.len() as u64);
+            by_name.insert(&f.name, count);
+            count += 1;
+        }
+        for (d, (sec, at)) in obj.syms.iter().zip(lay.placed.iter()).filter(|(d, _)| d.global == pass) {
+            let n = strtab.add(&d.name);
+            sym(&mut syms, n, if pass { STB_GLOBAL } else { STB_LOCAL }, STT_OBJECT, shndx(*sec), *at as u64, d.size as u64);
+            by_name.insert(&d.name, count);
+            count += 1;
+        }
     }
-    let first_global = count;
-    for (i, f) in obj.funcs.iter().enumerate().filter(|(_, f)| f.global) {
-        let n = strtab.add(&f.name);
-        sym(&mut syms, n, STB_GLOBAL, STT_FUNC, TEXT, lay.starts[i] as u64, f.code.len() as u64);
-        by_name.insert(&f.name, count);
-        count += 1;
-    }
+    let first_global = 5 + obj.funcs.iter().filter(|f| !f.global).count() as u32 + obj.syms.iter().filter(|d| !d.global).count() as u32;
     for name in obj.undefined() {
         let n = strtab.add(name);
         sym(&mut syms, n, STB_GLOBAL, STT_NOTYPE, 0, 0, 0);
@@ -164,7 +172,7 @@ pub fn write(obj: &Object) -> Result<Vec<u8>> {
     let fixups = std::mem::take(&mut lay.fixups);
     for fx in &fixups {
         let (idx, local) = match fx.sym {
-            Sym::Named(n) => (by_name[n], obj.defined(n).is_some_and(|d| !obj.funcs[d].global)),
+            Sym::Named(n) => (by_name[n], obj.local_func(n)),
             Sym::Sec(s) => (sec_sym(s), true),
         };
         let word = lay.word(fx.at);
@@ -172,14 +180,27 @@ pub fn write(obj: &Object) -> Result<Vec<u8>> {
         lay.clear_imm(fx.at, fx.kind);
         rela(&mut rela_text, fx.at as u64, idx, ty, fx.addend + bias);
     }
+    let mut rela_data = Vec::new();
+    let data_fixups = std::mem::take(&mut lay.data_fixups);
+    for fx in &data_fixups {
+        let idx = match fx.sym {
+            Sym::Named(n) => by_name[n],
+            Sym::Sec(s) => sec_sym(s),
+        };
+        lay.put_data(fx.at, 0);
+        rela(&mut rela_data, fx.at as u64, idx, abs64, fx.addend);
+    }
     let mut rela_eh = Vec::new();
     for f in &eh.fdes {
         rela(&mut rela_eh, f.pc_field as u64, sec_sym(Sec::Text), eh_reloc, lay.starts[f.func] as i64);
     }
+    let mut bss = Section::new(".bss", SHT_NOBITS, SHF_ALLOC | SHF_WRITE, Vec::new(), lay.bss_align as u64);
+    bss.nobits = lay.bss as u64;
     let mut sections = vec![
         Section::new(".text", SHT_PROGBITS, SHF_ALLOC | SHF_EXECINSTR, std::mem::take(&mut lay.text), 16),
         Section::new(".rodata", SHT_PROGBITS, SHF_ALLOC, std::mem::take(&mut lay.rdata), lay.rdata_align as u64),
         Section::new(".data", SHT_PROGBITS, SHF_ALLOC | SHF_WRITE, std::mem::take(&mut lay.data), lay.data_align as u64),
+        bss,
     ];
     let eh_idx = if has_eh {
         sections.push(Section::new(".eh_frame", eh_ty, SHF_ALLOC, eh.bytes, 8));
@@ -187,21 +208,30 @@ pub fn write(obj: &Object) -> Result<Vec<u8>> {
     } else {
         None
     };
-    let symtab_idx = sections.len() as u32 + 2 + has_eh as u32 + 1;
+    let mut relas = Vec::new();
     let mut rt = Section::new(".rela.text", SHT_RELA, SHF_INFO_LINK, rela_text, 8);
-    rt.link = symtab_idx;
     rt.info = TEXT as u32;
-    rt.entsize = 24;
+    relas.push(sections.len());
     sections.push(rt);
+    if !rela_data.is_empty() {
+        let mut rd = Section::new(".rela.data", SHT_RELA, SHF_INFO_LINK, rela_data, 8);
+        rd.info = DATA as u32;
+        relas.push(sections.len());
+        sections.push(rd);
+    }
     if let Some(e) = eh_idx {
         let mut re = Section::new(".rela.eh_frame", SHT_RELA, SHF_INFO_LINK, rela_eh, 8);
-        re.link = symtab_idx;
         re.info = e;
-        re.entsize = 24;
+        relas.push(sections.len());
         sections.push(re);
     }
     sections.push(Section::new(".note.GNU-stack", SHT_PROGBITS, 0, Vec::new(), 1));
-    debug_assert_eq!(sections.len() as u32 + 1, symtab_idx);
+    let symtab_idx = sections.len() as u32 + 1;
+    for r in relas {
+        sections[r].link = symtab_idx;
+        sections[r].entsize = 24;
+    }
+    let _ = count;
     let mut st = Section::new(".symtab", SHT_SYMTAB, 0, syms, 8);
     st.link = symtab_idx + 1;
     st.info = first_global;
@@ -230,7 +260,7 @@ pub fn write(obj: &Object) -> Result<Vec<u8>> {
         out.extend_from_slice(&s.flags.to_le_bytes());
         out.extend_from_slice(&0u64.to_le_bytes());
         out.extend_from_slice(&offsets[n].to_le_bytes());
-        out.extend_from_slice(&(s.data.len() as u64).to_le_bytes());
+        out.extend_from_slice(&(if s.ty == SHT_NOBITS { s.nobits } else { s.data.len() as u64 }).to_le_bytes());
         out.extend_from_slice(&s.link.to_le_bytes());
         out.extend_from_slice(&s.info.to_le_bytes());
         out.extend_from_slice(&s.align.max(1).to_le_bytes());

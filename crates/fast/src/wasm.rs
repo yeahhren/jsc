@@ -1,28 +1,18 @@
-use crate::info::*;
-use crate::runtime::*;
-use crate::types::*;
-use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
-use cranelift_codegen::ir::immediates::{Ieee32, Ieee64};
-use cranelift_codegen::ir::{
-    self, types, AbiParam, AliasRegion, AliasRegionData, Block, BlockCall, InstBuilder, JumpTableData, MemFlagsData, SigRef, Signature,
-    StackSlotData, StackSlotKind, Type, UserFuncName, Value,
+use crate::b3emit::backend::{Session, Target};
+use crate::b3emit::cl::frontend::{FunctionBuilder, Variable};
+use crate::b3emit::cl::ir::condcodes::{FloatCC, IntCC};
+use crate::b3emit::cl::ir::{
+    self, types, AbiParam, AliasRegion, Block, BlockCall, Ieee32, Ieee64, InstBuilder, JumpTableData, MemFlagsData, SigRef, Signature, StackSlotData,
+    StackSlotKind, Type, Value,
 };
-use cranelift_codegen::isa::CallConv;
-use cranelift_codegen::settings::{self, Configurable};
-use cranelift_codegen::Context;
-use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
-use cranelift_jit::{JITBuilder, JITModule};
-use cranelift_module::{default_libcall_names, FuncId, Linkage, Module};
-use std::borrow::Cow;
+use crate::b3emit::cl::isa::{CallConv, TargetFrontendConfig};
+use crate::b3emit::define::{compile_jit, Built};
+use overture_wasm::info::*;
+use overture_wasm::runtime::*;
+use overture_wasm::types::*;
+use overture_wasm::wasmparser as wp;
+use overture_wasm::Compiled;
 use std::collections::HashMap;
-use wasmparser as wp;
-
-pub(crate) struct Compiled {
-    _jit: JITModule,
-    pub defined: Vec<*const u8>,
-    pub tramps: Vec<*const u8>,
-    pub arrays: Vec<*const u8>,
-}
 
 fn cerr<E: std::fmt::Display>(e: E) -> CompileError {
     CompileError(e.to_string())
@@ -106,9 +96,9 @@ fn helper(h: H) -> (usize, Vec<Type>, Option<Type>) {
 
 struct Env<'m> {
     info: &'m ModuleInfo,
-    func_ids: Vec<Option<FuncId>>,
+    table: usize,
     cc: CallConv,
-    frontend: cranelift_codegen::isa::TargetFrontendConfig,
+    frontend: TargetFrontendConfig,
 }
 
 #[derive(Clone, Copy)]
@@ -156,7 +146,6 @@ enum Ext {
 struct Fx<'a, 'm> {
     b: FunctionBuilder<'a>,
     env: &'a Env<'m>,
-    module: &'a mut JITModule,
     vmctx: Value,
     trap_ret: Block,
     trap_blocks: Vec<Option<Block>>,
@@ -181,20 +170,9 @@ impl<'a, 'm> Fx<'a, 'm> {
     fn new(
         mut b: FunctionBuilder<'a>,
         env: &'a Env<'m>,
-        module: &'a mut JITModule,
         ret_tys: Vec<Type>,
     ) -> (Self, Vec<Value>) {
-        let mk = |b: &mut FunctionBuilder<'_>, id: u32, d: &'static str| {
-            b.func.dfg.alias_regions.insert(AliasRegionData { user_id: id, description: Cow::Borrowed(d) })
-        };
-        let rg = Regions {
-            trap: mk(&mut b, 1, "trap"),
-            memcell: mk(&mut b, 2, "memcell"),
-            heap: mk(&mut b, 3, "heap"),
-            globals: mk(&mut b, 4, "globals"),
-            table: mk(&mut b, 5, "table"),
-            ret: mk(&mut b, 6, "ret"),
-        };
+        let rg = Regions { trap: 1, memcell: 2, heap: 3, globals: 4, table: 5, ret: 6 };
         let entry = b.create_block();
         b.append_block_params_for_function_params(entry);
         b.switch_to_block(entry);
@@ -206,7 +184,6 @@ impl<'a, 'm> Fx<'a, 'm> {
         let fx = Fx {
             b,
             env,
-            module,
             vmctx,
             trap_ret,
             trap_blocks: vec![None; 16],
@@ -342,11 +319,13 @@ impl<'a, 'm> Fx<'a, 'm> {
     fn call_func(&mut self, f: u32, args: Vec<Value>) -> Vec<Value> {
         let sig = self.env.info.sig_of_func(f).clone();
         if f as usize >= self.env.info.n_func_imports {
-            let id = self.env.func_ids[f as usize].expect("defined function id");
-            let fr = self.module.declare_func_in_func(id, self.b.func);
+            let fl = imm_flags();
+            let tab = self.b.ins().iconst(types::I64, self.env.table as i64);
+            let fp = self.b.ins().load(types::I64, fl, tab, 8 * f as i32);
+            let sr = self.sig_ref(&sig);
             let mut a = vec![self.vmctx];
             a.extend(args);
-            let inst = self.b.ins().call(fr, &a);
+            let inst = self.b.ins().call_indirect(sr, fp, &a);
             let mut out = self.b.inst_results(inst).to_vec();
             self.trap_check();
             let vm = self.vmctx;
@@ -795,10 +774,10 @@ impl<'a, 'm> Fx<'a, 'm> {
                     let mut calls = Vec::new();
                     for d in &list {
                         let blk = blk_of(self, *d);
-                        calls.push(BlockCall::new(blk, [], &mut self.b.func.dfg.value_lists));
+                        calls.push(BlockCall::new(blk));
                     }
                     let dblk = blk_of(self, default);
-                    let dcall = BlockCall::new(dblk, [], &mut self.b.func.dfg.value_lists);
+                    let dcall = BlockCall::new(dblk);
                     let jt = self.b.create_jump_table(JumpTableData::new(dcall, &calls));
                     self.b.ins().br_table(idx, jt);
                     for (depth, t) in order {
@@ -1197,21 +1176,18 @@ fn conv_valtype(t: wp::ValType) -> Result<Ty, CompileError> {
     }
 }
 
-fn build_defined(
-    module: &mut JITModule,
-    env: &Env<'_>,
-    ctx: &mut Context,
-    fbc: &mut FunctionBuilderContext,
-    func_idx: usize,
-    body: &wp::FunctionBody<'_>,
-) -> Result<(), CompileError> {
+fn build_defined(env: &Env<'_>, func_idx: usize, body: &wp::FunctionBody<'_>) -> Result<Session, CompileError> {
+    let mut s = Session::new(Target::Jit);
+    define_body(&mut s, env, func_idx, body)?;
+    Ok(s)
+}
+
+fn define_body(s: &mut Session, env: &Env<'_>, func_idx: usize, body: &wp::FunctionBody<'_>) -> Result<(), CompileError> {
     let info = env.info;
     let ft = info.sig_of_func(func_idx as u32).clone();
-    ctx.func.signature = wasm_sig(env.cc, &ft);
-    ctx.func.name = UserFuncName::user(0, func_idx as u32);
-    let b = FunctionBuilder::new(&mut ctx.func, fbc);
+    let b = FunctionBuilder::new(&mut s.proc, wasm_sig(env.cc, &ft), s.syms.clone());
     let ret_tys: Vec<Type> = ft.results.iter().map(|t| clif_ty(*t)).collect();
-    let (mut fx, params) = Fx::new(b, env, module, ret_tys);
+    let (mut fx, params) = Fx::new(b, env, ret_tys);
     let stack_flags = MemFlagsData::new().with_notrap().with_aligned(true);
     let sp = fx.b.ins().get_stack_pointer(types::I64);
     let lim = fx.b.ins().load(types::I64, stack_flags, fx.vmctx, OFF_STACK_LIMIT);
@@ -1249,12 +1225,16 @@ fn build_defined(
     Ok(())
 }
 
-fn build_array_wrapper(module: &mut JITModule, env: &Env<'_>, ctx: &mut Context, fbc: &mut FunctionBuilderContext, f: usize) -> Result<(), CompileError> {
+fn build_array_wrapper(env: &Env<'_>, f: usize) -> Result<Session, CompileError> {
+    let mut s = Session::new(Target::Jit);
+    array_body(&mut s, env, f);
+    Ok(s)
+}
+
+fn array_body(s: &mut Session, env: &Env<'_>, f: usize) {
     let ft = env.info.sig_of_func(f as u32).clone();
-    ctx.func.signature = array_sig(env.cc);
-    ctx.func.name = UserFuncName::user(1, f as u32);
-    let b = FunctionBuilder::new(&mut ctx.func, fbc);
-    let (mut fx, params) = Fx::new(b, env, module, vec![]);
+    let b = FunctionBuilder::new(&mut s.proc, array_sig(env.cc), s.syms.clone());
+    let (mut fx, params) = Fx::new(b, env, vec![]);
     let buf = params[1];
     let fl = MemFlagsData::new().with_notrap();
     let mut args = Vec::new();
@@ -1267,16 +1247,19 @@ fn build_array_wrapper(module: &mut JITModule, env: &Env<'_>, ctx: &mut Context,
     }
     fx.b.ins().return_(&[]);
     fx.finish();
-    Ok(())
 }
 
-fn build_trampoline(module: &mut JITModule, env: &Env<'_>, ctx: &mut Context, fbc: &mut FunctionBuilderContext, f: usize) -> Result<(), CompileError> {
+fn build_trampoline(env: &Env<'_>, f: usize) -> Result<Session, CompileError> {
+    let mut s = Session::new(Target::Jit);
+    trampoline_body(&mut s, env, f);
+    Ok(s)
+}
+
+fn trampoline_body(s: &mut Session, env: &Env<'_>, f: usize) {
     let ft = env.info.sig_of_func(f as u32).clone();
-    ctx.func.signature = wasm_sig(env.cc, &ft);
-    ctx.func.name = UserFuncName::user(2, f as u32);
-    let b = FunctionBuilder::new(&mut ctx.func, fbc);
+    let b = FunctionBuilder::new(&mut s.proc, wasm_sig(env.cc, &ft), s.syms.clone());
     let ret_tys: Vec<Type> = ft.results.iter().map(|t| clif_ty(*t)).collect();
-    let (mut fx, params) = Fx::new(b, env, module, ret_tys);
+    let (mut fx, params) = Fx::new(b, env, ret_tys);
     let slots = ft.params.len().max(ft.results.len()).max(1) as u32;
     let ss = fx.b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, slots * 8, 3));
     for (i, _) in ft.params.iter().enumerate() {
@@ -1288,69 +1271,148 @@ fn build_trampoline(module: &mut JITModule, env: &Env<'_>, ctx: &mut Context, fb
     fx.call_helper(H::HostCall, &[vm, idx, addr]);
     let mut rs = Vec::new();
     for (i, t) in ft.results.iter().enumerate() {
-        rs.push(fx.b.ins().stack_load(types::I64, clif_ty(*t), ss, 8 * i as i32));
+        rs.push(fx.b.ins().stack_load(clif_ty(*t), ss, 8 * i as i32));
     }
     fx.emit_return(&rs);
     fx.finish();
-    Ok(())
 }
 
-pub(crate) fn compile(info: &ModuleInfo, bodies: &[wp::FunctionBody<'_>], verify: bool) -> Result<Compiled, CompileError> {
-    let mut flags = settings::builder();
-    flags.set("opt_level", "speed").map_err(cerr)?;
-    flags.set("is_pic", "false").map_err(cerr)?;
-    flags.set("enable_verifier", if verify { "true" } else { "false" }).map_err(cerr)?;
-    flags.set("preserve_frame_pointers", "false").map_err(cerr)?;
-    flags.set("regalloc_algorithm", "backtracking").map_err(cerr)?;
-    let flags = settings::Flags::new(flags);
-    let nb = cranelift_native::builder().map_err(|e| CompileError(format!("host not supported: {e}")))?;
-    let isa = nb.finish(flags).map_err(cerr)?;
-    let cc = isa.default_call_conv();
-    let frontend = isa.frontend_config();
-    let jb = JITBuilder::with_isa(isa, default_libcall_names());
-    let mut module = JITModule::new(jb);
+fn jit(s: Session, what: &dyn Fn() -> String) -> Result<*const u8, CompileError> {
+    compile_jit(Built { session: s, ok: true }).map(|c| c.start as *const u8).map_err(|e| CompileError(format!("codegen failed for {}: {e}", what())))
+}
+
+pub fn compile(info: &ModuleInfo, bodies: &[wp::FunctionBody<'_>], _verify: bool) -> Result<Compiled, CompileError> {
     let n_funcs = info.func_types.len();
     let n_imp = info.n_func_imports;
-    let mut func_ids: Vec<Option<FuncId>> = Vec::with_capacity(n_funcs);
-    for f in 0..n_funcs {
-        if f < n_imp {
-            func_ids.push(None);
-        } else {
-            let sig = wasm_sig(cc, info.sig_of_func(f as u32));
-            func_ids.push(Some(module.declare_function(&format!("wasm_{f}"), Linkage::Local, &sig).map_err(cerr)?));
-        }
-    }
-    let mut tramp_ids = Vec::new();
-    for f in 0..n_imp {
-        let sig = wasm_sig(cc, info.sig_of_func(f as u32));
-        tramp_ids.push(module.declare_function(&format!("tramp_{f}"), Linkage::Local, &sig).map_err(cerr)?);
-    }
-    let mut array_ids = Vec::new();
-    for f in 0..n_funcs {
-        array_ids.push(module.declare_function(&format!("array_{f}"), Linkage::Local, &array_sig(cc)).map_err(cerr)?);
-    }
-    let env = Env { info, func_ids: func_ids.clone(), cc, frontend };
-    let mut ctx = module.make_context();
-    let mut fbc = FunctionBuilderContext::new();
+    let table: &'static mut [usize] = Box::leak(vec![0usize; n_funcs.max(1)].into_boxed_slice());
+    let env = Env { info, table: table.as_ptr() as usize, cc: CallConv::host(), frontend: TargetFrontendConfig::host() };
+    let mut defined = Vec::with_capacity(bodies.len());
     for (d, body) in bodies.iter().enumerate() {
         let f = n_imp + d;
-        build_defined(&mut module, &env, &mut ctx, &mut fbc, f, body)?;
-        module.define_function(func_ids[f].expect("id"), &mut ctx).map_err(|e| CompileError(format!("codegen failed for function {f}: {e:?}")))?;
-        module.clear_context(&mut ctx);
+        let p = jit(build_defined(&env, f, body)?, &|| format!("function {f}"))?;
+        table[f] = p as usize;
+        defined.push(p);
     }
+    let mut tramps = Vec::with_capacity(n_imp);
     for f in 0..n_imp {
-        build_trampoline(&mut module, &env, &mut ctx, &mut fbc, f)?;
-        module.define_function(tramp_ids[f], &mut ctx).map_err(|e| CompileError(format!("codegen failed for trampoline {f}: {e:?}")))?;
-        module.clear_context(&mut ctx);
+        tramps.push(jit(build_trampoline(&env, f)?, &|| format!("trampoline {f}"))?);
     }
+    let mut arrays = Vec::with_capacity(n_funcs);
     for f in 0..n_funcs {
-        build_array_wrapper(&mut module, &env, &mut ctx, &mut fbc, f)?;
-        module.define_function(array_ids[f], &mut ctx).map_err(|e| CompileError(format!("codegen failed for wrapper {f}: {e:?}")))?;
-        module.clear_context(&mut ctx);
+        arrays.push(jit(build_array_wrapper(&env, f)?, &|| format!("wrapper {f}"))?);
     }
-    module.finalize_definitions().map_err(cerr)?;
-    let defined = (n_imp..n_funcs).map(|f| module.get_finalized_function(func_ids[f].expect("id"))).collect();
-    let tramps = tramp_ids.iter().map(|id| module.get_finalized_function(*id)).collect();
-    let arrays = array_ids.iter().map(|id| module.get_finalized_function(*id)).collect();
-    Ok(Compiled { _jit: module, defined, tramps, arrays })
+    Ok(Compiled { defined, tramps, arrays })
+}
+
+pub fn install() {
+    overture_wasm::set_compiler(compile);
+}
+
+#[cfg(test)]
+mod tests {
+    use overture_wasm::{Extern, FuncType, ImportValue, Instance, Module, Trap, Val, ValType};
+    use std::rc::Rc;
+
+    fn inst(src: &str, imports: Vec<ImportValue>) -> Rc<Instance> {
+        super::install();
+        let bytes = wat::parse_str(src).unwrap();
+        let m = Module::new(&bytes).unwrap();
+        Instance::new(&m, imports).unwrap_or_else(|e| panic!("{e:?}"))
+    }
+
+    fn call(i: &Instance, name: &str, args: &[Val]) -> Result<Vec<Val>, Trap> {
+        match i.export(name) {
+            Some(Extern::Func(f)) => f.call(args),
+            _ => panic!("no export {name}"),
+        }
+    }
+
+    #[test]
+    fn recursion_loops_and_branch_tables() {
+        let i = inst(
+            r#"(module
+                (func $fib (export "fib") (param i32) (result i32)
+                  (if (result i32) (i32.lt_s (local.get 0) (i32.const 2))
+                    (then (local.get 0))
+                    (else (i32.add (call $fib (i32.sub (local.get 0) (i32.const 1))) (call $fib (i32.sub (local.get 0) (i32.const 2)))))))
+                (func (export "sum") (param i32) (result i64) (local i64)
+                  (block $done (loop $l
+                    (br_if $done (i32.eqz (local.get 0)))
+                    (local.set 1 (i64.add (local.get 1) (i64.extend_i32_u (local.get 0))))
+                    (local.set 0 (i32.sub (local.get 0) (i32.const 1)))
+                    (br $l)))
+                  (local.get 1))
+                (func (export "pick") (param i32) (result i32)
+                  (block $c (block $b (block $a (br_table $a $b $c (local.get 0))) (return (i32.const 10))) (return (i32.const 20)))
+                  (i32.const 30)))"#,
+            vec![],
+        );
+        assert_eq!(call(&i, "fib", &[Val::I32(20)]).unwrap(), vec![Val::I32(6765)]);
+        assert_eq!(call(&i, "sum", &[Val::I32(100000)]).unwrap(), vec![Val::I64(5000050000)]);
+        let picks: Vec<Val> = (0..5).map(|k| call(&i, "pick", &[Val::I32(k)]).unwrap()[0]).collect();
+        assert_eq!(picks, vec![Val::I32(10), Val::I32(20), Val::I32(30), Val::I32(30), Val::I32(30)]);
+    }
+
+    #[test]
+    fn memory_bit_ops_and_conversions() {
+        let i = inst(
+            r#"(module (memory 1)
+                (func (export "mem") (param i32 i32) (result i64)
+                  (i32.store8 (local.get 0) (local.get 1))
+                  (i32.store16 offset=2 (local.get 0) (local.get 1))
+                  (i64.add (i64.load8_s (local.get 0)) (i64.load16_u offset=2 (local.get 0))))
+                (func (export "bits") (param i64) (result i64)
+                  (i64.add (i64.add (i64.clz (local.get 0)) (i64.mul (i64.ctz (local.get 0)) (i64.const 100))) (i64.mul (i64.popcnt (local.get 0)) (i64.const 10000))))
+                (func (export "bits32") (param i32) (result i32)
+                  (i32.add (i32.add (i32.clz (local.get 0)) (i32.mul (i32.ctz (local.get 0)) (i32.const 100))) (i32.mul (i32.popcnt (local.get 0)) (i32.const 10000))))
+                (func (export "rot") (param i32 i32) (result i32) (i32.xor (i32.rotl (local.get 0) (local.get 1)) (i32.rotr (local.get 0) (local.get 1))))
+                (func (export "near") (param f64) (result f64) (f64.nearest (local.get 0)))
+                (func (export "satu") (param f64) (result i32) (i32.trunc_sat_f64_u (local.get 0)))
+                (func (export "satu64") (param f64) (result i64) (i64.trunc_sat_f64_u (local.get 0)))
+                (func (export "div") (param i32 i32) (result i32) (i32.div_s (local.get 0) (local.get 1))))"#,
+            vec![],
+        );
+        assert_eq!(call(&i, "mem", &[Val::I32(16), Val::I32(0x1ff)]).unwrap(), vec![Val::I64(-1 + 0x1ff)]);
+        for x in [0i64, 1, 0x80, 0x00f0_0000_0000_1000, -1] {
+            let want = x.leading_zeros() as i64 + 100 * x.trailing_zeros() as i64 + 10000 * x.count_ones() as i64;
+            assert_eq!(call(&i, "bits", &[Val::I64(x)]).unwrap(), vec![Val::I64(want)], "{x:#x}");
+            let y = x as i32;
+            let want32 = y.leading_zeros() as i32 + 100 * y.trailing_zeros() as i32 + 10000 * y.count_ones() as i32;
+            assert_eq!(call(&i, "bits32", &[Val::I32(y)]).unwrap(), vec![Val::I32(want32)], "{y:#x}");
+        }
+        assert_eq!(call(&i, "rot", &[Val::I32(0x1234_5678), Val::I32(8)]).unwrap(), vec![Val::I32(0x1234_5678u32.rotate_left(8) as i32 ^ 0x1234_5678u32.rotate_right(8) as i32)]);
+        for (x, want) in [(2.5, 2.0), (3.5, 4.0), (-2.5, -2.0), (1.4, 1.0)] {
+            assert_eq!(call(&i, "near", &[Val::F64(x)]).unwrap(), vec![Val::F64(want)]);
+        }
+        for (x, want) in [(-5.0, 0u32), (f64::NAN, 0), (4e9, 4_000_000_000), (1e12, u32::MAX), (7.9, 7)] {
+            assert_eq!(call(&i, "satu", &[Val::F64(x)]).unwrap(), vec![Val::I32(want as i32)], "{x}");
+        }
+        for (x, want) in [(-1.0, 0u64), (1e19, 10_000_000_000_000_000_000), (1e30, u64::MAX), (123.7, 123)] {
+            assert_eq!(call(&i, "satu64", &[Val::F64(x)]).unwrap(), vec![Val::I64(want as i64)], "{x}");
+        }
+        assert_eq!(call(&i, "div", &[Val::I32(-7), Val::I32(2)]).unwrap(), vec![Val::I32(-3)]);
+        assert!(call(&i, "div", &[Val::I32(1), Val::I32(0)]).is_err());
+    }
+
+    #[test]
+    fn host_imports_and_indirect_calls() {
+        let ft = FuncType { params: vec![ValType::I32], results: vec![ValType::I32] };
+        let host: overture_wasm::HostFn = Rc::new(|a: &[Val]| match a[0] {
+            Val::I32(x) => Ok(vec![Val::I32(x * 3)]),
+            _ => Err("bad".into()),
+        });
+        let i = inst(
+            r#"(module
+                (import "env" "triple" (func $t (param i32) (result i32)))
+                (type $u (func (param i32) (result i32)))
+                (table 2 funcref)
+                (elem (i32.const 0) $t $inc)
+                (func $inc (param i32) (result i32) (i32.add (local.get 0) (i32.const 1)))
+                (func (export "go") (param i32 i32) (result i32) (call_indirect (type $u) (local.get 1) (local.get 0))))"#,
+            vec![ImportValue::Func(ft, host)],
+        );
+        assert_eq!(call(&i, "go", &[Val::I32(0), Val::I32(5)]).unwrap(), vec![Val::I32(15)]);
+        assert_eq!(call(&i, "go", &[Val::I32(1), Val::I32(5)]).unwrap(), vec![Val::I32(6)]);
+        assert!(call(&i, "go", &[Val::I32(2), Val::I32(5)]).is_err());
+    }
 }

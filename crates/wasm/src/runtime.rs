@@ -1,4 +1,4 @@
-use crate::compile::Compiled;
+use crate::Compiled;
 use crate::info::*;
 use crate::types::*;
 use std::alloc::{alloc_zeroed, dealloc, Layout};
@@ -6,34 +6,34 @@ use std::cell::{Cell, RefCell, UnsafeCell};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-pub(crate) const PAGE: usize = 65536;
-pub(crate) const MAX_PAGES: u32 = 65536;
-pub(crate) const RET_SLOTS: usize = 16;
-pub(crate) const MAX_RESULTS: usize = RET_SLOTS + 1;
+pub const PAGE: usize = 65536;
+pub const MAX_PAGES: u32 = 65536;
+pub const RET_SLOTS: usize = 16;
+pub const MAX_RESULTS: usize = RET_SLOTS + 1;
 
 pub type HostFn = Rc<dyn Fn(&[Val]) -> Result<Vec<Val>, String>>;
 
 #[repr(C)]
-pub(crate) struct MemCell {
+pub struct MemCell {
     pub base: *mut u8,
     pub len: usize,
 }
 
 #[repr(C)]
-pub(crate) struct TableCell {
+pub struct TableCell {
     pub ptr: *mut *const FuncEntry,
     pub len: usize,
 }
 
 #[repr(C)]
-pub(crate) struct FuncEntry {
+pub struct FuncEntry {
     pub code: *const u8,
     pub vmctx: *mut VmCtx,
     pub type_id: u64,
 }
 
 #[repr(C)]
-pub(crate) struct VmCtx {
+pub struct VmCtx {
     pub trap: u32,
     pub pad: u32,
     pub stack_limit: usize,
@@ -45,20 +45,20 @@ pub(crate) struct VmCtx {
     pub ret: [u64; RET_SLOTS],
 }
 
-pub(crate) const OFF_TRAP: i32 = std::mem::offset_of!(VmCtx, trap) as i32;
-pub(crate) const OFF_STACK_LIMIT: i32 = std::mem::offset_of!(VmCtx, stack_limit) as i32;
-pub(crate) const OFF_MEM: i32 = std::mem::offset_of!(VmCtx, mem) as i32;
-pub(crate) const OFF_GLOBALS: i32 = std::mem::offset_of!(VmCtx, globals) as i32;
-pub(crate) const OFF_TABLES: i32 = std::mem::offset_of!(VmCtx, tables) as i32;
-pub(crate) const OFF_FUNCS: i32 = std::mem::offset_of!(VmCtx, funcs) as i32;
-pub(crate) const OFF_RET: i32 = std::mem::offset_of!(VmCtx, ret) as i32;
-pub(crate) const OFF_MEM_BASE: i32 = std::mem::offset_of!(MemCell, base) as i32;
-pub(crate) const OFF_MEM_LEN: i32 = std::mem::offset_of!(MemCell, len) as i32;
-pub(crate) const OFF_TABLE_PTR: i32 = std::mem::offset_of!(TableCell, ptr) as i32;
-pub(crate) const OFF_TABLE_LEN: i32 = std::mem::offset_of!(TableCell, len) as i32;
-pub(crate) const OFF_ENTRY_CODE: i32 = std::mem::offset_of!(FuncEntry, code) as i32;
-pub(crate) const OFF_ENTRY_VMCTX: i32 = std::mem::offset_of!(FuncEntry, vmctx) as i32;
-pub(crate) const OFF_ENTRY_TYPE: i32 = std::mem::offset_of!(FuncEntry, type_id) as i32;
+pub const OFF_TRAP: i32 = std::mem::offset_of!(VmCtx, trap) as i32;
+pub const OFF_STACK_LIMIT: i32 = std::mem::offset_of!(VmCtx, stack_limit) as i32;
+pub const OFF_MEM: i32 = std::mem::offset_of!(VmCtx, mem) as i32;
+pub const OFF_GLOBALS: i32 = std::mem::offset_of!(VmCtx, globals) as i32;
+pub const OFF_TABLES: i32 = std::mem::offset_of!(VmCtx, tables) as i32;
+pub const OFF_FUNCS: i32 = std::mem::offset_of!(VmCtx, funcs) as i32;
+pub const OFF_RET: i32 = std::mem::offset_of!(VmCtx, ret) as i32;
+pub const OFF_MEM_BASE: i32 = std::mem::offset_of!(MemCell, base) as i32;
+pub const OFF_MEM_LEN: i32 = std::mem::offset_of!(MemCell, len) as i32;
+pub const OFF_TABLE_PTR: i32 = std::mem::offset_of!(TableCell, ptr) as i32;
+pub const OFF_TABLE_LEN: i32 = std::mem::offset_of!(TableCell, len) as i32;
+pub const OFF_ENTRY_CODE: i32 = std::mem::offset_of!(FuncEntry, code) as i32;
+pub const OFF_ENTRY_VMCTX: i32 = std::mem::offset_of!(FuncEntry, vmctx) as i32;
+pub const OFF_ENTRY_TYPE: i32 = std::mem::offset_of!(FuncEntry, type_id) as i32;
 
 static STACK_BUDGET: AtomicUsize = AtomicUsize::new(512 * 1024);
 
@@ -234,7 +234,7 @@ impl Memory {
         Rc::new(Memory { cell: Box::new(UnsafeCell::new(MemCell { base, len })), backing, min, max })
     }
 
-    pub(crate) fn cell_ptr(&self) -> *const MemCell {
+    pub fn cell_ptr(&self) -> *const MemCell {
         self.cell.get()
     }
 
@@ -304,7 +304,7 @@ impl Table {
         t
     }
 
-    pub(crate) fn cell_ptr(&self) -> *const TableCell {
+    pub fn cell_ptr(&self) -> *const TableCell {
         self.cell.get()
     }
 
@@ -388,7 +388,7 @@ impl Global {
         Rc::new(Global { cell: Box::new(UnsafeCell::new(v.to_bits())), ty, mutable })
     }
 
-    pub(crate) fn cell_ptr(&self) -> *mut u64 {
+    pub fn cell_ptr(&self) -> *mut u64 {
         self.cell.get()
     }
 
@@ -419,7 +419,7 @@ impl Global {
 type ArrayCall = unsafe extern "C" fn(*mut VmCtx, *mut u64);
 
 #[repr(C)]
-pub(crate) struct FuncInner {
+pub struct FuncInner {
     pub entry: FuncEntry,
     pub ty: FuncType,
     pub array_call: ArrayCall,
@@ -434,7 +434,7 @@ pub struct FuncRef {
 }
 
 impl FuncRef {
-    pub(crate) fn entry_ptr(&self) -> *const FuncEntry {
+    pub fn entry_ptr(&self) -> *const FuncEntry {
         Rc::as_ptr(&self.inner) as *const FuncEntry
     }
 
@@ -491,12 +491,12 @@ pub enum ImportValue {
     Global(Rc<Global>),
 }
 
-pub(crate) struct ModuleData {
+pub struct ModuleData {
     pub info: ModuleInfo,
     pub compiled: Compiled,
 }
 
-pub(crate) struct Core {
+pub struct Core {
     vmctx: Box<UnsafeCell<VmCtx>>,
     data: Rc<ModuleData>,
     memories: Vec<Rc<Memory>>,
@@ -551,7 +551,7 @@ fn link_err<T>(m: String) -> Result<T, InstantiateError> {
 }
 
 impl Instance {
-    pub(crate) fn from_data(data: &Rc<ModuleData>, imports: Vec<ImportValue>, pinned: bool) -> Result<Rc<Instance>, InstantiateError> {
+    pub fn from_data(data: &Rc<ModuleData>, imports: Vec<ImportValue>, pinned: bool) -> Result<Rc<Instance>, InstantiateError> {
         let info = &data.info;
         if imports.len() != info.imports.len() {
             return link_err(format!("expected {} imports, got {}", info.imports.len(), imports.len()));
@@ -808,7 +808,7 @@ unsafe fn funcref_from_raw(p: *const FuncEntry) -> Option<FuncRef> {
     Some(FuncRef { inner, _keep: Rc::from_raw(cp) })
 }
 
-pub(crate) unsafe extern "C" fn h_memory_grow(vmctx: *mut VmCtx, delta: u32) -> i32 {
+pub unsafe extern "C" fn h_memory_grow(vmctx: *mut VmCtx, delta: u32) -> i32 {
     let core = core_of(vmctx);
     match core.memories[0].grow(delta) {
         Some(p) => p as i32,
@@ -816,7 +816,7 @@ pub(crate) unsafe extern "C" fn h_memory_grow(vmctx: *mut VmCtx, delta: u32) -> 
     }
 }
 
-pub(crate) unsafe extern "C" fn h_memory_copy(vmctx: *mut VmCtx, dst: u32, src: u32, n: u32) {
+pub unsafe extern "C" fn h_memory_copy(vmctx: *mut VmCtx, dst: u32, src: u32, n: u32) {
     let (base, len) = core_of(vmctx).memories[0].data_ptr_len();
     if dst as u64 + n as u64 > len as u64 || src as u64 + n as u64 > len as u64 {
         return set_trap(vmctx, TRAP_MEMORY_OOB);
@@ -824,7 +824,7 @@ pub(crate) unsafe extern "C" fn h_memory_copy(vmctx: *mut VmCtx, dst: u32, src: 
     std::ptr::copy(base.add(src as usize), base.add(dst as usize), n as usize);
 }
 
-pub(crate) unsafe extern "C" fn h_memory_fill(vmctx: *mut VmCtx, dst: u32, val: u32, n: u32) {
+pub unsafe extern "C" fn h_memory_fill(vmctx: *mut VmCtx, dst: u32, val: u32, n: u32) {
     let (base, len) = core_of(vmctx).memories[0].data_ptr_len();
     if dst as u64 + n as u64 > len as u64 {
         return set_trap(vmctx, TRAP_MEMORY_OOB);
@@ -832,7 +832,7 @@ pub(crate) unsafe extern "C" fn h_memory_fill(vmctx: *mut VmCtx, dst: u32, val: 
     std::ptr::write_bytes(base.add(dst as usize), val as u8, n as usize);
 }
 
-pub(crate) unsafe extern "C" fn h_memory_init(vmctx: *mut VmCtx, seg: u32, dst: u32, src: u32, n: u32) {
+pub unsafe extern "C" fn h_memory_init(vmctx: *mut VmCtx, seg: u32, dst: u32, src: u32, n: u32) {
     let core = core_of(vmctx);
     let (base, len) = core.memories[0].data_ptr_len();
     let dropped = core.data_dropped.borrow()[seg as usize];
@@ -843,11 +843,11 @@ pub(crate) unsafe extern "C" fn h_memory_init(vmctx: *mut VmCtx, seg: u32, dst: 
     std::ptr::copy_nonoverlapping(bytes.as_ptr().add(src as usize), base.add(dst as usize), n as usize);
 }
 
-pub(crate) unsafe extern "C" fn h_data_drop(vmctx: *mut VmCtx, seg: u32) {
+pub unsafe extern "C" fn h_data_drop(vmctx: *mut VmCtx, seg: u32) {
     core_of(vmctx).data_dropped.borrow_mut()[seg as usize] = true;
 }
 
-pub(crate) unsafe extern "C" fn h_table_get(vmctx: *mut VmCtx, table: u32, idx: u32) -> *const FuncEntry {
+pub unsafe extern "C" fn h_table_get(vmctx: *mut VmCtx, table: u32, idx: u32) -> *const FuncEntry {
     let t = &core_of(vmctx).tables[table as usize];
     match t.get(idx) {
         Some(Some(f)) => f.entry_ptr(),
@@ -859,31 +859,31 @@ pub(crate) unsafe extern "C" fn h_table_get(vmctx: *mut VmCtx, table: u32, idx: 
     }
 }
 
-pub(crate) unsafe extern "C" fn h_table_set(vmctx: *mut VmCtx, table: u32, idx: u32, val: *const FuncEntry) {
+pub unsafe extern "C" fn h_table_set(vmctx: *mut VmCtx, table: u32, idx: u32, val: *const FuncEntry) {
     let t = &core_of(vmctx).tables[table as usize];
     if !t.set(idx, funcref_from_raw(val)) {
         set_trap(vmctx, TRAP_TABLE_OOB);
     }
 }
 
-pub(crate) unsafe extern "C" fn h_table_size(vmctx: *mut VmCtx, table: u32) -> i32 {
+pub unsafe extern "C" fn h_table_size(vmctx: *mut VmCtx, table: u32) -> i32 {
     core_of(vmctx).tables[table as usize].size() as i32
 }
 
-pub(crate) unsafe extern "C" fn h_table_grow(vmctx: *mut VmCtx, table: u32, init: *const FuncEntry, delta: u32) -> i32 {
+pub unsafe extern "C" fn h_table_grow(vmctx: *mut VmCtx, table: u32, init: *const FuncEntry, delta: u32) -> i32 {
     match core_of(vmctx).tables[table as usize].grow(delta, funcref_from_raw(init)) {
         Some(p) => p as i32,
         None => -1,
     }
 }
 
-pub(crate) unsafe extern "C" fn h_table_fill(vmctx: *mut VmCtx, table: u32, idx: u32, val: *const FuncEntry, n: u32) {
+pub unsafe extern "C" fn h_table_fill(vmctx: *mut VmCtx, table: u32, idx: u32, val: *const FuncEntry, n: u32) {
     if !core_of(vmctx).tables[table as usize].fill(idx, n, funcref_from_raw(val)) {
         set_trap(vmctx, TRAP_TABLE_OOB);
     }
 }
 
-pub(crate) unsafe extern "C" fn h_table_copy(vmctx: *mut VmCtx, dt: u32, st: u32, dst: u32, src: u32, n: u32) {
+pub unsafe extern "C" fn h_table_copy(vmctx: *mut VmCtx, dt: u32, st: u32, dst: u32, src: u32, n: u32) {
     let core = core_of(vmctx);
     let dtab = &core.tables[dt as usize];
     let stab = &core.tables[st as usize];
@@ -896,7 +896,7 @@ pub(crate) unsafe extern "C" fn h_table_copy(vmctx: *mut VmCtx, dt: u32, st: u32
     }
 }
 
-pub(crate) unsafe extern "C" fn h_table_init(vmctx: *mut VmCtx, table: u32, seg: u32, dst: u32, src: u32, n: u32) {
+pub unsafe extern "C" fn h_table_init(vmctx: *mut VmCtx, table: u32, seg: u32, dst: u32, src: u32, n: u32) {
     let core = core_of(vmctx);
     let t = &core.tables[table as usize];
     let dropped = core.elem_dropped.borrow()[seg as usize];
@@ -913,11 +913,11 @@ pub(crate) unsafe extern "C" fn h_table_init(vmctx: *mut VmCtx, table: u32, seg:
     }
 }
 
-pub(crate) unsafe extern "C" fn h_elem_drop(vmctx: *mut VmCtx, seg: u32) {
+pub unsafe extern "C" fn h_elem_drop(vmctx: *mut VmCtx, seg: u32) {
     core_of(vmctx).elem_dropped.borrow_mut()[seg as usize] = true;
 }
 
-pub(crate) unsafe extern "C" fn h_host_call(vmctx: *mut VmCtx, import: u32, buf: *mut u64) {
+pub unsafe extern "C" fn h_host_call(vmctx: *mut VmCtx, import: u32, buf: *mut u64) {
     let core = core_of(vmctx);
     let f = match &core.hosts[import as usize] {
         Some(f) => f.clone(),

@@ -1,43 +1,16 @@
-use anyhow::{anyhow, Result};
-use cranelift_codegen::ir::condcodes::IntCC;
-use cranelift_codegen::ir::{types, AbiParam, Block, InstBuilder, MemFlagsData, Signature, Value};
-use cranelift_codegen::isa::OwnedTargetIsa;
-use cranelift_codegen::settings::{self, Configurable};
-use cranelift_codegen::Context;
-use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Switch, Variable};
-use cranelift_jit::{JITBuilder, JITModule};
-use cranelift_module::{default_libcall_names, Linkage, Module};
+use crate::b3emit::backend::{Session, Target};
+use crate::b3emit::cl::frontend::{FunctionBuilder, Switch, Variable};
+use crate::b3emit::cl::ir::condcodes::IntCC;
+use crate::b3emit::cl::ir::{types, AbiParam, Block, InstBuilder, MemFlagsData, Signature, Value};
+use crate::b3emit::cl::isa::{CallConv, TargetFrontendConfig};
+use crate::b3emit::define::{compile_jit, Built};
+use anyhow::Result;
 use overture_engine::regexp::program::{Inst, Program, UnitSet};
 use overture_engine::regexp::{ClassTable, JitFn, UNSET};
-use std::cell::RefCell;
 
 const CAP_TAG: i64 = 1 << 40;
 const REG_TAG: i64 = 1 << 41;
 const OVERFLOW: i64 = 2;
-
-struct Jit {
-    module: JITModule,
-    ctx: Context,
-    fbc: FunctionBuilderContext,
-    counter: usize,
-    _isa: OwnedTargetIsa,
-}
-
-thread_local! {
-    static JIT: RefCell<Option<Jit>> = const { RefCell::new(None) };
-}
-
-fn make() -> Result<Jit> {
-    let mut flags = settings::builder();
-    flags.set("opt_level", "speed")?;
-    flags.set("is_pic", "false")?;
-    flags.set("enable_verifier", "false")?;
-    let flags = settings::Flags::new(flags);
-    let isa = cranelift_native::builder().map_err(|e| anyhow!("host not supported: {e}"))?.finish(flags)?;
-    let module = JITModule::new(JITBuilder::with_isa(isa.clone(), default_libcall_names()));
-    let ctx = module.make_context();
-    Ok(Jit { module, ctx, fbc: FunctionBuilderContext::new(), counter: 0, _isa: isa })
-}
 
 fn unit_safe(p: &Program, inst: &Inst) -> bool {
     match inst {
@@ -88,44 +61,25 @@ pub fn compile(p: &Program, wide: bool) -> Option<JitFn> {
     if !supported(p) {
         return None;
     }
-    JIT.with(|j| {
-        let mut j = j.borrow_mut();
-        if j.is_none() {
-            *j = make().ok();
-        }
-        let jit = j.as_mut()?;
-        let r = overture_base::crash::guarded(std::panic::AssertUnwindSafe(|| build(jit, p, wide)));
-        match r {
-            Ok(Ok(f)) => Some(f),
-            _ => {
-                jit.module.clear_context(&mut jit.ctx);
-                jit.fbc = FunctionBuilderContext::new();
-                None
-            }
-        }
-    })
+    match overture_base::crash::guarded(std::panic::AssertUnwindSafe(|| build(p, wide))) {
+        Ok(Ok(f)) => Some(f),
+        _ => None,
+    }
 }
 
-fn build(jit: &mut Jit, p: &Program, wide: bool) -> Result<JitFn> {
-    jit.counter += 1;
-    let cc = jit.module.isa().default_call_conv();
-    let mut sig = Signature::new(cc);
+fn build(p: &Program, wide: bool) -> Result<JitFn> {
+    let mut sig = Signature::new(CallConv::host());
     for _ in 0..8 {
         sig.params.push(AbiParam::new(types::I64));
     }
     sig.returns.push(AbiParam::new(types::I64));
-    let id = jit.module.declare_function(&format!("ov_re_{}", jit.counter), Linkage::Local, &sig)?;
-    jit.ctx.func.signature = sig;
+    let mut s = Session::new(Target::Jit);
     {
-        let frontend = jit.module.isa().frontend_config();
-        let b = FunctionBuilder::new(&mut jit.ctx.func, &mut jit.fbc);
-        Gen::run(b, p, frontend, wide);
+        let b = FunctionBuilder::new(&mut s.proc, sig, s.syms.clone());
+        Gen::run(b, p, TargetFrontendConfig::host(), wide);
     }
-    jit.module.define_function(id, &mut jit.ctx).map_err(|e| anyhow!("regex codegen failed: {e:?}"))?;
-    jit.module.clear_context(&mut jit.ctx);
-    jit.module.finalize_definitions()?;
-    let f = jit.module.get_finalized_function(id);
-    Ok(unsafe { std::mem::transmute::<*const u8, JitFn>(f) })
+    let code = compile_jit(Built { session: s, ok: true })?;
+    Ok(unsafe { std::mem::transmute::<usize, JitFn>(code.start) })
 }
 
 struct Gen<'a, 'p> {
@@ -151,7 +105,7 @@ struct Gen<'a, 'p> {
 }
 
 impl<'a, 'p> Gen<'a, 'p> {
-    fn run(mut b: FunctionBuilder<'a>, p: &'p Program, frontend: cranelift_codegen::isa::TargetFrontendConfig, wide: bool) {
+    fn run(mut b: FunctionBuilder<'a>, p: &'p Program, frontend: TargetFrontendConfig, wide: bool) {
         let entry = b.create_block();
         b.append_block_params_for_function_params(entry);
         b.switch_to_block(entry);
@@ -807,4 +761,79 @@ extern "C" fn class_contains(t: *const ClassTable, c: i64) -> i8 {
 
 pub fn install() {
     overture_engine::regexp::set_jit_hook(compile);
+}
+
+#[cfg(test)]
+mod tests {
+    use overture_engine::regexp::{compile as parse, Flags, UNSET};
+
+    fn jit_exec(f: overture_engine::regexp::JitFn, input: &[u16], wide: bool, ncaps: usize, nregs: usize) -> Option<Vec<usize>> {
+        let bytes: Vec<u8> = input.iter().map(|u| *u as u8).collect();
+        let (ptr, len) = if wide { (input.as_ptr() as *const u8, input.len()) } else { (bytes.as_ptr(), bytes.len()) };
+        let mut caps = vec![UNSET; ncaps];
+        let mut regs = vec![0usize; nregs.max(1)];
+        let mut stack = vec![0usize; 16];
+        for pos in 0..=len {
+            loop {
+                caps.fill(UNSET);
+                let r = unsafe { f(ptr, len, pos, caps.as_mut_ptr(), regs.as_mut_ptr(), stack.as_mut_ptr(), stack.len(), pos) };
+                if r == 2 {
+                    stack = vec![0; stack.len() * 4];
+                    continue;
+                }
+                if r == 1 {
+                    return Some(caps);
+                }
+                break;
+            }
+        }
+        None
+    }
+
+    fn check(pattern: &str, flags: &str, inputs: &[&str]) {
+        let fl = Flags::parse(flags).unwrap();
+        let p = parse(pattern, &fl).unwrap();
+        let ncaps = (p.group_count + 1) * 2;
+        for wide in [false, true] {
+            let Some(f) = super::compile(&p, wide) else { panic!("{pattern} did not jit") };
+            for s in inputs {
+                let units: Vec<u16> = s.encode_utf16().collect();
+                let mut want = Vec::new();
+                let found = p.search(&units, 0, false).map(|c| {
+                    want = c.clone();
+                    c
+                });
+                let got = jit_exec(f, &units, wide, ncaps, p.registers);
+                assert_eq!(got.is_some(), found.is_some(), "/{pattern}/{flags} on {s:?} wide={wide}");
+                if let Some(g) = got {
+                    assert_eq!(&g[..want.len().min(g.len())], &want[..want.len().min(g.len())], "/{pattern}/{flags} on {s:?} wide={wide}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn escape_class_matches_interpreter() {
+        check("[\"'&<>]", "", &["plain text", "a<b", "x & y", "'q'", "", "\"start"]);
+    }
+
+    #[test]
+    fn alternation_groups_and_repeats() {
+        check("(ab|a)(c*)d", "", &["abccd", "acd", "ad", "abd", "xxabcccdyy", "abc"]);
+        check("^(\\w+)\\s*=\\s*(\\d+)$", "", &["key = 42", "k=1", "bad = x", " x = 1"]);
+        check("a{2,4}b", "", &["ab", "aab", "aaaab", "aaaaab", "b"]);
+    }
+
+    #[test]
+    fn case_insensitive_and_word_boundaries() {
+        check("\\bfoo\\b", "i", &["a FOO b", "foobar", "xfoo", "Foo."]);
+        check("on[A-Z][a-z]+", "", &["onClick", "onclick", "xonMouseDown"]);
+    }
+
+    #[test]
+    fn dot_anchors_and_lazy_repeats() {
+        check("<(.+?)>", "", &["<a><b>", "<>", "<abc"]);
+        check("^.*$", "m", &["line1\nline2", "", "x"]);
+        check("[^\\s]+", "", &["  word  ", "   "]);
+    }
 }

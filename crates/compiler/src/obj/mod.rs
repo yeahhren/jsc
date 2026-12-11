@@ -92,11 +92,29 @@ pub enum Format {
     MachO { platform: u32, minos: u32 },
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DataKind {
+    Rdata,
+    Data,
+    Bss,
+}
+
+pub struct DataSym {
+    pub name: String,
+    pub global: bool,
+    pub kind: DataKind,
+    pub bytes: Vec<u8>,
+    pub size: usize,
+    pub align: u32,
+    pub relocs: Vec<(u32, String, i64)>,
+}
+
 pub struct Object {
     pub arch: Arch,
     pub funcs: Vec<Func>,
     pub rdata: Vec<Blob>,
     pub data: Vec<Blob>,
+    pub syms: Vec<DataSym>,
 }
 
 impl Default for Object {
@@ -130,7 +148,7 @@ fn reloc_kind(kind: Ork, code: &[u8], offset: u32) -> RelocKind {
 
 impl Object {
     pub fn new(arch: Arch) -> Self {
-        Object { arch, funcs: Vec::new(), rdata: Vec::new(), data: Vec::new() }
+        Object { arch, funcs: Vec::new(), rdata: Vec::new(), data: Vec::new(), syms: Vec::new() }
     }
 
     pub fn add_b3(&mut self, name: &str, code: ObjCode) -> Result<()> {
@@ -165,7 +183,19 @@ impl Object {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.funcs.is_empty()
+        self.funcs.is_empty() && self.syms.is_empty()
+    }
+
+    pub fn add_data(&mut self, name: &str, global: bool, bytes: Vec<u8>, align: u32) {
+        self.syms.push(DataSym { name: name.to_string(), global, kind: DataKind::Rdata, size: bytes.len(), bytes, align, relocs: Vec::new() });
+    }
+
+    pub fn add_table(&mut self, name: &str, global: bool, bytes: Vec<u8>, align: u32, relocs: Vec<(u32, String, i64)>) {
+        self.syms.push(DataSym { name: name.to_string(), global, kind: DataKind::Data, size: bytes.len(), bytes, align, relocs });
+    }
+
+    pub fn add_zeroed(&mut self, name: &str, global: bool, size: usize, align: u32) {
+        self.syms.push(DataSym { name: name.to_string(), global, kind: DataKind::Bss, bytes: Vec::new(), size: size.max(1), align, relocs: Vec::new() });
     }
 
     pub fn write(&self, format: Format) -> Result<Vec<u8>> {
@@ -185,8 +215,46 @@ impl Object {
             starts.push(text.len() as u32);
             text.extend_from_slice(&f.code);
         }
-        let (rdata, rdata_at, rdata_align) = pack(&self.rdata);
-        let (data, data_at, data_align) = pack(&self.data);
+        let (mut rdata, rdata_at, mut rdata_align) = pack(&self.rdata);
+        let (mut data, data_at, mut data_align) = pack(&self.data);
+        let mut bss = 0usize;
+        let mut bss_align = 1u32;
+        let mut placed = Vec::with_capacity(self.syms.len());
+        let mut data_fixups = Vec::new();
+        for d in &self.syms {
+            let a = d.align.max(1).next_power_of_two();
+            let kind = if d.kind == DataKind::Rdata && !d.relocs.is_empty() { DataKind::Data } else { d.kind };
+            let (sec, at) = match kind {
+                DataKind::Rdata => {
+                    rdata_align = rdata_align.max(a);
+                    align(&mut rdata, a as usize, 0);
+                    let at = rdata.len() as u32;
+                    rdata.extend_from_slice(&d.bytes);
+                    (Sec::Rdata, at)
+                }
+                DataKind::Data => {
+                    data_align = data_align.max(a);
+                    align(&mut data, a as usize, 0);
+                    let at = data.len() as u32;
+                    data.extend_from_slice(&d.bytes);
+                    (Sec::Data, at)
+                }
+                DataKind::Bss => {
+                    bss_align = bss_align.max(a);
+                    bss = bss.div_ceil(a as usize) * a as usize;
+                    let at = bss as u32;
+                    bss += d.size;
+                    (Sec::Bss, at)
+                }
+            };
+            for (off, target, addend) in &d.relocs {
+                if *off as usize + 8 > d.bytes.len() {
+                    bail!("data relocation outside {}", d.name);
+                }
+                data_fixups.push(Fixup { at: at + off, kind: RelocKind::Abs64, sym: Sym::Named(target.as_str()), addend: *addend });
+            }
+            placed.push((sec, at));
+        }
         let mut fixups = Vec::new();
         for (i, f) in self.funcs.iter().enumerate() {
             let base = starts[i];
@@ -213,22 +281,30 @@ impl Object {
                 fixups.push(Fixup { at, kind: r.kind, sym, addend });
             }
         }
-        Ok(Layout { text, starts, rdata, rdata_align, data, data_align, fixups })
+        Ok(Layout { text, starts, rdata, rdata_align, data, data_align, bss, bss_align, placed, fixups, data_fixups })
     }
 
-    pub(crate) fn defined(&self, name: &str) -> Option<usize> {
-        self.funcs.iter().position(|f| f.name == name)
+    pub(crate) fn local_func(&self, name: &str) -> bool {
+        self.funcs.iter().any(|f| f.name == name && !f.global)
     }
 
     pub(crate) fn undefined(&self) -> Vec<&str> {
+        let mut defined: overture_fast::fxmap::HashSet<&str> = self.funcs.iter().map(|f| f.name.as_str()).collect();
+        defined.extend(self.syms.iter().map(|d| d.name.as_str()));
         let mut out: Vec<&str> = Vec::new();
-        let mut seen = overture_fast::fxmap::HashSet::default();
         for f in &self.funcs {
             for r in &f.relocs {
                 if let Target::Symbol(n) = &r.target {
-                    if self.defined(n).is_none() && seen.insert(n.as_str()) {
+                    if defined.insert(n.as_str()) {
                         out.push(n);
                     }
+                }
+            }
+        }
+        for d in &self.syms {
+            for (_, n, _) in &d.relocs {
+                if defined.insert(n.as_str()) {
+                    out.push(n);
                 }
             }
         }
@@ -241,6 +317,7 @@ pub(crate) enum Sec {
     Text,
     Rdata,
     Data,
+    Bss,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -263,10 +340,19 @@ pub(crate) struct Layout<'a> {
     pub rdata_align: u32,
     pub data: Vec<u8>,
     pub data_align: u32,
+    pub bss: usize,
+    pub bss_align: u32,
+    pub placed: Vec<(Sec, u32)>,
     pub fixups: Vec<Fixup<'a>>,
+    pub data_fixups: Vec<Fixup<'a>>,
 }
 
 impl Layout<'_> {
+    pub fn put_data(&mut self, at: u32, v: i64) {
+        let p = at as usize;
+        self.data[p..p + 8].copy_from_slice(&v.to_le_bytes());
+    }
+
     pub fn clear_imm(&mut self, at: u32, kind: RelocKind) {
         let p = at as usize;
         let mask = kind.arm64_imm_mask();

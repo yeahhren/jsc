@@ -379,3 +379,126 @@ fn format_follows_target_triple() {
     assert_eq!(f("aarch64-apple-ios").0, Format::MachO { platform: PLATFORM_IOS, minos: 14 << 16 });
     assert!(format_for(&"aarch64-pc-windows-msvc".parse().unwrap()).is_err());
 }
+
+fn data_object(arch: Arch) -> Object {
+    let mut o = Object::new(arch);
+    let code = if arch == Arch::X64 { vec![0x48, 0x8b, 0x05, 0, 0, 0, 0, 0xc3] } else { vec![0; 8] };
+    let relocs = if arch == Arch::X64 { vec![Reloc { offset: 3, kind: RelocKind::Rel32, target: Target::Symbol("cache".into()), addend: 0 }] } else { Vec::new() };
+    o.funcs.push(Func { name: "f".into(), global: true, code, relocs, frame: None });
+    o.add_data("blob", true, vec![7; 5], 8);
+    o.add_zeroed("cache", true, 64, 8);
+    o.add_zeroed("cache2", false, 24, 16);
+    let mut t = vec![0u8; 24];
+    t[16..24].copy_from_slice(&[1; 8]);
+    o.add_table("table", true, t, 8, vec![(0, "f".into(), 0), (8, "ext_fn".into(), 4), (16, "cache".into(), 8)]);
+    o
+}
+
+#[test]
+fn layout_places_named_data_and_zeroed_storage() {
+    let o = data_object(Arch::X64);
+    let lay = o.layout().unwrap();
+    assert_eq!(lay.placed[0].0, Sec::Rdata);
+    assert_eq!(lay.placed[1], (Sec::Bss, 0));
+    assert_eq!(lay.placed[2], (Sec::Bss, 64));
+    assert_eq!(lay.placed[3].0, Sec::Data);
+    assert_eq!(lay.bss, 88);
+    assert_eq!(lay.bss_align, 16);
+    assert_eq!(lay.data_fixups.len(), 3);
+    assert_eq!(o.undefined(), vec!["ext_fn"]);
+    let mut bad = Object::new(Arch::X64);
+    bad.add_table("t", true, vec![0; 4], 8, vec![(0, "x".into(), 0)]);
+    assert!(bad.layout().is_err());
+}
+
+#[test]
+fn coff_defines_data_symbols_bss_and_data_relocations() {
+    let b = data_object(Arch::X64).write(Format::Coff).unwrap();
+    let nsec = u16_at(&b, 2) as usize;
+    let hdr = |i: usize| 20 + 40 * i;
+    let names: Vec<&str> = (0..nsec).map(|i| cstr(&b[hdr(i)..hdr(i) + 8], 0)).collect();
+    assert_eq!(names, [".text", ".rdata", ".data", ".bss"]);
+    let bss = hdr(3);
+    assert_eq!(u32_at(&b, bss + 16), 88);
+    assert_eq!(u32_at(&b, bss + 20), 0);
+    assert_eq!(u32_at(&b, bss + 36) & 0xff, 0x80);
+    let data = hdr(2);
+    let rel = u32_at(&b, data + 24) as usize;
+    assert_eq!(u16_at(&b, data + 32), 3);
+    let raw = u32_at(&b, data + 20) as usize;
+    assert_eq!(u64_at(&b, raw + 8), 4);
+    assert_eq!(u64_at(&b, raw + 16), 8);
+    let symptr = u32_at(&b, 8) as usize;
+    let nsyms = u32_at(&b, 12) as usize;
+    let strtab = symptr + 18 * nsyms;
+    let name = |i: usize| {
+        let o = symptr + 18 * i;
+        if u32_at(&b, o) == 0 { cstr(&b, strtab + u32_at(&b, o + 4) as usize).to_string() } else { cstr(&b[o..o + 8], 0).to_string() }
+    };
+    let mut found = std::collections::HashMap::new();
+    let mut i = 0;
+    while i < nsyms {
+        let o = symptr + 18 * i;
+        found.insert(name(i), (u32_at(&b, o + 8), u16_at(&b, o + 12), b[o + 16]));
+        i += 1 + b[o + 17] as usize;
+    }
+    assert_eq!(found["cache"], (0, 4, 2));
+    assert_eq!(found["cache2"], (64, 4, 3));
+    assert_eq!(found["table"].1, 3);
+    assert_eq!(found["blob"].1, 2);
+    assert_eq!(found["ext_fn"].1, 0);
+    let types: Vec<u16> = (0..3).map(|k| u16_at(&b, rel + 10 * k + 8)).collect();
+    assert_eq!(types, [1, 1, 1]);
+    let text_rel = u32_at(&b, hdr(0) + 24) as usize;
+    let sym = u32_at(&b, text_rel + 4) as usize;
+    assert_eq!(name(sym), "cache");
+}
+
+#[test]
+fn elf_defines_data_symbols_bss_and_data_relocations() {
+    for arch in [Arch::X64, Arch::Arm64] {
+        let b = data_object(arch).write(Format::Elf).unwrap();
+        let secs = elf_sections(&b);
+        let bss = elf_find(&secs, ".bss");
+        assert_eq!((bss.ty, bss.size), (8, 88));
+        let rd = elf_find(&secs, ".rela.data");
+        assert_eq!(rd.info, 3);
+        assert_eq!(&secs[rd.link as usize].name, ".symtab");
+        let syms = elf_symbols(&b, &secs);
+        let st = elf_find(&secs, ".symtab");
+        let pos = |n: &str| syms.iter().position(|s| s.0 == n).unwrap();
+        assert_eq!(syms[pos("cache")].2, 4);
+        assert_eq!(syms[pos("cache2")].1, 0x01);
+        assert!(pos("cache2") < st.info as usize && pos("cache") >= st.info as usize);
+        assert_eq!(syms[pos("table")].1, 0x11);
+        let abs = if arch == Arch::X64 { elf::R_X86_64_64 } else { elf::R_AARCH64_ABS64 };
+        let r = elf_relas(&b, rd);
+        let t = syms[pos("table")].3;
+        assert_eq!(r, vec![(t, pos("f") as u32, abs, 0), (t + 8, pos("ext_fn") as u32, abs, 4), (t + 16, pos("cache") as u32, abs, 8)]);
+        let data = elf_find(&secs, ".data");
+        assert_eq!(u64_at(&b, data.off + t as usize + 16), 0);
+    }
+}
+
+#[test]
+fn macho_defines_data_symbols_zerofill_and_data_relocations() {
+    let b = data_object(Arch::Arm64).write(Format::MachO { platform: PLATFORM_MACOS, minos: 11 << 16 }).unwrap();
+    let m = parse_macho(&b);
+    let names: Vec<&str> = m.sections.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["__TEXT,__text", "__TEXT,__const", "__DATA,__data", "__DATA,__bss"]);
+    let bss = &m.sections[3];
+    assert_eq!((bss.size, bss.off), (88, 0));
+    let [_, nlocal, iext, next, iundef, nundef] = m.dysym;
+    assert_eq!((nlocal, iext, next, iundef, nundef), (5, 5, 4, 9, 1));
+    let sym = |n: &str| m.syms.iter().position(|s| s.0 == n).unwrap();
+    assert_eq!(m.syms[sym("_cache2")], ("_cache2".into(), 0x0e, 4, bss.addr + 64));
+    assert_eq!(m.syms[sym("_cache")].2, 4);
+    assert_eq!(m.syms[sym("_table")].2, 3);
+    let data = &m.sections[2];
+    let mut r = mach_relocs(&b, data);
+    r.sort();
+    let t = (m.syms[sym("_table")].3 - data.addr) as u32;
+    assert_eq!(r, vec![(t, sym("_f") as u32, false, 3, true, 0), (t + 8, sym("_ext_fn") as u32, false, 3, true, 0), (t + 16, sym("_cache") as u32, false, 3, true, 0)]);
+    assert_eq!(u64_at(&b, data.off + t as usize + 8), 4);
+    assert!(b.len() < 4096);
+}

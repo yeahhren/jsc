@@ -66,6 +66,18 @@ pub unsafe extern "C" fn ov_step(vm: *mut Vm, f: *mut Frame, i: u32) -> u32 {
     }
 }
 
+#[no_mangle]
+pub unsafe extern "C" fn ov_step_loop(vm: *mut Vm, f: *mut Frame, pc: u32) -> u32 {
+    let mut pc = pc;
+    loop {
+        let r = ov_step(vm, f, pc);
+        if r == SPECIAL {
+            return 0;
+        }
+        pc = r;
+    }
+}
+
 unsafe fn step_guarded(vm: *mut Vm, f: *mut Frame, i: u32) -> u32 {
     let (vm, f) = (&mut *vm, &mut *f);
     f.pc = i as usize;
@@ -90,7 +102,7 @@ unsafe fn step_guarded(vm: *mut Vm, f: *mut Frame, i: u32) -> u32 {
 }
 
 pub fn helper_symbols() -> Vec<(&'static str, usize)> {
-    let mut v = vec![("ov_step", ov_step as usize)];
+    let mut v = vec![("ov_step", ov_step as usize), ("ov_step_loop", ov_step_loop as usize)];
     v.extend(crate::fast::symbols());
     v.extend(crate::coro::symbols());
     v.extend(crate::tni::symbols());

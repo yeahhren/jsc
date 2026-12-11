@@ -93,6 +93,28 @@ pub mod ir {
     entity!(FuncRef);
     entity!(GlobalValue);
     entity!(SigRef);
+    entity!(JumpTable);
+
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub struct BlockCall {
+        pub block: Block,
+    }
+    impl BlockCall {
+        pub fn new(block: Block) -> Self {
+            BlockCall { block }
+        }
+    }
+
+    #[derive(Clone, Debug)]
+    pub struct JumpTableData {
+        pub default: BlockCall,
+        pub table: Vec<BlockCall>,
+    }
+    impl JumpTableData {
+        pub fn new(default: BlockCall, table: &[BlockCall]) -> Self {
+            JumpTableData { default, table: table.to_vec() }
+        }
+    }
 
     #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
     pub enum Type {
@@ -198,7 +220,28 @@ pub mod ir {
         pub fn bits(self) -> u64 {
             self.0
         }
+        pub fn with_bits(b: u64) -> Self {
+            Ieee64(b)
+        }
     }
+
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    pub struct Ieee32(u32);
+    impl Ieee32 {
+        pub fn bits(self) -> u32 {
+            self.0
+        }
+        pub fn with_bits(b: u32) -> Self {
+            Ieee32(b)
+        }
+    }
+    impl From<f32> for Ieee32 {
+        fn from(x: f32) -> Self {
+            Ieee32(x.to_bits())
+        }
+    }
+
+    pub type AliasRegion = u8;
     impl From<f64> for Ieee64 {
         fn from(x: f64) -> Self {
             Ieee64(x.to_bits())
@@ -246,6 +289,15 @@ pub mod ir {
             self
         }
         pub const fn with_notrap(self) -> Self {
+            self
+        }
+        pub const fn with_aligned(self, _v: bool) -> Self {
+            self
+        }
+        pub const fn with_alias_region(mut self, r: Option<AliasRegion>) -> Self {
+            if let Some(r) = r {
+                self.heap = Some((r as u64 + 1 << 40, (r as u64 + 2) << 40));
+            }
             self
         }
     }
@@ -422,8 +474,8 @@ pub mod ir {
         fn f64const(mut self, x: impl Into<Ieee64>) -> Value {
             self.fb().f64const(x.into())
         }
-        fn f32const(mut self, x: f32) -> Value {
-            self.fb().f32const(x)
+        fn f32const(mut self, x: impl Into<Ieee32>) -> Value {
+            self.fb().f32const(f32::from_bits(x.into().bits()))
         }
         fn iadd(mut self, a: Value, b: Value) -> Value {
             self.fb().ibin(overture_b3::Opcode::Add, a, b)
@@ -659,6 +711,67 @@ pub mod ir {
         fn trap(mut self, code: TrapCode) -> Inst {
             self.fb().trap(code)
         }
+        fn sload8(mut self, ty: Type, flags: MemFlagsData, p: Value, off: impl Into<Offset32>) -> Value {
+            self.fb().load_signed(ty, Type::I8, flags, p, off.into().0)
+        }
+        fn sload16(mut self, ty: Type, flags: MemFlagsData, p: Value, off: impl Into<Offset32>) -> Value {
+            self.fb().load_signed(ty, Type::I16, flags, p, off.into().0)
+        }
+        fn sload32(mut self, flags: MemFlagsData, p: Value, off: impl Into<Offset32>) -> Value {
+            self.fb().load_signed(Type::I64, Type::I32, flags, p, off.into().0)
+        }
+        fn istore16(mut self, flags: MemFlagsData, v: Value, p: Value, off: impl Into<Offset32>) -> Inst {
+            let n = self.fb().ireduce(Type::I16, v);
+            self.fb().store_with(flags, n, p, off.into().0)
+        }
+        fn istore32(mut self, flags: MemFlagsData, v: Value, p: Value, off: impl Into<Offset32>) -> Inst {
+            let n = self.fb().ireduce(Type::I32, v);
+            self.fb().store_with(flags, n, p, off.into().0)
+        }
+        fn bnot(mut self, x: Value) -> Value {
+            self.fb().ibin_imm(overture_b3::Opcode::BitXor, x, -1)
+        }
+        fn ineg(mut self, x: Value) -> Value {
+            let ty = self.fb().value_type(x);
+            let z = self.fb().iconst(ty, 0);
+            self.fb().ibin(overture_b3::Opcode::Sub, z, x)
+        }
+        fn bxor_imm_s(mut self, a: Value, imm: i64) -> Value {
+            self.fb().ibin_imm(overture_b3::Opcode::BitXor, a, imm)
+        }
+        fn ishl_imm_s(mut self, a: Value, imm: i64) -> Value {
+            self.fb().shift_imm(overture_b3::Opcode::Shl, a, imm)
+        }
+        fn ushr_imm_u(mut self, a: Value, imm: u64) -> Value {
+            self.fb().shift_imm(overture_b3::Opcode::ZShr, a, imm as i64)
+        }
+        fn sshr_imm_s(mut self, a: Value, imm: i64) -> Value {
+            self.fb().shift_imm(overture_b3::Opcode::SShr, a, imm)
+        }
+        fn rotl(mut self, a: Value, b: Value) -> Value {
+            self.fb().shift(overture_b3::Opcode::RotL, a, b)
+        }
+        fn rotr(mut self, a: Value, b: Value) -> Value {
+            self.fb().shift(overture_b3::Opcode::RotR, a, b)
+        }
+        fn clz(mut self, x: Value) -> Value {
+            self.fb().iunary(overture_b3::Opcode::Clz, x)
+        }
+        fn fcvt_to_uint_sat(mut self, ty: Type, x: Value) -> Value {
+            self.fb().fcvt_to_uint_sat(ty, x)
+        }
+        fn ctz(mut self, x: Value) -> Value {
+            self.fb().ctz(x)
+        }
+        fn popcnt(mut self, x: Value) -> Value {
+            self.fb().popcnt(x)
+        }
+        fn nearest(mut self, x: Value) -> Value {
+            self.fb().nearest(x)
+        }
+        fn br_table(mut self, idx: Value, jt: JumpTable) -> Inst {
+            self.fb().br_table(idx, jt)
+        }
     }
 
 }
@@ -718,6 +831,15 @@ pub mod frontend {
         b01: overture_air::fx::HashSet<Value>,
         kcache: overture_air::fx::HashMap<(u8, u64), ValueId>,
         scache: overture_air::fx::HashMap<(BlockId, u32, i32), ValueId>,
+        jump_tables: Vec<JumpTableData>,
+    }
+
+    extern "C" fn nearest_f64(x: f64) -> f64 {
+        x.round_ties_even()
+    }
+
+    extern "C" fn nearest_f32(x: f32) -> f32 {
+        x.round_ties_even()
     }
 
     pub(crate) fn bty(t: Type) -> BType {
@@ -753,6 +875,7 @@ pub mod frontend {
                 b01: overture_air::fx::HashSet::default(),
                 kcache: overture_air::fx::HashMap::default(),
                 scache: overture_air::fx::HashMap::default(),
+                jump_tables: Vec::new(),
             }
         }
 
@@ -1827,6 +1950,126 @@ pub mod frontend {
         }
 
         pub fn seal_all_blocks(&mut self) {}
+
+        pub fn seal_block(&mut self, _b: Block) {}
+
+        pub fn create_jump_table(&mut self, data: JumpTableData) -> JumpTable {
+            self.jump_tables.push(data);
+            JumpTable(self.jump_tables.len() as u32 - 1)
+        }
+
+        pub fn br_table(&mut self, idx: Value, jt: JumpTable) -> Inst {
+            let data = self.jump_tables[jt.0 as usize].clone();
+            let mut sw = Switch::new();
+            for (k, c) in data.table.iter().enumerate() {
+                sw.set_entry(k as u128, c.block);
+            }
+            let x = if self.ty(idx) == Type::I64 { idx } else { self.uextend(Type::I64, idx) };
+            sw.emit(self, x, data.default.block);
+            Inst(self.func.dfg.insts.0.len() as u32 - 1)
+        }
+
+        pub fn value_type(&self, v: Value) -> Type {
+            self.ty(v)
+        }
+
+        pub fn iunary(&mut self, op: Opcode, x: Value) -> Value {
+            let ty = self.ty(x);
+            let v = self.id(x);
+            let r = self.raw(op, bty(ty), &[v]);
+            self.out(r, ty, InstructionData::Other)
+        }
+
+        pub fn ctz(&mut self, x: Value) -> Value {
+            let ty = self.ty(x);
+            let w = ty.bits() as i64;
+            let z = self.iconst(ty, 0);
+            let neg = self.ibin(Opcode::Sub, z, x);
+            let low = self.ibin(Opcode::BitAnd, x, neg);
+            let c = self.iunary(Opcode::Clz, low);
+            let top = self.iconst(ty, w - 1);
+            let r = self.ibin(Opcode::Sub, top, c);
+            let is_zero = self.icmp_imm(condcodes::IntCC::Equal, x, 0);
+            let wv = self.iconst(ty, w);
+            self.select(is_zero, wv, r)
+        }
+
+        pub fn popcnt(&mut self, x: Value) -> Value {
+            let ty = self.ty(x);
+            let wide = ty == Type::I64;
+            let m = |v: u64| if wide { v as i64 } else { (v as u32) as i32 as i64 };
+            let s1 = self.shift_imm(Opcode::ZShr, x, 1);
+            let a1 = self.ibin_imm(Opcode::BitAnd, s1, m(0x5555_5555_5555_5555));
+            let x1 = self.ibin(Opcode::Sub, x, a1);
+            let lo = self.ibin_imm(Opcode::BitAnd, x1, m(0x3333_3333_3333_3333));
+            let s2 = self.shift_imm(Opcode::ZShr, x1, 2);
+            let hi = self.ibin_imm(Opcode::BitAnd, s2, m(0x3333_3333_3333_3333));
+            let x2 = self.ibin(Opcode::Add, lo, hi);
+            let s4 = self.shift_imm(Opcode::ZShr, x2, 4);
+            let x3 = self.ibin(Opcode::Add, x2, s4);
+            let x4 = self.ibin_imm(Opcode::BitAnd, x3, m(0x0f0f_0f0f_0f0f_0f0f));
+            let x5 = self.ibin_imm(Opcode::Mul, x4, m(0x0101_0101_0101_0101));
+            self.shift_imm(Opcode::ZShr, x5, if wide { 56 } else { 24 })
+        }
+
+        pub fn nearest(&mut self, x: Value) -> Value {
+            let ty = self.ty(x);
+            let mut sig = Signature::new(super::isa::CallConv::host());
+            sig.params.push(AbiParam::new(ty));
+            sig.returns.push(AbiParam::new(ty));
+            let sr = self.import_signature(sig);
+            let addr = if ty == Type::F32 { nearest_f32 as *const () as i64 } else { nearest_f64 as *const () as i64 };
+            let f = self.iconst(Type::I64, addr);
+            let c = self.call_indirect(sr, f, &[x]);
+            self.func.dfg.inst_results(c)[0]
+        }
+
+        pub fn fcvt_to_uint_sat(&mut self, ty: Type, x: Value) -> Value {
+            let x = if self.ty(x) == Type::F32 { self.unary(Opcode::FloatToDouble, Type::F64, x) } else { x };
+            let zero = self.f64const(Ieee64::from(0.0));
+            let neg = self.fcmp(condcodes::FloatCC::UnorderedOrLessThanOrEqual, x, zero);
+            if ty == Type::I32 {
+                let w = self.fcvt_to_sint_sat(Type::I64, x);
+                let max = self.iconst(Type::I64, u32::MAX as i64);
+                let big = self.icmp(condcodes::IntCC::SignedGreaterThan, w, max);
+                let c = self.select(big, max, w);
+                let z = self.iconst(Type::I64, 0);
+                let r = self.select(neg, z, c);
+                return self.ireduce(Type::I32, r);
+            }
+            let two63 = self.f64const(Ieee64::from(9223372036854775808.0));
+            let big = self.fcmp(condcodes::FloatCC::GreaterThanOrEqual, x, two63);
+            let lo = self.fcvt_to_sint_sat(Type::I64, x);
+            let shifted = self.fbin(Opcode::Sub, x, two63);
+            let hi0 = self.fcvt_to_sint_sat(Type::I64, shifted);
+            let hi = self.ibin_imm(Opcode::BitXor, hi0, i64::MIN);
+            let r = self.select(big, hi, lo);
+            let z = self.iconst(Type::I64, 0);
+            self.select(neg, z, r)
+        }
+
+        pub fn load_signed(&mut self, ty: Type, mem: Type, flags: MemFlagsData, p: Value, off: i32) -> Value {
+            let ptr = self.id(p);
+            let b = self.blk();
+            let o = self.origin;
+            let (op, t) = match mem {
+                Type::I8 => (Opcode::Load8S, BType::Int32),
+                Type::I16 => (Opcode::Load16S, BType::Int32),
+                _ => (Opcode::Load, bty(mem)),
+            };
+            let r = self.proc.add_load(op, t, o, ptr, off, flags.range());
+            if let Some(m) = self.proc.value_mut(r).memory_mut() {
+                if flags.readonly {
+                    m.reads_mutability = overture_b3::Mutability::Immutable;
+                }
+                if flags.can_move {
+                    m.control_dependent = false;
+                }
+            }
+            let r = self.proc.append(b, r);
+            let r = if ty == Type::I64 && mem != Type::I64 { self.raw(Opcode::SExt32, BType::Int64, &[r]) } else { r };
+            self.out(r, ty, InstructionData::Other)
+        }
 
         pub fn finalize(&mut self, _frontend: super::isa::TargetFrontendConfig) {
             if let Ok(mut s) = self.syms.lock() {

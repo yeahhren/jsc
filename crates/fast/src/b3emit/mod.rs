@@ -295,7 +295,12 @@ pub(crate) enum Site {
     Addr(i64),
 }
 
-pub use crate::emit::OsrMap;
+#[derive(Clone, Debug, Default)]
+pub struct OsrMap {
+    pub mem: Vec<(usize, usize)>,
+    pub num: Vec<(usize, usize)>,
+}
+
 
 pub enum Pool {
     Packed(ir::GlobalValue, i32),

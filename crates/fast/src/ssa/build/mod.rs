@@ -633,7 +633,7 @@ impl<'a> Builder<'a> {
     }
 
     fn polymorphic(&self, site: u64) -> bool {
-        site != 0 && crate::ssa::lower::poly::shape_count(self.sites.fb.peek_prop(site as usize), self.sites.fb.poly(site as usize)) > 1
+        site != 0 && crate::ssa::lower::shape_count(self.sites.fb.peek_prop(site as usize), self.sites.fb.poly(site as usize)) > 1
     }
 
     fn denied(&self, pc: u32) -> bool {

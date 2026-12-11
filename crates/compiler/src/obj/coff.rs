@@ -11,6 +11,7 @@ const SCN_TEXT: u32 = 0x6050_0020;
 const SCN_RDATA: u32 = 0x4000_0040;
 const SCN_XDATA: u32 = 0x4030_0040;
 const SCN_DATA: u32 = 0xc000_0040;
+const SCN_BSS: u32 = 0xc000_0080;
 const SCN_NRELOC_OVFL: u32 = 0x0100_0000;
 const CLASS_EXTERNAL: u8 = 2;
 const CLASS_STATIC: u8 = 3;
@@ -20,7 +21,12 @@ struct Section {
     name: &'static str,
     flags: u32,
     data: Vec<u8>,
+    size: u32,
     relocs: Vec<(u32, u32, u16)>,
+}
+
+fn section(name: &'static str, flags: u32, data: Vec<u8>) -> Section {
+    Section { name, flags, size: data.len() as u32, data, relocs: Vec::new() }
 }
 
 struct Symbols {
@@ -81,7 +87,7 @@ fn align_flag(a: u32) -> u32 {
 
 fn section_aux(sec: &Section) -> [u8; 18] {
     let mut a = [0u8; 18];
-    a[0..4].copy_from_slice(&(sec.data.len() as u32).to_le_bytes());
+    a[0..4].copy_from_slice(&sec.size.to_le_bytes());
     a[4..6].copy_from_slice(&(sec.relocs.len().min(0xffff) as u16).to_le_bytes());
     a
 }
@@ -91,8 +97,8 @@ pub fn write(obj: &Object) -> Result<Vec<u8>> {
         bail!("the COFF writer supports x64 only");
     }
     let mut lay = obj.layout()?;
-    let mut xdata = Section { name: ".xdata", flags: SCN_XDATA, data: Vec::new(), relocs: Vec::new() };
-    let pdata = Section { name: ".pdata", flags: SCN_XDATA, data: Vec::new(), relocs: Vec::new() };
+    let mut xdata = section(".xdata", SCN_XDATA, Vec::new());
+    let pdata = section(".pdata", SCN_XDATA, Vec::new());
     let starts = lay.starts.clone();
     let mut unwinds: Vec<(usize, u32)> = Vec::new();
     for (i, f) in obj.funcs.iter().enumerate() {
@@ -104,7 +110,11 @@ pub fn write(obj: &Object) -> Result<Vec<u8>> {
     }
     let fixups = std::mem::take(&mut lay.fixups);
     let mut text_relocs = Vec::with_capacity(fixups.len());
-    let mut used = [true, false, false];
+    let data_fixups = std::mem::take(&mut lay.data_fixups);
+    for fx in &data_fixups {
+        lay.put_data(fx.at, fx.addend);
+    }
+    let mut used = [true, false, !data_fixups.is_empty()];
     for fx in &fixups {
         match fx.sym {
             Sym::Sec(Sec::Rdata) => used[1] = true,
@@ -120,15 +130,23 @@ pub fn write(obj: &Object) -> Result<Vec<u8>> {
         lay.put(fx.at, fx.kind, fx.addend);
         text_relocs.push((fx.at, fx.sym, ty));
     }
-    let mut sections: Vec<Section> = vec![Section { name: ".text", flags: SCN_TEXT, data: std::mem::take(&mut lay.text), relocs: Vec::new() }];
+    let mut sections: Vec<Section> = vec![section(".text", SCN_TEXT, std::mem::take(&mut lay.text))];
     let rdata_idx = if used[1] || !lay.rdata.is_empty() {
-        sections.push(Section { name: ".rdata", flags: SCN_RDATA | align_flag(lay.rdata_align), data: std::mem::take(&mut lay.rdata), relocs: Vec::new() });
+        sections.push(section(".rdata", SCN_RDATA | align_flag(lay.rdata_align), std::mem::take(&mut lay.rdata)));
         Some(sections.len() - 1)
     } else {
         None
     };
     let data_idx = if used[2] || !lay.data.is_empty() {
-        sections.push(Section { name: ".data", flags: SCN_DATA | align_flag(lay.data_align), data: std::mem::take(&mut lay.data), relocs: Vec::new() });
+        sections.push(section(".data", SCN_DATA | align_flag(lay.data_align), std::mem::take(&mut lay.data)));
+        Some(sections.len() - 1)
+    } else {
+        None
+    };
+    let bss_idx = if lay.bss > 0 {
+        let mut b = section(".bss", SCN_BSS | align_flag(lay.bss_align), Vec::new());
+        b.size = lay.bss as u32;
+        sections.push(b);
         Some(sections.len() - 1)
     } else {
         None
@@ -150,14 +168,39 @@ pub fn write(obj: &Object) -> Result<Vec<u8>> {
         let idx = syms.add(&f.name, starts[i], 1, TYPE_FUNCTION, class, None);
         syms.by_name.insert(f.name.clone(), idx);
     }
+    for (d, (sec, at)) in obj.syms.iter().zip(lay.placed.iter()) {
+        let n = match sec {
+            Sec::Rdata => rdata_idx,
+            Sec::Data => data_idx,
+            Sec::Bss => bss_idx,
+            Sec::Text => None,
+        };
+        let Some(n) = n else { bail!("data symbol {} has no section", d.name) };
+        let class = if d.global { CLASS_EXTERNAL } else { CLASS_STATIC };
+        let idx = syms.add(&d.name, *at, n as i16 + 1, 0, class, None);
+        syms.by_name.insert(d.name.clone(), idx);
+    }
+    let sec_index = |s: Sec| match s {
+        Sec::Text => Some(0),
+        Sec::Rdata => rdata_idx,
+        Sec::Data => data_idx,
+        Sec::Bss => bss_idx,
+    };
     for (at, sym, ty) in text_relocs {
         let idx = match sym {
             Sym::Named(n) => syms.external(n),
-            Sym::Sec(Sec::Text) => sec_sym[0],
-            Sym::Sec(Sec::Rdata) => sec_sym[rdata_idx.unwrap()],
-            Sym::Sec(Sec::Data) => sec_sym[data_idx.unwrap()],
+            Sym::Sec(s) => sec_sym[sec_index(s).unwrap()],
         };
         sections[0].relocs.push((at, idx, ty));
+    }
+    if let Some(di) = data_idx {
+        for fx in &data_fixups {
+            let idx = match fx.sym {
+                Sym::Named(n) => syms.external(n),
+                Sym::Sec(s) => sec_sym[sec_index(s).unwrap()],
+            };
+            sections[di].relocs.push((fx.at, idx, REL_ADDR64));
+        }
     }
     if let Some(xi) = unwind_idx {
         let pi = xi + 1;
@@ -173,6 +216,9 @@ pub fn write(obj: &Object) -> Result<Vec<u8>> {
             sections[pi].relocs.push((at + 4, sec_sym[0], REL_ADDR32NB));
             sections[pi].relocs.push((at + 8, sec_sym[xi], REL_ADDR32NB));
         }
+    }
+    for s in sections.iter_mut().filter(|s| s.flags & SCN_BSS != SCN_BSS) {
+        s.size = s.data.len() as u32;
     }
     let mut symtab = std::mem::take(&mut syms.table);
     for (n, s) in sections.iter().enumerate() {
@@ -207,7 +253,7 @@ pub fn write(obj: &Object) -> Result<Vec<u8>> {
         out.extend_from_slice(&name);
         out.extend_from_slice(&0u32.to_le_bytes());
         out.extend_from_slice(&0u32.to_le_bytes());
-        out.extend_from_slice(&(s.data.len() as u32).to_le_bytes());
+        out.extend_from_slice(&s.size.to_le_bytes());
         out.extend_from_slice(&(if s.data.is_empty() { 0 } else { raw as u32 }).to_le_bytes());
         out.extend_from_slice(&(if nrel == 0 { 0 } else { rel as u32 }).to_le_bytes());
         out.extend_from_slice(&0u32.to_le_bytes());

@@ -31,6 +31,7 @@ pub struct StackSlot {
 #[derive(Default)]
 pub struct AddressingPolicy {
     pub is_position_independent: bool,
+    pub allows_absolute_callees: bool,
     pub names_pinned_registers_directly: bool,
     pub data_section_space: u32,
     pub jump_table_space: u32,
