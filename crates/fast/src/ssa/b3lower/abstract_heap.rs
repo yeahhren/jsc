@@ -1,4 +1,4 @@
-// Ported from JavaScriptCore ftl/FTLAbstractHeap.h, ftl/FTLAbstractHeap.cpp, ftl/FTLAbstractHeapRepository.h, ftl/FTLAbstractHeapRepository.cpp and ftl/FTLTypedPointer.h, BSD-2-Clause, Copyright Apple Inc.
+// Ported from JavaScriptCore b3/B3AbstractHeap.h, b3/B3AbstractHeap.cpp, b3/B3AbstractHeapRepository.h, b3/B3AbstractHeapRepository.cpp and b3/B3TypedPointer.h, BSD-2-Clause, Copyright Apple Inc.
 use overture_b3::{HeapRange, ValueId};
 use overture_engine::layout::Layout;
 
