@@ -45,13 +45,11 @@ pub fn cell(owner: usize, fc: usize, sites: SiteAddrs, mut pcs: Vec<usize>, key:
 
 pub fn wanted_pcs(c: &Cell) -> Vec<usize> {
     let g = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    let mut pcs = c.pcs.clone();
-    if let Some(s) = g.as_ref().and_then(|m| m.get(&c.key)) {
-        pcs.extend_from_slice(&s.pcs);
-        pcs.sort_unstable();
-        pcs.dedup();
+    if g.as_ref().is_some_and(|m| m.contains_key(&c.key)) {
+        let n = unsafe { (*(c.fc as *const overture_engine::bytecode::FuncCode)).ops.len() };
+        return (0..n).collect();
     }
-    pcs
+    c.pcs.clone()
 }
 
 pub fn publish(c: &Cell, pcs: Vec<usize>, addr: usize) {
