@@ -82,6 +82,26 @@ impl<T: Trace + 'static> DerefMut for Rooted<T> {
     }
 }
 
+pub struct Held(*const ());
+
+impl Held {
+    pub unsafe fn new(p: *const dyn Trace) -> Held {
+        (*std::ptr::addr_of_mut!(HELD)).push(p);
+        Held(p as *const ())
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        unsafe {
+            let held = &mut *std::ptr::addr_of_mut!(HELD);
+            if let Some(i) = held.iter().rposition(|q| *q as *const () == self.0) {
+                held.swap_remove(i);
+            }
+        }
+    }
+}
+
 pub struct ArgsRoot;
 
 impl ArgsRoot {

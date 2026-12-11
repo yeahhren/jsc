@@ -17,14 +17,14 @@ pub fn await_value(vm: &mut Vm, v: Value, on_ok: NativeHandler, on_err: NativeHa
 
 struct AsyncCo {
     frame: RefCell<Option<Frame>>,
-    rec: RefCell<Option<Box<CoRec>>>,
+    rec: RefCell<Option<CoRec>>,
     promise: std::cell::Cell<Option<Obj>>,
     me: std::rc::Weak<AsyncCo>,
 }
 
 impl AsyncCo {
     fn rec_ptr(&self) -> Option<*mut CoRec> {
-        self.rec.borrow_mut().as_mut().map(|b| &mut **b as *mut CoRec)
+        self.rec.borrow_mut().as_mut().map(|b| b as *mut CoRec)
     }
 
     fn promise(&self, vm: &mut Vm) -> Obj {
@@ -84,24 +84,46 @@ fn step_native(vm: &mut Vm, co: &AsyncCo, p: *mut CoRec, mode: Option<Resume>, a
 use crate::promise::promise_intact;
 
 pub fn start_native(vm: &mut Vm, f: &Obj, code: Rc<crate::bytecode::FuncCode>, cenv: Option<crate::env::Env>, this: &Value, rf: crate::fast::FastFn, args: &[Value], direct: bool) -> JsResult<Value> {
-    let rec = CoRec::new(code, cenv, this.clone(), *f, rf);
-    let co = Rc::new_cyclic(|me| AsyncCo { frame: RefCell::new(None), rec: RefCell::new(Some(rec)), promise: std::cell::Cell::new(None), me: me.clone() });
-    vm.temp_roots.push(co.clone());
-    let p = co.rec_ptr().unwrap();
-    let out = run_native(vm, &co, p, None, args);
-    vm.temp_roots.pop();
-    if direct {
-        if let Out::Done(v) = &out {
-            if !v.is_object() && promise_intact(vm) {
-                return Ok(v.clone());
+    let mut rec = CoRec::make(code, cenv, this.clone(), *f, rf);
+    let p: *mut CoRec = &mut rec;
+    let r = {
+        let _held = unsafe { crate::gc::root::Held::new(p as *const dyn Trace) };
+        unsafe { crate::coro::run(vm, p, args) }
+    };
+    let out = match r {
+        Ok(Step::Suspend(v)) | Ok(Step::Raw(v)) | Ok(Step::Await(v)) => Out::Pending(v),
+        Ok(Step::Done(v)) => Out::Done(v),
+        Err(e) => Out::Threw(e),
+    };
+    match out {
+        Out::Pending(v) => {
+            rec.unlist();
+            let co = Rc::new_cyclic(|me| AsyncCo { frame: RefCell::new(None), rec: RefCell::new(Some(rec)), promise: std::cell::Cell::new(None), me: me.clone() });
+            if let Some(r) = co.rec.borrow_mut().as_mut() {
+                r.relist();
             }
+            vm.temp_roots.push(co.clone());
+            let p = co.promise(vm);
+            vm.temp_roots.pop();
+            suspend(vm, co, v);
+            Ok(Value::Obj(p))
+        }
+        Out::Done(v) => {
+            drop(rec);
+            if direct && !v.is_object() && promise_intact(vm) {
+                return Ok(v);
+            }
+            let p = vm.new_promise();
+            vm.resolve_promise(&p, v);
+            Ok(Value::Obj(p))
+        }
+        Out::Threw(e) => {
+            drop(rec);
+            let p = vm.new_promise();
+            vm.reject_promise(&p, e);
+            Ok(Value::Obj(p))
         }
     }
-    if let Some(v) = finish(vm, &co, out) {
-        co.promise(vm);
-        suspend(vm, co.clone(), v);
-    }
-    Ok(Value::Obj(co.promise(vm)))
 }
 
 impl HandlerFn for AsyncCo {

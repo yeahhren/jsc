@@ -61,7 +61,28 @@ pub fn resumable(code: &FuncCode) -> bool {
 
 impl CoRec {
     pub fn new(code: Rc<FuncCode>, cenv: Option<Env>, this: Value, func: Obj, ff: FastFn) -> Box<CoRec> {
-        Box::new(CoRec { state: 0, mode: MODE_NEXT, val: Value::Undefined, env: 0, tries: Vec::new(), slots: Vec::new(), code, cenv, this, func, ff, dirty: false })
+        Box::new(CoRec::make(code, cenv, this, func, ff))
+    }
+
+    pub fn make(code: Rc<FuncCode>, cenv: Option<Env>, this: Value, func: Obj, ff: FastFn) -> CoRec {
+        CoRec { state: 0, mode: MODE_NEXT, val: Value::Undefined, env: 0, tries: Vec::new(), slots: Vec::new(), code, cenv, this, func, ff, dirty: false }
+    }
+
+    pub fn unlist(&mut self) {
+        if self.dirty {
+            unsafe {
+                let d = &mut *std::ptr::addr_of_mut!(DIRTY);
+                let me = self as *const CoRec;
+                if let Some(i) = d.iter().rposition(|p| *p == me) {
+                    d.swap_remove(i);
+                }
+            }
+            self.dirty = false;
+        }
+    }
+
+    pub fn relist(&mut self) {
+        unsafe { mark_dirty(self) }
     }
 }
 
