@@ -57,6 +57,12 @@ Overture itself is licensed under MIT OR Apache-2.0. Code derived from LGPL-lice
 | crates/backend/air/src/lower_entry_switch.rs | Source/JavaScriptCore/b3/air/AirLowerEntrySwitch.cpp | Apple Inc. | BSD-2-Clause |
 | crates/backend/air/src/stack_allocation.rs | Source/JavaScriptCore/b3/air/AirStackAllocation.cpp | Apple Inc. | BSD-2-Clause |
 | crates/backend/air/src/allocate_stack_by_graph_coloring.rs | Source/JavaScriptCore/b3/air/AirAllocateStackByGraphColoring.cpp | Apple Inc. | BSD-2-Clause |
+| crates/backend/air/src/fix_obvious_spills.rs | Source/JavaScriptCore/b3/air/AirFixObviousSpills.cpp | Apple Inc. | BSD-2-Clause |
+| crates/backend/air/src/shrink_wrap_frame.rs | Source/JavaScriptCore/b3/air/AirShrinkWrapFrame.cpp | Oven, Inc. | BSD-2-Clause |
+| crates/backend/air/src/split_live_ranges_around_frame.rs | Source/JavaScriptCore/b3/air/AirSplitLiveRangesAroundFrame.cpp | Oven, Inc. | BSD-2-Clause |
+| crates/backend/air/src/release_dead_values.rs | Source/JavaScriptCore/b3/air/AirReleaseDeadValues.cpp | Oven, Inc. | BSD-2-Clause |
+| crates/backend/air/src/log_register_pressure.rs | Source/JavaScriptCore/b3/air/AirLogRegisterPressure.cpp | Apple Inc. | BSD-2-Clause |
+| crates/backend/air/src/reuse_condition_flags.rs | Source/JavaScriptCore/b3/air/AirReuseConditionFlags.cpp | Oven, Inc. | BSD-2-Clause |
 | crates/backend/air/src/lower_stack_args.rs | Source/JavaScriptCore/b3/air/AirLowerStackArgs.cpp | Apple Inc. | BSD-2-Clause |
 | crates/backend/air/src/optimize_block_order.rs | Source/JavaScriptCore/b3/air/AirOptimizeBlockOrder.cpp | Apple Inc. | BSD-2-Clause |
 | crates/backend/air/src/generate.rs | Source/JavaScriptCore/b3/air/AirGenerate.cpp | Apple Inc. | BSD-2-Clause |
