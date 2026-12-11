@@ -1567,6 +1567,250 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.block_params(join)[0]
     }
 
+    fn ivar_at(&self, q: usize) -> bool {
+        match self.code.ops.get(q) {
+            Some(Op::GetVar(h, s)) | Some(Op::SetVar(h, s)) | Some(Op::InitVar(h, s)) => self.local_index(q, *h, *s).ok().and_then(|l| self.ivar.get(l).copied().flatten()).is_some(),
+            _ => false,
+        }
+    }
+
+    fn want_int(&self, n: usize) -> bool {
+        if !self.has_ints || !self.spec {
+            return false;
+        }
+        let pc = self.cur_pc;
+        let Some((c, idx)) = crate::plan::consumer(self.code, pc) else { return false };
+        let lit = |q: usize| matches!(self.code.ops.get(q), Some(Op::Num(x)) if x.fract() == 0.0 && x.abs() < 2147483648.0 && !(*x == 0.0 && x.is_sign_negative()));
+        match &self.code.ops[c] {
+            Op::BitAnd | Op::BitOr | Op::BitXor | Op::Shl | Op::Shr | Op::UShr => true,
+            Op::SetVar(..) | Op::InitVar(..) => c == pc + 1 && self.ivar_at(c),
+            Op::Add | Op::Sub | Op::Mul | Op::Lt | Op::Le | Op::Gt | Op::Ge | Op::StrictEq | Op::StrictNe => {
+                if idx == 1 {
+                    c == pc + 1 && n >= 3 && matches!(self.stack[n - 3], Opd::Int(_))
+                } else {
+                    c == pc + 2 && !self.plan.leaders[pc + 1] && (lit(pc + 1) || self.ivar_at(pc + 1))
+                }
+            }
+            _ => false,
+        }
+    }
+
+    fn want_cond(&self) -> bool {
+        let pc = self.cur_pc;
+        if !self.spec || !overture_base::options().opt_elem_cond || pc + 1 >= self.code.ops.len() || self.plan.leaders[pc + 1] {
+            return false;
+        }
+        matches!(self.code.ops[pc + 1], Op::JumpIfFalse(_) | Op::JumpIfTrue(_) | Op::Not)
+    }
+
+    fn emit_getelem_cond(&mut self, n: usize, a: Value, ab: Value, borrowed: Option<Value>, l: &Layout) {
+        let slow = self.blk();
+        let j = self.blk();
+        self.b.append_block_param(j, types::I8);
+        let o = if borrowed.is_some() { self.guard_plain_memo(l, ab, slow) } else { self.guard_plain(l, ab, slow) };
+        let key = self.num_key(n - 1, slow);
+        let (ii, ep) = self.elem_idx(l, o, key, slow);
+        let kind = self.b.ins().load(types::I8, TRUSTED, o, l.elems_kind as i32);
+        let kbb = self.blk();
+        let n1 = self.blk();
+        let isb = self.b.ins().icmp_imm(IntCC::Equal, kind, 2);
+        self.b.ins().brif(isb, kbb, &[], n1, &[]);
+        self.b.switch_to_block(kbb);
+        let addr = self.b.ins().iadd(ep, ii);
+        let bx = self.b.ins().load(types::I8, TRUSTED, addr, 0);
+        let hole = self.b.ins().icmp_imm(IntCC::Equal, bx, overture_engine::elems::HOLE_BOOL as i64);
+        let rb = self.blk();
+        self.b.ins().brif(hole, slow, &[], rb, &[]);
+        self.b.switch_to_block(rb);
+        self.b.ins().jump(j, &[bx.into()]);
+        self.b.switch_to_block(n1);
+        let kib = self.blk();
+        let n2 = self.blk();
+        let isi = self.b.ins().icmp_imm(IntCC::Equal, kind, 3);
+        self.b.ins().brif(isi, kib, &[], n2, &[]);
+        self.b.switch_to_block(kib);
+        let off = self.b.ins().imul_imm(ii, 4);
+        let addr = self.b.ins().iadd(ep, off);
+        let xi = self.b.ins().load(types::I32, TRUSTED, addr, 0);
+        let hole = self.b.ins().icmp_imm(IntCC::Equal, xi, overture_engine::elems::HOLE_INT as i64);
+        let ri = self.blk();
+        self.b.ins().brif(hole, slow, &[], ri, &[]);
+        self.b.switch_to_block(ri);
+        let t = self.b.ins().icmp_imm(IntCC::NotEqual, xi, 0);
+        self.b.ins().jump(j, &[t.into()]);
+        self.b.switch_to_block(n2);
+        let kdb = self.blk();
+        let kvb = self.blk();
+        let isd = self.b.ins().icmp_imm(IntCC::Equal, kind, 1);
+        self.b.ins().brif(isd, kdb, &[], kvb, &[]);
+        self.b.switch_to_block(kdb);
+        let off = self.b.ins().imul_imm(ii, 8);
+        let addr = self.b.ins().iadd(ep, off);
+        let x = self.load_f64_nohole(addr, slow);
+        let z = self.b.ins().f64const(0.0);
+        let t = self.b.ins().fcmp(FloatCC::OrderedNotEqual, x, z);
+        self.b.ins().jump(j, &[t.into()]);
+        self.b.switch_to_block(kvb);
+        let off = self.b.ins().imul_imm(ii, VSZ as i64);
+        let el = self.b.ins().iadd(ep, off);
+        let w = self.b.ins().load(types::I64, TRUSTED, el, 0);
+        let vt = self.load_tag(el);
+        let vb = self.blk();
+        let v1 = self.blk();
+        let isbool = self.tag_cmp(vt, 2);
+        self.b.ins().brif(isbool, vb, &[], v1, &[]);
+        self.b.switch_to_block(vb);
+        let b8 = self.b.ins().ireduce(types::I8, w);
+        self.b.ins().jump(j, &[b8.into()]);
+        self.b.switch_to_block(v1);
+        let vi = self.blk();
+        let v2 = self.blk();
+        let isint = self.is_int_word(w);
+        self.b.ins().brif(isint, vi, &[], v2, &[]);
+        self.b.switch_to_block(vi);
+        let w32 = self.b.ins().ireduce(types::I32, w);
+        let t = self.b.ins().icmp_imm(IntCC::NotEqual, w32, 0);
+        self.b.ins().jump(j, &[t.into()]);
+        self.b.switch_to_block(v2);
+        let vd = self.blk();
+        let isnum = self.tag_cmp(vt, 3);
+        self.br(isnum, vd, slow);
+        self.b.switch_to_block(vd);
+        let xd = self.b.ins().bitcast(types::F64, ir::MemFlagsData::new(), w);
+        let z = self.b.ins().f64const(0.0);
+        let t = self.b.ins().fcmp(FloatCC::OrderedNotEqual, xd, z);
+        self.b.ins().jump(j, &[t.into()]);
+
+        self.b.switch_to_block(slow);
+        self.b.set_cold_block(slow);
+        self.cold_on();
+        self.spill_key(n - 1);
+        if borrowed.is_some() {
+            self.copy_or_clone(a, ab);
+        }
+        let (vm, exc) = (self.vm, self.exc());
+        let st = self.call("ov_f_getelem_ic", &[vm, a, exc]).unwrap();
+        self.check(st);
+        let r = self.call("ov_f_truthy", &[a]).unwrap();
+        let r8 = self.b.ins().ireduce(types::I8, r);
+        self.b.ins().jump(j, &[r8.into()]);
+        self.cold_off();
+
+        self.b.switch_to_block(j);
+        let p = self.b.block_params(j)[0];
+        self.stack[n - 2] = Opd::Bool(p);
+    }
+
+    fn emit_getelem_int(&mut self, n: usize, a: Value, ab: Value, borrowed: Option<Value>, l: &Layout) {
+        let pc = self.cur_pc;
+        let slow = self.blk();
+        let ij = self.blk();
+        self.b.append_block_param(ij, types::I64);
+        let fj = self.blk();
+        self.b.append_block_param(fj, types::F64);
+        let o = if borrowed.is_some() { self.guard_plain_memo(l, ab, slow) } else { self.guard_plain(l, ab, slow) };
+        let key = self.num_key(n - 1, slow);
+        let (ii, ep) = self.elem_idx(l, o, key, slow);
+        let kind = self.b.ins().load(types::I8, TRUSTED, o, l.elems_kind as i32);
+        let kib = self.blk();
+        let nk = self.blk();
+        let isi = self.b.ins().icmp_imm(IntCC::Equal, kind, 3);
+        self.b.ins().brif(isi, kib, &[], nk, &[]);
+        self.b.switch_to_block(kib);
+        let off = self.b.ins().imul_imm(ii, 4);
+        let addr = self.b.ins().iadd(ep, off);
+        let xi = self.b.ins().load(types::I32, TRUSTED, addr, 0);
+        let hole = self.b.ins().icmp_imm(IntCC::Equal, xi, overture_engine::elems::HOLE_INT as i64);
+        let rdi = self.blk();
+        self.b.ins().brif(hole, slow, &[], rdi, &[]);
+        self.b.switch_to_block(rdi);
+        let x64 = self.b.ins().sextend(types::I64, xi);
+        self.b.ins().jump(ij, &[x64.into()]);
+        self.b.switch_to_block(nk);
+        let kdb = self.blk();
+        let nk2 = self.blk();
+        let kvb = self.blk();
+        let isd = self.b.ins().icmp_imm(IntCC::Equal, kind, 1);
+        self.b.ins().brif(isd, kdb, &[], nk2, &[]);
+        self.b.switch_to_block(nk2);
+        self.b.ins().brif(kind, slow, &[], kvb, &[]);
+        self.b.switch_to_block(kdb);
+        let off = self.b.ins().imul_imm(ii, 8);
+        let addr = self.b.ins().iadd(ep, off);
+        let x = self.load_f64_nohole(addr, slow);
+        self.b.ins().jump(fj, &[x.into()]);
+        self.b.switch_to_block(kvb);
+        let off = self.b.ins().imul_imm(ii, VSZ as i64);
+        let el = self.b.ins().iadd(ep, off);
+        let w = self.b.ins().load(types::I64, TRUSTED, el, 0);
+        let vi = self.blk();
+        let vd = self.blk();
+        let isint = self.is_int_word(w);
+        self.b.ins().brif(isint, vi, &[], vd, &[]);
+        self.b.switch_to_block(vi);
+        let wi = self.int_word_value(w);
+        self.b.ins().jump(ij, &[wi.into()]);
+        self.b.switch_to_block(vd);
+        let vt = self.load_tag(el);
+        let ok = self.tag_cmp(vt, 3);
+        let vdn = self.blk();
+        self.br(ok, vdn, slow);
+        self.b.switch_to_block(vdn);
+        let xd = self.b.ins().bitcast(types::F64, ir::MemFlagsData::new(), w);
+        self.b.ins().jump(fj, &[xd.into()]);
+
+        self.b.switch_to_block(slow);
+        self.b.set_cold_block(slow);
+        self.cold_on();
+        self.spill_key(n - 1);
+        if borrowed.is_some() {
+            self.copy_or_clone(a, ab);
+        }
+        self.typed_get_try(n, a, true, fj);
+        let (vm, exc) = (self.vm, self.exc());
+        let st = self.call("ov_f_getelem_ic", &[vm, a, exc]).unwrap();
+        self.check(st);
+        let rw = self.b.ins().load(types::I64, TRUSTED, a, 0);
+        let si = self.blk();
+        let sd = self.blk();
+        let risint = self.is_int_word(rw);
+        self.b.ins().brif(risint, si, &[], sd, &[]);
+        self.b.switch_to_block(si);
+        let ri = self.int_word_value(rw);
+        self.b.ins().jump(ij, &[ri.into()]);
+        self.b.switch_to_block(sd);
+        let t = self.tag_eq(a, 3);
+        let numb = self.blk();
+        let bailb = self.blk();
+        self.br(t, numb, bailb);
+        self.b.switch_to_block(bailb);
+        self.emit_bail_ex(pc + 1, true);
+        self.b.switch_to_block(numb);
+        let rx = self.b.ins().bitcast(types::F64, ir::MemFlagsData::new(), rw);
+        self.b.ins().jump(fj, &[rx.into()]);
+        self.cold_off();
+
+        self.b.switch_to_block(fj);
+        let fx = self.b.block_params(fj)[0];
+        let (r, ok) = self.exact_int_of(fx);
+        let fb = self.blk();
+        self.b.set_cold_block(fb);
+        self.b.ins().brif(ok, ij, &[r.into()], fb, &[]);
+        self.b.switch_to_block(fb);
+        self.cold_on();
+        self.box_num(a, fx);
+        let saved = self.stack.clone();
+        self.stack[n - 2] = Opd::Mem;
+        self.stack.truncate(n - 1);
+        self.emit_ibail(pc + 1);
+        self.stack = saved;
+        self.cold_off();
+
+        self.b.switch_to_block(ij);
+        let p = self.b.block_params(ij)[0];
+        self.stack[n - 2] = Opd::Int(p);
+    }
+
     pub(super) fn emit_getelem(&mut self, n: usize, borrowed: Option<Value>, wn: bool) {
         self.materialize_ref(n - 1);
         let a = self.pos(n - 2);
@@ -1583,6 +1827,14 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.helper_stmt("ov_f_getelem_ic", &[], a, false);
             return;
         };
+        if wn && self.forin_vars.is_empty() && self.hof_skip.is_none() && self.want_int(n) {
+            self.emit_getelem_int(n, a, ab, borrowed, &l);
+            return;
+        }
+        if !wn && self.forin_vars.is_empty() && self.hof_skip.is_none() && self.want_cond() {
+            self.emit_getelem_cond(n, a, ab, borrowed, &l);
+            return;
+        }
         let slow = self.blk();
         let join = self.blk();
         if wn {
@@ -2177,6 +2429,11 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 self.drop_known(el, old);
                 self.store_bool(el, x);
             }
+            Opd::Int(x) => {
+                let old = self.load_tag(el);
+                self.drop_known(el, old);
+                self.box_int(el, x);
+            }
             _ => {
                 self.drop_at(el);
                 self.gc_barrier(o);
@@ -2189,7 +2446,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.drop_obj_in(a, o);
         }
         if stmt {
-            self.store_tag(a, 0);
+            if borrowed.is_none() {
+                self.store_tag(a, 0);
+            }
         } else {
             self.copy_or_clone(a, el);
         }
@@ -2198,7 +2457,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         }
         self.b.ins().jump(join, &[]);
         self.b.switch_to_block(typed);
-        self.typed_write(n, stmt, ii, ep, kind, a, slow, join);
+        self.typed_write(n, stmt, borrowed.is_none(), ii, ep, kind, a, slow, join);
 
         self.b.switch_to_block(slow);
         self.b.set_cold_block(slow);
@@ -2264,7 +2523,67 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.switch_to_block(b5);
     }
 
-    fn typed_write(&mut self, n: usize, stmt: bool, ii: Value, ep: Value, kind: Value, a: Value, slow: ir::Block, join: ir::Block) {
+    fn elem_i32(&mut self, n: usize, slow: ir::Block) -> Value {
+        let min = i32::MIN as i64;
+        match self.stack[n - 1] {
+            Opd::Int(x) => {
+                let xi = self.b.ins().ireduce(types::I32, x);
+                let back = self.b.ins().sextend(types::I64, xi);
+                let same = self.b.ins().icmp(IntCC::Equal, back, x);
+                let nm = self.b.ins().icmp_imm(IntCC::NotEqual, xi, min);
+                let ok = self.b.ins().band(same, nm);
+                let c = self.blk();
+                self.br(ok, c, slow);
+                self.b.switch_to_block(c);
+                xi
+            }
+            Opd::Num(x) => {
+                let (xi, ok) = self.i32_exact(x);
+                let c = self.blk();
+                self.br(ok, c, slow);
+                self.b.switch_to_block(c);
+                xi
+            }
+            Opd::Mem => {
+                let v = self.pos(n - 1);
+                let w = self.b.ins().load(types::I64, TRUSTED, v, 0);
+                let join = self.b.create_block();
+                self.b.append_block_param(join, types::I32);
+                let ib = self.b.create_block();
+                let db = self.blk();
+                let isint = self.is_int_word(w);
+                self.b.ins().brif(isint, ib, &[], db, &[]);
+                self.b.switch_to_block(ib);
+                let xi = self.b.ins().ireduce(types::I32, w);
+                let nm = self.b.ins().icmp_imm(IntCC::NotEqual, xi, min);
+                let c = self.blk();
+                self.br(nm, c, slow);
+                self.b.switch_to_block(c);
+                self.b.ins().jump(join, &[xi.into()]);
+                self.b.switch_to_block(db);
+                let t = self.tag_eq(v, 3);
+                let c = self.blk();
+                self.br(t, c, slow);
+                self.b.switch_to_block(c);
+                let x = self.b.ins().bitcast(types::F64, ir::MemFlagsData::new(), w);
+                let (xi, ok) = self.i32_exact(x);
+                let c = self.blk();
+                self.br(ok, c, slow);
+                self.b.switch_to_block(c);
+                self.b.ins().jump(join, &[xi.into()]);
+                self.b.switch_to_block(join);
+                self.b.block_params(join)[0]
+            }
+            _ => {
+                let c = self.blk();
+                self.b.ins().jump(slow, &[]);
+                self.b.switch_to_block(c);
+                self.b.ins().iconst(types::I32, 0)
+            }
+        }
+    }
+
+    fn typed_write(&mut self, n: usize, stmt: bool, clear: bool, ii: Value, ep: Value, kind: Value, a: Value, slow: ir::Block, join: ir::Block) {
         let kd = self.blk();
         let kb = self.blk();
         let isd = self.b.ins().icmp_imm(IntCC::Equal, kind, 1);
@@ -2275,27 +2594,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let isi = self.b.ins().icmp_imm(IntCC::Equal, kind, 3);
         self.b.ins().brif(isi, ki, &[], kb, &[]);
         self.b.switch_to_block(ki);
-        let xv = match self.stack[n - 1] {
-            Opd::Num(x) => x,
-            Opd::Mem => {
-                let v = self.pos(n - 1);
-                let t = self.tag_eq(v, 3);
-                let c = self.blk();
-                self.br(t, c, slow);
-                self.b.switch_to_block(c);
-                self.unbox_num(v)
-            }
-            _ => {
-                let c = self.blk();
-                self.b.ins().jump(slow, &[]);
-                self.b.switch_to_block(c);
-                self.b.ins().f64const(0.0)
-            }
-        };
-        let (xi, iok) = self.i32_exact(xv);
-        let c1 = self.blk();
-        self.b.ins().brif(iok, c1, &[], slow, &[]);
-        self.b.switch_to_block(c1);
+        let xi = self.elem_i32(n, slow);
         let off = self.b.ins().imul_imm(ii, 4);
         let addr = self.b.ins().iadd(ep, off);
         let old = self.b.ins().load(types::I32, TRUSTED, addr, 0);
@@ -2305,14 +2604,17 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.switch_to_block(wr);
         self.b.ins().store(TRUSTED, xi, addr, 0);
         if stmt {
-            self.store_tag(a, 0);
+            if clear {
+                self.store_tag(a, 0);
+            }
         } else {
-            self.box_num(a, xv);
+            self.box_i32(a, xi);
         }
         self.b.ins().jump(join, &[]);
         self.b.switch_to_block(kd);
         let x = match self.stack[n - 1] {
             Opd::Num(x) => x,
+            Opd::Int(x) => self.b.ins().fcvt_from_sint(types::F64, x),
             Opd::Mem => {
                 let v = self.pos(n - 1);
                 let t = self.tag_eq(v, 3);
@@ -2337,7 +2639,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.switch_to_block(wr);
         self.b.ins().store(TRUSTED, x, addr, 0);
         if stmt {
-            self.store_tag(a, 0);
+            if clear {
+                self.store_tag(a, 0);
+            }
         } else {
             self.box_num(a, x);
         }
@@ -2368,7 +2672,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.switch_to_block(wr);
         self.b.ins().store(TRUSTED, bx, addr, 0);
         if stmt {
-            self.store_tag(a, 0);
+            if clear {
+                self.store_tag(a, 0);
+            }
         } else {
             self.store_bool(a, bx);
         }

@@ -49,6 +49,7 @@ pub struct Plan {
     pub snap_at: Vec<bool>,
     pub reg_sids: Vec<usize>,
     pub reg_local: Vec<bool>,
+    pub live: Vec<Vec<u64>>,
 }
 
 thread_local! {
@@ -63,6 +64,14 @@ pub fn build_lazy(code: &FuncCode, hints: &[u8]) -> Option<Plan> {
 }
 
 impl Plan {
+    #[inline]
+    pub fn live_at(&self, pc: usize, l: usize) -> bool {
+        match self.live.get(pc) {
+            Some(w) => w.get(l / 64).is_none_or(|x| x >> (l % 64) & 1 == 1),
+            None => true,
+        }
+    }
+
     pub fn snap_closure(&self, pc: usize) -> bool {
         self.snap_at.get(pc).copied().unwrap_or(false)
     }
@@ -804,7 +813,7 @@ pub fn build_with(code: &FuncCode, hints: &[u8]) -> Option<Plan> {
     }
     let reg_sids = if env_mode { reg_scopes(code, &depth, &scopes) } else { Vec::new() };
     let reg_local = if env_mode { reg_locals(code, &depth, &scopes, &base, &locals, &reg_sids) } else { Vec::new() };
-    let mut plan = Plan { depth, scopes, max_depth, locals, base, leaders, num_class, env_mode, spec_class: Vec::new(), int_class: Vec::new(), idx_class: Vec::new(), unread: Vec::new(), entry_da: HashMap::new(), spec: false, try_at, da_ok: Vec::new(), rets, snap, snap_at, reg_sids, reg_local };
+    let mut plan = Plan { depth, scopes, max_depth, locals, base, leaders, num_class, env_mode, spec_class: Vec::new(), int_class: Vec::new(), idx_class: Vec::new(), unread: Vec::new(), entry_da: HashMap::new(), spec: false, try_at, da_ok: Vec::new(), rets, snap, snap_at, reg_sids, reg_local, live: Vec::new() };
     classify(code, &mut plan, hints);
     if env_mode {
         let reg = plan.reg_local.clone();
@@ -823,6 +832,12 @@ pub fn build_with(code: &FuncCode, hints: &[u8]) -> Option<Plan> {
         plan.spec_class = plan.num_class.clone();
     }
     plan.int_class = if plan.spec { int_classify(code, &plan, false) } else { vec![false; plan.locals.len()] };
+    if plan.spec && overture_base::options().opt_int_useful {
+        let useful = int_useful(code, &plan, &plan.int_class);
+        for (c, u) in plan.int_class.iter_mut().zip(useful) {
+            *c = *c && u;
+        }
+    }
     plan.idx_class = if plan.spec { int_classify(code, &plan, true) } else { vec![false; plan.locals.len()] };
     if env_mode {
         for l in 0..plan.locals.len() {
@@ -841,7 +856,83 @@ pub fn build_with(code: &FuncCode, hints: &[u8]) -> Option<Plan> {
         plan.unread[l] = false;
         plan.locals[l].tdz = tdz[k];
     }
+    if overture_base::options().opt_live_bails {
+        plan.live = liveness(code, &plan);
+    }
     Some(plan)
+}
+
+fn liveness(code: &FuncCode, plan: &Plan) -> Vec<Vec<u64>> {
+    let nl = plan.locals.len();
+    let n = code.ops.len();
+    let opaque = plan.env_mode
+        || resumable(code)
+        || code.args_slot.is_some()
+        || code.ops.iter().any(|o| {
+            matches!(
+                o,
+                Op::Gosub(_) | Op::Ret | Op::BindThis(..) | Op::DirectEval(..) | Op::TailDirectEval(..) | Op::CheckEvalVar(_) | Op::DeclareEvalVar(_) | Op::SetEvalVar(_) | Op::GetVarEnv(..) | Op::SetVarEnv(..)
+            )
+        });
+    if opaque || nl == 0 || n == 0 {
+        return Vec::new();
+    }
+    let w = nl.div_ceil(64);
+    let mut always = vec![0u64; w];
+    for l in 0..nl {
+        if plan.locals[l].special {
+            always[l / 64] |= 1 << (l % 64);
+        }
+    }
+    let snaps: Vec<usize> = (0..plan.snap.len()).filter(|l| plan.snap[*l]).collect();
+    let mut live = vec![vec![0u64; w]; n];
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for pc in (0..n).rev() {
+            if plan.depth[pc] < 0 {
+                continue;
+            }
+            let mut cur = always.clone();
+            let handler = plan.try_at[pc].and_then(|t| target_of(&code.ops[t])).map(|t| t as usize);
+            for t in successors(code, pc).into_iter().chain(handler) {
+                if t < n {
+                    for k in 0..w {
+                        cur[k] |= live[t][k];
+                    }
+                }
+            }
+            match &code.ops[pc] {
+                Op::GetVar(h, s) => match local_of(plan, pc, *h, *s) {
+                    Some(l) => cur[l / 64] |= 1 << (l % 64),
+                    None => {}
+                },
+                Op::SetVar(h, s) if matches!(local_of(plan, pc, *h, *s), Some(l) if plan.locals[l].tdz) => {
+                    if let Some(l) = local_of(plan, pc, *h, *s) {
+                        cur[l / 64] |= 1 << (l % 64);
+                    }
+                }
+                Op::SetVar(h, s) | Op::InitVar(h, s) => {
+                    if let Some(l) = local_of(plan, pc, *h, *s) {
+                        if !plan.locals[l].special {
+                            cur[l / 64] &= !(1 << (l % 64));
+                        }
+                    }
+                }
+                Op::Closure(_) if plan.snap_closure(pc) => {
+                    for &l in &snaps {
+                        cur[l / 64] |= 1 << (l % 64);
+                    }
+                }
+                _ => {}
+            }
+            if cur != live[pc] {
+                live[pc] = cur;
+                changed = true;
+            }
+        }
+    }
+    live
 }
 
 fn unread_locals(code: &FuncCode, plan: &Plan) -> Vec<bool> {
@@ -1419,6 +1510,63 @@ fn int_literal(x: f64) -> bool {
     x.fract() == 0.0 && x.abs() < 2147483648.0 && !(x == 0.0 && x.is_sign_negative())
 }
 
+fn int_useful(code: &FuncCode, plan: &Plan, cand: &[bool]) -> Vec<bool> {
+    let nl = plan.locals.len();
+    let mut useful = vec![false; nl];
+    let mut edges: Vec<(usize, usize)> = Vec::new();
+    for (pc, op) in code.ops.iter().enumerate() {
+        if plan.depth[pc] < 0 {
+            continue;
+        }
+        let Op::GetVar(h, sl) = op else { continue };
+        let Some(l) = local_of(plan, pc, *h, *sl) else { continue };
+        if !cand[l] || useful[l] {
+            continue;
+        }
+        let mut p = pc;
+        for _ in 0..8 {
+            let Some((c, idx)) = consumer(code, p) else { break };
+            match &code.ops[c] {
+                Op::GetElem if idx == 1 => {
+                    useful[l] = true;
+                    break;
+                }
+                Op::SetElem if idx >= 1 => {
+                    useful[l] = true;
+                    break;
+                }
+                Op::BitAnd | Op::BitOr | Op::BitXor | Op::Shl | Op::Shr | Op::UShr | Op::Mod => {
+                    useful[l] = true;
+                    break;
+                }
+                Op::SetVar(th, ts) | Op::InitVar(th, ts) => {
+                    if let Some(t) = local_of(plan, c, *th, *ts) {
+                        if t != l {
+                            edges.push((l, t));
+                        }
+                    }
+                    break;
+                }
+                Op::Add | Op::Sub | Op::Mul | Op::Inc | Op::Dec | Op::ToNumeric | Op::Plus | Op::Dup => p = c,
+                _ => break,
+            }
+        }
+    }
+    loop {
+        let mut changed = false;
+        for &(l, t) in &edges {
+            if useful[t] && !useful[l] && cand[t] {
+                useful[l] = true;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    useful
+}
+
 fn int_classify(code: &FuncCode, plan: &Plan, strict: bool) -> Vec<bool> {
     let nl = plan.locals.len();
     let mut cand: Vec<bool> = (0..nl).map(|l| plan.spec_class[l] && !plan.locals[l].special).collect();
@@ -1481,6 +1629,7 @@ fn int_classify(code: &FuncCode, plan: &Plan, strict: bool) -> Vec<bool> {
                                 Op::Add | Op::Sub | Op::Mul | Op::Mod => (a > 0 && b > 0) as u8,
                                 Op::Inc | Op::Dec | Op::ToNumeric | Op::Plus => a.min(1),
                                 Op::BitAnd | Op::BitOr | Op::BitXor | Op::Shl | Op::Shr | Op::UShr => 1,
+                                Op::GetElem if !strict && overture_base::options().opt_int_elems => 1,
                                 _ => 0,
                             };
                             tys.push(t);

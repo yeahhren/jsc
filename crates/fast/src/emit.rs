@@ -3368,9 +3368,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
     fn emit_bail_ex(&mut self, resume: usize, set_flag: bool) {
         let saved = self.stack.clone();
         self.materialize_all();
-        self.sync_ints();
+        self.sync_ints_at(Some(resume));
         for l in 0..self.plan.locals.len() {
-            if self.plan.spec && !self.da.is_empty() && self.plan.spec_class[l] && !self.plan.num_class[l] && self.da[l / 64] >> (l % 64) & 1 == 1 {
+            if self.plan.spec && !self.da.is_empty() && self.plan.spec_class[l] && !self.plan.num_class[l] && self.da[l / 64] >> (l % 64) & 1 == 1 && self.plan.live_at(resume, l) {
                 if let (Some(v), Some(_)) = (self.var_of[l], self.mem_of[l]) {
                     let x = self.b.use_var(v);
                     let a = self.mem_local(l);

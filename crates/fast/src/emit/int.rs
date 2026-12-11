@@ -29,10 +29,17 @@ impl<'a, 'b> Emitter<'a, 'b> {
     }
 
     pub(super) fn sync_ints(&mut self) {
+        self.sync_ints_at(None);
+    }
+
+    pub(super) fn sync_ints_at(&mut self, at: Option<usize>) {
         if !self.has_ints || !self.spec {
             return;
         }
         for l in 0..self.ivar.len() {
+            if at.is_some_and(|pc| !self.plan.live_at(pc, l)) {
+                continue;
+            }
             if let (Some(iv), Some(fv)) = (self.ivar[l], self.var_s[l]) {
                 let x = self.b.use_var(iv);
                 let f = self.int_to_f64(x);
@@ -76,8 +83,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
             Op::SetElem => Some(n - 2),
             _ => None,
         };
+        let keep_val = matches!(op, Op::SetElem).then(|| n - 1);
         for i in n.saturating_sub(pops)..n {
-            if Some(i) != keep {
+            if Some(i) != keep && Some(i) != keep_val {
                 self.norm(i);
             }
         }
@@ -117,7 +125,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.block_params(join)[0]
     }
 
-    fn exact_int_of(&mut self, f: Value) -> (Value, Value) {
+    pub(super) fn exact_int_of(&mut self, f: Value) -> (Value, Value) {
         let r = self.b.ins().fcvt_to_sint_sat(types::I64, f);
         let back = self.b.ins().fcvt_from_sint(types::F64, r);
         let eq = self.b.ins().fcmp(FloatCC::Equal, back, f);
@@ -142,10 +150,10 @@ impl<'a, 'b> Emitter<'a, 'b> {
         b
     }
 
-    fn emit_ibail(&mut self, resume: usize) {
+    pub(super) fn emit_ibail(&mut self, resume: usize) {
         let saved = self.stack.clone();
         self.materialize_all();
-        self.sync_ints();
+        self.sync_ints_at(Some(resume));
         let f = self.fblock(resume);
         self.b.ins().jump(f, &[]);
         self.stack = saved;

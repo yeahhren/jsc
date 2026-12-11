@@ -165,6 +165,10 @@ define_options! {
     opt_field_cache: bool = true, "opt.field-cache", "Cache field slot lookups across loop iterations";
     opt_integral_index: bool = true, "opt.integral-index", "Skip exactness checks for provably integer indexes";
     opt_int_typing: bool = false, "opt.int-typing", "Keep provably integer locals in integer registers";
+    opt_int_useful: bool = true, "opt.int-useful", "Only keep locals in integer registers when they feed indexes, bitwise ops, remainders or array stores";
+    opt_live_bails: bool = true, "opt.live-bails", "Only carry locals that are still live into the fallback code at speculation exits";
+    opt_elem_cond: bool = true, "opt.elem-cond", "Test array elements used as conditions without boxing them";
+    opt_int_elems: bool = true, "opt.int-elems", "Speculate that locals assigned from array elements hold integers when integer typing is on";
     opt_lto: Option<String> = None, "opt.lto", "Whole-program mode override (off, thin, aggressive)";
     opt_typed_elems: bool = true, "opt.typed-elems", "Inline typed-array element reads and writes";
     opt_predict: bool = true, "opt.predict", "Use the ahead-of-time type and shape predictor";
