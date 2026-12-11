@@ -36,5 +36,6 @@ else
   cat "$tmp/aot.log"; echo "FAIL aot build"; fail=1
 fi
 if "$bin" build tests/smoke/adce.js -O opt.adce=on -o "$tmp/adce$ext" > "$tmp/adce.log" 2>&1 && [ "$("$tmp/adce$ext" | tr -d '')" = "2" ]; then echo "ok   adce"; else cat "$tmp/adce.log"; echo "FAIL adce"; fail=1; fi
+if "$bin" build tests/smoke/noopt_frame.js --no-opt -o "$tmp/noopt$ext" > "$tmp/noopt.log" 2>&1 && [ "$("$tmp/noopt$ext" | tr -d '\r')" = "frame 26130" ]; then echo "ok   noopt frame"; else cat "$tmp/noopt.log"; echo "FAIL noopt frame"; fail=1; fi
 rm -rf "$tmp"
 exit $fail

@@ -42,6 +42,8 @@ pub fn make_isa(o: &IsaOptions) -> Result<Isa> {
     flags.set("opt_level", if o.opt_speed { "speed" } else { "none" })?;
     flags.set("is_pic", if o.pic && !windows_arm { "true" } else { "false" })?;
     flags.set("enable_verifier", if o.verify { "true" } else { "false" })?;
+    flags.set("enable_probestack", "true")?;
+    flags.set("probestack_strategy", "inline")?;
     flags.set("preserve_frame_pointers", if o.frame_pointers { "true" } else { "false" })?;
     flags.set("regalloc_algorithm", if o.fast_regalloc { "single_pass" } else { "backtracking" })?;
     let flags = settings::Flags::new(flags);

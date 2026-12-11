@@ -179,6 +179,8 @@ fn make_isa() -> Result<OwnedTargetIsa> {
     flags.set("opt_level", &opt)?;
     flags.set("is_pic", "false")?;
     flags.set("enable_verifier", "false")?;
+    flags.set("enable_probestack", "true")?;
+    flags.set("probestack_strategy", "inline")?;
     flags.set("preserve_frame_pointers", if overture_base::options().stack_frames { "true" } else { "false" })?;
     let ra = overture_base::options().tier_regalloc.clone();
     flags.set("regalloc_algorithm", &ra)?;
