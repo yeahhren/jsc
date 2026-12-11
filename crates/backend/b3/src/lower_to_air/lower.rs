@@ -1,0 +1,569 @@
+// Ported from JavaScriptCore b3/B3LowerToAir.cpp, BSD-2-Clause, Copyright Apple Inc. and the V8 project authors
+
+use super::specials::{air_bank, air_width as type_width, CheckSpecial, PatchpointSpecial, RoleMode};
+use super::{air_origin, move_for_type, relaxed_move_for_type, AddrRequestMode, LowerToAir, IS_X86};
+use crate::opcode::*;
+use crate::types::Type;
+use crate::value::ValueId;
+use crate::value_rep::ValueRepKind;
+use overture_air::arg::{Arg, ArgKind};
+use overture_air::ccall_special::{CCallShape, CCallSpecial};
+use overture_air::inst::Inst;
+use overture_air::masm::ResultCondition;
+use overture_air::opcode::{Kind as AirKind, Opcode as A};
+use overture_air::reg::{FPRInfo, GPRInfo};
+use overture_air::tmp::Tmp;
+
+impl<'a> LowerToAir<'a> {
+    pub(crate) fn lower(&mut self) {
+        let me = self.value;
+        let opcode = self.op(me);
+        let ty = self.ty(me);
+        match opcode {
+            Nop => {}
+            Identity | Opaque | Trunc => {
+                let _ = self.tmp(me);
+            }
+            Load => {
+                let addr = self.addr(me, AddrRequestMode::NoRestriction);
+                let r = self.ta(me);
+                self.append_trapping(move_for_type(ty), &[addr, r]);
+            }
+            Load8S | Load8Z | Load16S | Load16Z => {
+                let air = match opcode {
+                    Load8S => A::Load8SignedExtendTo32,
+                    Load8Z => A::Load8,
+                    Load16S => A::Load16SignedExtendTo32,
+                    _ => A::Load16,
+                };
+                let addr = self.addr(me, AddrRequestMode::NoRestriction);
+                let r = self.ta(me);
+                self.append_trapping(air, &[addr, r]);
+            }
+            Add => {
+                let (l, r) = (self.ch(me, 0), self.ch(me, 1));
+                self.append_bin_op(A::Add32, A::Add64, A::AddDouble, A::AddFloat, true, l, r);
+            }
+            Sub => {
+                let (l, r) = (self.ch(me, 0), self.ch(me, 1));
+                if ty.is_int() && self.is_int(l, 0) {
+                    self.append_un_op_int(A::Neg32, A::Neg64, r);
+                } else {
+                    self.append_bin_op(A::Sub32, A::Sub64, A::SubDouble, A::SubFloat, false, l, r);
+                }
+            }
+            Neg => {
+                let c = self.ch(me, 0);
+                self.append_un_op(A::Neg32, A::Neg64, A::NegateDouble, A::NegateFloat, c);
+            }
+            Mul => {
+                let (l, r) = (self.ch(me, 0), self.ch(me, 1));
+                self.append_bin_op(A::Mul32, A::Mul64, A::MulDouble, A::MulFloat, true, l, r);
+            }
+            Div | UDiv | Mod | UMod if ty.is_int() => self.lower_x86_div_mod(opcode),
+            Div => {
+                let (l, r) = (self.ch(me, 0), self.ch(me, 1));
+                self.append_bin_op(A::Oops, A::Oops, A::DivDouble, A::DivFloat, false, l, r);
+            }
+            BitAnd => {
+                let (l, r) = (self.ch(me, 0), self.ch(me, 1));
+                if self.is_int(r, 0xff) && ty.is_int() {
+                    self.append_un_op_int(A::ZeroExtend8To32, A::ZeroExtend8To32, l);
+                } else if self.is_int(r, 0xffff) && ty.is_int() {
+                    self.append_un_op_int(A::ZeroExtend16To32, A::ZeroExtend16To32, l);
+                } else if self.is_int(r, 0xffff_ffff) && ty == Type::Int64 {
+                    let (s, d) = (self.ta(l), self.ta(me));
+                    self.append(A::Move32, &[s, d]);
+                } else {
+                    self.append_bin_op(A::And32, A::And64, A::AndDouble, A::AndFloat, true, l, r);
+                }
+            }
+            BitOr => {
+                let (l, r) = (self.ch(me, 0), self.ch(me, 1));
+                self.append_bin_op(A::Or32, A::Or64, A::OrDouble, A::OrFloat, true, l, r);
+            }
+            BitXor => {
+                let (l, r) = (self.ch(me, 0), self.ch(me, 1));
+                if ty.is_int() && self.is_int(r, -1) {
+                    self.append_un_op_int(A::Not32, A::Not64, l);
+                } else {
+                    self.append_bin_op(A::Xor32, A::Xor64, A::XorDouble, A::XorFloat, true, l, r);
+                }
+            }
+            Shl | SShr | ZShr | RotR | RotL => {
+                let (op32, op64) = match opcode {
+                    Shl => (A::Lshift32, A::Lshift64),
+                    SShr => (A::Rshift32, A::Rshift64),
+                    ZShr => (A::Urshift32, A::Urshift64),
+                    RotR => (A::RotateRight32, A::RotateRight64),
+                    _ => (A::RotateLeft32, A::RotateLeft64),
+                };
+                let (v, amount) = (self.ch(me, 0), self.ch(me, 1));
+                if opcode == Shl && self.is_int(amount, 1) {
+                    self.append_bin_op(A::Add32, A::Add64, A::Oops, A::Oops, true, v, v);
+                } else {
+                    self.append_shift(op32, op64, v, amount);
+                }
+            }
+            Clz => {
+                let c = self.ch(me, 0);
+                self.append_un_op_int(A::CountLeadingZeros32, A::CountLeadingZeros64, c);
+            }
+            Abs => {
+                let c = self.ch(me, 0);
+                self.append_un_op(A::Oops, A::Oops, A::AbsDouble, A::AbsFloat, c);
+            }
+            Ceil => {
+                let c = self.ch(me, 0);
+                self.append_un_op(A::Oops, A::Oops, A::CeilDouble, A::CeilFloat, c);
+            }
+            Floor => {
+                let c = self.ch(me, 0);
+                self.append_un_op(A::Oops, A::Oops, A::FloorDouble, A::FloorFloat, c);
+            }
+            Sqrt => {
+                let c = self.ch(me, 0);
+                self.append_un_op(A::Oops, A::Oops, A::SqrtDouble, A::SqrtFloat, c);
+            }
+            BitwiseCast => {
+                let c = self.ch(me, 0);
+                let air = match self.ty(c) {
+                    Type::Int32 => A::Move32ToFloat,
+                    Type::Int64 => A::Move64ToDouble,
+                    Type::Float => A::MoveFloatTo32,
+                    _ => A::MoveDoubleTo64,
+                };
+                self.append_un_op(air, air, air, air, c);
+            }
+            IToD | IToF => {
+                let c = self.ch(me, 0);
+                let air = match (opcode, self.ty(c)) {
+                    (IToD, Type::Int32) => A::ConvertInt32ToDouble,
+                    (IToD, _) => A::ConvertInt64ToDouble,
+                    (_, Type::Int32) => A::ConvertInt32ToFloat,
+                    _ => A::ConvertInt64ToFloat,
+                };
+                let (s, d) = (self.ta(c), self.ta(me));
+                self.append(air, &[s, d]);
+            }
+            FloatToDouble => {
+                let c = self.ch(me, 0);
+                self.append_un_op(A::Oops, A::Oops, A::Oops, A::ConvertFloatToDouble, c);
+            }
+            DoubleToFloat => {
+                let c = self.ch(me, 0);
+                self.append_un_op(A::Oops, A::Oops, A::ConvertDoubleToFloat, A::Oops, c);
+            }
+            SExt8 | SExt16 => {
+                let c = self.ch(me, 0);
+                let air = if opcode == SExt8 { A::SignExtend8To32 } else { A::SignExtend16To32 };
+                let (s, d) = (self.ta(c), self.ta(me));
+                self.append(air, &[s, d]);
+            }
+            SExt32 => {
+                let c = self.ch(me, 0);
+                self.append_un_op_int(A::SignExtend32To64, A::SignExtend32To64, c);
+            }
+            ZExt32 => {
+                let c = self.ch(me, 0);
+                if self.op(c) == Phi && self.phi_kept_zero_extended(c) {
+                    let (s, d) = (self.ta(c), self.ta(me));
+                    self.append(A::Move, &[s, d]);
+                } else {
+                    let (s, d) = (self.ta(c), self.ta(me));
+                    self.append(A::Move32, &[s, d]);
+                }
+            }
+            Store | Store8 | Store16 => self.lower_store(opcode),
+            Equal | NotEqual | LessThan | GreaterThan | LessEqual | GreaterEqual | Above | Below | AboveEqual | BelowEqual | EqualOrUnordered => {
+                self.create_compare(me);
+            }
+            Select => {
+                let (c, t, e) = (self.ch(me, 0), self.ch(me, 1), self.ch(me, 2));
+                self.create_select(c, t, e);
+            }
+            Const32 | Const64 => {
+                let value = self.as_int(me);
+                let d = self.ta(me);
+                let src = if Arg::is_valid_imm_form(value) { Arg::imm(value) } else { Arg::big_imm(value) };
+                self.append(A::Move, &[src, d]);
+            }
+            ConstDouble | ConstFloat => {
+                let bits = if opcode == ConstDouble {
+                    self.proc.value(me).as_double().to_bits() as i64
+                } else {
+                    self.proc.value(me).as_float().to_bits() as i64
+                };
+                let gp = self.code.new_tmp(overture_air::width::Bank::GP);
+                let src = if Arg::is_valid_imm_form(bits) { Arg::imm(bits) } else { Arg::big_imm(bits) };
+                self.append(A::Move, &[src, gp.into()]);
+                let d = self.ta(me);
+                let air = if opcode == ConstDouble { A::Move64ToDouble } else { A::Move32ToFloat };
+                self.append(air, &[gp.into(), d]);
+            }
+            FramePointer => {
+                let d = self.ta(me);
+                self.append(A::Move, &[Tmp::from(GPRInfo::CALL_FRAME_REGISTER).into(), d]);
+            }
+            SlotBase => {
+                let slot = self.proc.value(me).slot();
+                let address = self.effective_addr(me, 0, crate::types::Width::W64);
+                let _ = slot;
+                let d = self.ta(me);
+                self.append(A::Lea64, &[address, d]);
+            }
+            ArgumentReg => {
+                let reg = self.proc.value(me).argument_reg().to_air();
+                let d = self.tmp(me);
+                if d != Tmp::from(reg) {
+                    let inst = Inst::new(relaxed_move_for_type(ty), air_origin(me), &[Tmp::from(reg).into(), d.into()]);
+                    self.prologue.push(inst);
+                }
+            }
+            WasmAddress => {
+                let c = self.ch(me, 0);
+                let pinned = match self.proc.value(me).data {
+                    crate::value::ValueData::WasmAddress(reg) => reg.to_air(),
+                    _ => unreachable!(),
+                };
+                let (s, d) = (self.ta(c), self.ta(me));
+                self.append(A::Add64, &[s, Tmp::from(pinned).into(), d]);
+            }
+            Upsilon => self.lower_upsilon(),
+            Phi => {
+                if ty.is_tuple() {
+                    let phi_tmps = self.tuple_phi_to_tmps[&me].clone();
+                    let value_tmps = self.tuple_value_to_tmps[&me].clone();
+                    let tuple = self.proc.tuple_for_type(ty).to_vec();
+                    for (i, t) in tuple.into_iter().enumerate() {
+                        self.append(relaxed_move_for_type(t), &[phi_tmps[i].into(), value_tmps[i].into()]);
+                    }
+                } else {
+                    let phi_tmp = self.phi_to_tmp[me.index()];
+                    let d = self.ta(me);
+                    self.append(relaxed_move_for_type(ty), &[phi_tmp.into(), d]);
+                }
+            }
+            Extract => {
+                let tuple = self.ch(me, 0);
+                let index = self.proc.value(me).extract_index() as usize;
+                let tmps = self.tmps_for_tuple(tuple);
+                let d = self.ta(me);
+                self.append(relaxed_move_for_type(ty), &[tmps[index].into(), d]);
+            }
+            Fence => {
+                if IS_X86 {
+                    self.append(A::MemoryFence, &[]);
+                } else {
+                    self.append(A::MemoryFence, &[]);
+                }
+            }
+            Return => self.lower_return(),
+            Jump => self.append(A::Jump, &[]),
+            Branch => {
+                if self.try_append_branch_on_int32_overflow_in_memory() || self.try_append_branch_on_int32_overflow() {
+                    return;
+                }
+                let c = self.ch(me, 0);
+                self.create_branch(c);
+            }
+            Oops => self.append(A::Oops, &[]),
+            EntrySwitch => self.append(A::EntrySwitch, &[]),
+            Patchpoint => self.lower_patchpoint(),
+            Check => self.lower_check(),
+            CheckAdd | CheckSub | CheckMul => self.lower_check_arith(opcode),
+            CCall => self.lower_ccall(),
+            _ => panic!("lowerToAir: unsupported opcode {:?}", opcode),
+        }
+    }
+
+    fn phi_kept_zero_extended(&self, phi: ValueId) -> bool {
+        self.phis_kept_zero_extended.contains(&phi)
+    }
+
+    fn lower_x86_div_mod(&mut self, opcode: Opcode) {
+        let me = self.value;
+        let is64 = self.ty(me) == Type::Int64;
+        let (l, r) = (self.ch(me, 0), self.ch(me, 1));
+        let (eax, edx) = (Arg::from(self.eax), Arg::from(self.edx));
+        let move_op = if is64 { A::Move } else { A::Move32 };
+        let lv = self.ta(l);
+        self.append(move_op, &[lv, eax]);
+        let signed = matches!(opcode, Div | Mod);
+        if signed {
+            let convert = if is64 { A::X86ConvertToQuadWord64 } else { A::X86ConvertToDoubleWord32 };
+            self.append(convert, &[eax, edx]);
+            let div = if is64 { A::X86Div64 } else { A::X86Div32 };
+            let rv = self.ta(r);
+            self.append(div, &[eax, edx, rv]);
+        } else {
+            self.append(A::Xor64, &[edx, edx]);
+            let div = if is64 { A::X86UDiv64 } else { A::X86UDiv32 };
+            let rv = self.ta(r);
+            self.append(div, &[eax, edx, rv]);
+        }
+        let result = if matches!(opcode, Div | UDiv) { eax } else { edx };
+        let d = self.ta(me);
+        self.append(move_op, &[result, d]);
+    }
+
+    fn lower_store(&mut self, opcode: Opcode) {
+        let me = self.value;
+        let value = self.ch(me, 0);
+        if self.can_be_internal(value) {
+            let (op32, op64, commutative): (A, A, bool) = match self.op(value) {
+                Add => (A::Add32, A::Add64, true),
+                Sub => (A::Sub32, A::Sub64, false),
+                BitAnd => (A::And32, A::And64, true),
+                BitOr => (A::Or32, A::Or64, true),
+                BitXor => (A::Xor32, A::Xor64, true),
+                _ => (A::Oops, A::Oops, false),
+            };
+            let fused = if opcode == Store && op32 != A::Oops {
+                let (l, r) = (self.ch(value, 0), self.ch(value, 1));
+                self.try_append_store_bin_op(op32, op64, commutative, l, r)
+            } else if opcode == Store && self.op(value) == Neg && self.ty(value).is_int() {
+                let c = self.ch(value, 0);
+                self.try_append_store_un_op(A::Neg32, A::Neg64, c)
+            } else {
+                false
+            };
+            if fused {
+                self.commit(value);
+                return;
+            }
+        }
+        let dest = self.addr(me, AddrRequestMode::NoRestriction);
+        self.append_store(me, dest);
+    }
+
+    fn lower_upsilon(&mut self) {
+        let me = self.value;
+        let value = self.ch(me, 0);
+        let phi = self.proc.value(me).phi().expect("upsilon without phi");
+        let ty = self.ty(value);
+        if ty.is_tuple() {
+            let src = self.tmps_for_tuple(value);
+            let dst = self.tuple_phi_to_tmps[&phi].clone();
+            let tuple = self.proc.tuple_for_type(ty).to_vec();
+            for (i, t) in tuple.into_iter().enumerate() {
+                self.append(relaxed_move_for_type(t), &[src[i].into(), dst[i].into()]);
+            }
+            return;
+        }
+        let dst = self.phi_to_tmp[phi.index()];
+        let src = self.imm_or_tmp_or_zero_reg(value);
+        if ty == Type::Int32 && self.phis_kept_zero_extended.contains(&phi) {
+            self.append(A::Move32, &[src, dst.into()]);
+            return;
+        }
+        self.move_to_tmp(relaxed_move_for_type(ty), src, dst);
+    }
+
+    fn lower_return(&mut self) {
+        let me = self.value;
+        if self.num_children(me) == 0 {
+            self.append(A::RetVoid, &[]);
+            return;
+        }
+        let value = self.ch(me, 0);
+        let gpr = Arg::from(Tmp::from(GPRInfo::RETURN_VALUE_GPR));
+        let fpr = Arg::from(Tmp::from(FPRInfo::RETURN_VALUE_FPR));
+        match self.ty(value) {
+            Type::Int32 => {
+                let s = self.imm_or_tmp_or_zero_reg(value);
+                self.append(A::Move, &[s, gpr]);
+                self.append(A::Ret32, &[gpr]);
+            }
+            Type::Int64 => {
+                let s = self.imm_or_tmp_or_zero_reg(value);
+                self.append(A::Move, &[s, gpr]);
+                self.append(A::Ret64, &[gpr]);
+            }
+            Type::Float => {
+                let s = self.ta(value);
+                self.append(A::MoveFloat, &[s, fpr]);
+                self.append(A::RetFloat, &[fpr]);
+            }
+            Type::Double => {
+                let s = self.ta(value);
+                self.append(A::MoveDouble, &[s, fpr]);
+                self.append(A::RetDouble, &[fpr]);
+            }
+            other => panic!("cannot return {other}"),
+        }
+    }
+
+    fn is_terminal_stackmap(&self, value: ValueId) -> bool {
+        let data = self.proc.value(value).stackmap().unwrap();
+        data.patchpoint.as_ref().is_some_and(|p| p.effects.terminal)
+    }
+
+    fn lower_patchpoint(&mut self) {
+        let me = self.value;
+        let ty = self.ty(me);
+        let is_terminal = self.is_terminal_stackmap(me);
+        let data = self.proc.value(me).stackmap().unwrap();
+        let patchpoint = data.patchpoint.clone().expect("not a patchpoint");
+        let result_types = if ty == Type::Void {
+            Vec::new()
+        } else if ty.is_tuple() {
+            self.proc.tuple_for_type(ty).to_vec()
+        } else {
+            vec![ty]
+        };
+        let info = self.stackmap_info(me, is_terminal);
+        let special = PatchpointSpecial {
+            info,
+            result_types: result_types.clone(),
+            result_constraints: patchpoint.result_constraints.clone(),
+            num_gp_scratch_registers: patchpoint.num_gp_scratch_registers as usize,
+            num_fp_scratch_registers: patchpoint.num_fp_scratch_registers as usize,
+            uses_simd: self.proc.policy().allows_simd,
+        };
+        let special_arg = self.add_special(Box::new(special));
+        let mut args = vec![special_arg];
+        let mut after: Vec<Inst> = Vec::new();
+        let result_tmps: Vec<Tmp> = if ty == Type::Void {
+            Vec::new()
+        } else if ty.is_tuple() {
+            self.tmps_for_tuple(me)
+        } else {
+            vec![self.tmp(me)]
+        };
+        for (i, &t) in result_types.iter().enumerate() {
+            let constraint = patchpoint.result_constraints[i];
+            let result = result_tmps[i];
+            match constraint.kind() {
+                ValueRepKind::Register => {
+                    let reg = Tmp::from(constraint.get_reg().to_air());
+                    args.push(reg.into());
+                    after.push(Inst::new(relaxed_move_for_type(t), self.origin(), &[reg.into(), result.into()]));
+                }
+                ValueRepKind::StackArgument => {
+                    let arg = Arg::call_arg(constraint.offset_from_sp() as i32);
+                    args.push(arg);
+                    after.push(Inst::new(move_for_type(t), self.origin(), &[arg, result.into()]));
+                }
+                _ => args.push(result.into()),
+            }
+        }
+        self.fill_stackmap(&mut args, me, 0);
+        for _ in 0..patchpoint.num_gp_scratch_registers {
+            args.push(self.code.new_tmp(overture_air::width::Bank::GP).into());
+        }
+        for _ in 0..patchpoint.num_fp_scratch_registers {
+            args.push(self.code.new_tmp(overture_air::width::Bank::FP).into());
+        }
+        self.append_patch(me, args);
+        for inst in after {
+            self.push(inst);
+        }
+    }
+
+    fn check_special(&mut self, value: ValueId, check_kind: AirKind, num_check_args: usize, role_mode: RoleMode, num_b3_args: usize) -> Arg {
+        let info = self.stackmap_info(value, false);
+        self.add_special(Box::new(CheckSpecial { info, check_kind, role_mode, num_check_args, num_b3_args }))
+    }
+
+    fn lower_check(&mut self) {
+        let me = self.value;
+        let c = self.ch(me, 0);
+        if self.is_int(c, 0) {
+            self.commit(c);
+            return;
+        }
+        let t = self.ta(c);
+        let kind = if self.ty(c) == Type::Int64 { A::BranchTest64 } else { A::BranchTest32 };
+        let special = self.check_special(me, AirKind::new(kind), 3, RoleMode::SameAsRep, 1);
+        let mut args = vec![special, Arg::res_cond(ResultCondition::NonZero), t, t];
+        self.fill_stackmap(&mut args, me, 1);
+        self.append_patch(me, args);
+    }
+
+    fn lower_check_arith(&mut self, opcode: Opcode) {
+        let me = self.value;
+        let is64 = self.ty(me) == Type::Int64;
+        let (left, right) = (self.ch(me, 0), self.ch(me, 1));
+        let result = self.tmp(me);
+        let air = match (opcode, is64) {
+            (CheckAdd, false) => A::BranchAdd32,
+            (CheckAdd, true) => A::BranchAdd64,
+            (CheckSub, false) => A::BranchSub32,
+            (CheckSub, true) => A::BranchSub64,
+            (_, false) => A::BranchMul32,
+            (_, true) => A::BranchMul64,
+        };
+        if opcode == CheckSub && self.is_int(left, 0) {
+            let neg = if is64 { A::BranchNeg64 } else { A::BranchNeg32 };
+            let r = self.ta(right);
+            self.append(relaxed_move_for_type(self.ty(me)), &[r, result.into()]);
+            let special = self.check_special(me, AirKind::new(neg), 2, RoleMode::ForceLateUse, 2);
+            let mut args = vec![special, Arg::res_cond(ResultCondition::Overflow), result.into()];
+            self.fill_stackmap(&mut args, me, 2);
+            self.append_patch(me, args);
+            return;
+        }
+        let role_mode = if opcode == CheckAdd { RoleMode::ForceLateUseUnlessRecoverable } else { RoleMode::ForceLateUse };
+        let overflow = Arg::res_cond(ResultCondition::Overflow);
+        let right_imm = self.imm(right);
+        let mut args;
+        if right_imm.is_set() && self.is_valid_form(air, &[ArgKind::ResCond, ArgKind::Tmp, ArgKind::Imm, ArgKind::Tmp]) {
+            let l = self.ta(left);
+            let special = self.check_special(me, AirKind::new(air), 4, role_mode, 2);
+            args = vec![special, overflow, l, right_imm, result.into()];
+        } else if self.is_valid_form(air, &[ArgKind::ResCond, ArgKind::Tmp, ArgKind::Tmp, ArgKind::Tmp]) {
+            let (l, r) = (self.ta(left), self.ta(right));
+            let special = self.check_special(me, AirKind::new(air), 4, role_mode, 2);
+            args = vec![special, overflow, l, r, result.into()];
+        } else {
+            let l = self.ta(left);
+            self.append(relaxed_move_for_type(self.ty(me)), &[l, result.into()]);
+            let r = if right_imm.is_set() && self.is_valid_form(air, &[ArgKind::ResCond, ArgKind::Imm, ArgKind::Tmp]) {
+                right_imm
+            } else {
+                self.ta(right)
+            };
+            let special = self.check_special(me, AirKind::new(air), 3, role_mode, 2);
+            args = vec![special, overflow, r, result.into()];
+        }
+        self.fill_stackmap(&mut args, me, 2);
+        self.append_patch(me, args);
+    }
+
+    fn lower_ccall(&mut self) {
+        let me = self.value;
+        let ty = self.ty(me);
+        let special_ptr = self.code.c_call_special();
+        let mut args = vec![Arg::special(special_ptr)];
+        let callee = self.ch(me, 0);
+        let callee_arg = self.imm_or_tmp(callee);
+        args.push(callee_arg);
+        let mut results = Vec::new();
+        if ty != Type::Void {
+            let tmps = if ty.is_tuple() { self.tmps_for_tuple(me) } else { vec![self.tmp(me)] };
+            let types = if ty.is_tuple() { self.proc.tuple_for_type(ty).to_vec() } else { vec![ty] };
+            for (i, t) in types.into_iter().enumerate() {
+                args.push(tmps[i].into());
+                results.push((air_bank(t), type_width(t)));
+            }
+        }
+        let mut arguments = Vec::new();
+        for i in 1..self.num_children(me) {
+            let child = self.ch(me, i);
+            let t = self.ty(child);
+            let a = self.imm_or_tmp(child);
+            args.push(a);
+            arguments.push((air_bank(t), type_width(t)));
+        }
+        let special = unsafe { &**special_ptr };
+        if let Some(ccall) = special.as_any().downcast_ref::<CCallSpecial>() {
+            ccall.set_shape(air_origin(me), CCallShape { results, arguments });
+        }
+        let effects = self.proc.value(me).effects();
+        let mut kind = AirKind::new(A::Patch);
+        kind.effects = effects.terminal || effects.exits_sideways || effects.writes.is_set() || effects.fence;
+        let inst = Inst::with_vec(kind, air_origin(me), args);
+        self.push(inst);
+    }
+}

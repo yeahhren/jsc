@@ -37,6 +37,16 @@ impl Reg {
     pub fn bank(self) -> Bank {
         if self.is_gpr() { Bank::GP } else { Bank::FP }
     }
+    pub fn to_air(self) -> overture_air::reg::Reg {
+        if self.is_gpr() {
+            overture_air::reg::GPRReg(self.gpr_index()).into()
+        } else {
+            overture_air::reg::FPRReg(self.fpr_index()).into()
+        }
+    }
+    pub fn from_air(reg: overture_air::reg::Reg) -> Reg {
+        if reg.is_gpr() { Reg::gpr(reg.gpr().0) } else { Reg::fpr(reg.fpr().0) }
+    }
 }
 
 impl fmt::Display for Reg {
@@ -83,6 +93,21 @@ impl RegisterSet {
     }
     pub fn iter(&self) -> impl Iterator<Item = Reg> + '_ {
         (0..64u8).filter(move |i| self.bits & (1 << i) != 0).map(Reg)
+    }
+    pub fn to_air(&self) -> overture_air::reg::RegisterSet {
+        let mut result = overture_air::reg::RegisterSet::new();
+        for reg in self.iter() {
+            let width = if self.includes_upper_half(reg) { overture_air::width::Width::W128 } else { overture_air::width::Width::W64 };
+            result.add(reg.to_air(), width);
+        }
+        result
+    }
+    pub fn from_air(set: &overture_air::reg::RegisterSet) -> RegisterSet {
+        let mut result = RegisterSet::new();
+        set.for_each_with_width(|reg, width| {
+            result.add(Reg::from_air(reg), if width == overture_air::width::Width::W128 { Width::W128 } else { Width::W64 });
+        });
+        result
     }
 }
 

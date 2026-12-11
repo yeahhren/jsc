@@ -1,4 +1,4 @@
-﻿// Ported from JavaScriptCore b3/B3MoveConstants.cpp, BSD-2-Clause, Copyright Apple Inc.
+// Ported from JavaScriptCore b3/B3MoveConstants.cpp, BSD-2-Clause, Copyright Apple Inc.
 
 use crate::heap::HeapRange;
 use crate::insertion_set::InsertionSet;

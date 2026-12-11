@@ -1,13 +1,17 @@
 // Ported from JavaScriptCore b3/B3StackmapValue.h, B3StackmapValue.cpp, B3PatchpointValue.h, B3CheckValue.h, B3StackmapGenerationParams.h, B3ConstrainedValue.h, BSD-2-Clause, Copyright Apple Inc.
 
 use crate::effects::Effects;
+use crate::origin::Origin;
 use crate::value::ValueId;
 use crate::value_rep::{Reg, RegisterSet, ValueRep, ValueRepKind};
-use std::any::Any;
+use overture_air::generation_context::GenerationContext;
+use overture_air::masm::{Label, MacroAssembler};
+use std::cell::Cell;
 use std::fmt;
+use std::rc::Rc;
 use std::sync::Arc;
 
-pub type StackmapGenerator = Arc<dyn Fn(&mut dyn Any, &StackmapGenerationParams) + Send + Sync>;
+pub type StackmapGenerator = Arc<dyn Fn(&mut dyn MacroAssembler, &mut StackmapGenerationParams<'_>) + Send + Sync>;
 
 #[derive(Clone, Debug)]
 pub struct PatchpointData {
@@ -108,17 +112,18 @@ impl fmt::Display for ConstrainedValue {
     }
 }
 
-pub struct StackmapGenerationParams {
+pub struct StackmapGenerationParams<'a> {
     pub value: ValueId,
+    pub origin: Origin,
     pub reps: Vec<ValueRep>,
     pub gp_scratch: Vec<Reg>,
     pub fp_scratch: Vec<Reg>,
     pub used_registers: RegisterSet,
-    pub successor_labels: Vec<u32>,
-    pub fallthrough_to_successor: bool,
+    pub is_terminal: bool,
+    pub context: &'a mut GenerationContext,
 }
 
-impl StackmapGenerationParams {
+impl<'a> StackmapGenerationParams<'a> {
     pub fn size(&self) -> usize {
         self.reps.len()
     }
@@ -130,5 +135,44 @@ impl StackmapGenerationParams {
     }
     pub fn fp_scratch(&self, index: usize) -> Reg {
         self.fp_scratch[index]
+    }
+    pub fn used_registers(&self) -> RegisterSet {
+        self.used_registers
+    }
+    pub fn unavailable_registers(&self) -> RegisterSet {
+        let mut result = self.used_registers;
+        let code = self.context.code();
+        let mut unsaved = overture_air::reg::RegisterSet::callee_save_registers();
+        unsaved.merge(&code.policy().registers.saved_by_callee);
+        unsaved.exclude(&code.callee_save_registers());
+        unsaved.for_each(|reg| result.add(Reg::from_air(reg), crate::types::Width::W64));
+        for reg in &self.gp_scratch {
+            result.remove(*reg);
+        }
+        for reg in &self.fp_scratch {
+            result.remove(*reg);
+        }
+        result
+    }
+    pub fn successor_labels(&self) -> Vec<Rc<Cell<Label>>> {
+        assert!(self.is_terminal);
+        let code = self.context.code();
+        let block = self.context.current_block.expect("no current block");
+        assert_eq!(self.context.index_in_block, code.block(block).size() - 1);
+        let successors: Vec<_> = code.block(block).successor_blocks().collect();
+        successors
+            .into_iter()
+            .map(|s| self.context.block_labels[s.0 as usize].clone().expect("successor has no label"))
+            .collect()
+    }
+    pub fn falls_through_to_successor(&self, successor_index: usize) -> bool {
+        assert!(self.is_terminal);
+        let code = self.context.code();
+        let block = self.context.current_block.expect("no current block");
+        assert_eq!(self.context.index_in_block, code.block(block).size() - 1);
+        Some(code.block(block).successor_block(successor_index)) == code.find_next_block(block)
+    }
+    pub fn add_late_path(&mut self, f: impl FnOnce(&mut dyn MacroAssembler, &mut GenerationContext) + 'static) {
+        self.context.add_late_path(overture_air::inst::Origin(self.value.0 as usize + 1), f);
     }
 }

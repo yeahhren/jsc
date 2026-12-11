@@ -73,6 +73,11 @@ Overture itself is licensed under MIT OR Apache-2.0. Code derived from LGPL-lice
 | crates/backend/b3/src/phases/move_constants.rs | Source/JavaScriptCore/b3/B3MoveConstants.cpp | Apple Inc. | BSD-2-Clause |
 | crates/backend/b3/src/phases/pure_cse.rs | Source/JavaScriptCore/b3/B3PureCSE.cpp, B3PureCSE.h, B3LegalizeMemoryOffsets.cpp, B3MemoryValue.cpp | Apple Inc. | BSD-2-Clause |
 | crates/backend/b3/src/phases/reduce_strength.rs | Source/JavaScriptCore/b3/B3ReduceStrength.cpp, B3ReduceStrength.h | Apple Inc. and Oven, Inc. | BSD-2-Clause |
+| crates/backend/b3/src/lower_to_air/mod.rs | Source/JavaScriptCore/b3/B3LowerToAir.cpp, B3ImmediateForms.h, b3/air/AirExtendedForms.h | Apple Inc., the V8 project authors and Oven, Inc. | BSD-2-Clause |
+| crates/backend/b3/src/lower_to_air/compare.rs | Source/JavaScriptCore/b3/B3LowerToAir.cpp | Apple Inc. and the V8 project authors | BSD-2-Clause |
+| crates/backend/b3/src/lower_to_air/lower.rs | Source/JavaScriptCore/b3/B3LowerToAir.cpp | Apple Inc. and the V8 project authors | BSD-2-Clause |
+| crates/backend/b3/src/lower_to_air/specials.rs | Source/JavaScriptCore/b3/B3StackmapSpecial.cpp, B3PatchpointSpecial.cpp, B3CheckSpecial.cpp, B3StackmapGenerationParams.cpp, b3/air/AirBlockEntryClobberSpecial.cpp | Apple Inc. and Oven, Inc. | BSD-2-Clause |
+| crates/backend/b3/src/generate.rs | Source/JavaScriptCore/b3/B3Generate.cpp | Apple Inc. | BSD-2-Clause |
 | crates/backend/b3/src/procedure.rs | Source/JavaScriptCore/b3/B3Procedure.h, B3Procedure.cpp, B3ProcedureInlines.h, B3BasicBlockInlines.h, B3BasicBlockUtils.h, B3Variable.h, B3SlotBaseValue.h | Apple Inc. and Oven, Inc. | BSD-2-Clause |
 | crates/backend/b3/src/relocatable.rs | Source/JavaScriptCore/b3/B3RelocatableValue.h, B3RelocatableValue.cpp, B3RelocationLowering.h | Oven, Inc. | BSD-2-Clause |
 | crates/backend/b3/src/stackmap.rs | Source/JavaScriptCore/b3/B3StackmapValue.h, B3StackmapValue.cpp, B3PatchpointValue.h, B3CheckValue.h, B3StackmapGenerationParams.h, B3ConstrainedValue.h | Apple Inc. | BSD-2-Clause |

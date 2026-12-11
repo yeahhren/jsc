@@ -12,4 +12,5 @@ overture-assembler = { path = "../assembler" }
 overture-air = { path = "../air" }
 
 [features]
+default = ["air"]
 air = []

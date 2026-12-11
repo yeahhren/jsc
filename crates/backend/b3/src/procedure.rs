@@ -31,15 +31,31 @@ pub struct StackSlot {
 #[derive(Default)]
 pub struct AddressingPolicy {
     pub is_position_independent: bool,
+    pub names_pinned_registers_directly: bool,
     pub data_section_space: u32,
     pub jump_table_space: u32,
     pub relocation_lowering: Option<Arc<dyn RelocationLowering>>,
     pub runtime_functions: Option<Arc<dyn RuntimeFunctionAddresses>>,
 }
 
+#[derive(Clone, Copy, Default, Debug)]
+pub struct SelectionPolicy {
+    pub extends_instruction_selection: bool,
+    pub attributes_traps_to_accesses: bool,
+}
+
 pub struct Policy {
     pub opt_level: u32,
     pub addressing: AddressingPolicy,
+    pub selection: SelectionPolicy,
+    pub allows_simd: bool,
+    pub hoists_loop_invariant_values: bool,
+    pub hoists_only_from_likely_paths: bool,
+    pub hoists_immutable_loads_past_writes: bool,
+    pub polls_between_stretches: bool,
+    pub stops_switch_inference_at_rare_edges: bool,
+    pub uses_bit_tests: bool,
+    pub reduces_with_ranges: bool,
     pub max_tail_duplication_block_size: usize,
     pub max_tail_duplication_block_successors: usize,
     pub duplicates_tails: bool,
@@ -54,6 +70,15 @@ impl Default for Policy {
         Policy {
             opt_level: 2,
             addressing: AddressingPolicy { data_section_space: 1, jump_table_space: 2, ..AddressingPolicy::default() },
+            selection: SelectionPolicy::default(),
+            allows_simd: false,
+            hoists_loop_invariant_values: true,
+            hoists_only_from_likely_paths: false,
+            hoists_immutable_loads_past_writes: false,
+            polls_between_stretches: false,
+            stops_switch_inference_at_rare_edges: false,
+            uses_bit_tests: false,
+            reduces_with_ranges: false,
             max_tail_duplication_block_size: 3,
             max_tail_duplication_block_successors: 3,
             duplicates_tails: true,
