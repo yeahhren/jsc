@@ -465,6 +465,98 @@ impl JsStr {
         self.n() == 0
     }
 
+    pub fn concat_values(parts: &[crate::value::Value]) -> Option<JsStr> {
+        use crate::value::View;
+        let mut scratch: Vec<u8> = Vec::new();
+        let mut ends: Vec<usize> = Vec::new();
+        let mut total = 0usize;
+        let mut wide = false;
+        let mut only: Option<&JsStr> = None;
+        let mut nonempty = 0usize;
+        for p in parts {
+            match p.view() {
+                View::Str(s) => {
+                    if !s.is_empty() {
+                        total += s.len();
+                        wide |= s.is_wide();
+                        nonempty += 1;
+                        only = Some(s);
+                    }
+                }
+                View::Num(n) => {
+                    crate::convert::push_number(n, &mut scratch);
+                    ends.push(scratch.len());
+                }
+                View::Bool(b) => {
+                    scratch.extend_from_slice(if *b { b"true" } else { b"false" });
+                    ends.push(scratch.len());
+                }
+                View::Null => {
+                    scratch.extend_from_slice(b"null");
+                    ends.push(scratch.len());
+                }
+                View::Undefined => {
+                    scratch.extend_from_slice(b"undefined");
+                    ends.push(scratch.len());
+                }
+                _ => {}
+            }
+        }
+        total += scratch.len();
+        if total > 536870888 {
+            return None;
+        }
+        if scratch.is_empty() {
+            match (nonempty, only) {
+                (0, _) | (_, None) => return Some(Self::empty()),
+                (1, Some(s)) => return Some(s.clone()),
+                _ => {}
+            }
+        }
+        if total == 0 {
+            return Some(Self::empty());
+        }
+        let wide = wide || !NARROW;
+        let w = wide as usize;
+        let (s, d) = Self::fresh(total, total, wide);
+        let mut off = 0usize;
+        let mut sc = 0usize;
+        let mut ends = ends.into_iter();
+        for p in parts {
+            let r = match p.view() {
+                View::Str(x) => x.repr(),
+                View::Num(_) | View::Bool(_) | View::Null | View::Undefined => {
+                    let start = sc;
+                    sc = ends.next().unwrap_or(start);
+                    Repr::L(&scratch[start..sc])
+                }
+                _ => continue,
+            };
+            unsafe { write_repr(d.add(off << w), wide, r) };
+            off += r.len();
+        }
+        Some(s)
+    }
+
+    pub fn concat_number(&self, n: f64, number_first: bool) -> JsStr {
+        crate::convert::with_number_ascii(n, |digits| {
+            let total = self.len() + digits.len();
+            if total >= ROPE_MIN || self.is_rope() {
+                let ns = JsStr::from_latin1(digits);
+                return if number_first { ns.concat(self) } else { self.concat(&ns) };
+            }
+            let wide = self.is_wide() || !NARROW;
+            let w = wide as usize;
+            let (s, d) = Self::fresh(total, total, wide);
+            let (first, second) = if number_first { (Repr::L(digits), self.repr()) } else { (self.repr(), Repr::L(digits)) };
+            unsafe {
+                write_repr(d, wide, first);
+                write_repr(d.add(first.len() << w), wide, second);
+            }
+            s
+        })
+    }
+
     pub fn concat(&self, other: &JsStr) -> JsStr {
         if other.n() == 0 {
             return self.clone();

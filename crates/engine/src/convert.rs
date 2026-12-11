@@ -185,23 +185,48 @@ pub fn int_to_jsstr(v: i64) -> JsStr {
     fmt_int(v)
 }
 
-fn fmt_int(v: i64) -> JsStr {
-    if (0..10).contains(&v) {
-        return JsStr::single(b'0' as u16 + v as u16);
-    }
-    let mut buf = [0u8; 20];
+fn int_digits(v: i64, buf: &mut [u8; 20]) -> &[u8] {
     let mut i = buf.len();
     let mut m = v.unsigned_abs();
-    while m > 0 {
+    loop {
         i -= 1;
         buf[i] = b'0' + (m % 10) as u8;
         m /= 10;
+        if m == 0 {
+            break;
+        }
     }
     if v < 0 {
         i -= 1;
         buf[i] = b'-';
     }
-    JsStr::from_latin1(&buf[i..])
+    &buf[i..]
+}
+
+fn fmt_int(v: i64) -> JsStr {
+    if (0..10).contains(&v) {
+        return JsStr::single(b'0' as u16 + v as u16);
+    }
+    let mut buf = [0u8; 20];
+    JsStr::from_latin1(int_digits(v, &mut buf))
+}
+
+pub fn with_number_ascii<R>(n: f64, f: impl FnOnce(&[u8]) -> R) -> R {
+    if n.fract() == 0.0 && n.abs() < 1e15 {
+        let mut buf = [0u8; 20];
+        f(int_digits(n as i64, &mut buf))
+    } else {
+        f(overture_rt::js_num_to_string(n).as_bytes())
+    }
+}
+
+pub fn push_number(n: f64, out: &mut Vec<u8>) {
+    if n.fract() == 0.0 && n.abs() < 1e15 {
+        let mut buf = [0u8; 20];
+        out.extend_from_slice(int_digits(n as i64, &mut buf));
+    } else {
+        out.extend_from_slice(overture_rt::js_num_to_string(n).as_bytes());
+    }
 }
 
 pub fn to_int32_f64(n: f64) -> i32 {

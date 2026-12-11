@@ -347,18 +347,25 @@ impl<'s> Compiler<'s> {
 
     fn template_literal(&mut self, t: &TemplateLiteral<'_>) -> CResult<()> {
         let first = cooked_or_empty(&t.quasis[0]);
-        let i = self.str_idx(&first);
-        self.emit(Op::Str(i));
+        let mut pieces = 0u32;
+        if !first.is_empty() || t.expressions.is_empty() {
+            let i = self.str_idx(&first);
+            self.emit(Op::Str(i));
+            pieces += 1;
+        }
         for (n, e) in t.expressions.iter().enumerate() {
             self.expr(e)?;
             self.emit(Op::ToStr);
-            self.emit(Op::Add);
+            pieces += 1;
             let q = cooked_or_empty(&t.quasis[n + 1]);
             if !q.is_empty() {
                 let i = self.str_idx(&q);
                 self.emit(Op::Str(i));
-                self.emit(Op::Add);
+                pieces += 1;
             }
+        }
+        if !t.expressions.is_empty() {
+            self.emit(Op::Concat(pieces));
         }
         Ok(())
     }

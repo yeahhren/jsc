@@ -290,6 +290,7 @@ pub fn generic_effect(op: &Op) -> Option<(usize, usize)> {
         DeleteElem => (2, 1),
         ToPropertyKeyOf | SetFunctionNameElem => (2, 2),
         CopyRest(n) => (*n as usize + 1, 1),
+        Concat(n) => (*n as usize, 1),
         DeclareGlobalLex(..) | CheckGlobalLex(_) | CheckGlobalVar(_) | CheckGlobalFunc(_) | DeclareGlobalVar(_) => (0, 0),
         InitGlobalLex(_) | DeclareGlobalFunc(_) => (1, 0),
         GetIterator | GetAsyncIterator => (1, 2),

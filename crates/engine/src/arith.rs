@@ -108,6 +108,8 @@ impl Vm {
         match ((&a).view(), (&b).view()) {
             (View::Num(x), View::Num(y)) => return Ok(Value::Num(x + y)),
             (View::Str(x), View::Str(y)) => return Ok(Value::Str(x.concat(y))),
+            (View::Str(x), View::Num(n)) => return Ok(Value::Str(x.concat_number(n, false))),
+            (View::Num(n), View::Str(y)) => return Ok(Value::Str(y.concat_number(n, true))),
             _ => {}
         }
         let pa = self.to_primitive(&a, Hint::Default)?;

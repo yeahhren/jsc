@@ -631,9 +631,20 @@ pub fn step_slow(vm: &mut Vm, f: &mut Frame, code: &crate::bytecode::FuncCode) -
             f.push(r);
         }
         Op::ToStr => {
-            let v = f.pop();
-            let s = vm.to_string(&v)?;
-            f.push(Value::Str(s));
+            if !matches!(f.peek().view(), View::Str(_) | View::Num(_) | View::Bool(_) | View::Null | View::Undefined) {
+                let v = f.pop();
+                let s = vm.to_string(&v)?;
+                f.push(Value::Str(s));
+            }
+        }
+        Op::Concat(n) => {
+            let at = f.stack.len() - *n as usize;
+            let r = crate::string::JsStr::concat_values(&f.stack[at..]);
+            f.stack.truncate(at);
+            match r {
+                Some(s) => f.push(Value::Str(s)),
+                None => return vm.range_error("Invalid string length"),
+            }
         }
         Op::Jump(t) => f.pc = *t as usize,
         Op::JumpIfFalse(t) => {

@@ -116,6 +116,7 @@ pub enum Op {
     ToPropertyKey,
     ToPropertyKeyOf,
     ToStr,
+    Concat(u32),
     Jump(u32),
     JumpIfFalse(u32),
     JumpIfTrue(u32),
