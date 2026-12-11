@@ -2794,6 +2794,7 @@ dependencies = [
  "anyhow",
  "base64 0.22.1",
  "flate2",
+ "overture-base",
  "serde_json",
  "sha1",
  "sha2",

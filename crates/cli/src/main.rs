@@ -35,6 +35,8 @@ struct Args {
     pm: pm::Opts,
     opts: CompileOptions,
     rest: Vec<String>,
+    workspaces: bool,
+    filters: Vec<String>,
 }
 
 fn parse_lto(v: &str) -> Result<overture_compiler::fast::inline::Lto> {
@@ -69,9 +71,11 @@ fn parse_args() -> Result<Args> {
         pre: None,
         want_version: None,
         force: false,
-        pm: pm::Opts { dev: false, optional: false, production: false, frozen: false, offline: false, quiet: false },
+        pm: pm::Opts { dev: false, optional: false, production: false, frozen: false, offline: false, quiet: false, workspace: None },
         opts: CompileOptions::default(),
         rest: vec![],
+        workspaces: false,
+        filters: vec![],
     };
     let mut cmd_seen = false;
     while let Some(x) = it.next() {
@@ -96,6 +100,12 @@ fn parse_args() -> Result<Args> {
             "--production" | "--prod" => a.pm.production = true,
             "--frozen" | "--frozen-lockfile" | "--ci" => a.pm.frozen = true,
             "--offline" => a.pm.offline = true,
+            "-w" | "--workspace" => a.pm.workspace = Some(it.next().ok_or_else(|| anyhow!("{x} needs a workspace name or path"))?),
+            "--workspaces" | "-ws" => a.workspaces = true,
+            "-F" | "--filter" => {
+                a.filters.push(it.next().ok_or_else(|| anyhow!("{x} needs a name or glob"))?);
+                a.workspaces = true;
+            }
             "--color" => {
                 let v = it.next().unwrap_or_default();
                 a.color = Some(Mode::parse(&v).ok_or_else(|| anyhow!("--color takes auto, always or never, not `{v}`"))?);
@@ -228,32 +238,104 @@ fn apply_config(a: &mut Args, cfg: &config::Config) -> Result<()> {
     Ok(())
 }
 
+fn script_path(dir: &Path, root: &Path) -> Result<std::ffi::OsString> {
+    let exe = std::env::current_exe()?;
+    let mut paths = vec![dir.join("node_modules").join(".bin")];
+    if root != dir {
+        paths.push(root.join("node_modules").join(".bin"));
+    }
+    if let Some(d) = exe.parent() {
+        paths.push(d.to_path_buf());
+    }
+    paths.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()));
+    Ok(std::env::join_paths(paths)?)
+}
+
+fn spawn_script(dir: &Path, root: &Path, line: &str) -> Result<std::process::ExitStatus> {
+    let path = script_path(dir, root)?;
+    let mut cmd = if cfg!(windows) {
+        let mut c = std::process::Command::new("cmd");
+        c.arg("/C").arg(line);
+        c
+    } else {
+        let mut c = std::process::Command::new("sh");
+        c.arg("-c").arg(line);
+        c
+    };
+    cmd.current_dir(dir).env("PATH", path).env("INIT_CWD", std::env::current_dir().unwrap_or_default()).status().map_err(|e| anyhow!("cannot start `{line}`: {e}"))
+}
+
+fn workspace_scripts(cwd: &Path, name: &str, filters: &[String], extra: &[String], quiet: bool) -> Result<()> {
+    let (root, _) = overture_pm::locate(cwd).ok_or_else(|| anyhow!("no package.json in {} or any parent", cwd.display()))?;
+    let members = overture_pm::members(&root)?;
+    if members.is_empty() {
+        bail!("this project has no workspaces; add `\"workspaces\": [\"packages/*\"]` to {}", root.join("package.json").display());
+    }
+    let picked: Vec<usize> = overture_pm::workspace::topo(&members)
+        .into_iter()
+        .filter(|i| {
+            let m = &members[*i];
+            filters.is_empty() || filters.iter().any(|f| overture_pm::workspace::wildcard(f, &m.name) || overture_pm::workspace::wildcard(f.trim_start_matches("./").trim_end_matches('/'), &m.path))
+        })
+        .collect();
+    if picked.is_empty() {
+        bail!("no workspace matches {}", filters.join(", "));
+    }
+    let with: Vec<usize> = picked.iter().copied().filter(|i| members[*i].scripts.contains_key(name)).collect();
+    if with.is_empty() {
+        bail!("no matching workspace has a `{name}` script");
+    }
+    if !quiet {
+        ui::banner(&format!("run {name}"));
+    }
+    let p = ui::err();
+    let started = Instant::now();
+    let mut failed: Vec<String> = Vec::new();
+    for (n, i) in with.iter().enumerate() {
+        let m = &members[*i];
+        let mut line = m.scripts[name].clone();
+        for e in extra {
+            line.push(' ');
+            line.push_str(e);
+        }
+        if !quiet {
+            eprintln!(" {} {} {} {}", p.dim(format!("[{}/{}]", n + 1, with.len())), p.bold(ui::gradient(&p, &m.name)), p.dim("$"), p.dim(&line));
+        }
+        let t = Instant::now();
+        let st = spawn_script(&m.dir, &root, &line)?;
+        if st.success() {
+            if !quiet {
+                eprintln!(" {} {} {}
+", p.ok("✓"), m.name, p.dim(ui::ms(t.elapsed())));
+            }
+        } else {
+            eprintln!(" {} {} {}
+", p.err("✗"), m.name, p.dim(format!("exited with {}", st.code().map(|c| c.to_string()).unwrap_or_else(|| "a signal".into()))));
+            failed.push(m.name.clone());
+            break;
+        }
+    }
+    if !failed.is_empty() {
+        bail!("`{name}` failed in {}", failed.join(", "));
+    }
+    if !quiet {
+        ui::success("ran", &format!("{name} in {} workspace{}", with.len(), if with.len() == 1 { "" } else { "s" }), &format!("[{}]", ui::ms(started.elapsed())));
+        println!();
+    }
+    Ok(())
+}
+
 fn run_script(cfg: &config::Config, name: &str, script: &str, extra: &[String]) -> Result<()> {
     let root = cfg.root.clone().unwrap_or_else(|| PathBuf::from("."));
     let p = ui::err();
-    eprintln!(" {} {} {}", p.accent("›"), p.bold(name), p.dim(script));
+    eprintln!(" {} {} {} {}", p.rgb((244, 114, 182), term::Tone::Accent, "›"), p.bold(name), p.dim("$"), p.dim(script));
     let mut line = script.to_string();
     for e in extra {
         line.push(' ');
         line.push_str(e);
     }
-    let exe = std::env::current_exe()?;
-    let mut path = std::env::var_os("PATH").unwrap_or_default();
-    if let Some(dir) = exe.parent() {
-        let mut paths = vec![dir.to_path_buf()];
-        paths.extend(std::env::split_paths(&path));
-        path = std::env::join_paths(paths)?;
-    }
-    let mut cmd = if cfg!(windows) {
-        let mut c = std::process::Command::new("cmd");
-        c.arg("/C").arg(&line);
-        c
-    } else {
-        let mut c = std::process::Command::new("sh");
-        c.arg("-c").arg(&line);
-        c
-    };
-    let status = cmd.current_dir(root).env("PATH", path).status().map_err(|e| anyhow!("cannot start `{line}`: {e}"))?;
+    let ws_root = overture_pm::locate(&root).map(|r| r.0).unwrap_or_else(|| root.clone());
+    let status = spawn_script(&root, &ws_root, &line)?;
     if !status.success() {
         std::process::exit(status.code().unwrap_or(1));
     }
@@ -385,6 +467,11 @@ fn real_main() -> Result<()> {
         }
         "init" => return init::run(a.file.as_ref().and_then(|f| f.to_str())),
         "test" => return test_cmd(&a, &cwd),
+        "workspaces" | "ws" => return pm::list_workspaces(&cwd),
+        "run" if a.workspaces => {
+            let name = a.file.as_ref().map(|f| f.to_string_lossy().to_string()).ok_or_else(|| anyhow!("name the script to run, e.g. `overture run --workspaces build`"))?;
+            return workspace_scripts(&cwd, &name, &a.filters, &a.rest, a.quiet);
+        }
         "install" | "i" | "add" | "remove" | "rm" | "uninstall" | "update" | "up" => {
             a.pm.quiet = a.quiet;
             let mut names: Vec<String> = a.file.iter().map(|f| f.to_string_lossy().to_string()).collect();
@@ -458,17 +545,36 @@ fn real_main() -> Result<()> {
                 }
             }
             if !a.quiet {
-                ui::step("building", &file.display().to_string());
+                ui::banner("build");
+                ui::step("entry", &file.display().to_string());
             }
             let dynamic = use_dynamic(&file, &a);
+            let started = Instant::now();
+            let live = ui::live(a.quiet);
             let rep = if dynamic {
-                overture_compiler::dynbuild::build_executable(&file, &out, &a.opts, a.intl)?
+                overture_compiler::dynbuild::build_executable(&file, &out, &a.opts, a.intl)
             } else {
-                overture_compiler::build_executable(&file, &out, &a.opts)?
+                overture_compiler::build_executable(&file, &out, &a.opts)
             };
+            if let Some(l) = live {
+                l.finish();
+            }
+            let rep = rep?;
             let size = std::fs::metadata(&rep.exe).map(|m| ui::bytes(m.len())).unwrap_or_default();
             if !a.quiet {
-                ui::success("built", &rep.exe.display().to_string(), &format!("{size} in {}", ms(rep.timings.total())));
+                let t = &rep.timings;
+                let wall = started.elapsed();
+                let other = wall.saturating_sub(t.parse + t.lower + t.optimize + t.codegen + t.link);
+                ui::success("built", &rep.exe.display().to_string(), &format!("{size} in {}", ms(wall)));
+                let mut parts: Vec<(&str, Duration)> = vec![("bundle", other), ("parse", t.parse)];
+                if !t.lower.is_zero() || !t.optimize.is_zero() {
+                    parts.push(("optimize", t.lower + t.optimize));
+                }
+                parts.push(("codegen", t.codegen));
+                parts.push(("link", t.link));
+                parts.retain(|p| !p.1.is_zero());
+                ui::phases(&parts);
+                println!();
             }
             if a.time {
                 print_timings(&rep.timings);

@@ -9,6 +9,7 @@ pub enum Want {
 #[derive(Clone, Debug)]
 pub enum Spec {
     Registry { alias_of: Option<String>, want: Want },
+    Workspace(String),
     Unsupported(String),
 }
 
@@ -43,6 +44,9 @@ pub fn parse(spec: &str) -> Spec {
             Some(w) if !name.is_empty() => Spec::Registry { alias_of: Some(name), want: w },
             _ => Spec::Unsupported(s.to_string()),
         };
+    }
+    if let Some(rest) = s.strip_prefix("workspace:") {
+        return Spec::Workspace(rest.trim().to_string());
     }
     let foreign = s.contains("://") || s.contains('/') || ["git+", "git:", "git@", "github:", "gitlab:", "bitbucket:", "file:", "link:", "workspace:", "catalog:"].iter().any(|p| s.starts_with(p));
     if foreign {
@@ -79,6 +83,7 @@ mod tests {
         assert!(matches!(parse("user/repo"), Spec::Unsupported(_)));
         assert!(matches!(parse("https://x.example/p.tgz"), Spec::Unsupported(_)));
         assert!(matches!(parse("file:../p"), Spec::Unsupported(_)));
-        assert!(matches!(parse("workspace:*"), Spec::Unsupported(_)));
+        assert!(matches!(parse("workspace:*"), Spec::Workspace(_)));
+        assert!(matches!(parse("workspace:^"), Spec::Workspace(_)));
     }
 }

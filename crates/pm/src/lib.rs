@@ -12,6 +12,7 @@ pub mod semver;
 pub mod settings;
 pub mod spec;
 pub mod tree;
+pub mod workspace;
 
 use anyhow::{anyhow, bail, Context, Result};
 use lock::{Lock, LockEntry};
@@ -30,6 +31,8 @@ pub use settings::Settings;
 pub const LOCK_FILE: &str = "overture.lock";
 pub const NPM_LOCK_FILE: &str = "package-lock.json";
 
+pub use workspace::Member;
+
 pub trait Reporter: Sync {
     fn step(&self, label: &str, what: &str);
     fn note(&self, msg: &str);
@@ -39,6 +42,7 @@ pub trait Reporter: Sync {
 pub struct Project {
     pub root: PathBuf,
     pub settings: Settings,
+    pub member: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -64,6 +68,8 @@ pub struct Summary {
     pub scripts_skipped: Vec<String>,
     pub bytes: u64,
     pub elapsed: Duration,
+    pub linked: usize,
+    pub workspaces: usize,
 }
 
 impl Summary {
@@ -81,6 +87,50 @@ pub fn find_root(start: &Path) -> Option<PathBuf> {
         dir = d.parent();
     }
     None
+}
+
+pub fn locate(start: &Path) -> Option<(PathBuf, Option<String>)> {
+    workspace::find_root(start)
+}
+
+fn context(p: &Project, edited: Option<&Manifest>) -> Result<(Requirements, Vec<Member>)> {
+    let root_path = p.root.join("package.json");
+    let root_text = match (&p.member, edited) {
+        (None, Some(m)) => m.render(),
+        _ => std::fs::read_to_string(&root_path).with_context(|| format!("cannot read {}", root_path.display()))?,
+    };
+    let root_v: serde_json::Value = serde_json::from_str(&root_text).with_context(|| format!("{} is not valid JSON", root_path.display()))?;
+    let mut reqs = match (&p.member, edited) {
+        (None, Some(m)) => m.requirements(),
+        _ => Manifest::load(&root_path)?.requirements(),
+    };
+    let member_v = match (&p.member, edited) {
+        (Some(rel), Some(m)) => Some((rel.clone(), serde_json::from_str::<serde_json::Value>(&m.render())?)),
+        _ => None,
+    };
+    let members = workspace::discover_with(&p.root, &root_v, member_v.as_ref().map(|(r, v)| (r.as_str(), v)))?;
+    reqs.workspaces = members.iter().map(|m| m.path.clone()).collect();
+    Ok((reqs, members))
+}
+
+fn target_manifest(p: &Project, create: bool) -> Result<Manifest> {
+    let dir = match &p.member {
+        Some(rel) => p.root.join(rel),
+        None => p.root.clone(),
+    };
+    let path = dir.join("package.json");
+    if path.is_file() {
+        return Manifest::load(&path);
+    }
+    if !create {
+        bail!("no package.json in {}; run `overture add <package>` or `overture init` first", dir.display());
+    }
+    let name = dir.file_name().map(|n| n.to_string_lossy().to_lowercase().replace(' ', "-")).filter(|n| !n.is_empty()).unwrap_or_else(|| "app".to_string());
+    Ok(Manifest::create(&path, &name))
+}
+
+pub fn members(root: &Path) -> Result<Vec<Member>> {
+    workspace::discover(root)
 }
 
 fn load_lock(root: &Path, rep: &dyn Reporter) -> Option<Lock> {
@@ -109,9 +159,13 @@ struct Plan {
     old: Tree,
 }
 
-fn plan(root: &Path, reg: &Registry, reqs: &Requirements, refresh: Refresh, frozen: bool, rep: &dyn Reporter) -> Result<Plan> {
+fn plan(root: &Path, reg: &Registry, reqs: &Requirements, members: &[Member], refresh: Refresh, frozen: bool, rep: &dyn Reporter) -> Result<Plan> {
     let old_lock = load_lock(root, rep);
-    let old = old_lock.as_ref().map(tree_of).unwrap_or_default();
+    let mut old = old_lock.as_ref().map(tree_of).unwrap_or_default();
+    old.nodes.retain(|_, m| m.link.is_none());
+    for m in members {
+        old.nodes.insert(m.key(), m.meta.clone());
+    }
     let verdict: std::result::Result<(), String> = match &old_lock {
         None => Err("there is no lockfile".to_string()),
         Some(_) if !matches!(refresh, Refresh::None) => Err("an update was requested".to_string()),
@@ -125,7 +179,9 @@ fn plan(root: &Path, reg: &Registry, reqs: &Requirements, refresh: Refresh, froz
                 bail!("the lockfile is out of date ({why}); run `overture install` without --frozen to refresh it");
             }
             rep.step("resolve", &format!("{} direct dependenc{}", reqs.all_names().len(), if reqs.all_names().len() == 1 { "y" } else { "ies" }));
-            let (t, warnings) = Resolver::new(reg, &old, refresh).resolve(reqs)?;
+            overture_base::progress::phase("resolve", "packages", 0);
+            let metas: Vec<_> = members.iter().map(|m| m.meta.clone()).collect();
+            let (t, warnings) = Resolver::new(reg, &old, refresh).with_workspaces(metas).resolve(reqs)?;
             for w in warnings {
                 rep.warn(&w);
             }
@@ -174,6 +230,8 @@ fn apply(root: &Path, reg: &Registry, reqs: &Requirements, plan: &Plan, flags: F
         scripts_skipped: out.scripts_skipped,
         bytes: out.bytes,
         elapsed: started.elapsed(),
+        linked: out.linked.len(),
+        workspaces: reqs.workspaces.len(),
     })
 }
 
@@ -191,13 +249,14 @@ fn load_manifest(p: &Project) -> Result<Manifest> {
 
 pub fn install(p: &Project, flags: Flags, rep: &dyn Reporter) -> Result<Summary> {
     let started = Instant::now();
-    let manifest = load_manifest(p)?;
-    let reqs = manifest.requirements();
+    load_manifest(p)?;
+    let (reqs, members) = context(p, None)?;
     let reg = registry_for(p);
-    let plan = plan(&p.root, &reg, &reqs, Refresh::None, flags.frozen, rep)?;
+    let plan = plan(&p.root, &reg, &reqs, &members, Refresh::None, flags.frozen, rep)?;
     apply(&p.root, &reg, &reqs, &plan, flags, rep, started)
 }
 
+#[derive(Debug)]
 pub struct Added {
     pub name: String,
     pub range: String,
@@ -232,7 +291,8 @@ fn saved_range(name: &str, given: Option<&str>, reg: &Registry) -> Result<String
                 }
                 Ok(g.to_string())
             }
-            Spec::Unsupported(s) => bail!("`{s}` is a git, file, URL or workspace dependency, which the package manager cannot install yet"),
+            Spec::Workspace(_) => Ok(g.to_string()),
+            Spec::Unsupported(s) => bail!("`{s}` is a git, file or URL dependency, which the package manager cannot install yet"),
         },
     }
 }
@@ -242,29 +302,35 @@ pub fn add(p: &Project, specs: &[String], kind: DepKind, flags: Flags, rep: &dyn
     if specs.is_empty() {
         bail!("name at least one package to add, e.g. `overture add discord.js`");
     }
-    let path = p.root.join("package.json");
-    let mut manifest = if path.is_file() {
-        Manifest::load(&path)?
-    } else {
-        let name = p.root.file_name().map(|n| n.to_string_lossy().to_lowercase().replace(' ', "-")).filter(|n| !n.is_empty()).unwrap_or_else(|| "app".to_string());
-        Manifest::create(&path, &name)
-    };
+    let mut manifest = target_manifest(p, true)?;
     let reg = registry_for(p);
+    let local: BTreeSet<String> = if p.root.join("package.json").is_file() { workspace::discover(&p.root)?.into_iter().map(|m| m.name).collect() } else { BTreeSet::new() };
     let mut names = BTreeSet::new();
     let mut wanted = Vec::new();
+    overture_base::progress::phase("resolve", "packages", 0);
     for s in specs {
         let (name, given) = spec::split_name_spec(s);
         if name.is_empty() {
             bail!("`{s}` is not a package name");
         }
+        if manifest.name() == Some(name.as_str()) {
+            bail!("`{name}` cannot depend on itself");
+        }
         rep.step("add", s);
-        let range = saved_range(&name, given.as_deref(), &reg).with_context(|| format!("cannot add `{s}`"))?;
+        if given.as_deref().is_some_and(|g| g.starts_with("workspace:")) && !local.contains(&name) {
+            bail!("`{name}` is not a workspace of this project");
+        }
+        let range = if local.contains(&name) && given.as_deref().map(|g| g.starts_with("workspace:")).unwrap_or(true) {
+            given.clone().unwrap_or_else(|| "workspace:*".to_string())
+        } else {
+            saved_range(&name, given.as_deref(), &reg).with_context(|| format!("cannot add `{s}`"))?
+        };
         manifest.set_dep(kind, &name, &range);
         names.insert(name.clone());
         wanted.push((name, range));
     }
-    let reqs = manifest.requirements();
-    let plan = plan(&p.root, &reg, &reqs, Refresh::Names(names), flags.frozen, rep)?;
+    let (reqs, members) = context(p, Some(&manifest))?;
+    let plan = plan(&p.root, &reg, &reqs, &members, Refresh::Names(names), flags.frozen, rep)?;
     let summary = apply(&p.root, &reg, &reqs, &plan, flags, rep, started)?;
     manifest.save()?;
     let added = wanted
@@ -282,15 +348,15 @@ pub fn remove(p: &Project, names: &[String], flags: Flags, rep: &dyn Reporter) -
     if names.is_empty() {
         bail!("name at least one package to remove, e.g. `overture remove left-pad`");
     }
-    let mut manifest = load_manifest(p)?;
+    let mut manifest = target_manifest(p, false)?;
     for n in names {
         if !manifest.remove_dep(n) {
             bail!("`{n}` is not a dependency in {}", manifest.path.display());
         }
     }
-    let reqs = manifest.requirements();
+    let (reqs, members) = context(p, Some(&manifest))?;
     let reg = registry_for(p);
-    let plan = plan(&p.root, &reg, &reqs, Refresh::None, flags.frozen, rep)?;
+    let plan = plan(&p.root, &reg, &reqs, &members, Refresh::None, flags.frozen, rep)?;
     let summary = apply(&p.root, &reg, &reqs, &plan, flags, rep, started)?;
     manifest.save()?;
     Ok(summary)
@@ -298,7 +364,7 @@ pub fn remove(p: &Project, names: &[String], flags: Flags, rep: &dyn Reporter) -
 
 pub fn update(p: &Project, names: &[String], flags: Flags, rep: &dyn Reporter) -> Result<Summary> {
     let started = Instant::now();
-    let mut manifest = load_manifest(p)?;
+    let mut manifest = target_manifest(p, false)?;
     let reqs = manifest.requirements();
     for n in names {
         if !reqs.all_names().iter().any(|x| *x == n) && !p.root.join("node_modules").join(n).is_dir() {
@@ -307,7 +373,8 @@ pub fn update(p: &Project, names: &[String], flags: Flags, rep: &dyn Reporter) -
     }
     let refresh = if names.is_empty() { Refresh::All } else { Refresh::Names(names.iter().cloned().collect()) };
     let reg = registry_for(p);
-    let plan = plan(&p.root, &reg, &reqs, refresh, flags.frozen, rep)?;
+    let (root_reqs, members) = context(p, Some(&manifest))?;
+    let plan = plan(&p.root, &reg, &root_reqs, &members, refresh, flags.frozen, rep)?;
     let mut edited = false;
     for (kind, map) in [(DepKind::Prod, &reqs.deps), (DepKind::Dev, &reqs.dev), (DepKind::Optional, &reqs.optional)] {
         for (n, range) in map {
@@ -324,7 +391,7 @@ pub fn update(p: &Project, names: &[String], flags: Flags, rep: &dyn Reporter) -
             }
         }
     }
-    let reqs = manifest.requirements();
+    let (reqs, _) = context(p, Some(&manifest))?;
     let summary = apply(&p.root, &reg, &reqs, &plan, flags, rep, started)?;
     if edited {
         manifest.save()?;

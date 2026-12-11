@@ -95,7 +95,9 @@ pub fn native_object(root: &Rc<FuncCode>, image: &[u8], inline_targets: &[Vec<us
             eprintln!("fn#{i} {} kind={:?} ops={}", c.name.to_string(), c.kind, c.ops.len());
         }
     }
+    overture_base::progress::phase("compile", "functions", all.len() as u64);
     for (i, code) in all.iter().enumerate() {
+        overture_base::progress::advance(1);
         let id = module.declare_function(&format!("ov_native_{i}"), Linkage::Local, &crate::bc::native_sig(cc))?;
         crate::bc::define_function(&mut module, &mut ctx, &mut fbc, id, step, code, cc, frontend)?;
         let mut fast = None;
@@ -146,6 +148,7 @@ pub fn native_object(root: &Rc<FuncCode>, image: &[u8], inline_targets: &[Vec<us
         use rayon::prelude::*;
         let align = module.isa().function_alignment().minimum as u64;
         let isa = module.isa();
+        overture_base::progress::phase("codegen", "functions", jobs.len() as u64);
         let compiled: Vec<Result<(cranelift_module::FuncId, Vec<u8>, Vec<cranelift_module::ModuleReloc>, Option<crate::fast::pcmap::Unit>)>> = jobs
             .into_par_iter()
             .map(|(id, func)| {
@@ -156,6 +159,7 @@ pub fn native_object(root: &Rc<FuncCode>, image: &[u8], inline_targets: &[Vec<us
                 let code = c.compiled_code().ok_or_else(|| anyhow!("no compiled code"))?;
                 let relocs = code.buffer.relocs().iter().map(|r| cranelift_module::ModuleReloc::from_mach_reloc(r, &c.func, id)).collect();
                 let unit = crate::fast::pcmap::enabled().then(|| crate::fast::pcmap::unit_of(&c.func, code));
+                overture_base::progress::advance(1);
                 Ok((id, code.code_buffer().to_vec(), relocs, unit))
             })
             .collect();
@@ -515,7 +519,9 @@ pub fn prepare(src: &Path) -> Result<Prepared> {
 }
 
 pub fn build_executable(src: &Path, out: &Path, opts: &CompileOptions, force_intl: bool) -> Result<BuildReport> {
+    overture_base::progress::phase("bundle", "", 0);
     let text = prepare(src)?.text;
+    overture_base::progress::phase("parse", "", 0);
     let t0 = Instant::now();
     let origin: Rc<str> = Rc::from(std::path::absolute(src).unwrap_or_else(|_| src.to_path_buf()).to_string_lossy().as_ref());
     let selfhost = overture_base::options().opt_selfhost;
@@ -535,6 +541,7 @@ pub fn build_executable(src: &Path, out: &Path, opts: &CompileOptions, force_int
     let obj = native_object(&code, &image, &tree.targets, &opts)?;
     t.codegen = t1.elapsed();
     let t2 = Instant::now();
+    overture_base::progress::phase("link", "", 0);
     let exe = link::link_with(&obj, out, opts.target.as_deref(), Runtime::Dynamic, &modules)?;
     t.link = t2.elapsed();
     Ok(BuildReport { timings: t, object_bytes: obj.len(), exe })

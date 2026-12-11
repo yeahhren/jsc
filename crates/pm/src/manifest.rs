@@ -1,6 +1,6 @@
 use crate::json::{detect_indent, Json};
 use anyhow::{anyhow, Context, Result};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,6 +25,7 @@ pub struct Requirements {
     pub deps: BTreeMap<String, String>,
     pub dev: BTreeMap<String, String>,
     pub optional: BTreeMap<String, String>,
+    pub workspaces: BTreeSet<String>,
 }
 
 impl Requirements {
@@ -82,7 +83,7 @@ impl Manifest {
         for k in deps.keys() {
             dev.remove(k);
         }
-        Requirements { deps, dev, optional }
+        Requirements { deps, dev, optional, workspaces: BTreeSet::new() }
     }
 
     pub fn set_dep(&mut self, kind: DepKind, name: &str, range: &str) {

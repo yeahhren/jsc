@@ -28,6 +28,7 @@ pub struct Resolver<'a> {
     refresh: Refresh,
     tree: Tree,
     edges: HashMap<String, Vec<(String, String)>>,
+    members: Vec<PackageMeta>,
     pub warnings: Vec<String>,
 }
 
@@ -37,7 +38,12 @@ impl<'a> Resolver<'a> {
         for m in preferred.nodes.values() {
             map.entry(m.name.clone()).or_default().push(m.clone());
         }
-        Resolver { reg, preferred: map, refresh, tree: Tree::default(), edges: HashMap::new(), warnings: vec![] }
+        Resolver { reg, preferred: map, refresh, tree: Tree::default(), edges: HashMap::new(), members: vec![], warnings: vec![] }
+    }
+
+    pub fn with_workspaces(mut self, members: Vec<PackageMeta>) -> Self {
+        self.members = members;
+        self
     }
 
     fn prefs(&self, name: &str) -> Option<&Vec<PackageMeta>> {
@@ -98,12 +104,19 @@ impl<'a> Resolver<'a> {
                     Some(name)
                 }
             }
-            Spec::Unsupported(_) => None,
+            Spec::Workspace(_) | Spec::Unsupported(_) => None,
         }
     }
 
     pub fn resolve(mut self, root: &Requirements) -> Result<(Tree, Vec<String>)> {
         let mut queue: Vec<Req> = Vec::new();
+        for m in std::mem::take(&mut self.members) {
+            let key = node_key("", &m.name);
+            for (k, s, kind) in requirement_edges(&m) {
+                queue.push(Req { from: key.clone(), key: k, spec: s, kind });
+            }
+            self.tree.nodes.insert(key, m);
+        }
         for (m, kind) in [(&root.deps, EdgeKind::Prod), (&root.dev, EdgeKind::Dev), (&root.optional, EdgeKind::Optional)] {
             for (k, s) in m {
                 queue.push(Req { from: String::new(), key: k.clone(), spec: s.clone(), kind });
@@ -153,7 +166,17 @@ impl<'a> Resolver<'a> {
     fn place(&mut self, req: &Req) -> Result<Option<String>> {
         let (real, want) = match spec::parse(&req.spec) {
             Spec::Registry { alias_of, want } => (alias_of.unwrap_or_else(|| req.key.clone()), want),
-            Spec::Unsupported(s) => bail!("`{s}` is a git, file, URL or workspace dependency, which the package manager cannot install yet"),
+            Spec::Workspace(_) => {
+                let key = node_key("", &req.key);
+                match self.tree.nodes.get(&key) {
+                    Some(n) if n.link.is_some() => {
+                        self.record(&req.key, &req.from, &key);
+                        return Ok(None);
+                    }
+                    _ => bail!("`{}` is not a workspace of this project", req.key),
+                }
+            }
+            Spec::Unsupported(s) => bail!("`{s}` is a git, file or URL dependency, which the package manager cannot install yet"),
         };
         let path = chain(&req.from);
         let mut blocker: Option<usize> = None;
@@ -335,7 +358,7 @@ mod tests {
     fn unsupported_specs_fail_clearly() {
         let reg = registry(&[]);
         let err = Resolver::new(&reg, &Tree::default(), Refresh::None).resolve(&root(&[("x", "github:a/b")])).err().unwrap();
-        assert!(format!("{err:#}").contains("git, file, URL or workspace"));
+        assert!(format!("{err:#}").contains("git, file or URL"));
     }
 
     #[test]

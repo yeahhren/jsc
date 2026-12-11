@@ -116,6 +116,8 @@ impl Registry {
         let v: Value = serde_json::from_slice(&body).with_context(|| format!("registry returned malformed metadata for `{name}`"))?;
         let p = Arc::new(Packument::from_json(name, &v));
         self.store.lock().unwrap().insert(name.to_string(), p.clone());
+        overture_base::progress::advance(1);
+        overture_base::progress::item(name);
         Ok(p)
     }
 

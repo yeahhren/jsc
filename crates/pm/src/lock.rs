@@ -43,9 +43,25 @@ impl Lock {
                 root.push((k.to_string(), map_json(m)));
             }
         }
+        if !self.root.workspaces.is_empty() {
+            let w: Vec<String> = self.root.workspaces.iter().cloned().collect();
+            root.push(("workspaces".into(), list_json(&w)));
+        }
         let mut pk: Vec<(String, Json)> = vec![(String::new(), Json::Obj(root))];
+        let mut members: Vec<(String, Json)> = Vec::new();
         for (path, e) in &self.packages {
             let m = &e.meta;
+            if let Some(target) = &m.link {
+                pk.push((path.clone(), Json::Obj(vec![("resolved".into(), Json::Str(target.clone())), ("link".into(), Json::Bool(true))])));
+                let mut o: Vec<(String, Json)> = vec![("name".into(), Json::Str(m.name.clone())), ("version".into(), Json::Str(m.version.clone()))];
+                for (k, map) in [("bin", &m.bin), ("dependencies", &m.deps), ("devDependencies", &m.dev), ("optionalDependencies", &m.optional), ("peerDependencies", &m.peers)] {
+                    if !map.is_empty() {
+                        o.push((k.into(), map_json(map)));
+                    }
+                }
+                members.push((target.clone(), Json::Obj(o)));
+                continue;
+            }
             let mut o: Vec<(String, Json)> = Vec::new();
             if m.name != dir_name(path) {
                 o.push(("name".into(), Json::Str(m.name.clone())));
@@ -91,6 +107,8 @@ impl Lock {
             }
             pk.push((path.clone(), Json::Obj(o)));
         }
+        members.sort_by(|a, b| a.0.cmp(&b.0));
+        pk.extend(members);
         let doc = Json::Obj(vec![
             ("lockfileVersion".into(), Json::Num(LOCKFILE_VERSION.to_string())),
             ("requires".into(), Json::Bool(true)),
@@ -120,10 +138,33 @@ impl Lock {
         };
         let mut lock = Lock::default();
         if let Some(r) = pk.get("") {
-            lock.root = Requirements { deps: strs(r.get("dependencies")), dev: strs(r.get("devDependencies")), optional: strs(r.get("optionalDependencies")) };
+            lock.root = Requirements {
+                deps: strs(r.get("dependencies")),
+                dev: strs(r.get("devDependencies")),
+                optional: strs(r.get("optionalDependencies")),
+                workspaces: list(r.get("workspaces")).into_iter().collect(),
+            };
         }
         for (path, e) in pk {
-            if !path.starts_with("node_modules/") || e.get("link").and_then(|l| l.as_bool()).unwrap_or(false) {
+            if !path.starts_with("node_modules/") {
+                continue;
+            }
+            if e.get("link").and_then(|l| l.as_bool()).unwrap_or(false) {
+                let Some(target) = e.get("resolved").and_then(|r| r.as_str()) else { continue };
+                let Some(w) = pk.get(target) else { continue };
+                let name = w.get("name").and_then(|n| n.as_str()).unwrap_or_else(|| dir_name(path)).to_string();
+                let meta = PackageMeta {
+                    bin: normalize_bin(&name, w.get("bin")),
+                    name,
+                    version: w.get("version").and_then(|v| v.as_str()).unwrap_or("0.0.0").to_string(),
+                    deps: strs(w.get("dependencies")),
+                    dev: strs(w.get("devDependencies")),
+                    optional: strs(w.get("optionalDependencies")),
+                    peers: strs(w.get("peerDependencies")),
+                    link: Some(target.to_string()),
+                    ..Default::default()
+                };
+                lock.packages.insert(path.clone(), LockEntry { meta, dev: false, optional: false });
                 continue;
             }
             let (Some(version), Some(resolved)) = (e.get("version").and_then(|x| x.as_str()), e.get("resolved").and_then(|x| x.as_str())) else { continue };
@@ -150,6 +191,8 @@ impl Lock {
                 cpu: list(e.get("cpu")),
                 has_install_script: e.get("hasInstallScript").and_then(|b| b.as_bool()).unwrap_or(false),
                 deprecated: e.get("deprecated").and_then(|d| d.as_str()).map(String::from),
+                link: None,
+                dev: BTreeMap::new(),
             };
             lock.packages.insert(
                 path.clone(),
@@ -200,6 +243,16 @@ mod tests {
         l.packages.insert("node_modules/a/node_modules/b".into(), LockEntry { meta: b, dev: false, optional: true });
         l.packages.insert("node_modules/@s/t".into(), LockEntry { meta: t, dev: true, optional: false });
         l.packages.insert("node_modules/alias".into(), LockEntry { meta: alias, dev: false, optional: false });
+        l.root.workspaces.insert("packages/w".into());
+        let w = PackageMeta {
+            name: "@s/w".into(),
+            version: "0.3.0".into(),
+            deps: [("a".to_string(), "workspace:*".to_string())].into(),
+            dev: [("t".to_string(), "^2".to_string())].into(),
+            link: Some("packages/w".into()),
+            ..Default::default()
+        };
+        l.packages.insert("node_modules/@s/w".into(), LockEntry { meta: w, dev: false, optional: false });
         l
     }
 
@@ -242,7 +295,8 @@ mod tests {
         let l = Lock::parse(text).unwrap();
         assert_eq!(l.root.deps["left-pad"], "^1.3.0");
         assert_eq!(l.root.dev["tiny"], "*");
-        assert_eq!(l.packages.len(), 2);
+        assert_eq!(l.packages.len(), 3);
+        assert_eq!(l.packages["node_modules/local"].meta.link.as_deref(), Some("packages/local"));
         let lp = &l.packages["node_modules/left-pad"];
         assert_eq!(lp.meta.version, "1.3.0");
         assert!(lp.meta.integrity.as_ref().unwrap().starts_with("sha512-"));

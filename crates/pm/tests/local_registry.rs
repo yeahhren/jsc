@@ -143,6 +143,7 @@ fn project(root: &Path, cache: &Path, port: u16, offline: bool, trusted: &[&str]
             offline,
             ..Default::default()
         },
+        member: None,
     }
 }
 

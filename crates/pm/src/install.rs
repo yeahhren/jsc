@@ -16,6 +16,7 @@ use std::sync::Mutex;
 #[derive(Debug, Default)]
 pub struct Outcome {
     pub installed: Vec<String>,
+    pub linked: Vec<String>,
     pub removed: usize,
     pub scripts_run: Vec<String>,
     pub scripts_skipped: Vec<String>,
@@ -102,7 +103,11 @@ fn prune(dir: &Path, rel: &str, expected: &BTreeSet<String>, keep_bin: &BTreeSet
 }
 
 fn prune_pkg(dir: &Path, rel: &str, expected: &BTreeSet<String>, keep_bin: &BTreeSet<String>, removed: &mut usize) {
-    if expected.contains(rel) {
+    if crate::workspace::is_link(dir) && !expected.contains(rel) {
+        if crate::workspace::unlink(dir) {
+            *removed += 1;
+        }
+    } else if expected.contains(rel) {
         let nested = dir.join("node_modules");
         if nested.is_dir() {
             prune(&nested, &format!("{rel}/node_modules"), expected, keep_bin, removed);
@@ -253,7 +258,10 @@ pub fn materialize(root: &Path, tree: &Tree, analysis: &Analysis, reg: &Registry
     let mut todo: Vec<String> = Vec::new();
     for p in &analysis.install {
         let meta = &tree.nodes[p];
-        let ok = installed_version(&root.join(p)).map(|(n, v)| v == meta.version && (n == meta.name || dir_name(p) != meta.name)).unwrap_or(false);
+        let ok = match &meta.link {
+            Some(target) => crate::workspace::is_link_to(&root.join(p), &root.join(target)),
+            None => !crate::workspace::is_link(&root.join(p)) && installed_version(&root.join(p)).map(|(n, v)| v == meta.version && (n == meta.name || dir_name(p) != meta.name)).unwrap_or(false),
+        };
         if !ok {
             todo.push(p.clone());
         }
@@ -267,11 +275,17 @@ pub fn materialize(root: &Path, tree: &Tree, analysis: &Analysis, reg: &Registry
     todo.sort_by(|a, b| depth(a).cmp(&depth(b)).then_with(|| a.cmp(b)));
 
     if !todo.is_empty() {
-        rep.step("install", &format!("{} package{}", todo.len(), if todo.len() == 1 { "" } else { "s" }));
+        let fetch_n = todo.iter().filter(|p| tree.nodes[p.as_str()].link.is_none()).count();
+        overture_base::progress::phase("download", "packages", fetch_n as u64);
         let fetched = par_map(&todo, reg.config.concurrency, |p| -> Result<PathBuf> {
             let meta = &tree.nodes[p];
+            if meta.link.is_some() {
+                return Ok(PathBuf::new());
+            }
             let expected = meta.integrity.as_deref().and_then(Integrity::parse);
             let (file, _) = reg.fetch_tarball(&format!("{}@{}", meta.name, meta.version), &meta.tarball, expected.as_ref())?;
+            overture_base::progress::item(&format!("{}@{}", meta.name, meta.version));
+            overture_base::progress::advance(1);
             Ok(file)
         });
         let mut files: BTreeMap<String, PathBuf> = BTreeMap::new();
@@ -290,6 +304,7 @@ pub fn materialize(root: &Path, tree: &Tree, analysis: &Analysis, reg: &Registry
                 }
             }
         }
+        overture_base::progress::phase("extract", "packages", files.len() as u64);
         let mut waves: BTreeMap<usize, Vec<&String>> = BTreeMap::new();
         for p in files.keys() {
             waves.entry(depth(p)).or_default().push(p);
@@ -297,8 +312,16 @@ pub fn materialize(root: &Path, tree: &Tree, analysis: &Analysis, reg: &Registry
         for (_, wave) in waves {
             let res = par_map(&wave, reg.config.concurrency, |p| -> Result<extract::Stats> {
                 let dest = root.join(p.as_str());
+                let meta = &tree.nodes[p.as_str()];
+                if let Some(target) = &meta.link {
+                    overture_base::progress::advance(1);
+                    return crate::workspace::link(&dest, &root.join(target)).map(|_| extract::Stats::default());
+                }
                 let archive = &files[p.as_str()];
-                match extract::extract_tgz(archive, &dest) {
+                let r = extract::extract_tgz(archive, &dest);
+                overture_base::progress::item(&format!("{}@{}", meta.name, meta.version));
+                overture_base::progress::advance(1);
+                match r {
                     Ok(s) => Ok(s),
                     Err(e) => {
                         let _ = fs::remove_file(archive);
@@ -309,6 +332,10 @@ pub fn materialize(root: &Path, tree: &Tree, analysis: &Analysis, reg: &Registry
             for (p, r) in wave.iter().zip(res) {
                 let stats = r.with_context(|| format!("cannot unpack {}@{}", tree.nodes[p.as_str()].name, tree.nodes[p.as_str()].version))?;
                 out.bytes += stats.bytes;
+                if tree.nodes[p.as_str()].link.is_some() {
+                    out.linked.push((*p).clone());
+                    continue;
+                }
                 let bundled = root.join(p.as_str()).join("node_modules");
                 if bundled.is_dir() {
                     let _ = fs::remove_dir_all(&bundled);
@@ -338,7 +365,8 @@ pub fn materialize(root: &Path, tree: &Tree, analysis: &Analysis, reg: &Registry
             continue;
         }
         for (event, command) in scripts {
-            rep.step("script", &format!("{label} {event}"));
+            overture_base::progress::phase("script", "", 0);
+            overture_base::progress::item(&format!("{label} {event}"));
             match run_script(root, &dir, meta, &event, &command) {
                 Ok(()) => {}
                 Err(e) if analysis.optional.contains(p) => rep.warn(&format!("{e:#}")),

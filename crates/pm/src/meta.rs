@@ -18,6 +18,8 @@ pub struct PackageMeta {
     pub cpu: Vec<String>,
     pub has_install_script: bool,
     pub deprecated: Option<String>,
+    pub link: Option<String>,
+    pub dev: BTreeMap<String, String>,
 }
 
 fn string_map(v: Option<&Value>) -> BTreeMap<String, String> {
@@ -98,6 +100,8 @@ impl PackageMeta {
             cpu: string_list(v.get("cpu")),
             has_install_script,
             deprecated: v.get("deprecated").and_then(|d| d.as_str()).map(String::from),
+            link: None,
+            dev: BTreeMap::new(),
         })
     }
 

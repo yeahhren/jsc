@@ -69,6 +69,11 @@ pub fn requirement_edges(m: &PackageMeta) -> Vec<(String, String, EdgeKind)> {
     for (k, s) in &m.optional {
         v.push((k.clone(), s.clone(), EdgeKind::Optional));
     }
+    if m.link.is_some() {
+        for (k, s) in &m.dev {
+            v.push((k.clone(), s.clone(), EdgeKind::Dev));
+        }
+    }
     for (k, s) in &m.peers {
         if !m.peers_optional.contains(k) && !m.deps.contains_key(k) && !m.optional.contains_key(k) {
             v.push((k.clone(), s.clone(), EdgeKind::Peer));
@@ -103,6 +108,11 @@ impl Tree {
             push("", k, s, EdgeKind::Optional);
         }
         for (path, m) in &self.nodes {
+            if m.link.is_some() && !path.contains("/node_modules/") {
+                push("", crate::lock::dir_name(path), "workspace:*", EdgeKind::Prod);
+            }
+        }
+        for (path, m) in &self.nodes {
             for (k, s, kind) in requirement_edges(m) {
                 push(path, &k, &s, kind);
             }
@@ -119,6 +129,12 @@ impl Tree {
                 return Err(format!("`{}` needs `{}` but it is not in the lockfile", display_from(&e.from), e.key));
             };
             let node = &self.nodes[to];
+            if let Spec::Workspace(_) = spec::parse(&e.spec) {
+                if node.link.is_none() {
+                    return Err(format!("`{}` wants the workspace `{}` but the lockfile has a registry copy", display_from(&e.from), e.key));
+                }
+                continue;
+            }
             if let Spec::Registry { alias_of, want: Want::Range(r) } = spec::parse(&e.spec) {
                 let name_ok = alias_of.map(|n| n == node.name).unwrap_or(true) || e.key == node.name;
                 let ver_ok = Version::parse(&node.version).map(|v| r.satisfies(&v)).unwrap_or(false);
@@ -154,7 +170,7 @@ impl Tree {
             }
             seen
         };
-        let non_dev = reach(&|e| !(e.kind == EdgeKind::Dev && e.from.is_empty()));
+        let non_dev = reach(&|e| e.kind != EdgeKind::Dev);
         let non_optional = reach(&|e| e.kind != EdgeKind::Optional);
         let dev: BTreeSet<String> = self.nodes.keys().filter(|p| !non_dev.contains(*p)).cloned().collect();
         let optional: BTreeSet<String> = self.nodes.keys().filter(|p| !non_optional.contains(*p)).cloned().collect();
@@ -164,7 +180,7 @@ impl Tree {
         let mut visited: BTreeSet<String> = BTreeSet::new();
         while let Some(p) = q.pop_front() {
             for e in by_from.get(p.as_str()).map(|v| v.as_slice()).unwrap_or(&[]) {
-                if production && e.kind == EdgeKind::Dev && e.from.is_empty() {
+                if production && e.kind == EdgeKind::Dev {
                     continue;
                 }
                 let Some(to) = &e.to else { continue };

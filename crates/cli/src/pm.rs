@@ -1,6 +1,7 @@
 use crate::config::Config;
 use crate::ui;
 use anyhow::{anyhow, bail, Result};
+use overture_base::term::Tone;
 use overture_pm::manifest::DepKind;
 use overture_pm::{Change, Flags, Project, Reporter, Settings, Summary};
 use std::path::{Path, PathBuf};
@@ -12,15 +13,17 @@ pub struct Opts {
     pub frozen: bool,
     pub offline: bool,
     pub quiet: bool,
+    pub workspace: Option<String>,
 }
 
 struct Ui {
     quiet: bool,
+    live: bool,
 }
 
 impl Reporter for Ui {
     fn step(&self, label: &str, what: &str) {
-        if !self.quiet {
+        if !self.quiet && !self.live {
             ui::step(label, what);
         }
     }
@@ -59,77 +62,115 @@ fn settings(cfg: &Config, offline: bool) -> Result<Settings> {
 }
 
 fn project(cwd: &Path, cfg: &Config, o: &Opts, create: bool) -> Result<Project> {
-    let root = match overture_pm::find_root(cwd) {
+    let (root, mut member) = match overture_pm::locate(cwd) {
         Some(r) => r,
-        None if create => cwd.to_path_buf(),
+        None if create => (cwd.to_path_buf(), None),
         None => bail!("no package.json in {} or any parent; run `overture add <package>` to start one", cwd.display()),
     };
+    if let Some(w) = &o.workspace {
+        let members = overture_pm::members(&root)?;
+        let wn = w.replace('\\', "/");
+        let wn = wn.trim_start_matches("./").trim_end_matches('/');
+        let hit = members.iter().find(|m| m.name == wn || m.path == wn).ok_or_else(|| {
+            let known: Vec<_> = members.iter().map(|m| m.name.clone()).collect();
+            if known.is_empty() {
+                anyhow!("this project has no workspaces")
+            } else {
+                anyhow!("no workspace named `{w}`; workspaces: {}", known.join(", "))
+            }
+        })?;
+        member = Some(hit.path.clone());
+    }
     let pm_cfg = if cfg.root.as_deref() == Some(root.as_path()) { settings(cfg, o.offline)? } else { Settings { offline: o.offline, ..Default::default() } };
-    Ok(Project { root, settings: pm_cfg })
+    Ok(Project { root, settings: pm_cfg, member })
 }
 
 fn flags(o: &Opts) -> Flags {
     Flags { production: o.production, frozen: o.frozen }
 }
 
-fn plural(n: usize) -> &'static str {
-    if n == 1 {
-        ""
-    } else {
-        "s"
-    }
+fn plural(n: usize, one: &str, many: &str) -> String {
+    format!("{} {}", ui::count(n as u64), if n == 1 { one } else { many })
 }
 
 fn detail(s: &Summary) -> String {
     let mut parts = Vec::new();
     if s.installed > 0 {
-        parts.push(format!("{} installed ({})", s.installed, ui::bytes(s.bytes)));
+        parts.push(format!("{} new ({})", ui::count(s.installed as u64), ui::bytes(s.bytes)));
     }
     if s.removed > 0 {
-        parts.push(format!("{} removed", s.removed));
+        parts.push(format!("{} removed", ui::count(s.removed as u64)));
     }
-    parts.push(ui::ms(s.elapsed));
-    parts.join(", ")
+    if s.workspaces > 0 {
+        parts.push(plural(s.workspaces, "workspace", "workspaces"));
+    }
+    parts.push(format!("[{}]", ui::ms(s.elapsed)));
+    parts.join(" · ")
 }
 
 fn changes(list: &[Change]) {
-    let p = ui::out();
     for c in list {
-        let line = match (&c.from, &c.to) {
-            (Some(a), Some(b)) => format!("{} {} {} {}", p.info(&c.name), p.dim(a), p.dim("→"), b),
-            (None, Some(b)) => format!("{} {}", p.info(&c.name), p.dim(format!("+ {b}"))),
-            (Some(a), None) => format!("{} {}", p.info(&c.name), p.dim(format!("- {a}"))),
-            (None, None) => continue,
-        };
-        println!("   {line}");
+        match (&c.from, &c.to) {
+            (Some(a), Some(b)) => ui::item("↑", Tone::Info, &c.name, b, &format!("(was {a})")),
+            (None, Some(b)) => ui::item("+", Tone::Ok, &c.name, b, ""),
+            (Some(a), None) => ui::item("−", Tone::Err, &c.name, a, ""),
+            (None, None) => {}
+        }
     }
 }
 
-fn finish(s: &Summary, o: &Opts, verb: &str) {
-    if !s.scripts_skipped.is_empty() {
-        let shown: Vec<&str> = s.scripts_skipped.iter().take(6).map(|x| x.as_str()).collect();
-        let more = if s.scripts_skipped.len() > 6 { format!(" and {} more", s.scripts_skipped.len() - 6) } else { String::new() };
-        ui::note(&format!(
-            "{} package{} ship install scripts that were not run: {}{more}. Allow them with `trusted = [\"name\"]` under [pm] in overture.toml",
-            s.scripts_skipped.len(),
-            plural(s.scripts_skipped.len()),
-            shown.join(", ")
-        ));
+fn skipped_scripts(s: &Summary) {
+    if s.scripts_skipped.is_empty() {
+        return;
     }
+    let shown: Vec<&str> = s.scripts_skipped.iter().take(6).map(|x| x.as_str()).collect();
+    let more = if s.scripts_skipped.len() > 6 { format!(" and {} more", s.scripts_skipped.len() - 6) } else { String::new() };
+    ui::note(&format!(
+        "{} ship install scripts that were not run: {}{more}. Allow them with `trusted = [\"name\"]` under [pm] in overture.toml",
+        plural(s.scripts_skipped.len(), "package", "packages"),
+        shown.join(", ")
+    ));
+}
+
+fn finish(s: &Summary, o: &Opts, verb: &str) {
+    skipped_scripts(s);
     if o.quiet {
         return;
     }
+    if !s.changes.is_empty() {
+        changes(&s.changes);
+        println!();
+    }
     if s.is_noop() {
-        ui::success("up to date", &format!("{} package{}", s.total, plural(s.total)), &ui::ms(s.elapsed));
+        ui::success("up to date", &plural(s.total, "package", "packages"), &detail(s));
     } else {
-        ui::success(verb, &format!("{} package{} in node_modules", s.total, plural(s.total)), &detail(s));
+        ui::success(verb, &plural(s.total, "package", "packages"), &detail(s));
+    }
+    println!();
+}
+
+fn run<T>(o: &Opts, cmd: &str, f: impl FnOnce(&Ui) -> Result<T>) -> Result<T> {
+    if !o.quiet {
+        ui::banner(cmd);
+    }
+    let live = ui::live(o.quiet);
+    let r = Ui { quiet: o.quiet, live: live.is_some() };
+    let out = f(&r);
+    if let Some(l) = live {
+        l.finish();
+    }
+    out
+}
+
+fn where_(p: &Project) {
+    if let Some(m) = &p.member {
+        ui::step("workspace", m);
     }
 }
 
 pub fn install(cwd: &Path, cfg: &Config, o: &Opts) -> Result<()> {
     let p = project(cwd, cfg, o, false)?;
-    let r = Ui { quiet: o.quiet };
-    let s = overture_pm::install(&p, flags(o), &r)?;
+    let s = run(o, "install", |r| overture_pm::install(&p, flags(o), r))?;
     finish(&s, o, "installed");
     Ok(())
 }
@@ -143,50 +184,89 @@ pub fn add(cwd: &Path, cfg: &Config, o: &Opts, specs: &[String]) -> Result<()> {
     } else {
         DepKind::Prod
     };
-    let r = Ui { quiet: o.quiet };
-    let (s, added) = overture_pm::add(&p, specs, kind, flags(o), &r)?;
-    finish(&s, o, "installed");
+    let (s, added) = run(o, "add", |r| {
+        where_(&p);
+        overture_pm::add(&p, specs, kind, flags(o), r)
+    })?;
+    skipped_scripts(&s);
     if !o.quiet {
-        let pr = ui::out();
         for a in &added {
-            println!("   {} {} {}", pr.info(&a.name), pr.dim("→"), format!("{} {}", a.version, pr.dim(format!("({})", a.range))));
+            let tag = match kind {
+                DepKind::Dev => "dev",
+                DepKind::Optional => "optional",
+                DepKind::Prod => "",
+            };
+            let extra = if tag.is_empty() { format!("({})", a.range) } else { format!("({}, {tag})", a.range) };
+            ui::item("+", Tone::Ok, &a.name, if a.version.is_empty() { "workspace" } else { &a.version }, &extra);
         }
+        println!();
+        ui::success("installed", &plural(s.total, "package", "packages"), &detail(&s));
+        println!();
     }
     Ok(())
 }
 
 pub fn remove(cwd: &Path, cfg: &Config, o: &Opts, names: &[String]) -> Result<()> {
     let p = project(cwd, cfg, o, false)?;
-    let r = Ui { quiet: o.quiet };
-    let s = overture_pm::remove(&p, names, flags(o), &r)?;
+    let s = run(o, "remove", |r| {
+        where_(&p);
+        overture_pm::remove(&p, names, flags(o), r)
+    })?;
     if !o.quiet {
-        ui::success("removed", &names.join(", "), &detail(&s));
+        for n in names {
+            ui::item("−", Tone::Err, n, "removed", "");
+        }
+        println!();
+        ui::success("removed", &plural(names.len(), "package", "packages"), &detail(&s));
+        println!();
     }
     Ok(())
 }
 
 pub fn update(cwd: &Path, cfg: &Config, o: &Opts, names: &[String]) -> Result<()> {
     let p = project(cwd, cfg, o, false)?;
-    let r = Ui { quiet: o.quiet };
-    let s = overture_pm::update(&p, names, flags(o), &r)?;
-    if s.changes.is_empty() {
-        if !o.quiet {
-            ui::success("up to date", &format!("{} package{}", s.total, plural(s.total)), &ui::ms(s.elapsed));
-        }
-    } else {
-        if !o.quiet {
-            ui::success("updated", &format!("{} package{}", s.changes.len(), plural(s.changes.len())), &detail(&s));
+    let s = run(o, "update", |r| {
+        where_(&p);
+        overture_pm::update(&p, names, flags(o), r)
+    })?;
+    skipped_scripts(&s);
+    if !o.quiet {
+        if s.changes.is_empty() {
+            ui::success("up to date", &plural(s.total, "package", "packages"), &detail(&s));
+        } else {
             changes(&s.changes);
+            println!();
+            ui::success("updated", &plural(s.changes.len(), "package", "packages"), &detail(&s));
         }
+        println!();
     }
-    finish_scripts_only(&s);
     Ok(())
 }
 
-fn finish_scripts_only(s: &Summary) {
-    if !s.scripts_skipped.is_empty() {
-        ui::note(&format!("{} package{} ship install scripts that were not run; allow them with `trusted` under [pm] in overture.toml", s.scripts_skipped.len(), plural(s.scripts_skipped.len())));
+pub fn list_workspaces(cwd: &Path) -> Result<()> {
+    let (root, _) = overture_pm::locate(cwd).ok_or_else(|| anyhow!("no package.json in {} or any parent", cwd.display()))?;
+    let members = overture_pm::members(&root)?;
+    ui::banner("workspaces");
+    if members.is_empty() {
+        ui::note("this project has no workspaces; add `\"workspaces\": [\"packages/*\"]` to package.json");
+        println!();
+        return Ok(());
     }
+    let order = overture_pm::workspace::topo(&members);
+    let names: std::collections::BTreeSet<&str> = members.iter().map(|m| m.name.as_str()).collect();
+    let wn = members.iter().map(|m| m.name.len() + m.version.len() + 1).max().unwrap_or(0);
+    let p = ui::out();
+    for i in order {
+        let m = &members[i];
+        let local: Vec<String> = m.depends_on().into_iter().filter(|d| names.contains(d.as_str())).collect();
+        let pad = " ".repeat(wn.saturating_sub(m.name.len() + m.version.len() + 1));
+        let deps = if local.is_empty() { String::new() } else { format!("  {} {}", p.dim("→"), local.join(", ")) };
+        println!("   {} {}{}{}  {}{}", p.strong(Tone::Accent, "◆"), p.bold(&m.name), p.dim(format!("@{}", m.version)), pad, p.dim(&m.path), deps);
+    }
+    println!();
+    ui::success("found", &plural(members.len(), "workspace", "workspaces"), &format!("in {}", root.display()));
+    println!();
+    Ok(())
 }
 
 pub fn require_args(cmd: &str, args: &[String]) -> Result<()> {
@@ -195,4 +275,3 @@ pub fn require_args(cmd: &str, args: &[String]) -> Result<()> {
     }
     Ok(())
 }
-
