@@ -146,6 +146,7 @@ define_options! {
     b3_check_arith: bool = false, "b3.check-arith", "Use B3 CheckAdd, CheckSub and CheckMul for int32 arithmetic in the b3 tier (needs b3.osr-exits)";
     b3_ic_patchpoints: bool = false, "b3.ic-patchpoints", "Emit property get and put inline caches as B3 terminal patchpoints with out-of-line slow paths and exception successors";
     b3_cold_top: bool = true, "b3.cold-top", "Build the top-level script with compact generic paths outside its loops and skip inlining at its run-once call sites";
+    tier_cold_split: bool = true, "tier.cold-split", "Emit blocks whose inline caches never ran as compact code when a hot unit is over the value budget";
     b3_max_values: usize = 60000, "b3.max-values", "Largest b3 procedure in values before it is re-emitted with compact paths outside loops, then fully compact";
     b3_frame_regs: bool = true, "b3.frame-regs", "Keep b3 tier frame cells in registers and write the frame only around helper calls, inline caches and exits";
     b3_forin_enum: bool = true, "b3.forin-enum", "Start for-in loops over plain objects from the property name enumerator cached on the shape, end them inline and read o[k] by the enumerator slot";

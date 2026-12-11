@@ -272,6 +272,13 @@ fn build_b3(fc: &FuncCode, sites: &SiteAddrs, m: crate::b3emit::define::Mode, ow
         let rows = code.rows.iter().map(|(off, pc)| overture_engine::stackmap::Row { off: *off, pc: *pc }).collect();
         overture_engine::stackmap::register_at(code.start, code.size, owner as *const FuncCode, fc as *const FuncCode, osr, overture_engine::stackmap::Table::Owned(rows));
     }
+    if let Some(want) = std::env::var_os("OV_DUMP_FN") {
+        if want.to_string_lossy() == fc.name.to_string() {
+            let bytes = unsafe { std::slice::from_raw_parts(code.start as *const u8, code.size) };
+            let _ = std::fs::write(format!("ovdump_{}_{:x}.bin", fc.name.to_string(), code.start), bytes);
+        }
+    }
+    overture_engine::stackmap::name_code(code.start, code.size, format!("t2 {}{}", fc.name.to_string(), if osr { " osr" } else { "" }));
     if verbose() {
         overture_base::log::debug("tier", format_args!("b3 define {}: {} bytes", fc.name.to_string(), code.size));
     }

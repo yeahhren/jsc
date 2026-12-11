@@ -329,6 +329,55 @@ unsafe fn fill_ta_len(o: &Obj, c: &mut PropCache) {
     }
 }
 
+pub fn kind_desc(v: &Value) -> &'static str {
+    match v.view() {
+        View::Obj(_) => "obj",
+        View::Str(_) => "str",
+        _ => if v.is_num() { "num" } else { "other" },
+    }
+}
+
+pub fn callee_desc(v: &Value) -> String {
+    if let View::Obj(o) = v.view() {
+        let d = unsafe { &*o.0.data.as_ptr() };
+        if let Class::Function(f) = &d.class {
+            return match &**f {
+                crate::object::FuncKind::Closure(c) => format!("js {}", c.code.name),
+                crate::object::FuncKind::Native(_) => {
+                    let nm = d.props.get(&PropKey::name("name")).and_then(|p| match p { crate::property::PropRef::Stored(v) => v.val().cloned(), _ => None });
+                    let this = unsafe { &*(v as *const Value).add(1) };
+                    let td = match this.view() { View::Obj(t) => match &unsafe { &*t.0.data.as_ptr() }.class { Class::Function(_) => { let tn = unsafe { &*t.0.data.as_ptr() }.props.get(&PropKey::name("name")).and_then(|p| match p { crate::property::PropRef::Stored(v) => v.val().cloned(), _ => None }); format!("fn {}", tn.map(|x| crate::exec::describe(&x)).unwrap_or_default()) }, Class::Array => "arr".into(), _ => "obj".into() }, View::Str(_) => "str".into(), _ => "prim".into() };
+                    format!("native {} this={td}", nm.map(|x| crate::exec::describe(&x)).unwrap_or_default())
+                }
+                crate::object::FuncKind::Bound(_) => "bound".to_string(),
+            };
+        }
+        return "obj".to_string();
+    }
+    "nonobj".to_string()
+}
+
+#[inline(always)]
+pub fn icstat_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("OV_ICSTAT").is_some())
+}
+
+pub fn icstat(key: &str, path: &'static str) {
+    thread_local! { static M: std::cell::RefCell<(u64, std::collections::HashMap<(String, &'static str), u64>)> = Default::default(); }
+    M.with(|m| {
+        let mut m = m.borrow_mut();
+        *m.1.entry((key.to_string(), path)).or_insert(0) += 1;
+        m.0 += 1;
+        if m.0 % 2_000_000 == 0 {
+            let mut v: Vec<_> = m.1.iter().map(|(k, n)| (k.clone(), *n)).collect();
+            v.sort_by(|a, b| b.1.cmp(&a.1));
+            eprintln!("--- icstat {}", m.0);
+            for ((k, p), n) in v.iter().take(40) { eprintln!("{n:9} {p:10} {k}"); }
+        }
+    });
+}
+
 pub(crate) unsafe fn inline_get(vm: *mut Vm, c: &PropCache, v: &Value) -> Option<Value> {
     if let View::Obj(o) = v.view() {
         if c.kind == KIND_OWN_READ || c.kind == KIND_PROTO_READ || c.kind == KIND_PROTO_DEEP || c.kind == KIND_ABSENT {
@@ -548,6 +597,7 @@ pub unsafe extern "C" fn ov_f_instanceof(vm: *mut Vm, base: *mut Value, exc: *mu
 #[no_mangle]
 pub unsafe extern "C" fn ov_f_getprop_ic(vm: *mut Vm, ctx: *const FastCtx, idx: u32, slot: *mut Value, exc: *mut Value, cache: *mut PropCache) -> u32 {
     let c = &mut *cache;
+    if icstat_on() { icstat(&code(ctx).strs[idx as usize].to_string(), if matches!((&*slot).view(), View::Obj(_)) { "get" } else { "get-prim" }); }
     if let Some(r) = inline_get(vm, c, &*slot) {
         std::ptr::drop_in_place(slot);
         std::ptr::write(slot, r);
@@ -704,6 +754,7 @@ pub(crate) unsafe fn inline_set_probe(vm: *mut Vm, c: &PropCache, o: &Obj) -> bo
 #[no_mangle]
 pub unsafe extern "C" fn ov_f_setprop_ic(vm: *mut Vm, ctx: *const FastCtx, idx: u32, base: *mut Value, exc: *mut Value, cache: *mut PropCache) -> u32 {
     let c = &mut *cache;
+    if icstat_on() { icstat(&code(ctx).strs[idx as usize].to_string(), "set"); }
     if c.kind == KIND_ARR_LEN {
         if let (View::Obj(o), Some(n)) = ((&*base).view(), crate::ops::uint32_of(&*base.add(1))) {
             let d = &mut *o.0.data.as_ptr();

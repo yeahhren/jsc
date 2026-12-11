@@ -361,3 +361,28 @@ pub fn capture_for_construct(vm: &Vm, new_target: Option<&crate::object::Obj>) -
     let limit = trace_limit(vm)?;
     Some(Box::new(Trace { sites: capture_skipping(vm, limit, new_target) }))
 }
+
+static NAMES: std::sync::Mutex<Vec<(usize, usize, String)>> = std::sync::Mutex::new(Vec::new());
+
+pub fn name_code(start: usize, len: usize, name: String) {
+    if let Ok(mut v) = NAMES.lock() {
+        v.push((start, start + len, name));
+    }
+}
+
+pub fn code_name(addr: usize) -> Option<String> {
+    let v = NAMES.lock().ok()?;
+    v.iter().rev().find(|(a, b, _)| addr >= *a && addr < *b).map(|(_, _, n)| n.clone())
+}
+
+pub fn describe_pc(addr: usize) -> Option<String> {
+    let mut r = REGISTRY.lock().ok()?;
+    if !r.sorted {
+        r.units.sort_by_key(|u| u.start);
+        r.sorted = true;
+    }
+    let h = lookup(&r, addr)?;
+    let pos = unsafe { &*h.pos };
+    let op = pos.ops.get(h.pc).map(|o| format!("{o:?}")).unwrap_or_default();
+    Some(format!("{}@{} {}", pos.name.to_string(), h.pc, op))
+}

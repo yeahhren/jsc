@@ -138,6 +138,69 @@ fn loop_free(code: &FuncCode) -> Vec<bool> {
     out
 }
 
+pub fn cold_mask(code: &FuncCode, sa: &SiteAddrs) -> Option<Vec<bool>> {
+    use overture_engine::bytecode::Op;
+    let n = code.ops.len();
+    let mut leader = vec![false; n + 1];
+    leader[0] = true;
+    for (pc, op) in code.ops.iter().enumerate() {
+        if let Some(t) = plan::target_of(op) {
+            if (t as usize) < n {
+                leader[t as usize] = true;
+            }
+            leader[pc + 1] = true;
+        }
+        if matches!(op, Op::Return | Op::Throw) {
+            leader[pc + 1] = true;
+        }
+    }
+    let (mut ci, mut gi, mut pi) = (0usize, 0usize, 0usize);
+    let mut mask = vec![false; n];
+    let mut start = 0usize;
+    let mut sites = 0usize;
+    let mut ran = false;
+    let mut any_cold = false;
+    for pc in 0..=n {
+        if pc == n || (pc > start && leader[pc]) {
+            if sites > 0 && !ran {
+                any_cold = true;
+                for m in &mut mask[start..pc] {
+                    *m = true;
+                }
+            }
+            if pc == n {
+                break;
+            }
+            start = pc;
+            sites = 0;
+            ran = false;
+        }
+        let op = &code.ops[pc];
+        unsafe {
+            if matches!(op, Op::Call(_)) {
+                let a = *sa.calls.get(ci)?;
+                ci += 1;
+                sites += 1;
+                let c = &*(a as *const overture_engine::fast::CallCache);
+                ran |= c.pad != 0 || c.obj != 0 || c.nobj != 0 || c.mono != 0;
+            } else if matches!(op, Op::GetGlobal(_)) {
+                let a = *sa.globals.get(gi)?;
+                gi += 1;
+                sites += 1;
+                let c = &*(a as *const overture_engine::fast::GlobalCache);
+                ran |= c.slot != 0 || c.gen != 0 || c.epoch != 0;
+            } else if op.prop_site() {
+                let a = *sa.props.get(pi)?;
+                pi += 1;
+                sites += 1;
+                let c = &*(a as *const overture_engine::fast_ic::PropCache);
+                ran |= c.kind != 0 || c.shape != 0 || c.poly != 0;
+            }
+        }
+    }
+    any_cold.then_some(mask)
+}
+
 fn is_root(code: &FuncCode, sites: Option<&Sites>, mode: &Mode) -> bool {
     match sites {
         Some(Sites::Packed(sd)) => sd.root,
@@ -168,8 +231,13 @@ pub fn define(target: Target, code: &FuncCode, sites: Option<&Sites>, targets: &
     let compact = matches!(sites, Some(Sites::Packed(sd)) if sd.compact);
     let split = !compact && matches!(sites, Some(Sites::Packed(sd)) if sd.split);
     let cold_top = !compact && o.b3_cold_top && matches!(mode, Mode::Fast | Mode::Osr { .. }) && is_root(code, sites, &mode);
-    let mask = loop_free(code);
+    let mut mask = loop_free(code);
     let has_loops = mask.iter().any(|x| !*x);
+    let cold = match sites {
+        Some(Sites::Addrs(sa)) if o.tier_cold_split && matches!(mode, Mode::Fast | Mode::Osr { .. }) && !overture_engine::coro::resumable(code) => cold_mask(code, sa),
+        _ => None,
+    };
+    let mut cold_step = cold.is_some();
     let budget = matches!(mode, Mode::Fast | Mode::Osr { .. });
     let top = if matches!(mode, Mode::Fast) { 2 } else { 1 };
     let mut level = if compact {
@@ -190,6 +258,23 @@ pub fn define(target: Target, code: &FuncCode, sites: Option<&Sites>, targets: &
             return Ok(Some(Built { session: trap_stub(target, signature(&mode, CallConv::host())), ok: false }));
         }
         let n = session.num_values();
+        if budget && level == 0 && n > o.b3_max_values && cold_step {
+            cold_step = false;
+            let cm = cold.as_ref().unwrap();
+            if overture_base::log::enabled(overture_base::log::Level::Debug, "tier") {
+                overture_base::log::debug("tier", format_args!("b3 define {}: {} values over budget, splitting {} of {} ops cold", code.name.to_string(), n, cm.iter().filter(|x| **x).count(), cm.len()));
+            }
+            let (s2, ok2) = attempt(target, code, sites, targets, &mut mode, &plan_nospec(&plan), 1, cm);
+            let n2 = s2.num_values();
+            if ok2 && n2 <= o.b3_max_values {
+                return Ok(Some(Built { session: s2, ok: true }));
+            }
+            for (m, c) in mask.iter_mut().zip(cm) {
+                *m |= *c;
+            }
+            level = 1;
+            continue;
+        }
         if budget && level < top && n > o.b3_max_values {
             let next = if level == 0 && has_loops { 1 } else { top };
             if overture_base::log::enabled(overture_base::log::Level::Debug, "tier") {
@@ -209,6 +294,12 @@ pub fn define(target: Target, code: &FuncCode, sites: Option<&Sites>, targets: &
         }
         return Ok(Some(Built { session, ok: true }));
     }
+}
+
+fn plan_nospec(p: &plan::Plan) -> plan::Plan {
+    let mut q = p.clone();
+    q.spec = false;
+    q
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -98,6 +98,7 @@ pub unsafe extern "C" fn ov_f_typeof_is(vm: *mut Vm, ctx: *const FastCtx, idx: u
 
 #[no_mangle]
 pub unsafe extern "C" fn ov_f_binop(vm: *mut Vm, op: u32, a: *mut Value, b: *mut Value, dst: *mut Value, exc: *mut Value) -> u32 {
+    if crate::fast_ic::icstat_on() { crate::fast_ic::icstat(&format!("op{op} {}/{}", crate::fast_ic::kind_desc(&*a), crate::fast_ic::kind_desc(&*b)), "binop"); }
     if op == 0 {
         if let (View::Str(x), View::Str(y)) = ((&*a).view(), (&*b).view()) {
             let r = Value::Str(x.concat(y));
@@ -548,14 +549,51 @@ pub unsafe extern "C" fn ov_native_shim(vm: *mut Vm, this: *const Value, args: *
 
 #[no_mangle]
 pub unsafe extern "C" fn ov_f_call_cached(vm: *mut Vm, argc: u32, base: *mut Value, exc: *mut Value, cache: *mut CallCache) -> u32 {
+    if crate::fast_ic::icstat_on() { crate::fast_ic::icstat(&format!("{} obj={} hit={}", crate::fast_ic::callee_desc(&*base), (*cache).obj != 0, matches!((&*base).view(), View::Obj(o) if *(o as *const Obj as *const usize) == (*cache).obj)), "callc"); }
     if let View::Obj(o) = (&*base).view() {
         let c = &mut *cache;
+        let w = *(o as *const Obj as *const usize);
+        let v = &mut *vm;
+        if v.depth < v.max_depth {
+            if w == c.nobj && c.nfast != 0 {
+                let f: NativeFastFn = std::mem::transmute(c.nfast);
+                let mut out = std::mem::MaybeUninit::<Value>::uninit();
+                v.depth += 1;
+                let st = f(vm, base.add(1), base.add(2), argc, out.as_mut_ptr(), c.nctx as *const crate::object::NativeFunc);
+                (*vm).depth -= 1;
+                if st != 2 {
+                    let r = out.assume_init();
+                    return finish_direct(if st == 0 { Ok(r) } else { Err(r) }, argc, base, exc);
+                }
+            } else if w == c.obj && c.ff != 0 && c.realm == v.realm {
+                let ff: FastFn = std::mem::transmute(c.ff);
+                let ctx = FastCtx { code: c.code as *const FuncCode, env: c.env as *const Option<Env>, this: base.add(1), func: o as *const Obj, nt: std::ptr::null() };
+                let mut out = std::mem::MaybeUninit::<Value>::uninit();
+                v.depth += 1;
+                let st = ff(vm, &ctx, base.add(2), argc, out.as_mut_ptr());
+                (*vm).depth -= 1;
+                let r = out.assume_init();
+                return finish_direct(if st == 0 { Ok(r) } else { Err(r) }, argc, base, exc);
+            }
+        }
         c.pad = c.pad.wrapping_add(1);
         if c.pad & 15 == 1 {
             fill_cache(cache, o);
         }
     }
     ov_f_call(vm, argc, base, exc)
+}
+
+pub type NativeFastFn = unsafe extern "C" fn(*mut Vm, *const Value, *const Value, u32, *mut Value, *const crate::object::NativeFunc) -> u32;
+
+#[inline(always)]
+unsafe fn finish_direct(r: JsResult<Value>, argc: u32, base: *mut Value, exc: *mut Value) -> u32 {
+    take(base);
+    take(base.add(1));
+    for i in 0..argc as usize {
+        take(base.add(2 + i));
+    }
+    done(r, base, exc)
 }
 
 #[no_mangle]
@@ -611,6 +649,7 @@ pub unsafe extern "C" fn ov_f_overflow(vm: *mut Vm) {
 
 #[no_mangle]
 pub unsafe extern "C" fn ov_f_call(vm: *mut Vm, argc: u32, base: *mut Value, exc: *mut Value) -> u32 {
+    if crate::fast_ic::icstat_on() { crate::fast_ic::icstat(&crate::fast_ic::callee_desc(&*base), "call"); }
     let vm = &mut *vm;
     let func = take(base);
     let this = take(base.add(1));
@@ -1012,6 +1051,7 @@ pub unsafe extern "C" fn ov_f_tdz(vm: *mut Vm, ctx: *const FastCtx, layout: u32,
 
 #[no_mangle]
 pub unsafe extern "C" fn ov_f_getouter(vm: *mut Vm, ctx: *const FastCtx, hops: u32, slot: u32, dst: *mut Value, exc: *mut Value) -> u32 {
+    if crate::fast_ic::icstat_on() { crate::fast_ic::icstat(&format!("h{hops}"), "getouter"); }
     let env = (*(*ctx).env).as_ref().expect("scope chain").ancestor(hops as usize);
     let v = env.get(slot as usize);
     if v.is_empty() {

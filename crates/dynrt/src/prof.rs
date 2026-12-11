@@ -167,6 +167,7 @@ impl Sampler {
             dump_jit(&counts, &path);
         }
         let mut by_name: HashMap<String, u32> = HashMap::new();
+        let mut by_pc: HashMap<String, u32> = HashMap::new();
         let mut sym_rows: Vec<String> = Vec::new();
         unsafe {
             let p = GetCurrentProcess();
@@ -180,13 +181,16 @@ impl Sampler {
                 let mut mbi = [0u8; 48];
                 let private = VirtualQuery(*addr as *const c_void, mbi.as_mut_ptr(), 48) != 0 && u32::from_le_bytes(mbi[40..44].try_into().unwrap()) == 0x20000;
                 let name = if private {
-                    format!("<jit {:#x}>", addr >> 12 << 12)
+                    overture_engine::stackmap::code_name(*addr as usize).unwrap_or_else(|| format!("<jit {:#x}>", addr >> 12 << 12))
                 } else if SymFromAddr(p, *addr, &mut disp, buf.as_mut_ptr()) != 0 {
                     let len = u32::from_le_bytes(buf[76..80].try_into().unwrap()) as usize;
                     String::from_utf8_lossy(&buf[84..84 + len.min(512)]).to_string()
                 } else {
                     format!("<jit {:#x}>", addr >> 12 << 12)
                 };
+                if let Some(d) = (std::env::var_os("OV_PROF_PC").is_some()).then(|| overture_engine::stackmap::describe_pc(*addr as usize)).flatten() {
+                    *by_pc.entry(d).or_insert(0) += n;
+                }
                 if overture_base::options().debug_profile_dump.is_some() && *n > 2 {
                     sym_rows.push(format!("{:x} {} {}+{:#x}", addr, n, name, disp));
                 }
@@ -267,6 +271,11 @@ impl Sampler {
         cr.sort_by(|a, b| b.1.cmp(&a.1));
         for (name, n) in cr.iter().take(12) {
             eprintln!("  caller {:5}  {}", n, name);
+        }
+        let mut pv: Vec<_> = by_pc.into_iter().collect();
+        pv.sort_by(|a, b| b.1.cmp(&a.1));
+        for (k, n) in pv.iter().take(80) {
+            eprintln!("  pc {:6.2}%  {}", *n as f64 * 100.0 / total as f64, k);
         }
         let mut rows: Vec<_> = by_name.into_iter().collect();
         rows.sort_by(|a, b| b.1.cmp(&a.1));

@@ -136,6 +136,7 @@ fn compile_b3(g: &ir::Graph, plan: &crate::plan::Plan, fc: &FuncCode, owner: usi
         }
     };
     unsafe { (*ocb).set_exits(code.exits) };
+    overture_engine::stackmap::name_code(code.start, code.size, format!("ssa {}", fc.name.to_string()));
     if crate::pcmap::enabled() {
         let rows = code.rows.iter().map(|(off, pc)| overture_engine::stackmap::Row { off: *off, pc: *pc }).collect();
         overture_engine::stackmap::register_at(code.start, code.size, owner as *const FuncCode, fc as *const FuncCode, osr, overture_engine::stackmap::Table::Owned(rows));
