@@ -8,6 +8,18 @@ Overture itself is licensed under MIT OR Apache-2.0. Code derived from LGPL-lice
 
 | Overture file | Upstream file(s) | Copyright | Licence |
 |---|---|---|---|
+| crates/backend/assembler/src/buffer.rs | Source/JavaScriptCore/assembler/AssemblerBuffer.h | Apple Inc. | BSD-2-Clause |
+| crates/backend/assembler/src/common.rs | Source/JavaScriptCore/assembler/AssemblerCommon.h | Apple Inc. | BSD-2-Clause |
+| crates/backend/assembler/src/abstract_masm.rs | Source/JavaScriptCore/assembler/AbstractMacroAssembler.h | Apple Inc. | BSD-2-Clause |
+| crates/backend/assembler/src/code_location.rs | Source/JavaScriptCore/assembler/CodeLocation.h, MacroAssemblerCodeRef.h | Apple Inc. | BSD-2-Clause |
+| crates/backend/assembler/src/cpu.rs | Source/JavaScriptCore/assembler/CPU.h, MacroAssemblerX86Common.cpp | Apple Inc. | BSD-2-Clause |
+| crates/backend/assembler/src/executable.rs | Source/JavaScriptCore/jit/ExecutableAllocator.cpp | Apple Inc. | BSD-2-Clause |
+| crates/backend/assembler/src/reg.rs | Source/JavaScriptCore/jit/Reg.h, RegisterSet.h, RegisterSet.cpp | Apple Inc. | BSD-2-Clause |
+| crates/backend/assembler/src/x86/registers.rs | Source/JavaScriptCore/assembler/X86Registers.h | Apple Inc. | BSD-2-Clause |
+| crates/backend/assembler/src/x86/assembler.rs | Source/JavaScriptCore/assembler/X86Assembler.h | Apple Inc. | BSD-2-Clause |
+| crates/backend/assembler/src/x86/macro_assembler.rs, crates/backend/assembler/src/x86/macro_assembler_fp.rs | Source/JavaScriptCore/assembler/MacroAssemblerX86_64.h, MacroAssemblerX86_64.cpp | Apple Inc. | BSD-2-Clause |
+| crates/backend/assembler/src/link_buffer.rs | Source/JavaScriptCore/assembler/LinkBuffer.h, LinkBuffer.cpp | Apple Inc. | BSD-2-Clause |
+| crates/backend/assembler/src/relocation.rs | Source/JavaScriptCore/assembler/RelocationKind.h, aot/image/AOTRelocation.h | Oven, Inc. | BSD-2-Clause |
 | crates/engine/src/shape.rs | Source/JavaScriptCore/runtime/Structure.cpp, Structure.h, StructureTransitionTable.h | Apple Inc. | BSD-2-Clause |
 | crates/fast/src/ssa/exit_profile.rs | Source/JavaScriptCore/bytecode/ExitKind.h, ExitKind.cpp, DFGExitProfile.h, DFGExitProfile.cpp | Apple Inc. | BSD-2-Clause |
 | crates/fast/src/ssa/reopt.rs | Source/JavaScriptCore/bytecode/CodeBlock.cpp, ExecutionCounter.cpp, dfg/DFGOSRExitCompilerCommon.cpp, dfg/DFGOperations.cpp | Apple Inc. | BSD-2-Clause |

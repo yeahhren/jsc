@@ -4,3 +4,6 @@ pub mod assembler;
 pub mod macro_assembler;
 pub mod macro_assembler_fp;
 pub mod registers;
+
+#[cfg(test)]
+mod tests;
