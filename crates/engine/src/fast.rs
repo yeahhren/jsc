@@ -89,6 +89,14 @@ pub unsafe extern "C" fn ov_f_str(ctx: *const FastCtx, idx: u32, dst: *mut Value
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn ov_f_streq_k(ctx: *const FastCtx, idx: u32, a: *const Value) -> u32 {
+    match (&*a).view() {
+        View::Str(s) => (s == &code(ctx).strs[idx as usize]) as u32,
+        _ => 0,
+    }
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn ov_f_binop(vm: *mut Vm, op: u32, a: *mut Value, b: *mut Value, dst: *mut Value, exc: *mut Value) -> u32 {
     if op == 0 {
         if let (View::Str(x), View::Str(y)) = ((&*a).view(), (&*b).view()) {
@@ -1221,6 +1229,7 @@ pub fn symbols() -> Vec<(&'static str, usize)> {
 fn symbols_core() -> Vec<(&'static str, usize)> {
     vec![
         ("ov_f_op", ov_f_op as *const () as usize),
+        ("ov_f_streq_k", ov_f_streq_k as *const () as usize),
         ("ov_f_op_env", ov_f_op_env as *const () as usize),
         ("ov_f_bind_twice", ov_f_bind_twice as *const () as usize),
         ("ov_f_restargs", ov_f_restargs as *const () as usize),

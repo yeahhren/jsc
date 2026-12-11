@@ -2830,6 +2830,50 @@ impl<'a, 'b> Emitter<'a, 'b> {
             && !self.gmap.contains_key(&(pc + 1))
     }
 
+    fn str_eq_next(&self, pc: usize) -> bool {
+        pc + 1 < self.code.ops.len()
+            && matches!(self.code.ops[pc + 1], Op::StrictEq | Op::StrictNe)
+            && !self.plan.leaders[pc + 1]
+            && self.plan.depth[pc + 1] >= 0
+            && !self.blocks.contains_key(&(pc + 1))
+            && !self.gmap.contains_key(&(pc + 1))
+            && !self.stack.is_empty()
+    }
+
+    fn emit_str_eq(&mut self, pc: usize, idx: u32) {
+        let ne = matches!(self.code.ops[pc + 1], Op::StrictNe);
+        let i = self.stack.len() - 1;
+        let r = match self.stack[i] {
+            Opd::Num(_) | Opd::Int(_) | Opd::Bool(_) => self.b.ins().iconst(types::I8, 0),
+            o => {
+                let (a, owned) = match o {
+                    Opd::Ref(_, src) => (src, false),
+                    _ => (self.pos(i), true),
+                };
+                let isstr = self.tag_eq(a, 5);
+                let cmpb = self.blk();
+                let join = self.blk();
+                self.b.append_block_param(join, types::I8);
+                let zero = self.b.ins().iconst(types::I8, 0);
+                self.b.ins().brif(isstr, cmpb, &[], join, &[zero.into()]);
+                self.b.switch_to_block(cmpb);
+                let (ctx, k) = (self.ctx, self.iconst32(idx as i64));
+                let r = self.call("ov_f_streq_k", &[ctx, k, a]).unwrap();
+                let r8 = self.b.ins().ireduce(types::I8, r);
+                self.b.ins().jump(join, &[r8.into()]);
+                self.b.switch_to_block(join);
+                if owned {
+                    self.drop_at(a);
+                    self.store_tag(a, 0);
+                }
+                self.b.block_params(join)[0]
+            }
+        };
+        let r = if ne { self.b.ins().bxor_imm_u(r, 1) } else { r };
+        self.stack[i] = Opd::Bool(r);
+        self.skip = Some(pc + 1);
+    }
+
     fn want_num(&self, pc: usize) -> bool {
         if !self.spec || self.layout.is_none() {
             return false;
@@ -5669,6 +5713,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 let v = self.b.ins().f64const(*x);
                 self.stack.push(Opd::Num(v));
             }
+            Op::Str(idx) if synth.is_none() && self.str_eq_next(pc) => self.emit_str_eq(pc, *idx),
             Op::Str(idx) => {
                 let i = self.stack.len();
                 self.stack.push(Opd::Mem);
@@ -5963,6 +6008,16 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 }
             }
             Op::ArrayPushPriv if self.array_push_priv() => {}
+            Op::ObjectSpread => {
+                let n = self.stack.len();
+                self.materialize(n - 1);
+                self.materialize(n - 2);
+                let a = self.pos(n - 2);
+                let (vm, exc) = (self.vm, self.exc());
+                let st = self.call("ov_f_objspread", &[vm, a, exc]).unwrap();
+                self.check(st);
+                self.stack.pop();
+            }
             Op::ArrayPush if self.array_push_fast() => {}
             Op::ArrayPush | Op::ArrayPushPriv => {
                 let n = self.stack.len();

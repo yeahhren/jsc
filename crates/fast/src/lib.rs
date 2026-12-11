@@ -68,6 +68,8 @@ pub const HELPERS: &[(&str, &str, bool)] = &[
     ("ov_f_derived_ret", "pppp", true),
     ("ov_f_derived_ret_env", "ppppp", true),
     ("ov_f_arraypush", "pp", false),
+    ("ov_f_objspread", "ppp", true),
+    ("ov_f_streq_k", "pip", true),
     ("ov_f_barrier", "p", false),
     ("ov_f_getelem_ic", "ppp", true),
     ("ov_f_setelem_ic", "pppp", true),

@@ -654,6 +654,22 @@ pub unsafe extern "C" fn ov_f_arraypush(vm: *mut Vm, base: *mut Value) {
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn ov_f_objspread(vm: *mut Vm, base: *mut Value, exc: *mut Value) -> u32 {
+    let r = match (&*base).view() {
+        View::Obj(o) => (*vm).copy_data_properties(o, &*base.add(1), &[]),
+        _ => Ok(()),
+    };
+    drop(take(base.add(1)));
+    match r {
+        Ok(()) => 0,
+        Err(e) => {
+            std::ptr::write(exc, e);
+            1
+        }
+    }
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn ov_f_getelem_ic(vm: *mut Vm, base: *mut Value, exc: *mut Value) -> u32 {
     if let (View::Obj(o), View::Num(n)) = ((&*base).view(), (&*base.add(1)).view()) {
         let i = n as usize;
@@ -1004,6 +1020,7 @@ pub fn symbols() -> Vec<(&'static str, usize)> {
         ("ov_f_newarray", ov_f_newarray as *const () as usize),
         ("ov_f_newarray_n", ov_f_newarray_n as *const () as usize),
         ("ov_f_arraypush", ov_f_arraypush as *const () as usize),
+        ("ov_f_objspread", ov_f_objspread as *const () as usize),
         ("ov_f_barrier", ov_f_barrier as *const () as usize),
         ("ov_gc_alloc_slow", crate::gc::abi::ov_gc_alloc_slow as *const () as usize),
         ("ov_gc_alloc_abi", crate::gc::abi::ov_gc_alloc_abi as *const () as usize),
