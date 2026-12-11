@@ -77,7 +77,16 @@ Overture itself is licensed under MIT OR Apache-2.0. Code derived from LGPL-lice
 | crates/backend/b3/src/phases/optimize_associative_expression_trees.rs | Source/JavaScriptCore/b3/B3OptimizeAssociativeExpressionTrees.cpp | Apple Inc. | BSD-2-Clause |
 | crates/backend/b3/src/phases/mod.rs | Source/JavaScriptCore/b3/B3Generate.cpp | Apple Inc. | BSD-2-Clause |
 | crates/backend/b3/src/phases/move_constants.rs | Source/JavaScriptCore/b3/B3MoveConstants.cpp | Apple Inc. | BSD-2-Clause |
-| crates/backend/b3/src/phases/pure_cse.rs | Source/JavaScriptCore/b3/B3PureCSE.cpp, B3PureCSE.h, B3LegalizeMemoryOffsets.cpp, B3MemoryValue.cpp | Apple Inc. | BSD-2-Clause |
+| crates/backend/b3/src/phases/pure_cse.rs | Source/JavaScriptCore/b3/B3PureCSE.cpp, B3PureCSE.h | Apple Inc. | BSD-2-Clause |
+| crates/backend/b3/src/phases/legalize_memory_offsets.rs | Source/JavaScriptCore/b3/B3LegalizeMemoryOffsets.cpp, B3MemoryValue.cpp, B3MemoryValueInlines.h | Apple Inc. | BSD-2-Clause |
+| crates/backend/b3/src/phases/lower_macros.rs | Source/JavaScriptCore/b3/B3LowerMacros.cpp | Apple Inc. | BSD-2-Clause |
+| crates/backend/b3/src/phases/lower_macros_after_optimizations.rs | Source/JavaScriptCore/b3/B3LowerMacrosAfterOptimizations.cpp, B3BulkMemoryValue.cpp | Apple Inc. | BSD-2-Clause |
+| crates/backend/b3/src/phases/eliminate_common_subexpressions.rs | Source/JavaScriptCore/b3/B3EliminateCommonSubexpressions.cpp | Apple Inc. | BSD-2-Clause |
+| crates/backend/b3/src/phases/fold_path_constants.rs | Source/JavaScriptCore/b3/B3FoldPathConstants.cpp | Apple Inc. | BSD-2-Clause |
+| crates/backend/b3/src/phases/canonicalize_pre_post_increments.rs | Source/JavaScriptCore/b3/B3CanonicalizePrePostIncrements.cpp | Apple Inc. | BSD-2-Clause |
+| crates/backend/b3/src/ssa_calculator.rs | Source/JavaScriptCore/b3/B3SSACalculator.h, Source/WTF/wtf/SSACalculator.h | Apple Inc. | BSD-2-Clause |
+| crates/backend/b3/src/limits.rs | Source/JavaScriptCore/b3/B3Limits.h | Oven, Inc. | BSD-2-Clause |
+| crates/backend/b3/src/range_reductions.rs | Source/JavaScriptCore/b3/B3RangeReductions.cpp, B3RangeReductions.h | Oven, Inc. | BSD-2-Clause |
 | crates/backend/b3/src/phases/reduce_strength.rs | Source/JavaScriptCore/b3/B3ReduceStrength.cpp, B3ReduceStrength.h | Apple Inc. and Oven, Inc. | BSD-2-Clause |
 | crates/backend/b3/src/lower_to_air/mod.rs | Source/JavaScriptCore/b3/B3LowerToAir.cpp, B3ImmediateForms.h, b3/air/AirExtendedForms.h | Apple Inc., the V8 project authors and Oven, Inc. | BSD-2-Clause |
 | crates/backend/b3/src/lower_to_air/compare.rs | Source/JavaScriptCore/b3/B3LowerToAir.cpp | Apple Inc. and the V8 project authors | BSD-2-Clause |
