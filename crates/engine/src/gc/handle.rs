@@ -5,6 +5,9 @@ pub const PTR_MASK: u64 = (1 << TAG_SHIFT) - 1;
 
 pub const K_OBJ: u8 = 1;
 pub const K_ENV: u8 = 2;
+pub const K_SYM: u8 = 3;
+pub const K_BIG: u8 = 4;
+pub const K_STR: u8 = 5;
 
 pub const F_MARK: u8 = 1;
 pub const F_OLD: u8 = 2;
@@ -12,6 +15,7 @@ pub const F_REMEMBERED: u8 = 4;
 pub const F_GRAY: u8 = 8;
 pub const F_PINNED: u8 = 16;
 pub const F_DEAD: u8 = 32;
+pub const F_PERM: u8 = 64;
 
 pub const HEADER: usize = 16;
 
@@ -91,7 +95,7 @@ pub fn word_of(tag: u64, p: usize) -> u64 {
 #[inline(always)]
 pub fn cell_word(w: u64) -> Option<usize> {
     let tag = w >> TAG_SHIFT;
-    if tag < T_OBJ {
+    if tag < crate::value::T_STR {
         return None;
     }
     let p = (w & PTR_MASK) as usize;

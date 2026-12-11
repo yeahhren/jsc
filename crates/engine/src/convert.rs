@@ -375,7 +375,7 @@ impl Vm {
             View::BigInt(b) => {
                 let proto =
                     self.intr.protos.get("BigInt.prototype").cloned().unwrap_or_else(|| self.intr.object_proto.clone());
-                Ok(Obj::new(Some(proto), Class::BigInt(std::rc::Rc::new(b.clone()))))
+                Ok(Obj::new(Some(proto), Class::BigInt(crate::bigint::BigRef::new(b.clone()))))
             }
             View::Sym(s) => Ok(Obj::new(Some(self.intr.symbol_proto.clone()), Class::Symbol(s.clone()))),
             View::Str(s) => {

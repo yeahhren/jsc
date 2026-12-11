@@ -141,7 +141,7 @@ pub enum Class {
     Error(Option<Box<crate::stackmap::Trace>>),
     Boolean(bool),
     Number(f64),
-    BigInt(Rc<num_bigint::BigInt>),
+    BigInt(crate::bigint::BigRef),
     String(JsStr),
     Symbol(Symbol),
     Date(f64),

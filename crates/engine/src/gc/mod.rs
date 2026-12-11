@@ -3,6 +3,7 @@ mod global;
 pub mod capture;
 pub mod collect;
 pub mod handle;
+pub mod leaf;
 pub mod root;
 pub mod roots;
 pub mod space;
@@ -16,6 +17,12 @@ static MI: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 thread_local! {
     static MALLOC: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
+    static ENGINE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[inline(always)]
+pub fn on_engine() -> bool {
+    ENGINE.try_with(|e| e.get()).unwrap_or(false)
 }
 
 #[inline(always)]
@@ -69,6 +76,7 @@ pub fn init_engine_thread() -> bool {
     if OWNED.swap(true, Ordering::AcqRel) {
         return false;
     }
+    ENGINE.with(|e| e.set(true));
     #[cfg(windows)]
     if overture_base::options().crash_trace {
         crate::crash::install();
@@ -80,6 +88,7 @@ pub fn init_engine_thread() -> bool {
 }
 
 pub fn release_engine_thread() {
+    let _ = ENGINE.try_with(|e| e.set(false));
     OWNED.store(false, Ordering::Release);
 }
 

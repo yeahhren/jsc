@@ -303,8 +303,7 @@ impl<'a, 'b> Lower<'a, 'b> {
 
     fn rc_test(&mut self, v: Value) -> Value {
         let t = self.b.ins().ushr_imm(v, TAG_SHIFT as i64);
-        let d = self.b.ins().iadd_imm(t, -(T_STR as i64));
-        self.b.ins().icmp_imm(IntCC::UnsignedLessThan, d, 3)
+        self.b.ins().icmp_imm(IntCC::Equal, t, T_STR as i64)
     }
 
     fn retain(&mut self, v: Value) {

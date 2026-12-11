@@ -153,8 +153,12 @@ unsafe fn unswept_dead(h: *const Header) -> bool {
 }
 
 pub fn shade_value(v: &Value) {
-    if let Some(o) = v.as_object() {
-        shade_obj(o.0.addr());
+    let w = v.to_bits();
+    if (w >> crate::value::TAG_SHIFT).wrapping_sub(crate::value::T_STR) < 4 {
+        let p = (w & crate::value::PTR_MASK) as usize;
+        if space::contains(p) {
+            shade_obj(p);
+        }
     }
 }
 
@@ -187,6 +191,7 @@ unsafe fn trace_cell_minor(p: usize, t: &mut dyn Tracer) {
             let cell = &*(p as *const RefCell<EnvData>);
             trace_env_data(&*cell.as_ptr(), t);
         }
+        K_SYM => crate::symbol::trace_cell(p, t),
         _ => {}
     }
 }
@@ -202,6 +207,7 @@ unsafe fn trace_cell(p: usize, t: &mut dyn Tracer) {
             let cell = &*(p as *const RefCell<EnvData>);
             trace_env_data(&*cell.as_ptr(), t);
         }
+        K_SYM => crate::symbol::trace_cell(p, t),
         _ => {}
     }
 }
@@ -216,6 +222,8 @@ unsafe fn finalize(p: usize) {
             }
         }
         K_ENV => std::ptr::drop_in_place(p as *mut RefCell<EnvData>),
+        K_SYM => crate::symbol::finalize_cell(p),
+        K_BIG => crate::bigint::finalize_cell(p),
         _ => {}
     }
     (*h).set_flag(F_DEAD);
@@ -256,6 +264,11 @@ impl Tracer for Minor<'_> {
         unsafe { self.visit(key.0.addr()) };
         value.trace(self);
     }
+
+    #[inline]
+    fn leaf(&mut self, p: usize) {
+        unsafe { self.visit(p) }
+    }
 }
 
 struct Major {
@@ -294,6 +307,11 @@ impl Tracer for Major {
                 self.ephem_seen += 1;
             }
         }
+    }
+
+    #[inline]
+    fn leaf(&mut self, p: usize) {
+        unsafe { self.visit(p) }
     }
 }
 
@@ -342,6 +360,7 @@ unsafe fn trace_vm_roots(vm: &Vm, t: &mut dyn Tracer, minor: bool) {
     }
     crate::aot::trace_roots(t);
     super::root::trace(t);
+    super::root::trace_perm(t, minor);
 }
 
 unsafe fn handle_roots(w: u64, f: &mut dyn FnMut(usize)) {
@@ -633,9 +652,7 @@ unsafe fn scan_elems_chunk(p: usize, from: usize, m: &mut Major) -> Option<usize
     }
     let end = (from + CHUNK).min(vs.len());
     for v in &vs[from..end] {
-        if let Some(o) = v.as_object() {
-            m.visit(o.0.addr());
-        }
+        super::trace::trace_word(m, v.to_bits());
     }
     if end < vs.len() {
         Some(end)
@@ -669,7 +686,7 @@ unsafe fn drain(budget_us: u64, m: &mut Major) -> bool {
             let cell = &*(p as *const ObjCell);
             let d = &*cell.data.as_ptr();
             d.proto.trace(m);
-            d.props.for_each_obj_props_pub(&mut |o| m.visit(o.0.addr()));
+            d.props.for_each_cell_props_pub(&mut |w| super::trace::trace_word(m, w));
             d.class.trace(m);
             if let Some(next) = scan_elems_chunk(p, 0, m) {
                 c.partial = Some((p, next));
@@ -862,6 +879,10 @@ impl Tracer for Collect {
         self.0.insert(key.0.addr());
         value.trace(self);
     }
+
+    fn leaf(&mut self, p: usize) {
+        self.0.insert(p);
+    }
 }
 
 impl Verify {
@@ -920,6 +941,10 @@ impl Tracer for Verify {
         unsafe { self.check(key.0.addr()) };
         value.trace(self);
     }
+
+    fn leaf(&mut self, p: usize) {
+        unsafe { self.check(p) }
+    }
 }
 
 pub unsafe fn verify_heap(label: &'static str) {
@@ -962,12 +987,14 @@ pub unsafe fn verify_heap(label: &'static str) {
                 if let Some(vs) = e.vals() {
                     let lim = e.lo().min(vs.len());
                     for x in &vs[..lim] {
-                        if let Some(o) = x.as_object() {
-                            let ch = header(o.0.addr());
+                        let xw = x.to_bits();
+                        let xp = (xw & crate::value::PTR_MASK) as usize;
+                        if (xw >> crate::value::TAG_SHIFT).wrapping_sub(crate::value::T_STR) < 4 && space::contains(xp) {
+                            let ch = header(xp);
                             if !(*ch).has(F_OLD) {
                                 v.errors += 1;
                                 if v.errors <= 10 {
-                                    overture_base::log::error("gc", format_args!("verify:{}] holder {:#x} elems below lo={} has young child {:#x}", label, idx, e.lo(), o.0.addr()));
+                                    overture_base::log::error("gc", format_args!("verify:{}] holder {:#x} elems below lo={} has young child {:#x}", label, idx, e.lo(), xp));
                                 }
                             }
                         }

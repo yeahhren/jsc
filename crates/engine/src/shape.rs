@@ -121,6 +121,7 @@ impl Table {
     }
 
     fn push(&self, k: PropKey, a: u8) {
+        k.make_perm();
         let n = self.len.get();
         assert!(n < self.cap);
         unsafe {

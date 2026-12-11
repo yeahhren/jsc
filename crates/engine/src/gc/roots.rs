@@ -42,13 +42,23 @@ impl Trace for Intrinsics {
             o.trace(t);
         }
         self.promise.trace(t);
-        if let Some((g, s, _, _)) = &self.error_stack {
+        if let Some((g, s, a, b)) = &self.error_stack {
             g.trace(t);
             s.trace(t);
+            a.trace(t);
+            b.trace(t);
         }
         if let Some((v, th, _)) = &self.args_cache {
             v.trace(t);
             th.trace(t);
+        }
+    }
+}
+
+impl Trace for crate::vm::WellKnown {
+    fn trace(&self, t: &mut dyn Tracer) {
+        for s in [&self.iterator, &self.async_iterator, &self.has_instance, &self.to_primitive, &self.to_string_tag, &self.species, &self.is_concat_spreadable, &self.unscopables, &self.match_, &self.match_all, &self.replace, &self.search, &self.split, &self.dispose, &self.async_dispose] {
+            s.trace(t);
         }
     }
 }
@@ -67,6 +77,10 @@ pub fn trace_vm(vm: &Vm, t: &mut dyn Tracer, minor: bool) {
     vm.nret.trace(t);
     vm.global.trace(t);
     vm.intr.trace(t);
+    vm.sym.trace(t);
+    for s in vm.symbol_registry.values() {
+        s.trace(t);
+    }
     for b in vm.global_lex.values() {
         b.trace(t);
     }

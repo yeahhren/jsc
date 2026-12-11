@@ -376,7 +376,8 @@ impl Trace for WeakTable {
                 t.ephemeron(&Obj(k), &e.value);
             }
         }
-        for v in self.symbols.values() {
+        for (k, v) in self.symbols.iter() {
+            k.trace(t);
             v.trace(t);
         }
     }
@@ -391,6 +392,14 @@ impl Trace for WeakMapData {
 impl Trace for WeakSetData {
     fn trace(&self, t: &mut dyn Tracer) {
         self.0.trace(t);
+    }
+}
+
+impl Trace for WeakRefData {
+    fn trace(&self, t: &mut dyn Tracer) {
+        if let WeakRefData::Sym(s) = self {
+            s.trace(t);
+        }
     }
 }
 
@@ -415,4 +424,4 @@ pub fn host_weak_kind(h: &dyn crate::gc::trace::HostData) -> u8 {
 }
 crate::host_traced!(WeakSetData);
 crate::host_traced!(RegistryData);
-crate::host_leaf!(WeakRefData);
+crate::host_traced!(WeakRefData);

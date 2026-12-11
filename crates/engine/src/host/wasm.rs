@@ -193,7 +193,7 @@ fn to_wasm(vm: &mut Vm, ty: w::ValType, v: &Value) -> JsResult<w::Val> {
 fn to_js(v: &w::Val) -> Value {
     match *v {
         w::Val::I32(x) => Value::Num(x as f64),
-        w::Val::I64(x) => Value::BigInt(Rc::new(BigInt::from(x))),
+        w::Val::I64(x) => Value::BigInt(crate::bigint::BigRef::new(BigInt::from(x))),
         w::Val::F32(x) => Value::Num(x as f64),
         w::Val::F64(x) => Value::Num(x),
     }

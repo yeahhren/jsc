@@ -103,7 +103,7 @@ pub fn step_slow(vm: &mut Vm, f: &mut Frame, code: &crate::bytecode::FuncCode) -
         Op::BigInt(i) => {
             let text = name_of(f, *i).to_rust();
             match crate::bigint::parse_literal(&text) {
-                Some(b) => f.push(Value::BigInt(std::rc::Rc::new(b))),
+                Some(b) => f.push(Value::BigInt(crate::bigint::BigRef::new(b))),
                 None => return vm.syntax_error("Invalid BigInt literal"),
             }
         }

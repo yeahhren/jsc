@@ -98,8 +98,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
     }
 
     pub(crate) fn is_heap_tag(&mut self, tag: Value) -> Value {
-        let x = self.b.ins().iadd_imm_s(tag, -(overture_engine::value::T_STR as i64));
-        self.b.ins().icmp_imm(IntCC::UnsignedLessThan, x, 3)
+        self.b.ins().icmp_imm(IntCC::Equal, tag, overture_engine::value::T_STR as i64)
     }
 
     pub(crate) fn inc_rc(&mut self, payload: Value) {

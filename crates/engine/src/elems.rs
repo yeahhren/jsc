@@ -747,15 +747,15 @@ impl Elems {
         (0..self.len).filter(|i| self.present(*i)).map(|i| i as u32).collect()
     }
 
-    pub fn for_each_obj(&self, f: &mut dyn FnMut(&crate::object::Obj)) {
-        self.for_each_obj_from(0, f);
+    pub fn for_each_cell(&self, f: &mut dyn FnMut(u64)) {
+        self.for_each_cell_from(0, f);
     }
 
-    pub fn for_each_obj_from(&self, from: usize, f: &mut dyn FnMut(&crate::object::Obj)) {
+    pub fn for_each_cell_from(&self, from: usize, f: &mut dyn FnMut(u64)) {
         if let Some(vs) = self.vals() {
             for v in vs.iter().skip(from) {
-                if let View::Obj(o) = v.view() {
-                    f(o);
+                if v.tag().wrapping_sub(crate::value::T_STR) < 4 {
+                    f(v.to_bits());
                 }
             }
         }

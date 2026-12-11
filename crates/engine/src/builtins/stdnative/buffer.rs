@@ -8,7 +8,6 @@ use crate::object::FuncKind;
 use crate::property::{PropKey, Slot};
 use num_bigint::BigInt as Big;
 use num_traits::ToPrimitive;
-use std::rc::Rc;
 
 const MAX_SAFE: f64 = 9007199254740991.0;
 
@@ -1257,11 +1256,11 @@ fn read_num(vm: &mut Vm, this: &Value, args: &[Value], sp: Spec) -> JsResult<Val
         }
         (NK::BigU, _) => {
             let a: [u8; 8] = s.try_into().unwrap_or([0; 8]);
-            Value::BigInt(Rc::new(Big::from(if sp.le { u64::from_le_bytes(a) } else { u64::from_be_bytes(a) })))
+            Value::BigInt(crate::bigint::BigRef::new(Big::from(if sp.le { u64::from_le_bytes(a) } else { u64::from_be_bytes(a) })))
         }
         (NK::BigI, _) => {
             let a: [u8; 8] = s.try_into().unwrap_or([0; 8]);
-            Value::BigInt(Rc::new(Big::from(if sp.le { i64::from_le_bytes(a) } else { i64::from_be_bytes(a) })))
+            Value::BigInt(crate::bigint::BigRef::new(Big::from(if sp.le { i64::from_le_bytes(a) } else { i64::from_be_bytes(a) })))
         }
         _ => Value::Undefined,
     })

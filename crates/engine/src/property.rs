@@ -137,6 +137,14 @@ impl PropKey {
         }
     }
 
+    pub fn make_perm(&self) {
+        match self {
+            PropKey::Index(_) => {}
+            PropKey::Str(s) => crate::gc::root::perm(s.word()),
+            PropKey::Sym(s) => crate::gc::root::perm(s.word()),
+        }
+    }
+
     pub fn is_symbol(&self) -> bool {
         matches!(self, PropKey::Sym(_))
     }
@@ -1506,34 +1514,43 @@ impl PropMap {
         }
     }
 
-    pub fn for_each_obj(&self, f: &mut dyn FnMut(&Obj)) {
-        self.elems.for_each_obj(f);
-        self.for_each_obj_props(f);
+    pub fn for_each_cell(&self, f: &mut dyn FnMut(u64)) {
+        self.elems.for_each_cell(f);
+        self.for_each_cell_props(f);
     }
 
-    pub fn for_each_obj_minor(&self, f: &mut dyn FnMut(&Obj)) {
+    pub fn for_each_cell_minor(&self, f: &mut dyn FnMut(u64)) {
         let lo = self.elems.lo();
-        self.elems.for_each_obj_from(lo, f);
+        self.elems.for_each_cell_from(lo, f);
         self.elems.clear_lo();
-        self.for_each_obj_props(f);
+        self.for_each_cell_props(f);
     }
 
-    pub fn for_each_obj_props_pub(&self, f: &mut dyn FnMut(&Obj)) {
-        self.for_each_obj_props(f)
+    pub fn for_each_cell_props_pub(&self, f: &mut dyn FnMut(u64)) {
+        self.for_each_cell_props(f)
     }
 
-    fn for_each_obj_props(&self, f: &mut dyn FnMut(&Obj)) {
-        let mut each = |p: &PSlot| match p.slot() {
-            SlotRef::Data(v) => {
-                if let Some(o) = v.as_object() {
-                    f(o)
+    fn for_each_cell_props(&self, f: &mut dyn FnMut(u64)) {
+        fn each(p: &PSlot, f: &mut dyn FnMut(u64)) {
+            match p.slot() {
+                SlotRef::Data(v) => {
+                    if v.tag().wrapping_sub(crate::value::T_STR) < 4 {
+                        f(v.to_bits())
+                    }
                 }
+                SlotRef::Accessor(a) => a.get.iter().chain(a.set.iter()).for_each(|o| f(o.0.word())),
             }
-            SlotRef::Accessor(a) => a.get.iter().chain(a.set.iter()).for_each(&mut *f),
-        };
+        }
         match &self.dict {
-            Some(d) => d.values().for_each(|p| each(&p.slot)),
-            None => self.vals.iter().for_each(&mut each),
+            Some(d) => d.iter().for_each(|(k, p)| {
+                match k {
+                    PropKey::Str(s) => f(s.word()),
+                    PropKey::Sym(s) => f(s.word()),
+                    PropKey::Index(_) => {}
+                }
+                each(&p.slot, f)
+            }),
+            None => self.vals.iter().for_each(|p| each(p, f)),
         }
     }
 }

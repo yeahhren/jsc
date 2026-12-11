@@ -2,9 +2,46 @@ use num_bigint::{BigInt, Sign};
 use num_integer::Integer;
 use num_traits::{One, Signed, ToPrimitive, Zero};
 use std::cmp::Ordering;
-use std::rc::Rc;
 
-pub type Big = Rc<BigInt>;
+#[derive(Clone, Copy)]
+#[repr(transparent)]
+pub struct BigRef(u64);
+
+impl BigRef {
+    pub fn new(b: BigInt) -> BigRef {
+        let p = crate::gc::leaf::alloc(crate::gc::handle::K_BIG, b);
+        BigRef(p as u64 | (crate::value::T_BIG << crate::value::TAG_SHIFT))
+    }
+
+    #[inline(always)]
+    pub fn word(&self) -> u64 {
+        self.0
+    }
+
+    #[inline(always)]
+    pub unsafe fn from_word(w: u64) -> BigRef {
+        BigRef(w)
+    }
+}
+
+impl std::ops::Deref for BigRef {
+    type Target = BigInt;
+
+    #[inline(always)]
+    fn deref(&self) -> &BigInt {
+        unsafe { &*(((self.0 & crate::value::PTR_MASK) + crate::value::BIG_OFF) as *const BigInt) }
+    }
+}
+
+impl std::fmt::Display for BigRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(&**self, f)
+    }
+}
+
+pub(crate) unsafe fn finalize_cell(p: usize) {
+    crate::gc::leaf::finalize::<BigInt>(p);
+}
 
 pub fn parse_digits(text: &str, radix: u32) -> Option<BigInt> {
     if text.is_empty() {

@@ -497,6 +497,7 @@ unsafe fn pin_key(c: &mut PropCache, k: &Value) {
         drop(Value::from_bits(c.to as u64));
     }
     std::mem::forget(k.clone());
+    crate::gc::root::perm(k.to_bits());
     c.to = k.to_bits() as usize;
 }
 

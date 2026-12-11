@@ -6,7 +6,6 @@ use crate::value::{JsResult, Value};
 use crate::vm::Vm;
 use num_bigint::BigInt;
 use std::cmp::Ordering;
-use std::rc::Rc;
 
 #[derive(Clone, Copy)]
 pub enum Arith {
@@ -123,7 +122,7 @@ impl Vm {
         let y = self.to_numeric(&pb)?;
         match (x.view(), y.view()) {
             (View::Num(x), View::Num(y)) => Ok(Value::Num(x + y)),
-            (View::BigInt(x), View::BigInt(y)) => Ok(Value::BigInt(Rc::new(&*x + &*y))),
+            (View::BigInt(x), View::BigInt(y)) => Ok(Value::BigInt(crate::bigint::BigRef::new(&*x + &*y))),
             _ => self.type_error("Cannot mix BigInt and other types, use explicit conversions"),
         }
     }
@@ -157,7 +156,7 @@ impl Vm {
             },
             Arith::UShr => return self.type_error("BigInts have no unsigned right shift, use >> instead"),
         };
-        Ok(Value::BigInt(Rc::new(r)))
+        Ok(Value::BigInt(crate::bigint::BigRef::new(r)))
     }
 
     pub fn op_arith(&mut self, op: Arith, a: Value, b: Value) -> JsResult<Value> {
@@ -264,7 +263,7 @@ impl Vm {
     pub fn op_neg(&mut self, v: Value) -> JsResult<Value> {
         let n = self.to_numeric(&v)?;
         match n.view() {
-            View::BigInt(b) => Ok(Value::BigInt(Rc::new(-b))),
+            View::BigInt(b) => Ok(Value::BigInt(crate::bigint::BigRef::new(-b))),
             _ => Ok(Value::Num(-self.to_number(&n)?)),
         }
     }
@@ -272,7 +271,7 @@ impl Vm {
     pub fn op_bitnot(&mut self, v: Value) -> JsResult<Value> {
         let n = self.to_numeric(&v)?;
         match n.view() {
-            View::BigInt(b) => Ok(Value::BigInt(Rc::new(!b))),
+            View::BigInt(b) => Ok(Value::BigInt(crate::bigint::BigRef::new(!b))),
             _ => Ok(Value::Num(!to_int32_f64(self.to_number(&n)?) as f64)),
         }
     }
@@ -283,7 +282,7 @@ impl Vm {
         }
         let n = self.to_numeric(&v)?;
         match n.view() {
-            View::BigInt(b) => Ok(Value::BigInt(Rc::new(b + delta as i64))),
+            View::BigInt(b) => Ok(Value::BigInt(crate::bigint::BigRef::new(b + delta as i64))),
             _ => Ok(Value::Num(self.to_number(&n)? + delta)),
         }
     }
