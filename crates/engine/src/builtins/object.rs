@@ -420,6 +420,12 @@ fn object_to_string(vm: &mut Vm, this: &Value) -> JsResult<Value> {
 fn init_prototype(vm: &mut Vm, proto: &Obj) {
     vm.def_fn(proto, "hasOwnProperty", 1, |vm, this, args, _| {
         let key = vm.to_property_key(&arg(args, 0))?;
+        if let View::Obj(o) = this.view() {
+            let d = o.borrow();
+            if matches!(d.class, Class::Ordinary | Class::Array | Class::Function(_)) {
+                return Ok(Value::Bool(d.props.get(&key).is_some()));
+            }
+        }
         let o = vm.to_object(this)?;
         Ok(Value::Bool(vm.has_own_property(&o, &key)?))
     });
