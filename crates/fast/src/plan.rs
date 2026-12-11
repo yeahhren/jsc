@@ -1441,6 +1441,17 @@ fn spec_classify(code: &FuncCode, plan: &mut Plan, da_ok: Vec<bool>, hints: &[u8
                 }
             }
         }
+        if let Op::ForInNext(_) = &code.ops[pc] {
+            let mut q = pc + 1;
+            while matches!(code.ops.get(q), Some(Op::PushScope(_))) {
+                q += 1;
+            }
+            if let Some(Op::InitVar(h, s) | Op::SetVar(h, s)) = code.ops.get(q) {
+                if let Some(l) = local_of(plan, q, *h, *s) {
+                    other[l] = true;
+                }
+            }
+        }
         if let Op::GetVar(h, s) = &code.ops[pc] {
             if let Some(l) = local_of(plan, pc, *h, *s) {
                 match use_of(code, pc, hints) {
