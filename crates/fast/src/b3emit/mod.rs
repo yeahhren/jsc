@@ -276,7 +276,7 @@ struct Fwd {
 }
 
 #[derive(Clone, Copy)]
-struct FieldMemo {
+pub(super) struct FieldMemo {
     valid: Variable,
     slot: Variable,
 }

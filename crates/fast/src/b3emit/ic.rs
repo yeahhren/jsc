@@ -668,7 +668,43 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.b.ins().jump(full, &[]);
         }
         self.b.switch_to_block(full);
-        let (o, osh) = self.guard_plain_shape(&l, a, cache, slow, fb, true);
+        let dynb = if fb.is_some() { self.blk() } else { slow };
+        let o = self.getprop_guarded(&l, a, dst, borrowed, cache, dynb, slow, join, hit, fb, memo_l, fm, want_num);
+        if fb.is_some() {
+            self.b.switch_to_block(dynb);
+            self.getprop_guarded(&l, a, dst, borrowed, cache, slow, slow, join, hit, None, memo_l, fm, want_num);
+        }
+
+        self.b.switch_to_block(hit);
+        let slot = self.b.block_params(hit)[0];
+        if want_num {
+            let x = self.load_num_checked(slot, slow);
+            if borrowed.is_none() {
+                self.drop_obj_in(a, o);
+            }
+            self.b.ins().jump(join, &[x.into()]);
+            self.emit_getprop_slow(idx, dst, a, borrowed, cache, slow, join, true, poly_ok);
+            self.stack[i] = Opd::Num(self.b.block_params(join)[0]);
+            return;
+        }
+        let vt = self.load_tag(slot);
+        let ok = self.value_ok(vt, slot);
+        let rd = self.blk();
+        self.br(ok, rd, slow);
+        self.b.switch_to_block(rd);
+        let w0 = self.b.ins().load(types::I64, TRUSTED, slot, 0);
+        if borrowed.is_none() {
+            self.drop_obj_in(a, o);
+        }
+        self.b.ins().store(TRUSTED, w0, dst, 0);
+        self.b.ins().jump(join, &[]);
+
+        self.emit_getprop_slow(idx, dst, a, borrowed, cache, slow, join, false, poly_ok);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn getprop_guarded(&mut self, l: &Layout, a: Value, dst: Value, borrowed: Option<Value>, cache: Value, miss: ir::Block, slow: ir::Block, join: ir::Block, hit: ir::Block, fb: Option<(u64, u32)>, memo_l: Option<usize>, fm: Option<super::FieldMemo>, want_num: bool) -> Value {
+        let (o, osh) = self.guard_plain_shape(l, a, cache, miss, fb, true);
         let kind = match fb {
             Some(_) => self.b.ins().iconst(types::I32, KIND_OWN_READ),
             None => self.b.ins().load(types::I32, TRUSTED, cache, PC_KIND),
@@ -717,15 +753,15 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.br(isabs, absb, slow);
         }
         self.b.switch_to_block(p1);
-        let p2 = self.proto_guard(&l, o, cache, slow);
+        let p2 = self.proto_guard(l, o, cache, slow);
         self.b.switch_to_block(p2);
         let hw = self.b.ins().load(types::I64, TRUSTED, cache, PC_HOLDER);
         let hp = self.obj_ptr(hw);
-        let pslot = self.slot_addr(&l, hp, cache);
+        let pslot = self.slot_addr(l, hp, cache);
         self.b.ins().jump(hit, &[pslot.into()]);
         self.b.switch_to_block(absb);
         if !want_num {
-            let a2 = self.proto_guard(&l, o, cache, slow);
+            let a2 = self.proto_guard(l, o, cache, slow);
             self.b.switch_to_block(a2);
             if borrowed.is_none() {
                 self.drop_obj_in(a, o);
@@ -735,32 +771,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         } else {
             self.b.ins().jump(slow, &[]);
         }
-
-        self.b.switch_to_block(hit);
-        let slot = self.b.block_params(hit)[0];
-        if want_num {
-            let x = self.load_num_checked(slot, slow);
-            if borrowed.is_none() {
-                self.drop_obj_in(a, o);
-            }
-            self.b.ins().jump(join, &[x.into()]);
-            self.emit_getprop_slow(idx, dst, a, borrowed, cache, slow, join, true, poly_ok);
-            self.stack[i] = Opd::Num(self.b.block_params(join)[0]);
-            return;
-        }
-        let vt = self.load_tag(slot);
-        let ok = self.value_ok(vt, slot);
-        let rd = self.blk();
-        self.br(ok, rd, slow);
-        self.b.switch_to_block(rd);
-        let w0 = self.b.ins().load(types::I64, TRUSTED, slot, 0);
-        if borrowed.is_none() {
-            self.drop_obj_in(a, o);
-        }
-        self.b.ins().store(TRUSTED, w0, dst, 0);
-        self.b.ins().jump(join, &[]);
-
-        self.emit_getprop_slow(idx, dst, a, borrowed, cache, slow, join, false, poly_ok);
+        o
     }
 
     fn emit_str_proto_read(&mut self, l: &Layout, a: Value, dst: Value, _borrowed: Option<Value>, cache: Value, slow: ir::Block, join: ir::Block) {
@@ -967,6 +978,24 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.b.ins().jump(full, &[]);
         }
         self.b.switch_to_block(full);
+        let fb = if let Some((_, pidx)) = fb {
+            let dynb = self.blk();
+            let (po, psh) = self.guard_plain_shape(&l, ab, cache, dynb, fb, false);
+            let pvp = self.b.ins().load(types::I64, TRUSTED, po, l.vals_ptr as i32);
+            if let Some(rl) = memo_l {
+                let m = self.obj_memo(rl);
+                let one = self.b.ins().iconst(types::I8, 1);
+                self.b.def_var(m.valid, one);
+                self.b.def_var(m.sh, psh);
+                self.b.def_var(m.vp, pvp);
+            }
+            let pslot = self.b.ins().iadd_imm_s(pvp, pidx as i64 * l.prop_size as i64);
+            self.b.ins().jump(wb, &[pslot.into()]);
+            self.b.switch_to_block(dynb);
+            None
+        } else {
+            None
+        };
         let (o, osh) = self.guard_plain_shape(&l, ab, cache, slow, fb, false);
         let kind = match fb {
             Some(_) => self.b.ins().iconst(types::I32, KIND_OWN_WRITE),
