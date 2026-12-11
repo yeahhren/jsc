@@ -128,7 +128,7 @@ pub fn lower_after_reg_alloc(code: &mut Code) {
                     unsaved_regs.exclude(&RegisterSet::stack_registers());
                     unsaved_regs.exclude(&RegisterSet::reserved_hardware_registers());
 
-                    let mut regs_to_save = unsaved_regs.include_whole_register_width();
+                    let mut regs_to_save = unsaved_regs.normalize_widths();
 
                     let mut pre_used = scalar(&live_regs);
                     let mut post_used = pre_used;

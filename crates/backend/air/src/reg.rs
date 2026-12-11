@@ -334,6 +334,11 @@ impl RegisterSet {
         self.upper &= other.upper;
     }
 
+    pub fn normalize_widths(mut self) -> Self {
+        self.bits |= self.upper;
+        self
+    }
+
     pub fn include_whole_register_width(mut self) -> Self {
         self.upper = self.bits & !((1u64 << NUMBER_OF_GPRS) - 1);
         self
