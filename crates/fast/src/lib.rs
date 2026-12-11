@@ -424,6 +424,15 @@ pub struct PolyEnt {
     pub p1: usize,
     pub holder: usize,
     pub armed: bool,
+    pub getter: Option<AccFn>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct AccFn {
+    pub fun: u64,
+    pub code: usize,
+    pub env: usize,
+    pub realm: u32,
 }
 
 #[derive(Clone, Default, PartialEq, Eq, Debug)]
@@ -437,7 +446,14 @@ impl PolySnap {
         let (mega, ents) = overture_engine::poly_ic::site_ents(poly)?;
         let ents = ents
             .into_iter()
-            .map(|(addr, e)| PolyEnt { addr, shape: e.shape, to: e.to, idx: e.idx, kind: e.kind, depth: e.depth, p1: e.p1, holder: e.holder, armed: e.set != 0 })
+            .map(|(addr, e)| {
+                let getter = if e.kind == overture_engine::poly_ic::G_GETTER && overture_base::options().opt_access_cases {
+                    overture_engine::poly_ic::ent_accessor(addr, false, true).map(|a| AccFn { fun: a.fun, code: a.code, env: a.env, realm: a.realm })
+                } else {
+                    None
+                };
+                PolyEnt { addr, shape: e.shape, to: e.to, idx: e.idx, kind: e.kind, depth: e.depth, p1: e.p1, holder: e.holder, armed: e.set != 0, getter }
+            })
             .collect::<Vec<_>>();
         if ents.is_empty() {
             return None;

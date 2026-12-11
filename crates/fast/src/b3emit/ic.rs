@@ -124,7 +124,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         bb
     }
 
-    fn load_num_checked(&mut self, slot: Value, bad: ir::Block) -> Value {
+    pub(super) fn load_num_checked(&mut self, slot: Value, bad: ir::Block) -> Value {
         let x = self.unbox_num(slot);
         let ok = self.blk();
         self.cold_on();
@@ -469,8 +469,11 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.append_block_param(hit, types::I8);
         let join = self.blk();
         self.b.append_block_param(join, types::I8);
+        let cases = if cold || idx.is_none() { None } else { self.has_cases() };
         if cold {
             self.b.ins().jump(slow, &[]);
+        } else if let Some(cases) = cases {
+            self.access_has(a, cache, cases, hit, slow);
         } else {
             self.has_probe(a, if idx.is_none() { Some(dst) } else { None }, cache, hit, slow, own_only);
         }
@@ -544,6 +547,12 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 self.stack[i] = Opd::Num(self.b.block_params(join)[0]);
             }
             return;
+        }
+        if !is_len {
+            if let Some(cases) = self.get_cases(want_num) {
+                self.access_get(idx, i, dst, a, borrowed, cache, &l, want_num, cases, slow, join);
+                return;
+            }
         }
         if memo_l.is_none() && !is_len && self.ic_pp_on() {
             self.pp_getprop(idx, i, dst, a, borrowed, cache, &l, fb, want_num, str_ok, poly_ok, join);
@@ -822,7 +831,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.switch_to_block(join);
     }
 
-    fn store_set_value(&mut self, slot: Value, vi: usize, v: Value, holder: Value) {
+    pub(super) fn store_set_value(&mut self, slot: Value, vi: usize, v: Value, holder: Value) {
         match self.stack[vi] {
             Opd::Num(x) => self.box_num(slot, x),
             Opd::Bool(x) => self.store_bool(slot, x),
@@ -835,7 +844,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         }
     }
 
-    fn setprop_tail(&mut self, a: Value, o: Value, slot: Value, owned_base: bool, stmt: bool) {
+    pub(super) fn setprop_tail(&mut self, a: Value, o: Value, slot: Value, owned_base: bool, stmt: bool) {
         if owned_base {
             self.drop_obj_in(a, o);
         }
@@ -886,6 +895,10 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.kill_memos();
             self.b.ins().jump(slow, &[]);
             self.emit_setprop_slow(idx, n, stmt, borrowed, a, ab, cache, slow, join, false);
+            return;
+        }
+        if let Some(cases) = self.put_cases() {
+            self.access_put(idx, n, stmt, borrowed, a, ab, cache, &l, cases, slow, join);
             return;
         }
         if memo_l.is_none() && matches!(self.stack[n - 1], Opd::Num(_) | Opd::Bool(_) | Opd::Mem) && self.ic_pp_on() {

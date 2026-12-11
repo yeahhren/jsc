@@ -432,32 +432,38 @@ pub unsafe fn accessor_ents(c: &PropCache, set: bool, keep: bool) -> Vec<AccEnt>
         return v;
     }
     let t = &*(c.poly as *const Site);
-    let want = if set { S_SETTER } else { G_GETTER };
     for i in 0..t.n.min(POLY) {
-        let e = &t.ents[i];
-        if e.kind != want || e.depth == 0 || e.set == 0 || e.holder == 0 || e.shape == 0 || e.shape == STR_RECV {
-            continue;
+        if let Some(a) = ent_accessor(&t.ents[i] as *const Ent as usize, set, keep) {
+            v.push(a);
         }
-        let h = dat(&Obj(crate::objref::ObjRef::from_word(e.holder as u64)));
-        let Some(p) = h.props.val_at(e.idx as usize) else { continue };
-        let Some(acc) = p.accessor_ref() else { continue };
-        let Some(f) = (if set { acc.set.as_ref() } else { acc.get.as_ref() }) else { continue };
-        let Class::Function(k) = &dat(f).class else { continue };
-        let FuncKind::Closure(cl) = &**k else { continue };
-        if keep {
-            crate::gc::pin(Box::new(Value::from(f.clone())));
-        }
-        v.push(AccEnt {
-            ent: e as *const Ent as usize,
-            shape: e.shape,
-            idx: e.idx,
-            code: &*cl.code as *const crate::bytecode::FuncCode as usize,
-            fun: f.0.word(),
-            env: &cl.env as *const _ as usize,
-            realm: cl.realm,
-        });
     }
     v
+}
+
+pub unsafe fn ent_accessor(addr: usize, set: bool, keep: bool) -> Option<AccEnt> {
+    let e = &*(addr as *const Ent);
+    let want = if set { S_SETTER } else { G_GETTER };
+    if e.kind != want || e.depth == 0 || e.set == 0 || e.holder == 0 || e.shape == 0 || e.shape == STR_RECV {
+        return None;
+    }
+    let h = dat(&Obj(crate::objref::ObjRef::from_word(e.holder as u64)));
+    let p = h.props.val_at(e.idx as usize)?;
+    let acc = p.accessor_ref()?;
+    let f = (if set { acc.set.as_ref() } else { acc.get.as_ref() })?;
+    let Class::Function(k) = &dat(f).class else { return None };
+    let FuncKind::Closure(cl) = &**k else { return None };
+    if keep {
+        crate::gc::pin(Box::new(Value::from(f.clone())));
+    }
+    Some(AccEnt {
+        ent: addr,
+        shape: e.shape,
+        idx: e.idx,
+        code: &*cl.code as *const crate::bytecode::FuncCode as usize,
+        fun: f.0.word(),
+        env: &cl.env as *const _ as usize,
+        realm: cl.realm,
+    })
 }
 
 pub unsafe fn exec_get(vm: *mut Vm, recv: &Value, e: &Ent) -> Option<JsResult<Value>> {
@@ -1124,11 +1130,20 @@ thread_local! {
     static INST: Cell<*mut InstEnt> = const { Cell::new(std::ptr::null_mut()) };
 }
 
+pub const INST_ENTS: usize = INST_N;
+pub const INST_MUL: u64 = 0x9E37_79B9;
+pub const IE_SIZE: i32 = std::mem::size_of::<InstEnt>() as i32;
+pub const IE_T: i32 = std::mem::offset_of!(InstEnt, t) as i32;
+pub const IE_TSH: i32 = std::mem::offset_of!(InstEnt, tsh) as i32;
+pub const IE_P1: i32 = std::mem::offset_of!(InstEnt, p1) as i32;
+pub const IE_PIDX: i32 = std::mem::offset_of!(InstEnt, pidx) as i32;
+pub const IE_SET: i32 = std::mem::offset_of!(InstEnt, set) as i32;
+
 fn inst_table() -> *mut InstEnt {
     INST.with(|m| {
         if m.get().is_null() {
             let v: Vec<InstEnt> = (0..INST_N).map(|_| InstEnt { t: 0, tsh: 0, p1: 0, pidx: 0, set: 0 }).collect();
-            m.set(Box::into_raw(v.into_boxed_slice()) as *mut InstEnt);
+            m.set(crate::gc::pin_slice(v.into_boxed_slice()) as *mut InstEnt);
         }
         m.get()
     })
@@ -1136,7 +1151,7 @@ fn inst_table() -> *mut InstEnt {
 
 #[inline(always)]
 fn inst_slot(t: usize) -> usize {
-    (t >> 4).wrapping_mul(0x9E37_79B9) >> 7 & (INST_N - 1)
+    ((t >> 4) as u64).wrapping_mul(INST_MUL) as usize >> 7 & (INST_N - 1)
 }
 
 unsafe fn proto_walk(o: &Obj, want: usize) -> Option<bool> {
@@ -1191,6 +1206,7 @@ unsafe fn inst_fill(t: &Obj, hi: &PropKey, pk: &PropKey, orig: usize) {
 }
 
 pub unsafe fn instance_of(vm: *mut Vm, v: &Value, target: &Value) -> Option<bool> {
+    (*vm).inst = inst_table() as usize;
     let View::Obj(t) = target.view() else { return None };
     {
         let td = dat(t);

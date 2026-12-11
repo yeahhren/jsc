@@ -18,6 +18,7 @@ mod cmp;
 mod gbind;
 mod ic;
 mod poly;
+mod access;
 mod int;
 mod tni;
 mod hoist;
@@ -6368,6 +6369,12 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 self.materialize(n - 2);
                 self.materialize(n - 1);
                 self.emit_has(None, n - 2, None);
+            }
+            Op::InstanceOf if self.instanceof_on() => {
+                let n = self.stack.len();
+                self.materialize(n - 2);
+                self.materialize(n - 1);
+                self.emit_instanceof_inline(n);
             }
             Op::InstanceOf => {
                 let n = self.stack.len();
