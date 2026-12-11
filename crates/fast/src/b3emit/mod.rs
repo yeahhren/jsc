@@ -6145,9 +6145,13 @@ impl<'a, 'b> Emitter<'a, 'b> {
                         if let Some(v) = self.var_of[l] {
                             let x = match self.num_of(i) {
                                 Some(x) => x,
-                                None if self.spec => {
+                                None if self.spec && self.plan.num_class[l] => {
                                     let pcc = self.cur_pc;
                                     self.trust_num_operand(i, pcc)
+                                }
+                                None if self.spec => {
+                                    let pcc = self.cur_pc;
+                                    self.guard_num_operand(i, pcc)
                                 }
                                 None => self.trap_num_operand(i),
                             };
