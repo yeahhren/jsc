@@ -70,6 +70,7 @@ pub struct Policy {
     pub supports_atomic_memory_operations: bool,
     pub supports_floating_point_rounding: bool,
     pub supports_count_population: bool,
+    pub folds_implied_comparisons: bool,
     pub eliminates_common_subexpressions: bool,
     pub limits: crate::limits::LimitValues,
 }
@@ -102,6 +103,7 @@ impl Default for Policy {
             supports_atomic_memory_operations: false,
             supports_floating_point_rounding: true,
             supports_count_population: true,
+            folds_implied_comparisons: false,
             eliminates_common_subexpressions: true,
             limits: crate::limits::LimitValues::new(),
         }

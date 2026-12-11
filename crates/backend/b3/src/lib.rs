@@ -11,6 +11,7 @@ pub mod opcode;
 pub mod origin;
 pub mod phases;
 pub mod procedure;
+pub mod range_reductions;
 pub mod relocatable;
 pub mod ssa_calculator;
 pub mod stackmap;

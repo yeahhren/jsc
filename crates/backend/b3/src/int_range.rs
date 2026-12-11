@@ -1,6 +1,9 @@
 // Ported from JavaScriptCore b3/B3IntRange.h, B3IntRange.cpp, B3ComputeDivisionMagic.h, BSD-2-Clause and NCSA, Copyright Apple Inc., the V8 project authors and University of Illinois at Urbana-Champaign
 
+use crate::opcode::*;
+use crate::procedure::Procedure;
 use crate::types::Type;
+use crate::value::{TriState, ValueId};
 use std::fmt;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -211,6 +214,145 @@ impl IntRange {
     pub fn is_constant(&self) -> bool {
         self.min == self.max
     }
+    pub fn is_subset_of(&self, other: &IntRange) -> bool {
+        other.min <= self.min && self.max <= other.max
+    }
+}
+
+pub fn may_have_own_range(proc: &Procedure, value: ValueId) -> bool {
+    matches!(
+        proc.opcode(value),
+        BitAnd | SShr | ZShr | Shl | Add | Sub | Mul | SExt8 | SExt8To64 | SExt16 | SExt16To64 | SExt32 | ZExt32 | Trunc | Select | Load8Z | Load8S | Load16Z | Load16S
+    )
+}
+
+pub fn may_have_range(proc: &Procedure, value: ValueId) -> bool {
+    may_have_own_range(proc, value)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Signedness {
+    Signed,
+    Unsigned,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct IntegerInterval {
+    pub min: i128,
+    pub max: i128,
+}
+
+impl IntegerInterval {
+    pub fn overlaps(&self, other: &IntegerInterval) -> bool {
+        self.min <= other.max && other.min <= self.max
+    }
+}
+
+pub fn full_interval(ty: Type, signedness: Signedness) -> IntegerInterval {
+    let is_signed = signedness == Signedness::Signed;
+    match ty {
+        Type::Int32 if is_signed => IntegerInterval { min: i32::MIN as i128, max: i32::MAX as i128 },
+        Type::Int32 => IntegerInterval { min: 0, max: u32::MAX as i128 },
+        Type::Int64 if is_signed => IntegerInterval { min: i64::MIN as i128, max: i64::MAX as i128 },
+        Type::Int64 => IntegerInterval { min: 0, max: u64::MAX as i128 },
+        _ => unreachable!(),
+    }
+}
+
+pub fn range_for_value(proc: &Procedure, value: ValueId) -> IntRange {
+    crate::phases::reduce_strength::range_for(proc, value, proc.limit(crate::limits::Limit::MaxRangeAnalysisDepth) as u32)
+}
+
+fn unsigned_interval_for(proc: &Procedure, mut value: ValueId) -> IntegerInterval {
+    let top = full_interval(proc.ty(value), Signedness::Unsigned);
+    let mask = top.max as u64;
+    if proc.value(value).has_int() {
+        let bits = (proc.value(value).as_int() as u64) & mask;
+        return IntegerInterval { min: bits as i128, max: bits as i128 };
+    }
+    let mut displacement = 0u64;
+    if proc.opcode(value) == Add && proc.value(proc.child(value, 1)).has_int() {
+        displacement = proc.value(proc.child(value, 1)).as_int() as u64;
+        value = proc.child(value, 0);
+    }
+    if !may_have_range(proc, value) {
+        return top;
+    }
+    let range = range_for_value(proc, value);
+    let min = (range.min() as u64).wrapping_add(displacement) & mask;
+    let max = (range.max() as u64).wrapping_add(displacement) & mask;
+    if min > max {
+        return top;
+    }
+    IntegerInterval { min: min as i128, max: max as i128 }
+}
+
+pub fn interval_for(proc: &Procedure, value: ValueId, signedness: Signedness) -> IntegerInterval {
+    debug_assert!(proc.ty(value).is_int());
+    if signedness == Signedness::Unsigned {
+        return unsigned_interval_for(proc, value);
+    }
+    let range = range_for_value(proc, value);
+    IntegerInterval { min: range.min() as i128, max: range.max() as i128 }
+}
+
+fn evaluate_less_than(left: &IntegerInterval, right: &IntegerInterval) -> TriState {
+    if left.max < right.min {
+        return TriState::True;
+    }
+    if left.min >= right.max {
+        return TriState::False;
+    }
+    TriState::Indeterminate
+}
+
+fn invert(state: TriState) -> TriState {
+    match state {
+        TriState::True => TriState::False,
+        TriState::False => TriState::True,
+        TriState::Indeterminate => TriState::Indeterminate,
+    }
+}
+
+pub fn evaluate_comparison_of_intervals(opcode: Opcode, left: &IntegerInterval, right: &IntegerInterval) -> TriState {
+    match opcode {
+        Equal => {
+            if !left.overlaps(right) {
+                return TriState::False;
+            }
+            if left.min == left.max && left == right {
+                return TriState::True;
+            }
+            TriState::Indeterminate
+        }
+        NotEqual => invert(evaluate_comparison_of_intervals(Equal, left, right)),
+        LessThan | Below => evaluate_less_than(left, right),
+        GreaterThan | Above => evaluate_less_than(right, left),
+        LessEqual | BelowEqual => invert(evaluate_less_than(right, left)),
+        GreaterEqual | AboveEqual => invert(evaluate_less_than(left, right)),
+        _ => TriState::Indeterminate,
+    }
+}
+
+pub fn is_integer_comparison(opcode: Opcode) -> bool {
+    matches!(opcode, Equal | NotEqual | LessThan | GreaterThan | LessEqual | GreaterEqual | Below | BelowEqual | Above | AboveEqual)
+}
+
+pub fn evaluate_comparison(proc: &Procedure, comparison: ValueId) -> TriState {
+    let opcode = proc.opcode(comparison);
+    if !is_integer_comparison(opcode) {
+        return TriState::Indeterminate;
+    }
+    let left = proc.child(comparison, 0);
+    let right = proc.child(comparison, 1);
+    if !proc.ty(left).is_int() {
+        return TriState::Indeterminate;
+    }
+    if !may_have_range(proc, left) && !may_have_range(proc, right) {
+        return TriState::Indeterminate;
+    }
+    let signedness = if is_unsigned_relation(opcode) { Signedness::Unsigned } else { Signedness::Signed };
+    evaluate_comparison_of_intervals(opcode, &interval_for(proc, left, signedness), &interval_for(proc, right, signedness))
 }
 
 impl fmt::Display for IntRange {

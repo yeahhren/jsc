@@ -11,6 +11,7 @@ use crate::origin::Origin;
 use crate::phases::eliminate_dead_code;
 use crate::phases::pure_cse::PureCSE;
 use crate::procedure::Procedure;
+use crate::range_reductions::{find_range_reduction, RangeReductionKind};
 use crate::stackmap::ConstrainedValue;
 use crate::types::Type;
 use crate::value::*;
@@ -85,6 +86,25 @@ pub fn range_for(proc: &Procedure, value: ValueId, time_to_live: u32) -> IntRang
         SExt16 | SExt16To64 => return range(0).sext(16),
         SExt32 => return range(0).sext(32),
         ZExt32 => return range(0).zext32(),
+        Trunc => {
+            if proc.ty(v.child(0)) == Type::Int64 {
+                let r = range(0);
+                if r.is_subset_of(&IntRange::top(Type::Int32)) {
+                    return r;
+                }
+            }
+        }
+        Select => {
+            if v.ty().is_int() {
+                let when_true = range_for(proc, v.child(1), time_to_live - 1);
+                let when_false = range_for(proc, v.child(2), time_to_live - 1);
+                return IntRange::new(when_true.min().min(when_false.min()), when_true.max().max(when_false.max()));
+            }
+        }
+        Load8Z => return IntRange::new(0, u8::MAX as i64),
+        Load8S => return IntRange::new(i8::MIN as i64, i8::MAX as i64),
+        Load16Z => return IntRange::new(0, u16::MAX as i64),
+        Load16S => return IntRange::new(i16::MIN as i64, i16::MAX as i64),
         _ => {}
     }
     IntRange::top(v.ty())
@@ -367,6 +387,9 @@ impl<'a> ReduceStrength<'a> {
     }
 
     fn reduce_value_strength(&mut self) {
+        if self.try_reduce_with_ranges() {
+            return;
+        }
         let op = self.me().opcode();
         match op {
             Opaque => {
@@ -580,8 +603,14 @@ impl<'a> ReduceStrength<'a> {
             }
             Select => self.reduce_select(),
             Load8Z | Load8S | Load16Z | Load16S | Load | Store8 | Store16 | Store => self.reduce_memory(),
+            MemoryMove => self.reduce_memory_move(),
+            MemoryFill8 | MemoryFill16 | MemoryFill32 | MemoryFill64 | MemoryFill128 => self.reduce_memory_fill(),
+            CCall => self.reduce_ccall(),
             Equal => {
                 self.handle_commutativity();
+                if self.try_fold_sign_comparison() {
+                    return;
+                }
                 if self.returns_bool(self.c(0)) && self.cv(1).is_int32(0) {
                     let c0 = self.c(0);
                     let one = self.insert_const32(1);
@@ -600,6 +629,9 @@ impl<'a> ReduceStrength<'a> {
             }
             NotEqual => {
                 self.handle_commutativity();
+                if self.try_fold_sign_comparison() {
+                    return;
+                }
                 if self.returns_bool(self.c(0)) {
                     if self.cv(1).is_int32(0) {
                         let c0 = self.c(0);
@@ -618,18 +650,7 @@ impl<'a> ReduceStrength<'a> {
                 let v = self.proc.add_bool_constant(origin, state);
                 self.replace_with_new_value(v);
             }
-            LessThan | GreaterThan | LessEqual | GreaterEqual | Above | Below | AboveEqual | BelowEqual => {
-                let (opcode, a, b) = self.canonicalize_comparison();
-                let state = const_compare(opcode, self.proc.value(a), self.proc.value(b));
-                let origin = self.origin();
-                if let Some(v) = self.proc.add_bool_constant(origin, state) {
-                    self.replace_with_new_value(Some(v));
-                    return;
-                }
-                if opcode != op {
-                    self.replace_with_new(opcode, &[a, b]);
-                }
-            }
+            LessThan | GreaterThan | LessEqual | GreaterEqual | Above | Below | AboveEqual | BelowEqual => self.reduce_relational_comparison(),
             EqualOrUnordered => {
                 self.handle_commutativity();
                 let nan = |v: &Value| (v.has_double() && v.as_double().is_nan()) || (v.has_float() && v.as_float().is_nan());
@@ -1163,7 +1184,189 @@ impl<'a> ReduceStrength<'a> {
             self.replace_with_new(BitXor, &[and, ones]);
             return;
         }
-        self.handle_bit_and_distributivity();
+        if self.handle_bit_and_distributivity() {
+            return;
+        }
+        self.handle_rotate_from_shift_xor_or();
+    }
+
+    fn handle_rotate_from_shift_xor_or(&mut self) -> bool {
+        debug_assert!(matches!(self.me().opcode(), BitOr | BitXor));
+        let width: u32 = match self.ty() {
+            Type::Int32 => 32,
+            Type::Int64 => 64,
+            _ => return false,
+        };
+        let try_match = |this: &mut Self, shl: ValueId, shr: ValueId| -> bool {
+            let proc = &*this.proc;
+            if proc.opcode(shl) != Shl || proc.opcode(shr) != ZShr {
+                return false;
+            }
+            if proc.child(shl, 0) != proc.child(shr, 0) {
+                return false;
+            }
+            let (a, b) = (proc.value(proc.child(shl, 1)), proc.value(proc.child(shr, 1)));
+            if !a.has_int32() || !b.has_int32() {
+                return false;
+            }
+            let n = (a.as_int32() as u32) & (width - 1);
+            let m = (b.as_int32() as u32) & (width - 1);
+            if n == 0 || n + m != width {
+                return false;
+            }
+            let source = proc.child(shl, 0);
+            let amount = this.insert_const32(m as i32);
+            this.replace_with_new(RotR, &[source, amount]);
+            true
+        };
+        let (c0, c1) = (self.c(0), self.c(1));
+        if try_match(self, c0, c1) {
+            return true;
+        }
+        try_match(self, c1, c0)
+    }
+
+    fn try_reduce_with_ranges(&mut self) -> bool {
+        if !self.proc.policy().reduces_with_ranges {
+            return false;
+        }
+        let reduction = find_range_reduction(self.proc, self.value);
+        match reduction.kind {
+            RangeReductionKind::None => false,
+            RangeReductionKind::Constant => {
+                let me = self.value;
+                let constant = self.proc.add_int_constant_like(me, reduction.constant);
+                self.replace_with_new_value(Some(constant));
+                true
+            }
+            RangeReductionKind::Value => {
+                self.replace_with_identity(reduction.value.unwrap());
+                true
+            }
+            RangeReductionKind::ZeroExtension => {
+                self.replace_with_new(ZExt32, &[reduction.value.unwrap()]);
+                true
+            }
+            RangeReductionKind::Comparison => {
+                self.replace_with_new(reduction.opcode, &[reduction.value.unwrap(), reduction.right.unwrap()]);
+                true
+            }
+            RangeReductionKind::ComparisonWithConstant => {
+                let constant = self.insert_const32(reduction.constant as i32);
+                self.replace_with_new(reduction.opcode, &[reduction.value.unwrap(), constant]);
+                true
+            }
+        }
+    }
+
+    fn try_fold_sign_comparison(&mut self) -> bool {
+        if !self.proc.policy().folds_implied_comparisons {
+            return false;
+        }
+        let is_sign_test = |proc: &Procedure, value: ValueId| -> bool {
+            matches!(proc.opcode(value), LessThan | GreaterEqual) && proc.value(proc.child(value, 0)).is_integer() && proc.value(proc.child(value, 1)).is_int(0)
+        };
+        let (left, right) = (self.c(0), self.c(1));
+        if !is_sign_test(self.proc, left) || !is_sign_test(self.proc, right) || self.proc.ty(self.proc.child(left, 0)) != self.proc.ty(self.proc.child(right, 0)) {
+            return false;
+        }
+        let is_true_for_different_signs = (self.me().opcode() == NotEqual) == (self.op_of(left) == self.op_of(right));
+        let (a, b) = (self.proc.child(left, 0), self.proc.child(right, 0));
+        let difference = self.insert(BitXor, &[a, b]);
+        let zero = self.insert_int_constant_like(difference, 0);
+        self.replace_with_new(if is_true_for_different_signs { LessThan } else { GreaterEqual }, &[difference, zero]);
+        true
+    }
+
+    fn try_fold_comparison_to_equality(&mut self, opcode: Opcode, left: ValueId, right: ValueId) -> bool {
+        match opcode {
+            BelowEqual if self.proc.value(right).is_int(0) => {
+                self.replace_with_new(Equal, &[left, right]);
+                true
+            }
+            Below if self.proc.value(right).is_int(1) => {
+                let zero = self.insert_int_constant_like(right, 0);
+                self.replace_with_new(Equal, &[left, zero]);
+                true
+            }
+            AboveEqual if self.proc.value(right).is_int(1) => {
+                let zero = self.insert_int_constant_like(right, 0);
+                self.replace_with_new(NotEqual, &[left, zero]);
+                true
+            }
+            Above if self.proc.value(right).is_int(0) => {
+                self.replace_with_new(NotEqual, &[left, right]);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn reduce_relational_comparison(&mut self) {
+        let op = self.me().opcode();
+        let (opcode, a, b) = self.canonicalize_comparison();
+        let state = const_compare(opcode, self.proc.value(a), self.proc.value(b));
+        let origin = self.origin();
+        if let Some(v) = self.proc.add_bool_constant(origin, state) {
+            self.replace_with_new_value(Some(v));
+            return;
+        }
+        if opcode != op {
+            if !self.try_fold_comparison_to_equality(opcode, a, b) {
+                self.replace_with_new(opcode, &[a, b]);
+            }
+            return;
+        }
+        let (c0, c1) = (self.c(0), self.c(1));
+        if self.try_fold_comparison_to_equality(op, c0, c1) {
+            return;
+        }
+        if self.cv(0).is_integer() && c0 == c1 {
+            let state = match op {
+                LessThan | GreaterThan | Above | Below => TriState::False,
+                _ => TriState::True,
+            };
+            let v = self.proc.add_bool_constant(origin, state);
+            self.replace_with_new_value(v);
+            return;
+        }
+        if self.cv(1).has_int() && self.op_of(c0) == SShr && self.gcv(0, 1).has_int32() && matches!(op, Above | Below | AboveEqual | BelowEqual) {
+            let shift_amount = self.gcv(0, 1).as_int32() as u32;
+            let bits: u32 = if self.cv(1).has_int32() { 32 } else { 64 };
+            let mask: u64 = if bits == 32 { u32::MAX as u64 } else { u64::MAX };
+            let mut constant = (self.cv(1).as_int() as u64) & mask;
+            let mut opcode = op;
+            if opcode == AboveEqual {
+                if constant == 0 {
+                    return;
+                }
+                constant -= 1;
+                opcode = Above;
+            } else if opcode == BelowEqual {
+                if constant == mask {
+                    return;
+                }
+                constant += 1;
+                opcode = Below;
+            }
+            if constant == 0 {
+                return;
+            }
+            let bit = 63 - constant.leading_zeros();
+            let remaining = bits - 1 - bit;
+            if shift_amount >= remaining {
+                return;
+            }
+            let mut shifted_constant = (constant << shift_amount) & mask;
+            if opcode == Above {
+                shifted_constant |= (1u64 << shift_amount) - 1;
+            }
+            let like = self.c(1);
+            let new_constant = self.proc.add_int_constant_like(like, shifted_constant as i64);
+            self.insertion_set.insert_value(self.index, new_constant);
+            let source = self.gc(0, 0);
+            self.replace_with_new(opcode, &[source, new_constant]);
+        }
     }
 
     fn reduce_bit_xor(&mut self) {
@@ -1200,7 +1403,10 @@ impl<'a> ReduceStrength<'a> {
             self.replace_with_identity(c0);
             return;
         }
-        self.handle_bit_and_distributivity();
+        if self.handle_bit_and_distributivity() {
+            return;
+        }
+        self.handle_rotate_from_shift_xor_or();
     }
 
     fn reduce_shl(&mut self) {
@@ -1413,7 +1619,7 @@ impl<'a> ReduceStrength<'a> {
             }
         }
         let offset = self.me().memory().unwrap().offset;
-        if offset != 0 {
+        if offset != 0 && !self.me().traps() {
             if let Some(k) = const_add_i32(self.proc.value(address), offset) {
                 let new_address = self.konst(Some(k)).unwrap();
                 self.insertion_set.insert_value(self.index, new_address);
@@ -1422,6 +1628,149 @@ impl<'a> ReduceStrength<'a> {
                 self.changed = true;
             }
         }
+        if self.me().opcode() == Store {
+            let stored = self.cv(0);
+            let origin = stored.origin;
+            let bits = if stored.has_float() {
+                Some((Type::Int32, stored.as_float().to_bits() as i32 as i64))
+            } else if stored.has_double() {
+                Some((Type::Int64, stored.as_double().to_bits() as i64))
+            } else {
+                None
+            };
+            if let Some((ty, bits)) = bits {
+                let constant = self.insertion_set.insert_int_constant(self.proc, self.index, origin, ty, bits);
+                self.set_child(0, constant);
+                self.changed = true;
+            }
+        }
+    }
+
+    fn bulk_ranges(&self) -> (crate::heap::HeapRange, crate::heap::HeapRange, bool) {
+        match &self.me().data {
+            ValueData::BulkMemory { read_range, write_range, is_gc_safe } => (*read_range, *write_range, *is_gc_safe),
+            _ => unreachable!(),
+        }
+    }
+
+    fn reduce_memory_move(&mut self) {
+        if !self.cv(2).has_int() {
+            return;
+        }
+        let (read_range, write_range, is_gc_safe) = self.bulk_ranges();
+        let mut count = self.cv(2).as_int() as u64;
+        const THRESHOLD: u64 = 128;
+        if count > THRESHOLD {
+            return;
+        }
+        if is_gc_safe {
+            assert!(count % 8 == 0);
+        }
+        let origin = self.origin();
+        let (destination, source) = (self.c(0), self.c(1));
+        let mut offset: i32 = 0;
+        let mut loads: Vec<ValueId> = Vec::new();
+        let mut emit = |this: &mut Self, kind: Opcode, ty: Type, size: u64, count: &mut u64, offset: &mut i32| {
+            while *count >= size {
+                let load = this.proc.add_load(kind, ty, origin, source, *offset, read_range);
+                this.insertion_set.insert_value(this.index, load);
+                loads.push(load);
+                *offset += size as i32;
+                *count -= size;
+            }
+        };
+        if count >= 16 && crate::phases::lower_macros_after_optimizations::uses_simd(self.proc) {
+            emit(self, Load, Type::V128, 16, &mut count, &mut offset);
+        }
+        emit(self, Load, Type::Int64, 8, &mut count, &mut offset);
+        emit(self, Load, Type::Int32, 4, &mut count, &mut offset);
+        emit(self, Load16Z, Type::Int32, 2, &mut count, &mut offset);
+        emit(self, Load8Z, Type::Int32, 1, &mut count, &mut offset);
+        for load in loads {
+            let (width, load_offset) = {
+                let m = self.proc.value(load).memory().unwrap();
+                (m.access_width, m.offset)
+            };
+            let kind = match width {
+                crate::types::Width::W16 => Store16,
+                crate::types::Width::W8 => Store8,
+                _ => Store,
+            };
+            let store = self.proc.add_store(kind, origin, load, destination, load_offset, write_range);
+            self.insertion_set.insert_value(self.index, store);
+        }
+        self.proc.replace_with_nop(self.value);
+        self.changed = true;
+    }
+
+    fn reduce_memory_fill(&mut self) {
+        use crate::phases::lower_macros_after_optimizations::{splat_fill_pattern, widest_fill_store_width};
+        use crate::types::{width_for_bytes, Bank, Width};
+        if !self.cv(2).has_int() {
+            return;
+        }
+        let (_, write_range, _) = self.bulk_ranges();
+        let element_size = memory_fill_width(self.me().opcode()).bytes() as u64;
+        let count = self.cv(2).as_int() as u64;
+        const THRESHOLD: u64 = 128;
+        if count > THRESHOLD / element_size {
+            return;
+        }
+        let byte_count = (count * element_size) as i32;
+        if byte_count != 0 {
+            let floor = 1u32 << (31 - (byte_count as u32).leading_zeros());
+            let store_width = widest_fill_store_width(self.proc, self.value).min(width_for_bytes(floor));
+            let store_size = store_width.bytes() as i32;
+            let index = self.index;
+            let me = self.value;
+            let insertion_set = &mut self.insertion_set;
+            let pattern = splat_fill_pattern(self.proc, me, store_width, &mut |_proc, v| {
+                insertion_set.insert_value(index, v);
+            });
+            let store = store_opcode(if store_width == Width::W128 { Bank::FP } else { Bank::GP }, store_width);
+            let origin = self.origin();
+            let destination = self.c(0);
+            let mut offset = 0;
+            while offset + store_size <= byte_count {
+                let s = self.proc.add_store(store, origin, pattern, destination, offset, write_range);
+                self.insertion_set.insert_value(self.index, s);
+                offset += store_size;
+            }
+            if offset < byte_count {
+                let s = self.proc.add_store(store, origin, pattern, destination, byte_count - store_size, write_range);
+                self.insertion_set.insert_value(self.index, s);
+            }
+        }
+        self.proc.replace_with_nop(self.value);
+        self.changed = true;
+    }
+
+    fn reduce_ccall(&mut self) {
+        use crate::relocatable::{RuntimeFunction, RUNTIME_FUNCTION_SPACE};
+        if self.ty() != Type::Double || self.me().num_children() != 3 {
+            return;
+        }
+        let callee = self.c(0);
+        let callee_value = self.proc.value(callee);
+        let is_fmod = match callee_value.opcode() {
+            Relocatable => {
+                let (symbol, addend) = callee_value.relocation();
+                symbol.space == RUNTIME_FUNCTION_SPACE && symbol.index == RuntimeFunction::FmodDouble as u32 && addend == 0
+            }
+            _ => callee_value.has_int_ptr()
+                && self
+                    .proc
+                    .policy()
+                    .addressing
+                    .runtime_functions
+                    .as_ref()
+                    .is_some_and(|f| f.address_of(RuntimeFunction::FmodDouble) as i64 == callee_value.as_int_ptr()),
+        };
+        if !is_fmod || self.proc.ty(self.c(1)) != Type::Double || self.proc.ty(self.c(2)) != Type::Double {
+            return;
+        }
+        let k = const_mod(self.cv(1), self.cv(2));
+        self.replace_with_konst(k);
     }
 
     fn reduce_check(&mut self) {
