@@ -1,4 +1,9 @@
 pub mod allocate_registers_and_stack_and_generate_code;
+pub mod allocate_stack_by_graph_coloring;
+pub mod generate;
+pub mod lower_stack_args;
+pub mod optimize_block_order;
+pub mod stack_allocation;
 pub mod arg;
 pub mod basic_block;
 pub mod ccall_special;

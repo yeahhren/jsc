@@ -552,6 +552,19 @@ impl Code {
         }
     }
 
+    pub fn set_generate_and_allocate_registers(
+        &mut self,
+        g: Box<crate::allocate_registers_and_stack_and_generate_code::GenerateAndAllocateRegisters>,
+    ) {
+        self.generate_and_allocate_registers = Some(g);
+    }
+
+    pub fn take_generate_and_allocate_registers(
+        &mut self,
+    ) -> Option<Box<crate::allocate_registers_and_stack_and_generate_code::GenerateAndAllocateRegisters>> {
+        self.generate_and_allocate_registers.take()
+    }
+
     pub fn set_last_phase_name(&mut self, name: &'static str) {
         self.last_phase_name = name;
     }
