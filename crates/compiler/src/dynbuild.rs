@@ -166,12 +166,61 @@ pub fn native_object(root: &Rc<FuncCode>, image: &[u8], inline_targets: &[Vec<us
     overture_base::progress::phase("codegen", "functions", jobs.len() as u64);
     let mut b3obj = crate::obj::Object::default();
     let results: Vec<JobDone> = if b3 {
-        let mut res = Vec::with_capacity(jobs.len());
-        for job in &jobs {
-            let pred = preds[job.i].clone().map(Rc::new);
-            let ok = b3_job(&all[job.i], job, &inline_targets[job.i], pred, have_shapes, &mut b3obj)?;
+        let done: Vec<B3Done> = if par {
+            let image: &'static [u8] = Box::leak(image.to_vec().into_boxed_slice());
+            let next = std::sync::atomic::AtomicUsize::new(0);
+            let workers = rayon::current_num_threads().max(1).min(jobs.len().max(1));
+            let (jobs_r, preds_r, next_r) = (&jobs, &preds, &next);
+            let outs: Vec<Result<Vec<(usize, B3Done)>>> = std::thread::scope(|s| {
+                let hs: Vec<_> = (0..workers)
+                    .map(|_| {
+                        std::thread::Builder::new().stack_size(64 << 20).spawn_scoped(s, move || -> Result<Vec<(usize, B3Done)>> {
+                            let root = overture_engine::image::decode(image).map_err(|e| anyhow!(e))?;
+                            let codes = overture_engine::aot::flatten(&root);
+                            let _memo = crate::fast::plan::CaptureMemo::enter();
+                            let mut out = Vec::new();
+                            loop {
+                                let k = next_r.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                let Some(job) = jobs_r.get(k) else { break };
+                                let code = codes.get(job.i).ok_or_else(|| anyhow!("image function {} missing", job.i))?;
+                                let pred = preds_r[job.i].clone().map(Rc::new);
+                                out.push((k, b3_job(code, job, &inline_targets[job.i], pred, have_shapes)?));
+                                overture_base::progress::advance(1);
+                            }
+                            Ok(out)
+                        })
+                    })
+                    .collect::<std::io::Result<Vec<_>>>()
+                    .map(|v| v.into_iter().map(|h| h.join().unwrap_or_else(|_| Err(anyhow!("codegen thread panicked")))).collect())
+                    .unwrap_or_else(|e| vec![Err(anyhow!("cannot start codegen thread: {e}"))]);
+                hs
+            });
+            let mut all_out: Vec<Option<B3Done>> = (0..jobs.len()).map(|_| None).collect();
+            for o in outs {
+                for (k, d) in o? {
+                    all_out[k] = Some(d);
+                }
+            }
+            all_out.into_iter().map(|d| d.ok_or_else(|| anyhow!("codegen job lost"))).collect::<Result<_>>()?
+        } else {
+            let mut v = Vec::with_capacity(jobs.len());
+            for job in &jobs {
+                let pred = preds[job.i].clone().map(Rc::new);
+                v.push(b3_job(&all[job.i], job, &inline_targets[job.i], pred, have_shapes)?);
+                overture_base::progress::advance(1);
+            }
+            v
+        };
+        let mut res = Vec::with_capacity(done.len());
+        for (ok, funcs) in done {
+            for (name, fid, code) in funcs {
+                if crate::fast::pcmap::enabled() {
+                    let rows = code.rows.iter().map(|(off, pc)| overture_engine::stackmap::Row { off: *off, pc: *pc }).collect();
+                    crate::fast::pcmap::record(fid, crate::fast::pcmap::Unit { size: code.bytes.len(), rows });
+                }
+                b3obj.add_b3(&name, code);
+            }
             res.push(JobDone { ok, compiled: Vec::new() });
-            overture_base::progress::advance(1);
         }
         res
     } else if par {
@@ -483,7 +532,10 @@ pub fn native_object(root: &Rc<FuncCode>, image: &[u8], inline_targets: &[Vec<us
     Ok((main, extra))
 }
 
-fn b3_job(code: &FuncCode, job: &Job, targets: &[usize], pred: Option<Rc<crate::fast::predict::FnPred>>, have_shapes: bool, obj: &mut crate::obj::Object) -> Result<[bool; 3]> {
+type B3Done = ([bool; 3], Vec<(String, cranelift_module::FuncId, crate::fast::b3emit::backend::ObjCode)>);
+
+fn b3_job(code: &FuncCode, job: &Job, targets: &[usize], pred: Option<Rc<crate::fast::predict::FnPred>>, have_shapes: bool) -> Result<B3Done> {
+    let mut out = Vec::new();
     use crate::fast::b3emit::backend::Target;
     use crate::fast::b3emit::define as b3;
     let i = job.i;
@@ -507,11 +559,7 @@ fn b3_job(code: &FuncCode, job: &Job, targets: &[usize], pred: Option<Rc<crate::
     let mut emit = |fname: String, fid: cranelift_module::FuncId, built: b3::Built| -> Result<bool> {
         let ok = built.ok;
         let code = b3::compile_object(built)?;
-        if crate::fast::pcmap::enabled() {
-            let rows = code.rows.iter().map(|(off, pc)| overture_engine::stackmap::Row { off: *off, pc: *pc }).collect();
-            crate::fast::pcmap::record(fid, crate::fast::pcmap::Unit { size: code.bytes.len(), rows });
-        }
-        obj.add_b3(&fname, code);
+        out.push((fname, fid, code));
         Ok(ok)
     };
     let fast = match b3::define(Target::Object, code, Some(&sites), &targets, b3::Mode::Fast)? {
@@ -543,7 +591,8 @@ fn b3_job(code: &FuncCode, job: &Job, targets: &[usize], pred: Option<Rc<crate::
             }
         };
     }
-    Ok([fast, pure, num])
+    drop(emit);
+    Ok(([fast, pure, num], out))
 }
 
 type Compiled = (cranelift_module::FuncId, Vec<u8>, Vec<cranelift_module::ModuleReloc>, Option<crate::fast::pcmap::Unit>);

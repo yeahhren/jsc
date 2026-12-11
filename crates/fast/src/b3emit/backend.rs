@@ -8,6 +8,7 @@ use overture_air::masm_impl::label_from_air;
 use overture_air::reg::{RegisterAtOffsetList, FRAME_POINTER_REGISTER, STACK_POINTER_REGISTER};
 use overture_assembler::executable::ExecutableMemory;
 use overture_assembler::link_buffer::{LinkBuffer, LinkableMacroAssembler};
+use overture_assembler::relocation::ObjectRelocationKind;
 use overture_b3::insertion_set::InsertionSet;
 use overture_b3::procedure::Policy;
 use overture_b3::relocatable::{RelocationLowering, RuntimeFunction, RUNTIME_FUNCTION_SPACE};
@@ -274,8 +275,8 @@ impl Session {
         let pcs = self.syms.lock().map(|s| s.pcs.clone()).unwrap_or_default();
         let rows: Vec<(u32, u32)> = pcs.iter().map(|(l, pc)| (off(*l), *pc)).collect();
         let rc = lb.finalize_object();
-        for r in &rc.relocations {
-            relocs.push(ObjReloc { offset: r.offset, target: RelocTarget::Name(r.symbol.0), addend: r.addend });
+        if !rc.relocations.is_empty() {
+            return Err(anyhow!("unexpected assembler relocations in b3 output"));
         }
         let mut bytes = rc.bytes;
         for r in relocs.iter() {
@@ -284,7 +285,13 @@ impl Session {
                 bytes[o..o + 8].copy_from_slice(&0u64.to_le_bytes());
             }
         }
-        let local_abs = rc.local_fixups.iter().map(|f| (f.offset, f.target_offset)).collect();
+        let mut local_abs = Vec::with_capacity(rc.local_fixups.len());
+        for f in &rc.local_fixups {
+            match f.kind {
+                ObjectRelocationKind::X86Abs64 | ObjectRelocationKind::Abs64 => local_abs.push((f.offset, f.target_offset)),
+                k => return Err(anyhow!("unsupported local fixup {k:?} in b3 output")),
+            }
+        }
         let names = self.syms.lock().map(|s| s.names.clone()).unwrap_or_default();
         Ok(ObjCode { bytes, relocs, local_abs, data: shared.data, names, frame, rows })
     }
