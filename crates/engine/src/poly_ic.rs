@@ -797,6 +797,7 @@ unsafe fn slow_set(vm: *mut Vm, t: &mut Site, recv: &Value, v: &Value, strict: b
 }
 
 pub unsafe fn get_key(vm: *mut Vm, recv: &Value, key: &PropKey, word: Option<&JsStr>) -> Option<JsResult<Value>> {
+    (*vm).words = word_table() as usize;
     let sh = recv_shape(recv);
     if sh == 0 {
         return None;
@@ -860,14 +861,20 @@ pub unsafe fn set_key(vm: *mut Vm, recv: &Value, key: &PropKey, word: Option<&Js
     exec_set(vm, recv, v, &e)
 }
 
-struct WordEnt {
+#[repr(C)]
+pub struct WordEnt {
     op: u8,
     kw: u64,
     key: Option<JsStr>,
     e: Ent,
 }
 
-const WORD_BITS: u32 = 10;
+pub const WORD_BITS: u32 = 10;
+pub const WE_SIZE: i32 = std::mem::size_of::<WordEnt>() as i32;
+pub const WE_OP: i32 = std::mem::offset_of!(WordEnt, op) as i32;
+pub const WE_KW: i32 = std::mem::offset_of!(WordEnt, kw) as i32;
+pub const WE_E: i32 = std::mem::offset_of!(WordEnt, e) as i32;
+pub const WORD_MUL: u64 = 0x9E37_79B9_7F4A_7C15;
 
 thread_local! {
     static WORDS: Cell<*mut WordEnt> = const { Cell::new(std::ptr::null_mut()) };
@@ -889,7 +896,7 @@ fn word_table() -> *mut WordEnt {
 #[inline(always)]
 fn word_index(op: Op, shape: usize, kw: u64) -> usize {
     let x = (shape as u64 >> 3) ^ (kw >> 3).rotate_left(23) ^ ((op as u64) << 9);
-    (x.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> (64 - WORD_BITS)) as usize
+    (x.wrapping_mul(WORD_MUL) >> (64 - WORD_BITS)) as usize
 }
 
 unsafe fn word_put(op: Op, k: &JsStr, e: &Ent) {
@@ -903,6 +910,7 @@ unsafe fn word_put(op: Op, k: &JsStr, e: &Ent) {
         m.key = Some(k.clone());
     }
     m.e = *e;
+    m.e.set = 0;
 }
 
 #[inline]

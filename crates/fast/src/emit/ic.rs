@@ -1841,8 +1841,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.b.append_block_param(join, types::F64);
         }
         let o = if borrowed.is_some() { self.guard_plain_memo(&l, ab, slow) } else { self.guard_plain(&l, ab, slow) };
-        if !self.forin_vars.is_empty() && matches!(self.stack[n - 1], Opd::Mem) {
-            self.forin_get(&l, o, n, a, slow, join, wn);
+        if matches!(self.stack[n - 1], Opd::Mem) {
+            self.str_get(&l, o, n, a, slow, join, wn);
         }
         let key = self.num_key(n - 1, slow);
         let (ii, ep) = self.elem_idx(&l, o, key, slow);
@@ -1940,36 +1940,88 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.ins().jump(cont, &[]);
     }
 
-    fn forin_get(&mut self, l: &Layout, o: Value, n: usize, a: Value, slow: ir::Block, join: ir::Block, wn: bool) {
+    fn word_slot(&mut self, l: &Layout, o: Value, kw: Value, sh: Value, op: u8, kind: u8, miss: ir::Block) -> Value {
+        use overture_engine::poly_ic::*;
+        let words = self.b.ins().load(types::I64, TRUSTED, self.vm, overture_engine::fast::VM_WORDS);
+        let w1 = self.blk();
+        self.b.ins().brif(words, w1, &[], miss, &[]);
+        self.b.switch_to_block(w1);
+        let s3 = self.b.ins().ushr_imm(sh, 3);
+        let k3 = self.b.ins().ushr_imm(kw, 3);
+        let kr = self.b.ins().rotl_imm(k3, 23);
+        let x = self.b.ins().bxor(s3, kr);
+        let x = self.b.ins().bxor_imm(x, (op as i64) << 9);
+        let h = self.b.ins().imul_imm(x, WORD_MUL as i64);
+        let ix = self.b.ins().ushr_imm(h, (64 - WORD_BITS) as i64);
+        let off = self.b.ins().imul_imm(ix, WE_SIZE as i64);
+        let m = self.b.ins().iadd(words, off);
+        let mop = self.b.ins().load(types::I8, TRUSTED, m, WE_OP);
+        let okop = self.b.ins().icmp_imm(IntCC::Equal, mop, op as i64 + 1);
+        let mkw = self.b.ins().load(types::I64, TRUSTED, m, WE_KW);
+        let okkw = self.b.ins().icmp(IntCC::Equal, mkw, kw);
+        let msh = self.b.ins().load(types::I64, TRUSTED, m, WE_E + ENT_SHAPE);
+        let oksh = self.b.ins().icmp(IntCC::Equal, msh, sh);
+        let mdp = self.b.ins().load(types::I8, TRUSTED, m, WE_E + ENT_DEPTH);
+        let okdp = self.b.ins().icmp_imm(IntCC::Equal, mdp, 0);
+        let mkd = self.b.ins().load(types::I8, TRUSTED, m, WE_E + ENT_KIND);
+        let okkd = self.b.ins().icmp_imm(IntCC::Equal, mkd, kind as i64);
+        let a1 = self.b.ins().band(okop, okkw);
+        let a2 = self.b.ins().band(oksh, okdp);
+        let a3 = self.b.ins().band(a1, a2);
+        let all = self.b.ins().band(a3, okkd);
+        let w2 = self.blk();
+        self.br(all, w2, miss);
+        self.b.switch_to_block(w2);
+        let mix = self.b.ins().load(types::I32, TRUSTED, m, WE_E + ENT_IDX);
+        let mix = self.b.ins().uextend(types::I64, mix);
+        let vp = self.b.ins().load(types::I64, TRUSTED, o, l.vals_ptr as i32);
+        let off = self.b.ins().imul_imm(mix, l.prop_size as i64);
+        self.b.ins().iadd(vp, off)
+    }
+
+    fn str_get(&mut self, l: &Layout, o: Value, n: usize, a: Value, slow: ir::Block, join: ir::Block, wn: bool) {
         use overture_engine::fast::VM_FORIN_HINT;
         let vm = self.vm;
         let k = self.pos(n - 1);
         let hb = self.blk();
         let nb = self.blk();
-        let c1 = self.blk();
-        let c2 = self.blk();
         let rd = self.blk();
+        let wb = self.blk();
+        self.b.append_block_param(rd, types::I64);
         let isstr = self.tag_eq(k, 5);
         self.br(isstr, hb, nb);
         self.b.switch_to_block(hb);
         let kw = self.load_word(k);
-        let hk = self.b.ins().load(types::I64, TRUSTED, vm, VM_FORIN_HINT + 8);
-        let keq = self.b.ins().icmp(IntCC::Equal, kw, hk);
-        self.br(keq, c1, slow);
-        self.b.switch_to_block(c1);
-        let hs = self.b.ins().load(types::I64, TRUSTED, vm, VM_FORIN_HINT);
         let sh = self.load_shape(o, l);
-        let seq = self.b.ins().icmp(IntCC::Equal, sh, hs);
-        self.br(seq, c2, slow);
-        self.b.switch_to_block(c2);
-        let ix = self.b.ins().load(types::I64, TRUSTED, vm, VM_FORIN_HINT + 16);
-        let vp = self.b.ins().load(types::I64, TRUSTED, o, l.vals_ptr as i32);
-        let off = self.b.ins().imul_imm(ix, l.prop_size as i64);
-        let slot = self.b.ins().iadd(vp, off);
+        if self.forin_vars.is_empty() {
+            self.b.ins().jump(wb, &[]);
+        } else {
+            let c1 = self.blk();
+            let c2 = self.blk();
+            let hk = self.b.ins().load(types::I64, TRUSTED, vm, VM_FORIN_HINT + 8);
+            let keq = self.b.ins().icmp(IntCC::Equal, kw, hk);
+            self.br(keq, c1, wb);
+            self.b.switch_to_block(c1);
+            let hs = self.b.ins().load(types::I64, TRUSTED, vm, VM_FORIN_HINT);
+            let seq = self.b.ins().icmp(IntCC::Equal, sh, hs);
+            self.br(seq, c2, wb);
+            self.b.switch_to_block(c2);
+            let ix = self.b.ins().load(types::I64, TRUSTED, vm, VM_FORIN_HINT + 16);
+            let vp = self.b.ins().load(types::I64, TRUSTED, o, l.vals_ptr as i32);
+            let off = self.b.ins().imul_imm(ix, l.prop_size as i64);
+            let fslot = self.b.ins().iadd(vp, off);
+            self.b.ins().jump(rd, &[fslot.into()]);
+        }
+        self.b.switch_to_block(wb);
+        let wslot = self.word_slot(l, o, kw, sh, overture_engine::poly_ic::Op::Get as u8, overture_engine::poly_ic::G_DATA, slow);
+        self.b.ins().jump(rd, &[wslot.into()]);
+        self.b.switch_to_block(rd);
+        let slot = self.b.block_params(rd)[0];
         let vt = self.load_tag(slot);
         let ok = self.value_ok(vt, slot);
-        self.br(ok, rd, slow);
-        self.b.switch_to_block(rd);
+        let rd2 = self.blk();
+        self.br(ok, rd2, slow);
+        self.b.switch_to_block(rd2);
         if wn {
             let x = self.load_num_checked(slot, slow);
             self.drop_at(k);
@@ -1981,6 +2033,39 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.b.ins().store(TRUSTED, w0, a, 0);
             self.b.ins().jump(join, &[]);
         }
+        self.b.switch_to_block(nb);
+    }
+
+    fn str_set(&mut self, l: &Layout, o: Value, n: usize, a: Value, ab: Value, stmt: bool, owned: bool, slow: ir::Block, join: ir::Block) {
+        let k = self.pos(n - 2);
+        let v = self.pos(n - 1);
+        let hb = self.blk();
+        let nb = self.blk();
+        let isstr = self.tag_eq(k, 5);
+        self.br(isstr, hb, nb);
+        self.b.switch_to_block(hb);
+        let kw = self.load_word(k);
+        let sh = self.load_shape(o, l);
+        let slot = self.word_slot(l, o, kw, sh, overture_engine::poly_ic::Op::Set as u8, overture_engine::poly_ic::S_DATA, slow);
+        let vt = self.load_tag(slot);
+        let isdata = self.b.ins().icmp_imm(IntCC::NotEqual, vt, overture_engine::property::T_ACC as i64);
+        let c1 = self.blk();
+        self.br(isdata, c1, slow);
+        self.b.switch_to_block(c1);
+        let fl = self.b.ins().load(types::I8, TRUSTED, slot, l.prop_flags as i32);
+        let wr = self.b.ins().band_imm(fl, overture_engine::property::WRITABLE as i64);
+        let c2 = self.blk();
+        self.br(wr, c2, slow);
+        self.b.switch_to_block(c2);
+        self.drop_at(slot);
+        match self.stack[n - 1] {
+            Opd::Int(x) => self.box_int(slot, x),
+            _ => self.store_set_value(slot, n - 1, v, ab),
+        }
+        self.drop_at(k);
+        self.store_tag(k, 0);
+        self.setprop_tail(a, o, slot, owned, stmt);
+        self.b.ins().jump(join, &[]);
         self.b.switch_to_block(nb);
     }
 
@@ -2400,6 +2485,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let slow = self.blk();
         let join = self.blk();
         let o = if borrowed.is_some() { self.guard_plain_memo(&l, ab, slow) } else { self.guard_plain(&l, ab, slow) };
+        if matches!(self.stack[n - 2], Opd::Mem) {
+            self.str_set(&l, o, n, a, ab, stmt, borrowed.is_none(), slow, join);
+        }
         let key = self.num_key(n - 2, slow);
         let (ii, ep) = self.elem_idx(&l, o, key, slow);
         let kind = self.b.ins().load(types::I8, TRUSTED, o, l.elems_kind as i32);
