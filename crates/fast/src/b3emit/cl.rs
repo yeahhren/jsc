@@ -1097,16 +1097,43 @@ pub mod frontend {
             let v = self.id(x);
             let i64t = BType::Int64;
             let var = self.proc.add_variable(i64t);
-            let t = self.raw(Opcode::FTrunc, BType::Double, &[v]);
-            let a = self.raw(Opcode::Abs, BType::Double, &[t]);
-            let lim = self.kd(if ty == Type::I32 { 2147483648.0 } else { 2251799813685248.0 });
-            let ok = self.raw(Opcode::LessThan, BType::Int32, &[a, lim]);
-            let magic = self.kd(6755399441055744.0);
-            let s = self.raw(Opcode::Add, BType::Double, &[t, magic]);
-            let bits = self.raw(Opcode::BitwiseCast, i64t, &[s]);
-            let mb = self.k64(0x4338000000000000);
-            let fast = self.raw(Opcode::Sub, i64t, &[bits, mb]);
             let o = self.origin;
+            let wide = ty != Type::I32;
+            let truncated = self.proc.add_patchpoint(if wide { i64t } else { BType::Int32 }, o);
+            {
+                use overture_b3::value_rep::{ValueRep, ValueRepKind};
+                let sm = self.proc.value_mut(truncated).stackmap_mut().unwrap();
+                let p = sm.patchpoint.as_mut().unwrap();
+                p.effects = Effects::none();
+                p.result_constraints = vec![ValueRep::new(ValueRepKind::SomeRegister)];
+                let g: overture_b3::stackmap::StackmapGenerator = std::sync::Arc::new(
+                    move |jit: &mut dyn overture_air::masm::MacroAssembler, params: &mut overture_b3::stackmap::StackmapGenerationParams<'_>| {
+                        let dest = params.get(0).get_reg().to_air().gpr();
+                        let src = params.get(1).get_reg().to_air().fpr();
+                        if wide {
+                            jit.truncate_double_to_int64(src, dest);
+                        } else {
+                            jit.truncate_double_to_int32(src, dest);
+                        }
+                    },
+                );
+                sm.generator = Some(g);
+            }
+            self.proc.append_stackmap_child(
+                truncated,
+                overture_b3::stackmap::ConstrainedValue::new(v, overture_b3::value_rep::ValueRep::new(overture_b3::value_rep::ValueRepKind::SomeRegister)),
+            );
+            let b = self.blk();
+            self.proc.append(b, truncated);
+            let (fast, ok) = if wide {
+                let failed = self.k64(i64::MIN);
+                let ok = self.raw(Opcode::NotEqual, BType::Int32, &[truncated, failed]);
+                (truncated, ok)
+            } else {
+                let failed = self.k32(i32::MIN);
+                let ok = self.raw(Opcode::NotEqual, BType::Int32, &[truncated, failed]);
+                (self.raw(Opcode::SExt32, i64t, &[truncated]), ok)
+            };
             let set = self.proc.add_set(o, var, fast);
             let b = self.blk();
             self.proc.append(b, set);
