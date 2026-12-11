@@ -219,10 +219,6 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let src = self.b.ins().iadd(table, off);
         let dst = self.pos(i);
         self.copy_val(dst, src);
-        let sp = self.load_ptr(src);
-        let rc = self.b.ins().load(types::I64, TRUSTED, sp, 0);
-        let rc1 = self.b.ins().iadd_imm_s(rc, 1);
-        self.b.ins().store(TRUSTED, rc1, sp, 0);
         self.stack[i] = Opd::Mem;
         true
     }

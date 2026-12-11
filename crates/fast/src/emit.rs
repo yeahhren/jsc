@@ -4078,10 +4078,6 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let off = self.b.ins().ishl_imm(xi, 3);
         let src = self.b.ins().iadd(table, off);
         self.copy_val(a, src);
-        let sp = self.load_ptr(src);
-        let src_rc = self.b.ins().load(types::I64, TRUSTED, sp, 0);
-        let src_rc1 = self.b.ins().iadd_imm_s(src_rc, 1);
-        self.b.ins().store(TRUSTED, src_rc1, sp, 0);
         self.b.ins().jump(join, &[]);
     }
 
