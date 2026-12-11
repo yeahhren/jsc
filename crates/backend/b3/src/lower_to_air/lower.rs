@@ -275,11 +275,13 @@ impl<'a> LowerToAir<'a> {
                         return;
                     }
                 }
-                self.create_compare(me);
+                let inst = self.create_compare(me);
+                self.push(inst);
             }
             Select => {
-                let (c, t, e) = (self.ch(me, 0), self.ch(me, 1), self.ch(me, 2));
-                self.create_select(c, t, e);
+                let config = if self.ty(me).is_int() { super::compare::select_config() } else { super::compare::double_select_config() };
+                let inst = self.create_select(config);
+                self.push(inst);
             }
             Const32 | Const64 => {
                 let value = self.as_int(me);
@@ -383,7 +385,8 @@ impl<'a> LowerToAir<'a> {
                         _ => {}
                     }
                 }
-                self.create_branch(c);
+                let inst = self.create_branch(c);
+                self.push(inst);
             }
             Oops => self.append(A::Oops, &[]),
             EntrySwitch => self.append(A::EntrySwitch, &[]),
@@ -601,10 +604,10 @@ impl<'a> LowerToAir<'a> {
             self.commit(c);
             return;
         }
-        let t = self.ta(c);
-        let kind = if self.ty(c) == Type::Int64 { A::BranchTest64 } else { A::BranchTest32 };
-        let special = self.check_special(me, AirKind::new(kind), 3, RoleMode::SameAsRep, 1);
-        let mut args = vec![special, Arg::res_cond(ResultCondition::NonZero), t, t];
+        let branch = self.create_branch(c);
+        let special = self.check_special(me, branch.kind, branch.args.len(), RoleMode::SameAsRep, 1);
+        let mut args = vec![special];
+        args.extend(branch.args);
         self.fill_stackmap(&mut args, me, 1);
         self.append_patch(me, args);
     }

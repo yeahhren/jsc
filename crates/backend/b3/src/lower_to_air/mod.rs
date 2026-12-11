@@ -4,6 +4,8 @@ mod atomics;
 mod compare;
 mod lower;
 pub mod specials;
+#[cfg(test)]
+mod tests;
 
 use crate::dominators::Dominators;
 use crate::opcode::*;
@@ -227,6 +229,7 @@ pub struct LowerToAir<'a> {
     edx: Tmp,
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct MoveConditionallyConfig {
     pub move_conditionally32: A,
     pub move_conditionally64: A,
