@@ -857,7 +857,7 @@ impl Arg {
     }
 
     pub fn as_zero_reg(&self) -> RegisterID {
-        panic!("ZeroReg is only valid on ARM64")
+        crate::reg::zero_register()
     }
 
     pub fn as_address(&self) -> Address {

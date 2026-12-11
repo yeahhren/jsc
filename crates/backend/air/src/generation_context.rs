@@ -12,6 +12,7 @@ pub type LatePath = Box<dyn FnOnce(&mut dyn MacroAssembler, &mut GenerationConte
 pub struct GenerationContext {
     code: *const Code,
     pub late_paths: Vec<(Origin, Option<LatePath>)>,
+    pub late_paths_without_frame: Vec<bool>,
     pub block_labels: Vec<Option<Rc<Cell<Label>>>>,
     pub current_block: Option<BlockId>,
     pub index_in_block: usize,
@@ -24,6 +25,7 @@ impl GenerationContext {
         GenerationContext {
             code: code as *const Code,
             late_paths: Vec::new(),
+            late_paths_without_frame: Vec::new(),
             block_labels: Vec::new(),
             current_block: None,
             index_in_block: usize::MAX,

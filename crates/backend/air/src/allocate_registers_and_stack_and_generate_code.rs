@@ -63,7 +63,7 @@ pub struct GenerateAndAllocateRegisters {
 }
 
 fn extended_offset_addr_register() -> GPRReg {
-    panic!("extendedOffsetAddrRegister is only available on ARM64 and RISCV64")
+    crate::reg::extended_offset_addr_register()
 }
 
 fn bank_index(bank: Bank) -> usize {

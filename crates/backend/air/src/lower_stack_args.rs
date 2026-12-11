@@ -12,7 +12,7 @@ use crate::tmp::Tmp;
 use crate::width::{bytes_for_width, conservative_register_bytes, conservative_register_bytes_without_vectors, pointer_width, Bank, Width};
 
 fn extended_offset_addr_register() -> GPRReg {
-    panic!("extendedOffsetAddrRegister is only available on ARM64 and RISCV64")
+    crate::reg::extended_offset_addr_register()
 }
 
 struct StackAddr<'a> {

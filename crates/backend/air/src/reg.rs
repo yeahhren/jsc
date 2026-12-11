@@ -31,8 +31,60 @@ pub mod x86 {
     }
 }
 
+pub mod arm64 {
+    use super::{FPRReg, GPRReg};
+    pub const fn x(i: u8) -> GPRReg {
+        GPRReg(i)
+    }
+    pub const fn q(i: u8) -> FPRReg {
+        FPRReg(i)
+    }
+    pub const IP0: GPRReg = GPRReg(16);
+    pub const IP1: GPRReg = GPRReg(17);
+    pub const X18: GPRReg = GPRReg(18);
+    pub const FP: GPRReg = GPRReg(29);
+    pub const LR: GPRReg = GPRReg(30);
+    pub const SP: GPRReg = GPRReg(31);
+    pub const ZR: GPRReg = GPRReg(0x3f);
+    pub const DATA_TEMP_REGISTER: GPRReg = IP0;
+    pub const MEMORY_TEMP_REGISTER: GPRReg = IP1;
+    pub const FP_TEMP_REGISTER: FPRReg = FPRReg(31);
+    pub const NUMBER_OF_GPRS: u8 = 32;
+    pub const NUMBER_OF_FPRS: u8 = 32;
+    pub const NAMES: [&str; 32] = [
+        "x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "x18", "x19", "x20",
+        "x21", "x22", "x23", "x24", "x25", "x26", "x27", "x28", "fp", "lr", "sp",
+    ];
+    pub const CALLEE_SAVE_GPRS: [GPRReg; 11] =
+        [x(19), x(20), x(21), x(22), x(23), x(24), x(25), x(26), x(27), x(28), FP];
+    pub const CALLEE_SAVE_FPRS: [FPRReg; 8] = [q(8), q(9), q(10), q(11), q(12), q(13), q(14), q(15)];
+    pub const RESERVES_PLATFORM_REGISTER: bool = !cfg!(any(target_os = "linux", target_os = "freebsd"));
+    pub const ARGUMENT_GPRS: &[GPRReg] = &[x(0), x(1), x(2), x(3), x(4), x(5), x(6), x(7)];
+    pub const ARGUMENT_FPRS: &[FPRReg] = &[q(0), q(1), q(2), q(3), q(4), q(5), q(6), q(7)];
+}
+
+#[cfg(not(target_arch = "aarch64"))]
 pub const NUMBER_OF_GPRS: u8 = 16;
+#[cfg(not(target_arch = "aarch64"))]
 pub const NUMBER_OF_FPRS: u8 = 16;
+#[cfg(target_arch = "aarch64")]
+pub const NUMBER_OF_GPRS: u8 = arm64::NUMBER_OF_GPRS;
+#[cfg(target_arch = "aarch64")]
+pub const NUMBER_OF_FPRS: u8 = arm64::NUMBER_OF_FPRS;
+
+pub fn extended_offset_addr_register() -> GPRReg {
+    if cfg!(target_arch = "aarch64") {
+        return arm64::LR;
+    }
+    panic!("extendedOffsetAddrRegister is only available on ARM64 and RISCV64")
+}
+
+pub fn zero_register() -> GPRReg {
+    if cfg!(target_arch = "aarch64") {
+        return arm64::ZR;
+    }
+    panic!("ZeroReg is only valid on ARM64")
+}
 
 pub fn first_register() -> GPRReg {
     GPRReg(0)
@@ -50,11 +102,39 @@ pub fn last_fp_register() -> FPRReg {
     FPRReg(NUMBER_OF_FPRS - 1)
 }
 
+#[cfg(not(target_arch = "aarch64"))]
 pub const FRAME_POINTER_REGISTER: GPRReg = x86::EBP;
+#[cfg(not(target_arch = "aarch64"))]
 pub const STACK_POINTER_REGISTER: GPRReg = x86::ESP;
+#[cfg(target_arch = "aarch64")]
+pub const FRAME_POINTER_REGISTER: GPRReg = arm64::FP;
+#[cfg(target_arch = "aarch64")]
+pub const STACK_POINTER_REGISTER: GPRReg = arm64::SP;
+#[cfg(target_arch = "aarch64")]
+pub const LINK_REGISTER: GPRReg = arm64::LR;
 
 pub struct GPRInfo;
 
+#[cfg(target_arch = "aarch64")]
+impl GPRInfo {
+    pub const RETURN_VALUE_GPR: GPRReg = arm64::x(0);
+    pub const RETURN_VALUE_GPR2: GPRReg = arm64::x(1);
+    pub const NON_PRESERVED_NON_ARGUMENT_GPR0: GPRReg = arm64::x(8);
+    pub const NON_PRESERVED_NON_ARGUMENT_GPR1: GPRReg = arm64::x(9);
+    pub const CALL_FRAME_REGISTER: GPRReg = arm64::FP;
+    pub const ARGUMENT_GPRS: &'static [GPRReg] = arm64::ARGUMENT_GPRS;
+}
+
+#[cfg(target_arch = "aarch64")]
+pub struct FPRInfo;
+
+#[cfg(target_arch = "aarch64")]
+impl FPRInfo {
+    pub const RETURN_VALUE_FPR: FPRReg = arm64::q(0);
+    pub const ARGUMENT_FPRS: &'static [FPRReg] = arm64::ARGUMENT_FPRS;
+}
+
+#[cfg(not(target_arch = "aarch64"))]
 impl GPRInfo {
     pub const RETURN_VALUE_GPR: GPRReg = x86::EAX;
     pub const RETURN_VALUE_GPR2: GPRReg = x86::EDX;
@@ -67,8 +147,10 @@ impl GPRInfo {
     pub const ARGUMENT_GPRS: &'static [GPRReg] = &[x86::EDI, x86::ESI, x86::EDX, x86::ECX, x86::R8, x86::R9];
 }
 
+#[cfg(not(target_arch = "aarch64"))]
 pub struct FPRInfo;
 
+#[cfg(not(target_arch = "aarch64"))]
 impl FPRInfo {
     pub const RETURN_VALUE_FPR: FPRReg = FPRReg(0);
     #[cfg(windows)]
@@ -91,6 +173,12 @@ impl std::fmt::Debug for Reg {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         if !self.is_set() {
             write!(f, "<none>")
+        } else if cfg!(target_arch = "aarch64") {
+            if self.is_gpr() {
+                write!(f, "%{}", arm64::NAMES[self.0 as usize])
+            } else {
+                write!(f, "%q{}", self.0 - NUMBER_OF_GPRS)
+            }
         } else if self.is_gpr() {
             const NAMES: [&str; 16] =
                 ["rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15"];
@@ -249,11 +337,34 @@ impl RegisterSet {
     }
 
     pub fn reserved_hardware_registers() -> Self {
-        Self::default()
+        let mut s = Self::default();
+        if cfg!(target_arch = "aarch64") {
+            s.add(arm64::LR.into(), IGNORE_VECTORS);
+            if arm64::RESERVES_PLATFORM_REGISTER {
+                s.add(arm64::X18.into(), IGNORE_VECTORS);
+            }
+        }
+        s
+    }
+
+    pub fn macro_clobbered_gprs() -> Self {
+        if cfg!(target_arch = "aarch64") {
+            return Self::from_regs(&[arm64::DATA_TEMP_REGISTER.into(), arm64::MEMORY_TEMP_REGISTER.into()]);
+        }
+        Self::from_regs(&[x86::R11.into()])
     }
 
     pub fn callee_save_registers() -> Self {
         let mut s = Self::default();
+        if cfg!(target_arch = "aarch64") {
+            for r in arm64::CALLEE_SAVE_GPRS {
+                s.add(r.into(), IGNORE_VECTORS);
+            }
+            for r in arm64::CALLEE_SAVE_FPRS {
+                s.add(r.into(), Width::W64);
+            }
+            return s;
+        }
         for r in [x86::EBX, x86::EBP, x86::R12, x86::R13, x86::R14, x86::R15] {
             s.add(r.into(), Width::W64);
         }
