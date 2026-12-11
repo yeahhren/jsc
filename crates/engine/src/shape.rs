@@ -16,6 +16,60 @@ struct Table {
     cap: u32,
     len: Cell<u32>,
     index: RefCell<FxHashMap<PropKey, u32>>,
+    words: std::cell::UnsafeCell<Words>,
+}
+
+#[derive(Default)]
+struct Words {
+    have: u32,
+    shift: u32,
+    slots: Vec<(u64, u32)>,
+}
+
+#[inline(always)]
+fn word_slot(w: u64, shift: u32) -> usize {
+    ((w >> 4).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> shift) as usize
+}
+
+impl Words {
+    fn grow(&mut self, keys: &[PropKey]) {
+        let need = (keys.len() * 2).next_power_of_two().max(16);
+        if self.slots.len() < need {
+            self.slots = vec![(0, 0); need];
+            self.shift = 64 - need.trailing_zeros();
+            self.have = 0;
+        }
+        let mask = self.slots.len() - 1;
+        for (i, k) in keys.iter().enumerate().skip(self.have as usize) {
+            if let PropKey::Str(s) = k {
+                if s.is_atom() {
+                    let w = s.word();
+                    let mut h = word_slot(w, self.shift);
+                    while self.slots[h].0 != 0 {
+                        h = (h + 1) & mask;
+                    }
+                    self.slots[h] = (w, i as u32);
+                }
+            }
+        }
+        self.have = keys.len() as u32;
+    }
+
+    #[inline(always)]
+    fn get(&self, w: u64) -> Option<u32> {
+        let mask = self.slots.len().wrapping_sub(1);
+        let mut h = word_slot(w, self.shift);
+        loop {
+            let (k, i) = *self.slots.get(h)?;
+            if k == w {
+                return Some(i);
+            }
+            if k == 0 {
+                return None;
+            }
+            h = (h + 1) & mask;
+        }
+    }
 }
 
 impl Table {
@@ -24,7 +78,17 @@ impl Table {
         let ptr = v.as_mut_ptr();
         let cap = v.capacity() as u32;
         std::mem::forget(v);
-        Box::leak(Box::new(Table { ptr, cap, len: Cell::new(0), index: RefCell::new(FxHashMap::default()) }))
+        Box::leak(Box::new(Table { ptr, cap, len: Cell::new(0), index: RefCell::new(FxHashMap::default()), words: Default::default() }))
+    }
+
+    #[inline]
+    fn find_atom(&self, w: u64, n: usize) -> Option<usize> {
+        let words = unsafe { &mut *self.words.get() };
+        let len = self.len.get();
+        if words.have < len {
+            words.grow(self.keys(len as usize));
+        }
+        words.get(w).map(|i| i as usize).filter(|&i| i < n)
     }
 
     #[inline(always)]
@@ -180,6 +244,11 @@ impl Shape {
                 }
             }
             return self.keys().iter().position(|k| k == key);
+        }
+        if let PropKey::Str(s) = key {
+            if s.is_atom() {
+                return self.table.find_atom(s.word(), n);
+            }
         }
         if self.last == *key {
             return Some(n - 1);
