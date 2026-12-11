@@ -214,36 +214,39 @@ pub fn generator_resume(vm: &mut Vm, this: &Value, mode: Resume) -> JsResult<Val
     let View::Obj(o) = this.view() else {
         return vm.type_error("next method called on incompatible receiver");
     };
-    let Some((status, frame)) = with_state(o, |s| (s.status, s.frame.take())) else {
+    let Some(sp) = state_ptr(o) else {
         return vm.type_error("next method called on incompatible receiver");
     };
+    let status = unsafe { (*sp).status };
     if status == GenStatus::Running {
         return vm.type_error("Generator is already running");
     }
-    let set = |st: GenStatus, fr: Option<Frame>| {
-        with_state(o, |s| {
-            s.status = st;
-            s.frame = fr;
-            if st == GenStatus::Done {
-                s.co = None;
-            }
-        });
+    let finish = move |st: GenStatus, fr: Option<Frame>| {
+        let s = unsafe { &mut *sp };
+        s.status = st;
+        s.frame = fr;
+        if st == GenStatus::Done {
+            s.co = None;
+        }
     };
     match (status, mode) {
         (GenStatus::Done, Resume::Next(_)) => Ok(vm.create_iter_result(Value::Undefined, true)),
         (GenStatus::Done, Resume::Return(v)) => Ok(vm.create_iter_result(v, true)),
         (GenStatus::Done, Resume::Throw(e)) => Err(e),
         (GenStatus::Start, Resume::Return(v)) => {
-            set(GenStatus::Done, None);
+            finish(GenStatus::Done, None);
             Ok(vm.create_iter_result(v, true))
         }
         (GenStatus::Start, Resume::Throw(e)) => {
-            set(GenStatus::Done, None);
+            finish(GenStatus::Done, None);
             Err(e)
         }
         (st, mode) => {
-            let native = co_ptr(o);
-            set(GenStatus::Running, None);
+            let (native, frame) = unsafe {
+                let s = &mut *sp;
+                s.status = GenStatus::Running;
+                (s.co.as_mut().map(|b| &mut **b as *mut CoRec), s.frame.take())
+            };
             let (r, frame) = match native {
                 Some(p) => (unsafe { crate::coro::resume_flow(vm, p, mode) }, None),
                 None => {
@@ -252,25 +255,26 @@ pub fn generator_resume(vm: &mut Vm, this: &Value, mode: Resume) -> JsResult<Val
                     (resume(vm, &mut frame, mode, started), Some(frame))
                 }
             };
+            o.0.barrier();
             match r {
                 Ok(Flow::Yield(v)) => {
-                    set(GenStatus::Suspended, frame);
+                    finish(GenStatus::Suspended, frame);
                     Ok(vm.create_iter_result(v, false))
                 }
                 Ok(Flow::YieldResult(r)) => {
-                    set(GenStatus::Suspended, frame);
+                    finish(GenStatus::Suspended, frame);
                     Ok(r)
                 }
                 Ok(Flow::Return(v)) => {
-                    set(GenStatus::Done, None);
+                    finish(GenStatus::Done, None);
                     Ok(vm.create_iter_result(v, true))
                 }
                 Ok(_) => {
-                    set(GenStatus::Done, None);
+                    finish(GenStatus::Done, None);
                     vm.type_error("unexpected suspension in generator")
                 }
                 Err(e) => {
-                    set(GenStatus::Done, None);
+                    finish(GenStatus::Done, None);
                     Err(e)
                 }
             }
