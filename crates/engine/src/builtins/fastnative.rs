@@ -535,6 +535,55 @@ unsafe fn first_arg<'a>(args: *const Value, argc: u32) -> &'a Value {
     }
 }
 
+unsafe extern "C" fn obj_has_own(_: *mut Vm, this: *const Value, args: *const Value, argc: u32, out: *mut Value) -> u32 {
+    let View::Obj(o) = (&*this).view() else { return DECLINE };
+    let key = match first_arg(args, argc).view() {
+        View::Str(s) => PropKey::from_jsstr(s.clone()),
+        View::Sym(s) => PropKey::Sym(s.clone()),
+        _ => return DECLINE,
+    };
+    let d = o.borrow();
+    if !matches!(d.class, Class::Ordinary | Class::Array | Class::Function(_)) {
+        return DECLINE;
+    }
+    let r = d.props.get(&key).is_some();
+    drop(d);
+    put(out, Value::Bool(r))
+}
+
+unsafe extern "C" fn fn_call(vm: *mut Vm, this: *const Value, args: *const Value, argc: u32, out: *mut Value) -> u32 {
+    let View::Obj(f) = (&*this).view() else { return DECLINE };
+    let fast = {
+        let b = f.borrow();
+        match &b.class {
+            Class::Function(k) => match &**k {
+                FuncKind::Native(n) => n.fast.get(),
+                FuncKind::Closure(_) => 0,
+                _ => return DECLINE,
+            },
+            _ => return DECLINE,
+        }
+    };
+    let rest = if argc > 1 { args.add(1) } else { args };
+    let rc = argc.saturating_sub(1);
+    if fast != 0 {
+        let g: Fast = std::mem::transmute(fast);
+        let r = g(vm, first_arg(args, argc), rest, rc, out);
+        if r != DECLINE {
+            return r;
+        }
+    }
+    let list: &[Value] = if rc == 0 { &[] } else { std::slice::from_raw_parts(rest, rc as usize) };
+    let this_arg = first_arg(args, argc).clone();
+    match (*vm).call_obj(f, &this_arg, list) {
+        Ok(v) => put(out, v),
+        Err(e) => {
+            std::ptr::write(out, e);
+            1
+        }
+    }
+}
+
 fn mark(obj: &Obj, name: &str, f: Fast) {
     let Some(p) = obj.get_own(&PropKey::from(name)) else { return };
     let Slot::Data(fv) = p.into_slot() else { return };
@@ -687,6 +736,10 @@ pub fn install(vm: &mut Vm) {
     if let Some(ctor) = vm.intr.ctors.get("Array").cloned() {
         mark(&ctor, "isArray", arr_is_array);
     }
+    let op = vm.intr.object_proto.clone();
+    mark(&op, "hasOwnProperty", obj_has_own);
+    let fp = vm.intr.function_proto.clone();
+    mark(&fp, "call", fn_call);
     if let Some(ctor) = vm.intr.ctors.get("Object").cloned() {
         for (name, f) in super::object::fast_entries() {
             mark(&ctor, name, f);
