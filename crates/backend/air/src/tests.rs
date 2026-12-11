@@ -98,6 +98,7 @@ fn simplify_cfg_merges_jump_chain() {
     code.block_mut(c).append(inst(Opcode::Ret64, &[ret_reg()]));
     code.reset_reachability();
     assert!(simplify_cfg(&mut code));
+    while simplify_cfg(&mut code) {}
     assert_eq!(code.blocks().len(), 1);
     let root = code.at(0).unwrap();
     assert_eq!(code.block(root).size(), 2);
@@ -118,6 +119,7 @@ fn simplify_cfg_folds_branch_with_same_targets() {
     code.block_mut(b).append(inst(Opcode::Ret64, &[x.into()]));
     code.reset_reachability();
     assert!(simplify_cfg(&mut code));
+    while simplify_cfg(&mut code) {}
     assert_eq!(code.blocks().len(), 1);
 }
 

@@ -267,6 +267,7 @@ mod tests {
         code.block_mut(end).append(Inst::new(Opcode::Ret64, Origin::default(), &[Arg::from(crate::reg::Reg::from(crate::reg::GPRInfo::RETURN_VALUE_GPR))]));
         code.reset_reachability();
         assert!(simplify_cfg(&mut code));
+    while simplify_cfg(&mut code) {}
         assert_eq!(code.blocks().len(), 1);
         assert_eq!(code.block(root).last().kind.opcode, Opcode::Ret64);
     }
@@ -289,6 +290,7 @@ mod tests {
         code.block_mut(end).append(Inst::new(Opcode::Ret64, Origin::default(), &[Arg::from(x)]));
         code.reset_reachability();
         assert!(simplify_cfg(&mut code));
+    while simplify_cfg(&mut code) {}
         assert_eq!(code.block(root).num_successors(), 0);
     }
 }

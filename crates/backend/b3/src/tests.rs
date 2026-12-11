@@ -37,6 +37,7 @@ fn single(build: impl FnOnce(&mut Procedure, BlockId, ValueId) -> ValueId) -> Pr
 }
 
 fn reduce(proc: &mut Procedure) {
+    proc.reset_reachability();
     reduce_strength(proc);
     validate_result(proc).unwrap();
 }
@@ -233,6 +234,7 @@ fn branch_on_constant_folds_cfg() {
     proc.append_return(then_case, O, Some(a));
     let b = proc.append_const64(else_case, O, 13);
     proc.append_return(else_case, O, Some(b));
+    proc.reset_reachability();
     validate_result(&proc).unwrap();
     reduce(&mut proc);
     assert_eq!(proc.block_ids().len(), 1);
@@ -351,6 +353,7 @@ fn build_loop(proc: &mut Procedure) -> (BlockId, ValueId) {
     let cmp = proc.append_new(header, LessThan, O, &[next, hundred]);
     proc.append_branch(header, O, cmp, header, exit);
     proc.append_return(exit, O, Some(next));
+    proc.reset_reachability();
     validate_result(proc).unwrap();
     (header, invariant)
 }
@@ -386,6 +389,7 @@ fn dominators_of_diamond() {
     proc.append_jump(left, O, join);
     proc.append_jump(right, O, join);
     proc.append_return(join, O, Some(arg));
+    proc.reset_reachability();
     validate_result(&proc).unwrap();
     let dominators = proc.dominators();
     assert!(dominators.dominates(root, join));
@@ -414,6 +418,7 @@ fn fix_ssa_turns_variables_into_phis() {
     let get = proc.add_get(O, var);
     proc.append(join, get);
     proc.append_return(join, O, Some(get));
+    proc.reset_reachability();
     validate_result(&proc).unwrap();
     fix_ssa(&mut proc);
     validate_result(&proc).unwrap();
@@ -492,6 +497,7 @@ fn infer_switches_merges_equal_chain() {
         let v = proc.append_const64(block, O, k);
         proc.append_return(block, O, Some(v));
     }
+    proc.reset_reachability();
     validate_result(&proc).unwrap();
     assert!(infer_switches(&mut proc));
     validate_result(&proc).unwrap();
