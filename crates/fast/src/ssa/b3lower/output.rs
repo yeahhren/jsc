@@ -630,7 +630,8 @@ impl<'a> Output<'a> {
     }
 
     pub fn operation(&mut self, address: usize) -> ValueId {
-        self.const_int_ptr(address)
+        let k = self.const_int_ptr(address);
+        self.opaque(k)
     }
 
     pub fn jump(&mut self, destination: BlockId) {
