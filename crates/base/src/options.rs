@@ -131,6 +131,7 @@ define_options! {
     tier_max_insts: usize = 20000, "tier.max-insts", "Largest hot-code unit in IR instructions. Bigger units are retried without fallback inlining, then left on quick code";
 
     ssa_enabled: bool = false, "ssa.enabled", "Compile hot functions with the SSA optimising tier";
+    ssa_backend: String = "cranelift".to_string(), "ssa.backend", "Code generator of the SSA optimising tier (cranelift, b3); b3 falls back to cranelift for functions it cannot lower";
     ssa_hot: usize = 0, "ssa.hot", "Extra calls before the SSA tier replaces quick hot code (0 compiles SSA at the first hot-code compile)";
     ssa_force_exit: usize = 0, "ssa.force-exit", "Leave SSA code for the generic landing at every Nth check (testing)";
     ssa_verify: bool = false, "ssa.verify", "Verify the SSA graph after every pass";

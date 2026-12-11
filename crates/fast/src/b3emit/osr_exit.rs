@@ -119,10 +119,10 @@ pub fn prepare_osr_exit_handle(descriptor: &Arc<OsrExitDescriptor>, params: &Sta
     OsrExitHandle { exit: Box::into_raw(exit) }
 }
 
-const SHADOW: i32 = 32;
-const GPR_AREA: i32 = SHADOW;
-const FPR_AREA: i32 = GPR_AREA + NUMBER_OF_GPRS as i32 * 8;
-const SAVE_SIZE: i32 = FPR_AREA + NUMBER_OF_FPRS as i32 * 8;
+pub(crate) const SHADOW: i32 = 32;
+pub(crate) const GPR_AREA: i32 = SHADOW;
+pub(crate) const FPR_AREA: i32 = GPR_AREA + NUMBER_OF_GPRS as i32 * 8;
+pub(crate) const SAVE_SIZE: i32 = FPR_AREA + NUMBER_OF_FPRS as i32 * 8;
 
 impl OsrExitHandle {
     pub fn emit(&self, jit: &mut dyn MacroAssembler, params: &mut StackmapGenerationParams<'_>) {
@@ -149,7 +149,7 @@ impl OsrExitHandle {
     }
 }
 
-unsafe fn read_rep(rep: ValueRep, saved: *const u64, fp: *const u8) -> u64 {
+pub(crate) unsafe fn read_rep(rep: ValueRep, saved: *const u64, fp: *const u8) -> u64 {
     match rep.kind() {
         ValueRepKind::Register | ValueRepKind::LateRegister => {
             let reg = rep.get_reg();
@@ -165,7 +165,7 @@ unsafe fn read_rep(rep: ValueRep, saved: *const u64, fp: *const u8) -> u64 {
     }
 }
 
-fn box_int(x: i64) -> u64 {
+pub(crate) fn box_int(x: i64) -> u64 {
     if x >= i32::MIN as i64 && x <= i32::MAX as i64 {
         (x as u64 & 0xFFFF_FFFF) | overture_engine::value::INT_BASE
     } else {
@@ -173,7 +173,7 @@ fn box_int(x: i64) -> u64 {
     }
 }
 
-fn reboxed(bits: u64, format: DataFormat) -> u64 {
+pub(crate) fn reboxed(bits: u64, format: DataFormat) -> u64 {
     match format {
         DataFormat::JS | DataFormat::Double => bits,
         DataFormat::Int52 => box_int(bits as i64),

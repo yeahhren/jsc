@@ -19,6 +19,7 @@ pub struct Jit<'a> {
     pub counter: &'a mut usize,
 }
 
+pub mod b3lower;
 pub mod build;
 pub mod dfg;
 pub mod exit_profile;
@@ -267,6 +268,36 @@ fn define_trampoline(j: &mut Jit, landing: FuncId) -> Result<FuncId> {
     Ok(id)
 }
 
+#[allow(clippy::too_many_arguments)]
+fn compile_b3(g: &ir::Graph, plan: &crate::plan::Plan, fc: &FuncCode, owner: usize, cell: *mut land::Cell, sites: &SiteAddrs, ocb: *mut reopt::OptimizedCodeBlock, osr: bool, remap: Option<&emit::OsrMap>) -> Option<usize> {
+    let r = overture_base::crash::guarded(std::panic::AssertUnwindSafe(|| b3lower::compile_jit(g, plan, cell as usize, sites.code_ptr, ocb as usize, remap)));
+    let code = match r {
+        Ok(Ok(c)) => c,
+        Ok(Err(e)) => {
+            if overture_base::log::enabled(overture_base::log::Level::Debug, "ssa") {
+                overture_base::log::debug("ssa", format_args!("b3 lowering of {} falls back to cranelift: {e}", fc.name.to_string()));
+            }
+            return None;
+        }
+        Err(_) => {
+            if overture_base::log::enabled(overture_base::log::Level::Debug, "ssa") {
+                overture_base::log::debug("ssa", format_args!("b3 lowering of {} panicked, falling back to cranelift", fc.name.to_string()));
+            }
+            return None;
+        }
+    };
+    unsafe { (*ocb).set_exits(code.exits) };
+    if crate::pcmap::enabled() {
+        let rows = code.rows.iter().map(|(off, pc)| overture_engine::stackmap::Row { off: *off, pc: *pc }).collect();
+        overture_engine::stackmap::register_at(code.start, code.size, owner as *const FuncCode, fc as *const FuncCode, osr, overture_engine::stackmap::Table::Owned(rows));
+    }
+    reopt::did_compile(code.start, ocb);
+    if overture_base::log::enabled(overture_base::log::Level::Debug, "ssa") {
+        overture_base::log::debug("ssa", format_args!("compiled {} with b3 at {:#x} size={}", fc.name.to_string(), code.start, code.size));
+    }
+    Some(code.start)
+}
+
 pub fn compile_jit(
     j: &mut Jit,
     fc: &FuncCode,
@@ -298,6 +329,11 @@ pub fn compile_jit(
     let key = land::Key { fc: fc as *const FuncCode as usize, num: plan.num_class.clone(), env: plan.env_mode };
     let cell = land::cell(owner, fc as *const FuncCode as usize, sites.clone(), pcs.clone(), key);
     let ocb = reopt::OptimizedCodeBlock::create(owner, osr.is_some(), osr.filter(|_| entry_cell != 0).map(|p| (entry_cell, p as u32)));
+    if b3lower::wanted() {
+        if let Some(sa) = compile_b3(&g, &plan, fc, owner, cell, sites, ocb, osr.is_some(), remap) {
+            return Ok(sa);
+        }
+    }
     let id = define_ssa(j, &g, &plan, cell, sites.code_ptr, ocb, sites.fb.clone(), remap)?;
     if overture_base::log::enabled(overture_base::log::Level::Debug, "ssa") {
         let live = g.nodes.iter().filter(|n| !n.dead).count();

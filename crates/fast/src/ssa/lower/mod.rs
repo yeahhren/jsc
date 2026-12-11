@@ -2897,7 +2897,7 @@ impl<'a, 'b> Lower<'a, 'b> {
     }
 }
 
-fn exit_kind_of(k: &Kind) -> crate::ssa::exit_profile::ExitKind {
+pub(crate) fn exit_kind_of(k: &Kind) -> crate::ssa::exit_profile::ExitKind {
     use crate::ssa::exit_profile::ExitKind as E;
     match k {
         Kind::CheckInt | Kind::NumBinop(_) => E::Overflow,

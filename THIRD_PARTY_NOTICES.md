@@ -36,6 +36,12 @@ Overture itself is licensed under MIT OR Apache-2.0. Code derived from LGPL-lice
 | crates/fast/src/ssa/reopt.rs | Source/JavaScriptCore/bytecode/CodeBlock.cpp, ExecutionCounter.cpp, dfg/DFGOSRExitCompilerCommon.cpp, dfg/DFGOperations.cpp | Apple Inc. | BSD-2-Clause |
 | crates/fast/src/b3emit/osr_exit.rs | Source/JavaScriptCore/ftl/FTLExitValue.h, FTLExitArgument.h, FTLOSRExit.cpp, FTLOSRExitHandle.cpp, FTLOSRExitCompiler.cpp, dfg/DFGOSRExitBase.cpp, dfg/DFGOSRExitCompilerCommon.cpp | Apple Inc. | BSD-2-Clause |
 | crates/fast/src/b3emit/ic_patch.rs | Source/JavaScriptCore/ftl/FTLLowerDFGToB3.cpp, ftl/FTLLazySlowPath.cpp, ftl/FTLPatchpointExceptionHandle.cpp, jit/JITInlineCacheGenerator.cpp | Apple Inc. | BSD-2-Clause |
+| crates/fast/src/ssa/b3lower/mod.rs | Source/JavaScriptCore/ftl/FTLLowerDFGToB3.cpp, ftl/FTLCompile.cpp, ftl/FTLState.cpp | Apple Inc. | BSD-2-Clause |
+| crates/fast/src/ssa/b3lower/lower.rs | Source/JavaScriptCore/ftl/FTLLowerDFGToB3.cpp, ftl/FTLLoweredNodeValue.h, ftl/FTLCommonValues.cpp | Apple Inc. | BSD-2-Clause |
+| crates/fast/src/ssa/b3lower/output.rs | Source/JavaScriptCore/ftl/FTLOutput.h, ftl/FTLOutput.cpp, ftl/FTLWeight.h, ftl/FTLWeightedTarget.h | Apple Inc. | BSD-2-Clause |
+| crates/fast/src/ssa/b3lower/abstract_heap.rs | Source/JavaScriptCore/ftl/FTLAbstractHeap.h, ftl/FTLAbstractHeap.cpp, ftl/FTLAbstractHeapRepository.h, ftl/FTLAbstractHeapRepository.cpp, ftl/FTLTypedPointer.h | Apple Inc. | BSD-2-Clause |
+| crates/fast/src/ssa/b3lower/exit.rs | Source/JavaScriptCore/ftl/FTLOSRExit.h, ftl/FTLOSRExit.cpp, ftl/FTLExitTimeObjectMaterialization.h, ftl/FTLExitTimeObjectMaterialization.cpp, ftl/FTLOSRExitCompiler.cpp, ftl/FTLOperations.cpp | Apple Inc. | BSD-2-Clause |
+| crates/fast/src/ssa/b3lower/value_range.rs | Source/JavaScriptCore/ftl/FTLValueRange.h, ftl/FTLValueRange.cpp | Apple Inc. | BSD-2-Clause |
 | crates/fast/src/ssa/dfg/integer_range_optimization.rs | Source/JavaScriptCore/dfg/DFGIntegerRangeOptimizationPhase.cpp | Apple Inc. | BSD-2-Clause |
 | crates/fast/src/ssa/dfg/constant_folding.rs | Source/JavaScriptCore/dfg/DFGConstantFoldingPhase.cpp, DFGAbstractValue.cpp, DFGAbstractInterpreterInlines.h | Apple Inc. | BSD-2-Clause |
 | crates/fast/src/ssa/dfg/cfg_simplification.rs | Source/JavaScriptCore/dfg/DFGCFGSimplificationPhase.cpp | Apple Inc. | BSD-2-Clause |

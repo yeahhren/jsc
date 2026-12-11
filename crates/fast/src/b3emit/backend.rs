@@ -106,7 +106,7 @@ pub struct JitCode {
     pub rows: Vec<(u32, u32)>,
 }
 
-fn jit_symbols() -> &'static HashMap<&'static str, usize> {
+pub(crate) fn jit_symbols() -> &'static HashMap<&'static str, usize> {
     static S: OnceLock<HashMap<&'static str, usize>> = OnceLock::new();
     S.get_or_init(|| {
         let mut m: HashMap<&'static str, usize> = overture_engine::aot::helper_symbols().into_iter().collect();
