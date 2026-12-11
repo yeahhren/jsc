@@ -45,6 +45,8 @@ pub struct Policy {
     pub duplicates_tails: bool,
     pub canonicalizes_increments: bool,
     pub validates_after_each_phase: bool,
+    pub chains_associative_operations: bool,
+    pub max_leaves_to_rebalance: usize,
 }
 
 impl Default for Policy {
@@ -57,6 +59,8 @@ impl Default for Policy {
             duplicates_tails: true,
             canonicalizes_increments: true,
             validates_after_each_phase: cfg!(debug_assertions),
+            chains_associative_operations: false,
+            max_leaves_to_rebalance: usize::MAX,
         }
     }
 }

@@ -472,3 +472,47 @@ fn division_magic_matches_hackers_delight() {
     let m5 = compute_division_magic_i32(5);
     assert_eq!((m5.magic_multiplier as i32 as u32, m5.shift), (0x6666_6667, 1));
 }
+
+#[test]
+fn infer_switches_merges_equal_chain() {
+    let mut proc = Procedure::new();
+    let root = proc.add_block(1.0);
+    let second = proc.add_block(1.0);
+    let a = proc.add_block(1.0);
+    let b = proc.add_block(1.0);
+    let other = proc.add_block(1.0);
+    let arg = proc.append_argument_reg(root, O, Reg::gpr(0));
+    let one = proc.append_const64(root, O, 1);
+    let eq1 = proc.append_new(root, Equal, O, &[arg, one]);
+    proc.append_branch(root, O, eq1, a, second);
+    let two = proc.append_const64(second, O, 2);
+    let eq2 = proc.append_new(second, Equal, O, &[arg, two]);
+    proc.append_branch(second, O, eq2, b, other);
+    for (block, k) in [(a, 10), (b, 20), (other, 30)] {
+        let v = proc.append_const64(block, O, k);
+        proc.append_return(block, O, Some(v));
+    }
+    validate_result(&proc).unwrap();
+    assert!(infer_switches(&mut proc));
+    validate_result(&proc).unwrap();
+    let last = proc.block(root).last();
+    assert_eq!(proc.opcode(last), Switch);
+    assert_eq!(proc.value(last).case_values().len(), 2);
+}
+
+#[test]
+fn associative_tree_folds_constants() {
+    let mut proc = single(|p, b, arg| {
+        let one = p.append_const64(b, O, 1);
+        let two = p.append_const64(b, O, 2);
+        let three = p.append_const64(b, O, 3);
+        let x = p.append_new(b, Add, O, &[arg, one]);
+        let y = p.append_new(b, Add, O, &[x, two]);
+        let z = p.append_new(b, Add, O, &[y, three]);
+        p.append_new(b, Add, O, &[z, arg])
+    });
+    assert!(optimize_associative_expression_trees(&mut proc));
+    eliminate_dead_code(&mut proc);
+    validate_result(&proc).unwrap();
+    assert!(count(&proc, Add) <= 2);
+}

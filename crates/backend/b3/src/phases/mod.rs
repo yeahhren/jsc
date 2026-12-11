@@ -4,9 +4,11 @@ pub mod break_critical_edges;
 pub mod duplicate_tails;
 pub mod fix_ssa;
 pub mod hoist_loop_invariant_values;
+pub mod infer_switches;
 pub mod eliminate_dead_code;
 pub mod lower_relocatable_values;
 pub mod move_constants;
+pub mod optimize_associative_expression_trees;
 pub mod pure_cse;
 pub mod reduce_strength;
 
@@ -16,7 +18,9 @@ pub use eliminate_dead_code::eliminate_dead_code;
 pub use fix_ssa::{demote_values, fix_ssa};
 pub use hoist_loop_invariant_values::{ensure_loop_pre_headers, hoist_loop_invariant_values};
 pub use lower_relocatable_values::lower_relocatable_values;
+pub use infer_switches::infer_switches;
 pub use move_constants::move_constants;
+pub use optimize_associative_expression_trees::optimize_associative_expression_trees;
 pub use pure_cse::{legalize_memory_offsets, pure_cse, PureCSE};
 pub use reduce_strength::{reduce_strength, reduce_strength_pass, ReduceStrengthPass};
 
@@ -49,6 +53,10 @@ pub fn optimize(proc: &mut Procedure) -> bool {
         if !after_phase(proc) {
             return false;
         }
+        infer_switches(proc);
+        if !after_phase(proc) {
+            return false;
+        }
         if proc.policy().duplicates_tails {
             duplicate_tails(proc);
             if !after_phase(proc) {
@@ -61,6 +69,10 @@ pub fn optimize(proc: &mut Procedure) -> bool {
         return false;
     }
     if opt_level >= 2 {
+        optimize_associative_expression_trees(proc);
+        if !after_phase(proc) {
+            return false;
+        }
         reduce_strength_pass(proc, ReduceStrengthPass::Final);
         if !after_phase(proc) {
             return false;
