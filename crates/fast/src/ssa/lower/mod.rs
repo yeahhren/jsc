@@ -2231,6 +2231,15 @@ impl<'a, 'b> Lower<'a, 'b> {
                 let d = self.w(0);
                 Some(self.ld(d, 0))
             }
+            Kind::InstOf => {
+                self.put(&node.kids, 0);
+                let d = self.w(0);
+                let e = self.exc_addr();
+                let st = self.call("ov_f_instanceof", &[vm, d, e]).unwrap();
+                self.check(st, n, Some((0, 2)));
+                let d = self.w(0);
+                Some(self.ld(d, 0))
+            }
             Kind::GetProp { idx, site } | Kind::SetProp { idx, site } | Kind::InitProp { idx, site } => {
                 self.put(&node.kids, 0);
                 let d = self.w(0);

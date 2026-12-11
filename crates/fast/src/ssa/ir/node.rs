@@ -122,6 +122,7 @@ pub enum Kind {
     GetProp { idx: u32, site: u64 },
     HasProp { idx: u32, site: u64 },
     InOp { site: u64 },
+    InstOf,
     SetProp { idx: u32, site: u64 },
     InitProp { idx: u32, site: u64 },
     GetElem,
@@ -223,6 +224,7 @@ impl Kind {
                 | Kind::GetProp { .. }
                 | Kind::HasProp { .. }
                 | Kind::InOp { .. }
+                | Kind::InstOf
                 | Kind::SetProp { .. }
                 | Kind::InitProp { .. }
                 | Kind::GetElem
@@ -294,6 +296,7 @@ impl Kind {
             | Kind::GetProp { .. }
             | Kind::HasProp { .. }
             | Kind::InOp { .. }
+            | Kind::InstOf
             | Kind::SetProp { .. }
             | Kind::GetElem
             | Kind::HofElem
@@ -336,7 +339,7 @@ impl Kind {
                 overture_engine::tni::Ty::Str => SpecType::STRING,
                 _ => SpecType::TOP,
             },
-            Kind::NumCmp(_) | Kind::Cmp(_) | Kind::Not | Kind::HasProp { .. } | Kind::InOp { .. } => SpecType::BOOL,
+            Kind::NumCmp(_) | Kind::Cmp(_) | Kind::Not | Kind::HasProp { .. } | Kind::InOp { .. } | Kind::InstOf => SpecType::BOOL,
             Kind::NewObject(_) => SpecType::OBJ_ORDINARY,
             Kind::NewArray => SpecType::ARRAY,
             Kind::Closure(_) => SpecType::FUNCTION,

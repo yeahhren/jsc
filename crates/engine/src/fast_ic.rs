@@ -485,6 +485,14 @@ pub unsafe extern "C" fn ov_f_in_ic(vm: *mut Vm, base: *mut Value, exc: *mut Val
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn ov_f_instanceof(vm: *mut Vm, base: *mut Value, exc: *mut Value) -> u32 {
+    let v = take(base);
+    let t = take(base.add(1));
+    let r = (*vm).instance_of(&v, &t);
+    put_bool(r, base, exc)
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn ov_f_getprop_ic(vm: *mut Vm, ctx: *const FastCtx, idx: u32, slot: *mut Value, exc: *mut Value, cache: *mut PropCache) -> u32 {
     let c = &mut *cache;
     if let Some(r) = inline_get(vm, c, &*slot) {
@@ -1157,6 +1165,7 @@ pub fn symbols() -> Vec<(&'static str, usize)> {
         ("ov_f_getprop_ic", ov_f_getprop_ic as *const () as usize),
         ("ov_f_hasprop_ic", ov_f_hasprop_ic as *const () as usize),
         ("ov_f_in_ic", ov_f_in_ic as *const () as usize),
+        ("ov_f_instanceof", ov_f_instanceof as *const () as usize),
         ("ov_f_setprop_ic", ov_f_setprop_ic as *const () as usize),
         ("ov_f_initprop_ic", ov_f_initprop_ic as *const () as usize),
         ("ov_f_newobject", ov_f_newobject as *const () as usize),

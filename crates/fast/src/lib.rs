@@ -58,6 +58,7 @@ pub const HELPERS: &[(&str, &str, bool)] = &[
     ("ov_f_getprop_ic", "ppippp", true),
     ("ov_f_hasprop_ic", "ppippp", true),
     ("ov_f_in_ic", "pppp", true),
+    ("ov_f_instanceof", "ppp", true),
     ("ov_f_setprop_ic", "ppippp", true),
     ("ov_f_initprop_ic", "ppippp", true),
     ("ov_f_newobject", "ppi", false),

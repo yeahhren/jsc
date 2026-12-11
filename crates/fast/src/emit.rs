@@ -6214,6 +6214,18 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 self.materialize(n - 1);
                 self.emit_has(None, n - 2, None);
             }
+            Op::InstanceOf => {
+                let n = self.stack.len();
+                self.materialize(n - 2);
+                self.materialize(n - 1);
+                let dst = self.pos(n - 2);
+                let (vm, exc) = (self.vm, self.exc());
+                let st = self.call("ov_f_instanceof", &[vm, dst, exc]).unwrap();
+                self.check(st);
+                let r = self.b.ins().load(types::I8, TRUSTED, dst, 0);
+                self.stack.truncate(n - 2);
+                self.stack.push(Opd::Bool(r));
+            }
             Op::GetProp(idx) => {
                 let i = self.stack.len() - 1;
                 let wn = self.want_num(pc);

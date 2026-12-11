@@ -941,6 +941,11 @@ impl<'a> Builder<'a> {
                 let v = self.emit(pc, Kind::InOp { site }, kids);
                 self.push(v);
             }
+            Op::InstanceOf => {
+                let kids = self.popn(2)?;
+                let v = self.emit(pc, Kind::InstOf, kids);
+                self.push(v);
+            }
             Op::SetProp(idx) => {
                 let site = self.site(&self.sites.props, self.rank[pc].2, "prop")?;
                 if self.prop_write(pc, *idx, site) {
