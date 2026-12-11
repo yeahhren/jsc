@@ -160,6 +160,7 @@ pub struct Procedure {
     last_phase_name: &'static str,
     is_wasm: bool,
     name: String,
+    needs_used_registers: bool,
 }
 
 impl Default for Procedure {
@@ -209,6 +210,7 @@ impl Procedure {
             last_phase_name: "initial",
             is_wasm: false,
             name: String::new(),
+            needs_used_registers: false,
         }
     }
 
@@ -226,6 +228,12 @@ impl Procedure {
     }
     pub fn set_name(&mut self, name: impl Into<String>) {
         self.name = name.into();
+    }
+    pub fn needs_used_registers(&self) -> bool {
+        self.needs_used_registers
+    }
+    pub fn set_needs_used_registers(&mut self, value: bool) {
+        self.needs_used_registers = value;
     }
     pub fn is_wasm(&self) -> bool {
         self.is_wasm

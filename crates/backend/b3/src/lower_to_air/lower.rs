@@ -524,6 +524,13 @@ impl<'a> LowerToAir<'a> {
         let me = self.value;
         let ty = self.ty(me);
         let is_terminal = self.is_terminal_stackmap(me);
+        {
+            let data = self.proc.value_mut(me).stackmap_mut().unwrap();
+            let result_regs: Vec<_> = data.patchpoint.as_ref().unwrap().result_constraints.iter().filter(|r| r.is_reg()).map(|r| r.get_reg()).collect();
+            for reg in result_regs {
+                data.late_clobbered.remove(reg);
+            }
+        }
         let data = self.proc.value(me).stackmap().unwrap();
         let patchpoint = data.patchpoint.clone().expect("not a patchpoint");
         let result_types = if ty == Type::Void {

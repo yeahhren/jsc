@@ -245,6 +245,9 @@ pub(crate) struct MoveToRegister {
 
 pub fn lower_to_air(proc: &mut Procedure, code: &mut Code) {
     proc.set_last_phase_name("lowerToAir");
+    if proc.needs_used_registers() {
+        code.set_needs_used_registers(true);
+    }
     let mut lower = LowerToAir::new(proc, code);
     lower.run();
 }

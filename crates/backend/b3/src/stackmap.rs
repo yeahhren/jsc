@@ -22,6 +22,21 @@ pub struct PatchpointData {
     pub late_clobbered_on_successor: Vec<RegisterSet>,
 }
 
+impl PatchpointData {
+    pub fn clobber_late_on_successor(&mut self, successor_index: usize, registers: &RegisterSet) {
+        if self.late_clobbered_on_successor.len() <= successor_index {
+            self.late_clobbered_on_successor.resize(successor_index + 1, RegisterSet::default());
+        }
+        self.late_clobbered_on_successor[successor_index].merge(registers);
+    }
+    pub fn late_clobbered_on_successor(&self, successor_index: usize) -> RegisterSet {
+        self.late_clobbered_on_successor.get(successor_index).copied().unwrap_or_default()
+    }
+    pub fn number_of_successor_clobbers(&self) -> usize {
+        self.late_clobbered_on_successor.len()
+    }
+}
+
 impl Default for PatchpointData {
     fn default() -> PatchpointData {
         PatchpointData {
