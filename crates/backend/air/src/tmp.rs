@@ -3,6 +3,31 @@
 use crate::reg::{first_fp_register, first_register, last_fp_register, last_register, FPRReg, GPRReg, Reg};
 use crate::width::{Bank, FP, GP};
 
+impl Tmp {
+    pub fn index_end(code: &crate::code::Code, bank: Bank) -> u32 {
+        code.num_tmps(bank)
+    }
+
+    pub fn linear_index_end(code: &crate::code::Code) -> u32 {
+        code.absolute_index_end(GP) + code.absolute_index_end(FP)
+    }
+
+    pub fn linear_index(self, code: &crate::code::Code) -> u32 {
+        if self.is_gp() {
+            return self.absolute_index();
+        }
+        code.absolute_index_end(GP) + self.absolute_index()
+    }
+
+    pub fn tmp_for_linear_index(code: &crate::code::Code, index: u32) -> Tmp {
+        let gp_end = code.absolute_index_end(GP);
+        if index < gp_end {
+            return Tmp::tmp_for_absolute_index(GP, index);
+        }
+        Tmp::tmp_for_absolute_index(FP, index - gp_end)
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Default, PartialOrd, Ord)]
 pub struct Tmp(i32);
 

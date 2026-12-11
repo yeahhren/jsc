@@ -107,7 +107,7 @@ pub fn frame_needs_of(inst: &Inst, saved_callee_saves: u64) -> FrameNeeds {
 
     result.needs_frame = inst.needs_frame();
     let is_patch = inst.kind.opcode == Opcode::Patch;
-    let mut add_needs_of = |result: &mut FrameNeeds, tmp: Tmp| {
+    let add_needs_of = |result: &mut FrameNeeds, tmp: Tmp| {
         if !tmp.is_reg() {
             return;
         }
@@ -229,7 +229,7 @@ fn find_write_ahead_of_frame(code: &Code) -> Option<FrameStateViolation> {
     const HAS_WRITTEN: u8 = 2;
     let mut at_head: Vec<u8> = vec![0; code.size()];
     let mut worklist: Vec<BlockId> = Vec::with_capacity(16);
-    let mut reach = |at_head: &mut Vec<u8>, worklist: &mut Vec<BlockId>, block: BlockId, state: u8| {
+    let reach = |at_head: &mut Vec<u8>, worklist: &mut Vec<BlockId>, block: BlockId, state: u8| {
         let index = code.block(block).index() as usize;
         if (at_head[index] | state) == at_head[index] {
             return;
