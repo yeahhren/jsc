@@ -31,7 +31,7 @@ impl Default for PipelineOptions {
         PipelineOptions {
             opt_level: 2,
             validate_each_phase: cfg!(debug_assertions),
-            allocate_registers: None,
+            allocate_registers: Some(crate::allocate_registers_by_greedy::allocate_registers_by_greedy),
             lower_after_reg_alloc: Some(crate::lower_after_reg_alloc::lower_after_reg_alloc),
             fix_obvious_spills: None,
         }
