@@ -388,7 +388,7 @@ impl Vm {
         let Some(poller) = self.host.io.poller.clone() else {
             return Ok(());
         };
-        let delivered = self.drain_host()?;
+        let delivered = self.stash_host();
         let timeout = if delivered || !self.host.io.kicked.is_empty() || !self.host.io.later.is_empty() { Some(Duration::ZERO) } else { timeout };
         let mut events = self.host.io.events.take().unwrap_or_else(|| Events::with_capacity(NonZeroUsize::new(1024).unwrap()));
         events.clear();

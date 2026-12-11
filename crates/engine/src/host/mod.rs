@@ -125,6 +125,7 @@ enum Slot {
 pub struct HostLoop {
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
+    early: Vec<Msg>,
     slots: FxHashMap<u32, Slot>,
     next: u32,
     exit_hook: Value,
@@ -139,7 +140,7 @@ pub struct HostLoop {
 impl Default for HostLoop {
     fn default() -> Self {
         let (tx, rx) = channel();
-        HostLoop { tx, rx, slots: FxHashMap::default(), next: 0, exit_hook: Value::Undefined, rejection_hook: Value::Undefined, uncaught_hook: Value::Undefined, rejections: Vec::new(), weak: Default::default(), io: reactor::Io::default(), http_names: http::Names::default() }
+        HostLoop { tx, rx, early: Vec::new(), slots: FxHashMap::default(), next: 0, exit_hook: Value::Undefined, rejection_hook: Value::Undefined, uncaught_hook: Value::Undefined, rejections: Vec::new(), weak: Default::default(), io: reactor::Io::default(), http_names: http::Names::default() }
     }
 }
 
@@ -448,8 +449,25 @@ impl Vm {
         }
     }
 
+    pub fn stash_host(&mut self) -> bool {
+        while let Ok(m) = self.host.rx.try_recv() {
+            self.host.early.push(m);
+        }
+        !self.host.early.is_empty()
+    }
+
     pub fn drain_host(&mut self) -> JsResult<bool> {
         let mut any = false;
+        if !self.host.early.is_empty() {
+            any = true;
+            let mut it = std::mem::take(&mut self.host.early).into_iter();
+            while let Some(m) = it.next() {
+                if let Err(e) = self.deliver(m) {
+                    self.host.early.extend(it);
+                    return Err(e);
+                }
+            }
+        }
         while let Ok(m) = self.host.rx.try_recv() {
             any = true;
             self.deliver(m)?;
