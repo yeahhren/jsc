@@ -90,12 +90,62 @@ pub(crate) fn numeric_key(key: &PropKey) -> bool {
 }
 
 #[inline]
-unsafe fn dict_own(o: &Obj, key: &PropKey) -> Option<Value> {
+unsafe fn plain_dict(o: &Obj) -> bool {
     let d = &*o.0.data.as_ptr();
-    if !d.props.has_dict() || !matches!(d.class, Class::Ordinary) {
+    d.props.has_dict() && matches!(d.class, Class::Ordinary)
+}
+
+unsafe fn dict_chain_get(o: &Obj, key: &PropKey) -> Option<Value> {
+    if !matches!(key, PropKey::Str(_) | PropKey::Sym(_)) || !plain_dict(o) {
         return None;
     }
-    d.props.dict_get_data(key)?.cloned()
+    let d = &*o.0.data.as_ptr();
+    if let Some(p) = d.props.get(key) {
+        return match p {
+            crate::property::PropRef::Stored(p) => p.val().filter(|v| !v.is_empty()).cloned(),
+            crate::property::PropRef::Elem(_) => None,
+        };
+    }
+    let mut cur = d.proto.as_ref();
+    let mut n = 0;
+    while let Some(p) = cur {
+        let pd = &*p.0.data.as_ptr();
+        n += 1;
+        if n > 16 || !matches!(pd.class, Class::Ordinary | Class::Function(_)) {
+            return None;
+        }
+        match pd.props.get(key) {
+            Some(crate::property::PropRef::Stored(pp)) => return pp.val().filter(|v| !v.is_empty()).cloned(),
+            Some(crate::property::PropRef::Elem(_)) => return None,
+            None => {}
+        }
+        cur = pd.proto.as_ref();
+    }
+    Some(Value::Undefined)
+}
+
+unsafe fn dict_chain_has(o: &Obj, key: &PropKey) -> Option<bool> {
+    if !matches!(key, PropKey::Str(_) | PropKey::Sym(_)) || !plain_dict(o) {
+        return None;
+    }
+    let d = &*o.0.data.as_ptr();
+    if d.props.get(key).is_some() {
+        return Some(true);
+    }
+    let mut cur = d.proto.as_ref();
+    let mut n = 0;
+    while let Some(p) = cur {
+        let pd = &*p.0.data.as_ptr();
+        n += 1;
+        if n > 16 || !matches!(pd.class, Class::Ordinary | Class::Function(_)) {
+            return None;
+        }
+        if pd.props.get(key).is_some() {
+            return Some(true);
+        }
+        cur = pd.proto.as_ref();
+    }
+    Some(false)
 }
 
 unsafe fn chain_clear(mut p: Option<&Obj>, key: &PropKey) -> bool {
@@ -400,6 +450,9 @@ unsafe fn has_slow(vm: *mut Vm, c: &mut PropCache, key: &PropKey, recv: &Value) 
     let View::Obj(o) = recv.view() else {
         return (*vm).type_error("Cannot use 'in' operator to search for a key in a non-object");
     };
+    if let Some(r) = dict_chain_has(o, key) {
+        return Ok(r);
+    }
     if c.kind == 0 && fill_has(o, key, c) {
         if let Some(r) = inline_has(c, recv) {
             return Ok(r);
@@ -464,6 +517,9 @@ pub unsafe extern "C" fn ov_f_in_ic(vm: *mut Vm, base: *mut Value, exc: *mut Val
             return (*vm).type_error("Cannot use 'in' operator to search for a key in a non-object");
         };
         let key = (*vm).to_property_key(&k)?;
+        if let Some(r) = dict_chain_has(ob, &key) {
+            return Ok(r);
+        }
         let refill = atom
             && (c.kind == 0 || {
                 c.idx += 1;
@@ -499,6 +555,15 @@ pub unsafe extern "C" fn ov_f_getprop_ic(vm: *mut Vm, ctx: *const FastCtx, idx: 
         std::ptr::drop_in_place(slot);
         std::ptr::write(slot, r);
         return 0;
+    }
+    if let View::Obj(o) = (&*slot).view() {
+        if plain_dict(o) {
+            if let Some(r) = dict_chain_get(o, &PropKey::from_jsstr(code(ctx).strs[idx as usize].clone())) {
+                std::ptr::drop_in_place(slot);
+                std::ptr::write(slot, r);
+                return 0;
+            }
+        }
     }
     match crate::poly_ic::get(vm, c, || PropKey::from_jsstr(code(ctx).strs[idx as usize].clone()), &*slot) {
         crate::poly_ic::Out::Done(r) => {
@@ -870,7 +935,7 @@ pub unsafe extern "C" fn ov_f_getelem_ic(vm: *mut Vm, base: *mut Value, exc: *mu
     }
     if let (View::Obj(o), View::Str(k)) = ((&*base).view(), (&*base.add(1)).view()) {
         let key = PropKey::from_jsstr(k.clone());
-        if let Some(v) = dict_own(o, &key) {
+        if let Some(v) = dict_chain_get(o, &key) {
             drop(take(base.add(1)));
             std::ptr::drop_in_place(base);
             std::ptr::write(base, v);
