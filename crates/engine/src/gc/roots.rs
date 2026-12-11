@@ -46,6 +46,10 @@ impl Trace for Intrinsics {
             g.trace(t);
             s.trace(t);
         }
+        if let Some((v, th, _)) = &self.args_cache {
+            v.trace(t);
+            th.trace(t);
+        }
     }
 }
 

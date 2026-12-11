@@ -39,6 +39,7 @@ pub struct Intrinsics {
     pub iter_fast: Option<[Obj; 4]>,
     pub promise: crate::promise::PromiseIntr,
     pub error_stack: Option<(Obj, Obj, Symbol, Symbol)>,
+    pub args_cache: Option<(Obj, Obj, &'static crate::shape::Shape)>,
 }
 
 pub struct WellKnown {
@@ -180,6 +181,7 @@ pub fn blank_realm() -> RealmState {
         iter_fast: None,
         promise: Default::default(),
         error_stack: None,
+        args_cache: None,
         object_proto: object_proto.clone(),
         function_proto,
     };

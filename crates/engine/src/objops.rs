@@ -413,6 +413,43 @@ impl Vm {
     }
 
     pub fn create_arguments(&mut self, args: &[Value], callee: Option<Obj>, strict: bool) -> Obj {
+        if let Some(o) = self.create_arguments_shaped(args, &callee, strict) {
+            return o;
+        }
+        self.create_arguments_slow(args, callee, strict)
+    }
+
+    fn args_intrinsics(&mut self) -> Option<(Obj, Obj, &'static crate::shape::Shape)> {
+        if self.intr.args_cache.is_none() {
+            let values = self.intr.protos.get("Array.prototype.values").cloned()?;
+            let thrower = self.intr.protos.get("ThrowTypeError").cloned()?;
+            let shape = crate::shape::Shape::root()
+                .add_always(&PropKey::name("length"))
+                .add_always(&PropKey::Sym(self.sym.iterator.clone()))
+                .add_always(&PropKey::name("callee"));
+            self.intr.args_cache = Some((values, thrower, shape));
+        }
+        self.intr.args_cache
+    }
+
+    fn create_arguments_shaped(&mut self, args: &[Value], callee: &Option<Obj>, strict: bool) -> Option<Obj> {
+        let (values, thrower, shape) = self.args_intrinsics()?;
+        let callee_prop = match (strict, callee) {
+            (false, Some(f)) => Prop::data(Value::Obj(f.clone()), HIDDEN),
+            _ => Prop::accessor(Some(thrower.clone()), Some(thrower), 0),
+        };
+        let o = Obj::new(Some(self.intr.object_proto.clone()), Class::Arguments);
+        {
+            let mut b = o.borrow_mut();
+            if !args.is_empty() {
+                *b.props.elems_mut() = crate::elems::Elems::from_values(args.to_vec());
+            }
+            b.props.init_shaped(shape, [Prop::data(Value::Num(args.len() as f64), HIDDEN), Prop::data(Value::Obj(values), HIDDEN), callee_prop]);
+        }
+        Some(o)
+    }
+
+    fn create_arguments_slow(&mut self, args: &[Value], callee: Option<Obj>, strict: bool) -> Obj {
         let o = Obj::new(Some(self.intr.object_proto.clone()), Class::Arguments);
         for (i, v) in args.iter().enumerate() {
             o.set_raw(PropKey::Index(i as u32), v.clone(), ALL);
