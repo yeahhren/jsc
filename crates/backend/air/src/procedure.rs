@@ -81,6 +81,7 @@ pub trait Procedure {
     fn did_reach_limit(&self, _name: &'static str) -> bool {
         false
     }
+    fn note_reached_limit(&mut self, _name: &'static str) {}
     fn is_stackmap(&self, _origin: Origin) -> bool {
         false
     }

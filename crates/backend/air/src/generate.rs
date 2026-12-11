@@ -81,7 +81,9 @@ pub fn prepare_for_generation(code: &mut Code, options: &PipelineOptions) {
     if let Some(f) = options.fix_obvious_spills {
         run_phase(code, options, f);
     }
-    run_phase(code, options, allocate_stack_by_graph_coloring);
+    run_phase(code, options, |c| {
+        allocate_stack_by_graph_coloring(c);
+    });
     run_phase(code, options, lower_stack_args);
     run_phase(code, options, |c| {
         simplify_cfg(c);
