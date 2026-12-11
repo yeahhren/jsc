@@ -1,5 +1,6 @@
 // Ported from JavaScriptCore b3/B3LowerToAir.cpp, b3/B3ImmediateForms.h and b3/air/AirExtendedForms.h, BSD-2-Clause, Copyright Apple Inc., the V8 project authors and Oven, Inc.
 
+mod atomics;
 mod compare;
 mod lower;
 pub mod specials;

@@ -59,10 +59,92 @@ impl<'a> LowerToAir<'a> {
                 let (l, r) = (self.ch(me, 0), self.ch(me, 1));
                 self.append_bin_op(A::Mul32, A::Mul64, A::MulDouble, A::MulFloat, true, l, r);
             }
-            Div | UDiv | Mod | UMod if ty.is_int() => self.lower_x86_div_mod(opcode),
-            Div => {
+            MulHigh | UMulHigh => {
                 let (l, r) = (self.ch(me, 0), self.ch(me, 1));
-                self.append_bin_op(A::Oops, A::Oops, A::DivDouble, A::DivFloat, false, l, r);
+                if IS_X86 {
+                    let air = match (opcode, ty) {
+                        (MulHigh, Type::Int32) => A::X86MulHigh32,
+                        (MulHigh, _) => A::X86MulHigh64,
+                        (_, Type::Int32) => A::X86UMulHigh32,
+                        _ => A::X86UMulHigh64,
+                    };
+                    let (eax, edx) = (Arg::from(self.eax), Arg::from(self.edx));
+                    let rv = self.ta(r);
+                    self.append(A::Move, &[rv, eax]);
+                    let lv = self.ta(l);
+                    self.append(air, &[lv, eax, edx]);
+                    let d = self.ta(me);
+                    self.append(A::Move, &[edx, d]);
+                } else if opcode == MulHigh {
+                    self.append_bin_op(A::MulHigh32, A::MulHigh64, A::Oops, A::Oops, true, l, r);
+                } else {
+                    self.append_bin_op(A::UMulHigh32, A::UMulHigh64, A::Oops, A::Oops, true, l, r);
+                }
+            }
+            Div | UDiv | Mod | UMod if ty.is_int() && IS_X86 => self.lower_x86_div_mod(opcode),
+            Div => {
+                if self.proc.value(me).is_chill() {
+                    assert!(!IS_X86);
+                }
+                let (l, r) = (self.ch(me, 0), self.ch(me, 1));
+                self.append_bin_op(A::Div32, A::Div64, A::DivDouble, A::DivFloat, false, l, r);
+            }
+            UDiv => {
+                let (l, r) = (self.ch(me, 0), self.ch(me, 1));
+                self.append_bin_op(A::UDiv32, A::UDiv64, A::Oops, A::Oops, false, l, r);
+            }
+            FMin | FMax => {
+                assert!(!IS_X86);
+                let air = match (opcode, ty) {
+                    (FMin, Type::Float) => A::FloatMin,
+                    (FMin, _) => A::DoubleMin,
+                    (_, Type::Float) => A::FloatMax,
+                    _ => A::DoubleMax,
+                };
+                let (l, r) = (self.ch(me, 0), self.ch(me, 1));
+                let (a, b, d) = (self.ta(l), self.ta(r), self.ta(me));
+                self.append(air, &[a, b, d]);
+            }
+            Depend => {
+                assert!(!IS_X86);
+                let c = self.ch(me, 0);
+                self.append_un_op_int(A::Depend32, A::Depend64, c);
+            }
+            PopCount => {
+                let c = self.ch(me, 0);
+                let air = if ty == Type::Int32 { A::CountPopulation32 } else { A::CountPopulation64 };
+                if self.is_valid_form(air, &[ArgKind::Tmp, ArgKind::Tmp, ArgKind::Tmp]) {
+                    let (s, d) = (self.ta(c), self.ta(me));
+                    let scratch = self.code.new_tmp(overture_air::width::Bank::FP);
+                    self.append(air, &[s, d, scratch.into()]);
+                } else {
+                    self.append_un_op_int(A::CountPopulation32, A::CountPopulation64, c);
+                }
+            }
+            FTrunc => {
+                let c = self.ch(me, 0);
+                self.append_un_op(A::Oops, A::Oops, A::TruncDouble, A::TruncFloat, c);
+            }
+            SExt8To64 | SExt16To64 => {
+                let c = self.ch(me, 0);
+                let air = if opcode == SExt8To64 { A::SignExtend8To64 } else { A::SignExtend16To64 };
+                let (s, d) = (self.ta(c), self.ta(me));
+                self.append(air, &[s, d]);
+            }
+            Const128 => {
+                let v = self.proc.value(me).as_v128();
+                let d = self.ta(me);
+                let v128 = overture_air::masm::V128 { u64x2: [v as u64, (v >> 64) as u64] };
+                self.append(A::MoveVector, &[Arg::fp_imm128(v128), d]);
+            }
+            BottomTuple => {
+                self.for_each_imm_or_tmp(me, |this, tmp, ty, _| match ty {
+                    Type::Int32 | Type::Int64 => this.append(A::Move, &[Arg::imm(0), tmp]),
+                    Type::Float => this.append(A::MoveFloat, &[Arg::fp_imm32(0), tmp]),
+                    Type::Double => this.append(A::MoveDouble, &[Arg::fp_imm64(0), tmp]),
+                    Type::V128 => this.append(A::MoveVector, &[Arg::fp_imm128(overture_air::masm::V128 { u64x2: [0, 0] }), tmp]),
+                    _ => unreachable!(),
+                });
             }
             BitAnd => {
                 let (l, r) = (self.ch(me, 0), self.ch(me, 1));
@@ -83,6 +165,11 @@ impl<'a> LowerToAir<'a> {
             }
             BitXor => {
                 let (l, r) = (self.ch(me, 0), self.ch(me, 1));
+                if self.is_int(r, 1) && self.op(l) == AtomicWeakCAS && self.can_be_internal(l) && !self.crosses_interference(l) {
+                    self.commit_internal(Some(l));
+                    self.append_cas(l, true);
+                    return;
+                }
                 if ty.is_int() && self.is_int(r, -1) {
                     self.append_un_op_int(A::Not32, A::Not64, l);
                 } else {
@@ -175,6 +262,19 @@ impl<'a> LowerToAir<'a> {
             }
             Store | Store8 | Store16 => self.lower_store(opcode),
             Equal | NotEqual | LessThan | GreaterThan | LessEqual | GreaterEqual | Above | Below | AboveEqual | BelowEqual | EqualOrUnordered => {
+                if matches!(opcode, Equal | NotEqual) {
+                    let (c0, c1) = (self.ch(me, 0), self.ch(me, 1));
+                    if self.op(c0) == AtomicStrongCAS
+                        && self.is_canonical_width_atomic(c0)
+                        && self.ch(c0, 0) == c1
+                        && self.can_be_internal(c0)
+                        && !self.crosses_interference(c0)
+                    {
+                        self.commit_internal(Some(c0));
+                        self.append_cas(c0, opcode == NotEqual);
+                        return;
+                    }
+                }
                 self.create_compare(me);
             }
             Select => {
@@ -187,18 +287,23 @@ impl<'a> LowerToAir<'a> {
                 let src = if Arg::is_valid_imm_form(value) { Arg::imm(value) } else { Arg::big_imm(value) };
                 self.append(A::Move, &[src, d]);
             }
-            ConstDouble | ConstFloat => {
-                let bits = if opcode == ConstDouble {
-                    self.proc.value(me).as_double().to_bits() as i64
-                } else {
-                    self.proc.value(me).as_float().to_bits() as i64
-                };
-                let gp = self.code.new_tmp(overture_air::width::Bank::GP);
-                let src = if Arg::is_valid_imm_form(bits) { Arg::imm(bits) } else { Arg::big_imm(bits) };
-                self.append(A::Move, &[src, gp.into()]);
+            ConstDouble => {
+                let bits = self.proc.value(me).as_double().to_bits() as i64;
                 let d = self.ta(me);
-                let air = if opcode == ConstDouble { A::Move64ToDouble } else { A::Move32ToFloat };
-                self.append(air, &[gp.into(), d]);
+                self.append(A::MoveDouble, &[Arg::fp_imm64(bits), d]);
+            }
+            ConstFloat => {
+                let bits = self.proc.value(me).as_float().to_bits() as i64;
+                if Arg::is_valid_fp_imm32_form(bits) {
+                    let d = self.ta(me);
+                    self.append(A::MoveFloat, &[Arg::fp_imm32(bits), d]);
+                } else {
+                    let scratch = self.code.new_tmp(overture_air::width::Bank::GP);
+                    let src = if Arg::is_valid_imm_form(bits) { Arg::imm(bits) } else { Arg::big_imm(bits) };
+                    self.append(A::Move, &[src, scratch.into()]);
+                    let d = self.ta(me);
+                    self.append(A::Move32ToFloat, &[scratch.into(), d]);
+                }
             }
             FramePointer => {
                 let d = self.ta(me);
@@ -264,6 +369,21 @@ impl<'a> LowerToAir<'a> {
                     return;
                 }
                 let c = self.ch(me, 0);
+                if self.can_be_internal(c) && !self.crosses_interference(c) {
+                    match self.op(c) {
+                        AtomicWeakCAS => {
+                            self.commit_internal(Some(c));
+                            self.append_cas(c, false);
+                            return;
+                        }
+                        AtomicStrongCAS if self.is_int(self.ch(c, 0), 0) && self.is_canonical_width_atomic(c) => {
+                            self.commit_internal(Some(c));
+                            self.append_cas(c, true);
+                            return;
+                        }
+                        _ => {}
+                    }
+                }
                 self.create_branch(c);
             }
             Oops => self.append(A::Oops, &[]),
@@ -272,6 +392,9 @@ impl<'a> LowerToAir<'a> {
             Check => self.lower_check(),
             CheckAdd | CheckSub | CheckMul => self.lower_check_arith(opcode),
             CCall => self.lower_ccall(),
+            AtomicWeakCAS | AtomicStrongCAS | AtomicXchgAdd | AtomicXchgSub | AtomicXchgAnd | AtomicXchgOr | AtomicXchgXor | AtomicXchg => {
+                self.lower_atomic(opcode)
+            }
             _ => panic!("lowerToAir: unsupported opcode {:?}", opcode),
         }
     }
