@@ -6,8 +6,8 @@ const EventEmitter = require("node:events");
 
 const READ_SIZE = 65536;
 const WRITE_SIZE = 262144;
-const IO_READ = 1, IO_WRITE = 2, IO_EOF = 4, IO_FAIL = 8;
-const ioWatch = H.watch, ioInterest = H.interest, ioUnwatch = H.unwatch, ioRef = H.watchRef, ioRx = H.watchRx, sockWrite = H.sockWrite, httpMode = H.httpMode;
+const IO_READ = 1, IO_WRITE = 2, IO_EOF = 4, IO_FAIL = 8, IO_DONE = 32;
+const ioWatch = H.watch, ioInterest = H.interest, ioUnwatch = H.unwatch, ioRef = H.watchRef, ioRx = H.watchRx, outFlush = H.outFlush, ioDefer = H.ioDefer, sockWrite = H.sockWrite, httpMode = H.httpMode;
 const tick1 = H.tick1;
 
 const op = {
@@ -140,6 +140,7 @@ class Socket extends Duplex {
     } else if (f === IO_WRITE) this._flushPending();
     else if (f === IO_EOF) { this._stopRead(); this.push(null); }
     else if (f === IO_FAIL) { this._stopRead(); if (!this.destroyed) this.destroy(x); }
+    else if (f === IO_DONE) { const w = this._outWait; if (w !== null) { this._outWait = null; w(); } }
   }
   _setRaw(fn) { this._raw = fn; this._rawPaused = false; this._read(); }
   _rawResume() { this._rawPaused = false; this._read(); }
@@ -234,7 +235,7 @@ class Socket extends Duplex {
   }
   _flushPending() {
     const b = this._wb;
-    if (b === null) { this._setIo(this._io & ~IO_WRITE); return; }
+    if (b === null) { this._setIo(this._io & ~IO_WRITE); const f = this._outWait; if (f !== null) { this._outWait = null; f(); } return; }
     const h = this._wk, len = b.length;
     let off = this._wo;
     while (off < len) {
@@ -254,8 +255,23 @@ class Socket extends Duplex {
     if (this._onFlushed !== null && this._wb === null && this.writableLength === 0) { const f = this._onFlushed; this._onFlushed = null; f(); }
   }
   _final(cb) {
-    if (this._h !== null) { try { op.shutdown(this._h); } catch {} cb(); return; }
+    if (this._h !== null) { this._afterOut(() => { if (this._h !== null) try { op.shutdown(this._h); } catch {} cb(); }); return; }
     this.once("connect", () => { try { op.shutdown(this._h); } catch {} cb(); });
+  }
+  _afterOut(fn) {
+    const k = this._wk;
+    if (k < 0) { fn(); return; }
+    this._outWait = fn;
+    if (outFlush(k) !== 0) this._setIo(this._io | IO_WRITE);
+    else if (!ioDefer(k)) { this._outWait = null; fn(); }
+  }
+  cork() {
+    if (this._wk >= 0) outFlush(this._wk);
+    super.cork();
+  }
+  uncork() {
+    super.uncork();
+    if (this._wk >= 0 && this._writableState.corked === 0) outFlush(this._wk);
   }
   _destroy(err, cb) {
     if (this._timer) { clearTimeout(this._timer); this._timer = null; }
@@ -381,6 +397,8 @@ class BlockList {
   check(a) { return this.#rules.some((r) => (r[0] === "a" ? r[1] === a : false)); }
   get rules() { return this.#rules.map((r) => r.join(":")); }
 }
+
+Socket.prototype._outWait = null;
 
 class SocketAddress {
   constructor({ address = "127.0.0.1", family = "ipv4", port = 0, flowlabel = 0 } = {}) { this.address = address; this.family = family; this.port = port; this.flowlabel = flowlabel; }

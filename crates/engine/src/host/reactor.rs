@@ -11,8 +11,16 @@ pub const READ: u8 = 1;
 pub const WRITE: u8 = 2;
 const EOF: u8 = 4;
 const FAIL: u8 = 8;
+const DONE: u8 = 32;
 const RBUF: usize = 512 * 1024;
 const REPEAT: usize = if cfg!(windows) { 1 } else { 10 };
+const OUT_CAP: usize = 64 * 1024;
+
+pub enum Route {
+    Direct,
+    Queued,
+    Blocked,
+}
 
 struct Watch {
     src: Option<Source>,
@@ -27,6 +35,9 @@ struct Watch {
     hcb: Value,
     hthis: Value,
     rx: f64,
+    armed: u8,
+    batch: bool,
+    out: Vec<u8>,
 }
 
 impl Watch {
@@ -49,6 +60,7 @@ pub struct Io {
     pub cork: Vec<u8>,
     gen: u32,
     kicked: Vec<u32>,
+    later: Vec<(u32, u32)>,
     pub date: super::http::DateCache,
 }
 
@@ -66,7 +78,17 @@ impl Io {
     }
 
     pub fn active(&self) -> bool {
-        self.active > 0
+        self.active > 0 || !self.later.is_empty()
+    }
+
+    pub fn defer_done(&mut self, key: u32) -> bool {
+        match self.watches.get(key as usize) {
+            Some(w) if w.src.is_some() => {
+                self.later.push((key, w.gen));
+                true
+            }
+            _ => false,
+        }
     }
 
     pub fn trace(&self, t: &mut dyn crate::gc::trace::Tracer) {
@@ -100,7 +122,7 @@ impl Io {
         let key = match self.free.pop() {
             Some(k) => k,
             None => {
-                self.watches.push(Watch { src: None, cb: Value::Undefined, ctx: Value::Undefined, mask: 0, refed: true, stream: false, gen: 0, http_on: false, http: None, hcb: Value::Undefined, hthis: Value::Undefined, rx: 0.0 });
+                self.watches.push(Watch { src: None, cb: Value::Undefined, ctx: Value::Undefined, mask: 0, refed: true, stream: false, gen: 0, http_on: false, http: None, hcb: Value::Undefined, hthis: Value::Undefined, rx: 0.0, armed: 0, batch: false, out: Vec::new() });
                 (self.watches.len() - 1) as u32
             }
         };
@@ -110,7 +132,7 @@ impl Io {
         }
         let stream = stream && matches!(src, Source::Stream(_));
         self.gen = self.gen.wrapping_add(1);
-        self.watches[key as usize] = Watch { src: Some(src), cb, ctx, mask: 0, refed: true, stream, gen: self.gen, http_on: false, http: None, hcb: Value::Undefined, hthis: Value::Undefined, rx: 0.0 };
+        self.watches[key as usize] = Watch { src: Some(src), cb, ctx, mask: 0, refed: true, stream, gen: self.gen, http_on: false, http: None, hcb: Value::Undefined, hthis: Value::Undefined, rx: 0.0, armed: 0, batch: false, out: Vec::new() };
         Ok(key)
     }
 
@@ -127,7 +149,12 @@ impl Io {
                 kick = true;
             }
             w.mask = mask;
-            w.src.as_ref().map(|s| s.modify_level(&poller, event(key, mask))).unwrap_or(Ok(()))
+            let eff = mask | if w.out.is_empty() { 0 } else { WRITE };
+            if eff == w.armed {
+                return Ok(());
+            }
+            w.armed = eff;
+            w.src.as_ref().map(|s| s.modify_level(&poller, event(key, eff))).unwrap_or(Ok(()))
         });
         if kick {
             self.kicked.push(key);
@@ -160,6 +187,106 @@ impl Io {
         }
     }
 
+    fn rearm(&mut self, key: u32) {
+        let Some(poller) = self.poller.clone() else {
+            return;
+        };
+        if let Some(w) = self.watches.get_mut(key as usize) {
+            let eff = w.mask | if w.out.is_empty() { 0 } else { WRITE };
+            if eff != w.armed {
+                if let Some(s) = w.src.as_ref() {
+                    if s.modify_level(&poller, event(key, eff)).is_ok() {
+                        w.armed = eff;
+                    }
+                }
+            }
+        }
+    }
+
+    fn flush_out(&mut self, key: u32) -> std::io::Result<bool> {
+        let Some(w) = self.watches.get_mut(key as usize) else {
+            return Ok(true);
+        };
+        if w.out.is_empty() {
+            return Ok(true);
+        }
+        let Some(Source::Stream(c)) = &w.src else {
+            w.out.clear();
+            return Ok(true);
+        };
+        let r = match c.send_nb(&w.out) {
+            Ok(n) => {
+                w.out.drain(..n);
+                Ok(w.out.is_empty())
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Ok(false),
+            Err(e) => {
+                w.out.clear();
+                Err(e)
+            }
+        };
+        if w.out.capacity() > OUT_CAP * 4 && w.out.is_empty() {
+            w.out = Vec::new();
+        }
+        r
+    }
+
+    pub fn route(&mut self, key: u32, len: usize) -> Route {
+        let Some(w) = self.watches.get_mut(key as usize) else {
+            return Route::Direct;
+        };
+        if !w.batch {
+            return if w.out.is_empty() { Route::Direct } else { Route::Blocked };
+        }
+        if w.out.len() + len > OUT_CAP {
+            if !w.out.is_empty() {
+                match self.flush_out(key) {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        self.watches[key as usize].batch = false;
+                        self.rearm(key);
+                        return Route::Blocked;
+                    }
+                    Err(_) => {
+                        self.watches[key as usize].batch = false;
+                        return Route::Direct;
+                    }
+                }
+            }
+            if len >= OUT_CAP {
+                return Route::Direct;
+            }
+        }
+        Route::Queued
+    }
+
+    pub fn outbox(&mut self, key: u32) -> &mut Vec<u8> {
+        &mut self.watches[key as usize].out
+    }
+
+    pub fn out_pending(&mut self, key: u32) -> usize {
+        match self.flush_out(key) {
+            Ok(true) | Err(_) => {
+                self.rearm(key);
+                0
+            }
+            Ok(false) => {
+                self.rearm(key);
+                self.watches[key as usize].out.len()
+            }
+        }
+    }
+
+    fn end_batch(&mut self, key: u32, gen: u32) -> Option<std::io::Error> {
+        match self.watches.get_mut(key as usize) {
+            Some(w) if w.gen == gen && w.src.is_some() => w.batch = false,
+            _ => return None,
+        }
+        let r = self.flush_out(key);
+        self.rearm(key);
+        r.err()
+    }
+
     pub fn rx(&self, key: u32) -> f64 {
         match self.watches.get(key as usize) {
             Some(w) if w.src.is_some() => w.rx,
@@ -184,6 +311,22 @@ impl Io {
         let w = &mut self.watches[key as usize];
         w.cb = Value::Undefined;
         w.ctx = Value::Undefined;
+        let mut out = std::mem::take(&mut w.out);
+        w.batch = false;
+        w.armed = 0;
+        if !out.is_empty() {
+            if let Some(Source::Stream(c)) = &src {
+                match c.send_nb(&out) {
+                    Ok(n) if n >= out.len() => {}
+                    Ok(n) => {
+                        out.drain(..n);
+                        c.drain_close(out);
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => c.drain_close(out),
+                    Err(_) => {}
+                }
+            }
+        }
         w.http_on = false;
         w.http = None;
         w.hcb = Value::Undefined;
@@ -215,16 +358,24 @@ impl Vm {
                 (unsafe { std::slice::from_raw_parts(w.as_ptr(), w.len()) }, true)
             }
         };
-        let conn = match self.host.io.watches.get(key as usize).and_then(|w| w.src.as_ref()) {
-            Some(Source::Stream(c)) => Some(&**c),
-            _ => None,
-        };
-        let Some(conn) = conn else {
+        if !matches!(self.host.io.watches.get(key as usize).and_then(|w| w.src.as_ref()), Some(Source::Stream(_))) {
             return Err(self.fault_value(super::net::bad_fd("write")));
-        };
+        }
         if bytes.is_empty() {
             return Ok(Value::Num(if text { -1.0 } else { 0.0 }));
         }
+        let len = bytes.len();
+        match self.host.io.route(key, len) {
+            Route::Direct => {}
+            Route::Queued => {
+                self.host.io.outbox(key).extend_from_slice(bytes);
+                return Ok(Value::Num(if text { -(len as f64) - 1.0 } else { len as f64 }));
+            }
+            Route::Blocked => return Ok(Value::Num(0.0)),
+        }
+        let Some(Source::Stream(conn)) = self.host.io.watches.get(key as usize).and_then(|w| w.src.as_ref()) else {
+            return Err(self.fault_value(super::net::bad_fd("write")));
+        };
         match conn.send_nb(bytes) {
             Ok(n) if text && n == bytes.len() => Ok(Value::Num(-(n as f64) - 1.0)),
             Ok(n) => Ok(Value::Num(n as f64)),
@@ -238,7 +389,7 @@ impl Vm {
             return Ok(());
         };
         let delivered = self.drain_host()?;
-        let timeout = if delivered || !self.host.io.kicked.is_empty() { Some(Duration::ZERO) } else { timeout };
+        let timeout = if delivered || !self.host.io.kicked.is_empty() || !self.host.io.later.is_empty() { Some(Duration::ZERO) } else { timeout };
         let mut events = self.host.io.events.take().unwrap_or_else(|| Events::with_capacity(NonZeroUsize::new(1024).unwrap()));
         events.clear();
         let _ = poller.wait(&mut events, timeout);
@@ -257,18 +408,41 @@ impl Vm {
                 ready.push((k, 16));
             }
         }
-        let mut out = Ok(());
+        let mut out = self.run_later();
         for &(key, f) in ready.iter() {
+            if out.is_err() {
+                break;
+            }
             if let Err(e) = self.dispatch_io(key, f) {
                 out = Err(e);
                 break;
             }
+        }
+        if out.is_ok() {
+            out = self.run_later();
         }
         self.host.io.ready = ready;
         let io = &mut self.host.io;
         io.free.append(&mut io.retired);
         out?;
         self.drain_host()?;
+        Ok(())
+    }
+
+    fn run_later(&mut self) -> JsResult<()> {
+        while !self.host.io.later.is_empty() {
+            let later = std::mem::take(&mut self.host.io.later);
+            for (key, gen) in later {
+                let Some(w) = self.host.io.watches.get(key as usize) else {
+                    continue;
+                };
+                if w.gen != gen || w.src.is_none() {
+                    continue;
+                }
+                let (cb, ctx) = (w.cb.clone(), w.ctx.clone());
+                self.io_call(&cb, ctx, &[Value::Num(DONE as f64)])?;
+            }
+        }
         Ok(())
     }
 
@@ -289,6 +463,22 @@ impl Vm {
             return Ok(());
         }
         let kick = f & 16 != 0;
+        let mut f = f;
+        if f & WRITE != 0 && !w.out.is_empty() {
+            let r = self.host.io.flush_out(key);
+            self.host.io.rearm(key);
+            let w = &self.host.io.watches[key as usize];
+            match r {
+                Ok(true) => {}
+                Ok(false) => f &= !WRITE,
+                Err(e) => {
+                    let (cb, ctx) = (w.cb.clone(), w.ctx.clone());
+                    let err = self.fault_value(super::net::net_fault(&e, "write"));
+                    return self.io_call(&cb, ctx, &[Value::Num(FAIL as f64), err]);
+                }
+            }
+        }
+        let w = &self.host.io.watches[key as usize];
         let f = f & w.mask;
         if f == 0 {
             return Ok(());
@@ -309,6 +499,21 @@ impl Vm {
         if f & READ == 0 {
             return Ok(());
         }
+        if let Some(w) = self.host.io.watches.get_mut(key as usize) {
+            if w.gen == gen && w.src.is_some() {
+                w.batch = true;
+            }
+        }
+        let r = self.dispatch_read(key, gen, kick, &conn, &cb, &ctx);
+        if let Some(e) = self.host.io.end_batch(key, gen) {
+            r?;
+            let err = self.fault_value(super::net::net_fault(&e, "write"));
+            return self.io_call(&cb, ctx, &[Value::Num(FAIL as f64), err]);
+        }
+        r
+    }
+
+    fn dispatch_read(&mut self, key: u32, gen: u32, kick: bool, conn: &Arc<super::net::Conn>, cb: &Value, ctx: &Value) -> JsResult<()> {
         if kick {
             return self.http_dispatch(key, gen, 0);
         }
@@ -322,7 +527,7 @@ impl Vm {
                 io.rbuf.resize(RBUF, 0);
             }
             match conn.recv_nb(&mut io.rbuf) {
-                Ok(0) => return self.io_call(&cb, ctx, &[Value::Num(EOF as f64)]),
+                Ok(0) => return self.io_call(cb, ctx.clone(), &[Value::Num(EOF as f64)]),
                 Ok(n) => {
                     let w = &mut self.host.io.watches[key as usize];
                     w.rx += n as f64;
@@ -331,7 +536,7 @@ impl Vm {
                     } else {
                         let chunk = self.host.io.rbuf[..n].to_vec();
                         let b = crate::builtins::stdnative::buffer::new_buffer(self, chunk);
-                        self.io_call(&cb, ctx.clone(), &[Value::Num(READ as f64), b])?;
+                        self.io_call(cb, ctx.clone(), &[Value::Num(READ as f64), b])?;
                     }
                     if n < RBUF {
                         return Ok(());
@@ -340,7 +545,7 @@ impl Vm {
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return Ok(()),
                 Err(e) => {
                     let err = self.fault_value(super::net::net_fault(&e, "read"));
-                    return self.io_call(&cb, ctx, &[Value::Num(FAIL as f64), err]);
+                    return self.io_call(cb, ctx.clone(), &[Value::Num(FAIL as f64), err]);
                 }
             }
         }

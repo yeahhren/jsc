@@ -355,12 +355,17 @@ impl Vm {
             return Err(self.fault_value(super::net::bad_fd("write")));
         };
         let total = head.len() + tail.len() + after.len();
-        let parts = [std::io::IoSlice::new(head), std::io::IoSlice::new(tail), std::io::IoSlice::new(after)];
-        let used = if tail.is_empty() && after.is_empty() { 1 } else { 3 };
-        let sent = match conn.send_vec_nb(&parts[..used]) {
-            Ok(n) => n,
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => 0,
-            Err(e) => return Err(self.fault_value(super::net::net_fault(&e, "write"))),
+        let sent = match self.host.io.route(key, total) {
+            super::reactor::Route::Queued => {
+                let o = self.host.io.outbox(key);
+                o.reserve(total);
+                o.extend_from_slice(head);
+                o.extend_from_slice(tail);
+                o.extend_from_slice(after);
+                return Ok(Value::Num(total as f64));
+            }
+            super::reactor::Route::Blocked => 0,
+            super::reactor::Route::Direct => self.http_sendv(&conn, head, tail, after)?,
         };
         if sent >= total {
             return Ok(Value::Num(total as f64));
@@ -377,5 +382,15 @@ impl Vm {
         }
         let b = crate::builtins::stdnative::buffer::new_buffer(self, rest);
         Ok(Value::Obj(self.new_array(vec![Value::Num(sent as f64), b])))
+    }
+
+    fn http_sendv(&mut self, conn: &super::net::Conn, head: &[u8], tail: &[u8], after: &[u8]) -> JsResult<usize> {
+        let parts = [std::io::IoSlice::new(head), std::io::IoSlice::new(tail), std::io::IoSlice::new(after)];
+        let used = if tail.is_empty() && after.is_empty() { 1 } else { 3 };
+        match conn.send_vec_nb(&parts[..used]) {
+            Ok(n) => Ok(n),
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Ok(0),
+            Err(e) => Err(self.fault_value(super::net::net_fault(&e, "write"))),
+        }
     }
 }

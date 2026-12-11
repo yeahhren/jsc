@@ -526,6 +526,14 @@ fn install_io(vm: &mut Vm, host: &Obj) {
         vm.host.io.unwatch(k);
         Ok(Value::Num(rx))
     });
+    vm.def_fn(host, "ioDefer", 1, |vm, _, args, _| {
+        let k = io_key(vm, &arg(args, 0))?;
+        Ok(Value::Bool(vm.host.io.defer_done(k)))
+    });
+    vm.def_fn(host, "outFlush", 1, |vm, _, args, _| {
+        let k = io_key(vm, &arg(args, 0))?;
+        Ok(Value::Num(vm.host.io.out_pending(k) as f64))
+    });
     vm.def_fn(host, "watchRx", 1, |vm, _, args, _| {
         let k = io_key(vm, &arg(args, 0))?;
         Ok(Value::Num(vm.host.io.rx(k)))

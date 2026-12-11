@@ -22,15 +22,16 @@ pub struct Conn {
     sock: TcpStream,
     tls: Option<Mutex<Session>>,
     nb: AtomicBool,
+    draining: AtomicBool,
 }
 
 impl Conn {
     fn plain(sock: TcpStream) -> Conn {
-        Conn { sock, tls: None, nb: AtomicBool::new(false) }
+        Conn { sock, tls: None, nb: AtomicBool::new(false), draining: AtomicBool::new(false) }
     }
 
     fn secure(sock: TcpStream, tls: Session) -> Conn {
-        Conn { sock, tls: Some(Mutex::new(tls)), nb: AtomicBool::new(false) }
+        Conn { sock, tls: Some(Mutex::new(tls)), nb: AtomicBool::new(false), draining: AtomicBool::new(false) }
     }
 
     fn ensure_nb(&self) {
@@ -58,6 +59,17 @@ impl Conn {
                 r => return r,
             }
         }
+    }
+
+    pub fn drain_close(self: &Arc<Self>, out: Vec<u8>) {
+        self.draining.store(true, Ordering::SeqCst);
+        let c = self.clone();
+        let _ = std::thread::Builder::new().name("sock-drain".into()).spawn(move || {
+            let _ = c.sock.set_nonblocking(false);
+            let _ = c.sock.set_write_timeout(Some(Duration::from_secs(30)));
+            let _ = (&c.sock).write_all(&out);
+            let _ = c.sock.shutdown(Shutdown::Both);
+        });
     }
 
     pub fn send_nb(&self, data: &[u8]) -> std::io::Result<usize> {
@@ -135,6 +147,9 @@ impl Conn {
     }
 
     fn close(&self) {
+        if self.draining.load(Ordering::SeqCst) {
+            return;
+        }
         if let Some(m) = &self.tls {
             let mut t = m.lock().unwrap_or_else(|e| e.into_inner());
             t.tls_close();
