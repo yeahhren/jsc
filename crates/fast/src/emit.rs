@@ -5842,6 +5842,32 @@ impl<'a, 'b> Emitter<'a, 'b> {
                     self.b.ins().store(TRUSTED, x, b2, off);
                 }
             }
+            Op::Rot3 | Op::Rot4 => {
+                let k = if matches!(op, Op::Rot3) { 3 } else { 4 };
+                let n = self.stack.len();
+                for i in n - k..n {
+                    self.materialize(i);
+                }
+                let addrs: Vec<Value> = (n - k..n).map(|i| self.pos(i)).collect();
+                let words: Vec<Value> = addrs.iter().map(|a| self.b.ins().load(types::I64, TRUSTED, *a, 0)).collect();
+                self.b.ins().store(TRUSTED, words[k - 1], addrs[0], 0);
+                for j in 1..k {
+                    self.b.ins().store(TRUSTED, words[j - 1], addrs[j], 0);
+                }
+            }
+            Op::ToStr => {
+                let i = self.stack.len() - 1;
+                self.materialize(i);
+                let a = self.pos(i);
+                let is_str = self.tag_eq(a, 5);
+                let slow = self.blk();
+                let join = self.blk();
+                self.b.ins().brif(is_str, join, &[], slow, &[]);
+                self.b.switch_to_block(slow);
+                self.unop_helper(8, a);
+                self.b.ins().jump(join, &[]);
+                self.b.switch_to_block(join);
+            }
             Op::GetArg(i) if self.spec && (self.num_arity.is_some() || self.pure_self.is_some()) => {
                 let x = self.num_params[*i as usize];
                 self.stack.push(Opd::Num(x));

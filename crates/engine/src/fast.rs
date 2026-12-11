@@ -168,6 +168,7 @@ pub unsafe extern "C" fn ov_f_unop(vm: *mut Vm, op: u32, a: *mut Value, exc: *mu
         4 => Ok(vm.typeof_str(&v)),
         5 => vm.op_inc(v, 1.0),
         6 => vm.op_inc(v, -1.0),
+        8 => vm.to_string(&v).map(Value::Str),
         _ => vm.to_numeric(&v),
     };
     done(r, a, exc)
