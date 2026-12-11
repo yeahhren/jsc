@@ -11,6 +11,10 @@ pub fn generate_to_air(proc: &mut Procedure, code: &mut Code) -> bool {
     if !crate::phases::optimize(proc) {
         return false;
     }
+    static DUMP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *DUMP.get_or_init(|| std::env::var_os("OV_B3_DUMP").is_some()) {
+        eprintln!("{proc}");
+    }
     let _scope = CurrentCodeScope::new(code);
     lower_to_air(proc, code);
     true
