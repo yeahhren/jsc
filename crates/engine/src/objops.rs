@@ -6,6 +6,59 @@ use crate::value::{JsResult, Value};
 use crate::gc::trace::{Trace, Tracer};
 use crate::vm::Vm;
 
+fn copy_plain(target: &Obj, from: &Obj, excluded: &[PropKey]) -> bool {
+    if from.ptr_eq(target) {
+        return false;
+    }
+    let src = from.borrow();
+    if !matches!(src.class, Class::Ordinary) {
+        return false;
+    }
+    let p = &src.props;
+    if p.has_dict() || p.is_sparse() || !p.elems().is_empty() {
+        return false;
+    }
+    let Some(shape) = p.shaped() else { return p.len() == 0 };
+    if !p.shape_linear() {
+        return false;
+    }
+    let keys = shape.keys();
+    let mut skip = 0usize;
+    for (i, k) in keys.iter().enumerate() {
+        let Some(pr) = p.val_at(i) else { return false };
+        if pr.val().is_none() || !pr.enumerable() {
+            return false;
+        }
+        if excluded.contains(k) {
+            skip += 1;
+        }
+    }
+    let mut dst = target.borrow_mut();
+    if !matches!(dst.class, Class::Ordinary) || !dst.props.extensible {
+        return false;
+    }
+    let t = &mut dst.props;
+    if skip == 0 && t.shaped().is_none() && !t.has_dict() && t.len() == 0 {
+        t.init_shaped(shape, (0..keys.len()).map(|i| Prop::data(p.val_at(i).and_then(|x| x.val()).cloned().unwrap_or(Value::Undefined), ALL)));
+        return true;
+    }
+    for k in keys {
+        if let Some(old) = t.get(k) {
+            if !old.configurable() {
+                return false;
+            }
+        }
+    }
+    for (i, k) in keys.iter().enumerate() {
+        if skip != 0 && excluded.contains(k) {
+            continue;
+        }
+        let v = p.val_at(i).and_then(|x| x.val()).cloned().unwrap_or(Value::Undefined);
+        t.insert(k.clone(), Prop::data(v, ALL));
+    }
+    true
+}
+
 #[repr(C)]
 pub struct ForInState {
     pub index: usize,
@@ -141,11 +194,12 @@ impl Vm {
         if src.is_nullish() {
             return Ok(());
         }
-        if excluded.is_empty() {
-            if let View::Obj(so) = src.view() {
-                if adopt_plain(target, so) {
-                    return Ok(());
-                }
+        if let View::Obj(so) = src.view() {
+            if excluded.is_empty() && adopt_plain(target, so) {
+                return Ok(());
+            }
+            if copy_plain(target, so, excluded) {
+                return Ok(());
             }
         }
         let from = self.to_object(src)?;
