@@ -1,6 +1,8 @@
+pub mod backwards_propagation;
 pub mod cfg_simplification;
 pub mod constant_folding;
 pub mod cse;
+pub mod integer_check_combining;
 pub mod integer_range_optimization;
 pub mod licm;
 pub mod strength_reduction;

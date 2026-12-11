@@ -113,6 +113,7 @@ pub struct Lower<'a, 'b> {
     ints: HashMap<NodeId, Value>,
     floats: HashMap<NodeId, Value>,
     bounded: std::collections::HashSet<NodeId>,
+    neg_zero_ok: std::collections::HashSet<NodeId>,
     force: u64,
     srcloc: bool,
 }
@@ -208,6 +209,7 @@ impl<'a, 'b> Lower<'a, 'b> {
             ints: HashMap::new(),
             floats: HashMap::new(),
             bounded: std::collections::HashSet::new(),
+            neg_zero_ok: std::collections::HashSet::new(),
             force: o.ssa_force_exit as u64,
             srcloc: crate::pcmap::enabled(),
         }
@@ -2755,8 +2757,10 @@ impl<'a, 'b> Lower<'a, 'b> {
                 let z = self.b.ins().icmp_imm(IntCC::Equal, r, 0);
                 let neg = self.b.ins().bor(a, b);
                 let negs = self.b.ins().icmp_imm(IntCC::SignedLessThan, neg, 0);
-                let mz = self.b.ins().band(z, negs);
-                self.exit_if(mz, n);
+                if !self.neg_zero_ok.contains(&n) {
+                    let mz = self.b.ins().band(z, negs);
+                    self.exit_if(mz, n);
+                }
                 r
             }
         };
@@ -2856,6 +2860,12 @@ impl<'a, 'b> Lower<'a, 'b> {
         self.bounded = crate::ssa::passes::types::bounded_steps(self.g);
         if overture_base::options().ssa_dfg_int_range {
             self.bounded.extend(crate::ssa::dfg::integer_range_optimization::run(self.g));
+        }
+        if overture_base::options().ssa_dfg_int_check_combining {
+            self.bounded.extend(crate::ssa::dfg::integer_check_combining::run(self.g));
+        }
+        if overture_base::options().ssa_dfg_backwards_propagation {
+            self.neg_zero_ok = crate::ssa::dfg::backwards_propagation::run(self.g);
         }
         let entry = self.b.create_block();
         self.b.append_block_params_for_function_params(entry);

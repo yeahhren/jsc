@@ -40,6 +40,8 @@ Overture itself is licensed under MIT OR Apache-2.0. Code derived from LGPL-lice
 | crates/fast/src/ssa/dfg/constant_folding.rs | Source/JavaScriptCore/dfg/DFGConstantFoldingPhase.cpp, DFGAbstractValue.cpp, DFGAbstractInterpreterInlines.h | Apple Inc. | BSD-2-Clause |
 | crates/fast/src/ssa/dfg/cfg_simplification.rs | Source/JavaScriptCore/dfg/DFGCFGSimplificationPhase.cpp | Apple Inc. | BSD-2-Clause |
 | crates/fast/src/ssa/dfg/strength_reduction.rs | Source/JavaScriptCore/dfg/DFGStrengthReductionPhase.cpp | Apple Inc. | BSD-2-Clause |
+| crates/fast/src/ssa/dfg/integer_check_combining.rs | Source/JavaScriptCore/dfg/DFGIntegerCheckCombiningPhase.cpp | Apple Inc. | BSD-2-Clause |
+| crates/fast/src/ssa/dfg/backwards_propagation.rs | Source/JavaScriptCore/dfg/DFGBackwardsPropagationPhase.cpp | Apple Inc. | BSD-2-Clause |
 | crates/fast/src/ssa/dfg/licm.rs | Source/JavaScriptCore/dfg/DFGLICMPhase.cpp | Apple Inc. | BSD-2-Clause |
 | crates/fast/src/ssa/dfg/cse.rs | Source/JavaScriptCore/dfg/DFGCSEPhase.cpp, DFGClobberize.h, DFGAbstractHeap.h | Apple Inc. | BSD-2-Clause |
 | crates/backend/air/build.rs, crates/backend/air/AirOpcode.opcodes | Source/JavaScriptCore/b3/air/opcode_generator.rb, Source/JavaScriptCore/b3/air/AirOpcode.opcodes | Apple Inc. | BSD-2-Clause |
