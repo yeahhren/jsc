@@ -1,7 +1,7 @@
 // Ported from JavaScriptCore assembler/ARM64Assembler.h, BSD-2-Clause, Copyright Apple Inc.
 
 use crate::arm64::registers::{FPRegisterID, RegisterID, SPRegisterID};
-use crate::arm64::simd_info::{element_byte_size, SIMDLane};
+use crate::simd::{element_byte_size, SIMDLane};
 use crate::buffer::AssemblerBuffer;
 use crate::common::{is_int, is_int9, is_uint12, is_valid_scaled_uimm12, is_valid_signed_imm7, is_valid_signed_imm9, ARM64LogicalImmediate};
 

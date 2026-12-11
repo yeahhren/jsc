@@ -637,9 +637,9 @@ impl MacroAssemblerX86_64 {
 
     fn truncate_to_uint64_common(&mut self, src: F, dest: R, scratch: F, int64_min: F, double: bool) {
         let large = if double {
-            self.branch_double(DoubleCondition::DoubleGreaterThanOrEqualAndOrdered, src, int64_min)
+            self.branch_double_ff(DoubleCondition::DoubleGreaterThanOrEqualAndOrdered, src, int64_min)
         } else {
-            self.branch_float(DoubleCondition::DoubleGreaterThanOrEqualAndOrdered, src, int64_min)
+            self.branch_float_ff(DoubleCondition::DoubleGreaterThanOrEqualAndOrdered, src, int64_min)
         };
         if double {
             self.assembler.cvttsd2siq_rr(src, dest);
@@ -700,12 +700,12 @@ impl MacroAssemblerX86_64 {
 
     pub fn branch_double_non_zero_ff(&mut self, reg: F, scratch: F) -> Jump {
         self.move_zero_to_double_f(scratch);
-        self.branch_double(DoubleCondition::DoubleNotEqualAndOrdered, reg, scratch)
+        self.branch_double_ff(DoubleCondition::DoubleNotEqualAndOrdered, reg, scratch)
     }
 
     pub fn branch_double_zero_or_nan_ff(&mut self, reg: F, scratch: F) -> Jump {
         self.move_zero_to_double_f(scratch);
-        self.branch_double(DoubleCondition::DoubleEqualOrUnordered, reg, scratch)
+        self.branch_double_ff(DoubleCondition::DoubleEqualOrUnordered, reg, scratch)
     }
 
     fn ucomisd(&mut self, a: F, b: F) {
@@ -733,7 +733,7 @@ impl MacroAssemblerX86_64 {
         }
     }
 
-    fn jump_after_floating_point_compare(&mut self, cond: DoubleCondition, left: F, right: F) -> Jump {
+    pub(crate) fn jump_after_floating_point_compare(&mut self, cond: DoubleCondition, left: F, right: F) -> Jump {
         if cond == DoubleCondition::DoubleEqualAndOrdered {
             if left == right {
                 return Jump::new(self.assembler.jnp());
@@ -758,27 +758,27 @@ impl MacroAssemblerX86_64 {
         Jump::new(self.assembler.j_cc(Condition::from_u8(cond.0 & !DoubleConditionBits)))
     }
 
-    pub fn branch_double(&mut self, cond: DoubleCondition, left: F, right: F) -> Jump {
+    pub fn branch_double_ff(&mut self, cond: DoubleCondition, left: F, right: F) -> Jump {
         self.fp_compare(cond, left, right, true);
         self.jump_after_floating_point_compare(cond, left, right)
     }
 
-    pub fn branch_float(&mut self, cond: DoubleCondition, left: F, right: F) -> Jump {
+    pub fn branch_float_ff(&mut self, cond: DoubleCondition, left: F, right: F) -> Jump {
         self.fp_compare(cond, left, right, false);
         self.jump_after_floating_point_compare(cond, left, right)
     }
 
     pub fn branch_double_with_zero(&mut self, cond: DoubleCondition, left: F) -> Jump {
         self.move_zero_to_double_f(Self::FP_TEMP_REGISTER);
-        self.branch_double(cond, left, Self::FP_TEMP_REGISTER)
+        self.branch_double_ff(cond, left, Self::FP_TEMP_REGISTER)
     }
 
     pub fn branch_float_with_zero(&mut self, cond: DoubleCondition, left: F) -> Jump {
         self.move_zero_to_float_f(Self::FP_TEMP_REGISTER);
-        self.branch_float(cond, left, Self::FP_TEMP_REGISTER)
+        self.branch_float_ff(cond, left, Self::FP_TEMP_REGISTER)
     }
 
-    fn floating_point_compare_set(&mut self, cond: DoubleCondition, left: F, right: F, dest: R) {
+    pub(crate) fn floating_point_compare_set(&mut self, cond: DoubleCondition, left: F, right: F, dest: R) {
         if cond == DoubleCondition::DoubleEqualAndOrdered {
             if left == right {
                 self.assembler.setnp_r(dest);
@@ -810,24 +810,24 @@ impl MacroAssemblerX86_64 {
         self.set32(Condition::from_u8(cond.0 & !DoubleConditionBits), dest);
     }
 
-    pub fn compare_double(&mut self, cond: DoubleCondition, left: F, right: F, dest: R) {
+    pub fn compare_double_ffr(&mut self, cond: DoubleCondition, left: F, right: F, dest: R) {
         self.fp_compare(cond, left, right, true);
         self.floating_point_compare_set(cond, left, right, dest);
     }
 
-    pub fn compare_float(&mut self, cond: DoubleCondition, left: F, right: F, dest: R) {
+    pub fn compare_float_ffr(&mut self, cond: DoubleCondition, left: F, right: F, dest: R) {
         self.fp_compare(cond, left, right, false);
         self.floating_point_compare_set(cond, left, right, dest);
     }
 
     pub fn compare_double_with_zero(&mut self, cond: DoubleCondition, left: F, dest: R) {
         self.move_zero_to_double_f(Self::FP_TEMP_REGISTER);
-        self.compare_double(cond, left, Self::FP_TEMP_REGISTER, dest);
+        self.compare_double_ffr(cond, left, Self::FP_TEMP_REGISTER, dest);
     }
 
     pub fn compare_float_with_zero(&mut self, cond: DoubleCondition, left: F, dest: R) {
         self.move_zero_to_float_f(Self::FP_TEMP_REGISTER);
-        self.compare_float(cond, left, Self::FP_TEMP_REGISTER, dest);
+        self.compare_float_ffr(cond, left, Self::FP_TEMP_REGISTER, dest);
     }
 
     fn move_conditionally_after_floating_point_compare(&mut self, cond: DoubleCondition, left: F, right: F, src: R, dest: R) {
@@ -896,7 +896,7 @@ impl MacroAssemblerX86_64 {
         self.move_conditionally_double_ffrr(cond, left, Self::FP_TEMP_REGISTER, src, dest);
     }
 
-    fn select_double_with_branch(&mut self, branch: impl FnOnce(&mut Self, bool) -> Jump, then_case: F, else_case: F, dest: F) {
+    pub(crate) fn select_double_with_branch(&mut self, branch: impl FnOnce(&mut Self, bool) -> Jump, then_case: F, else_case: F, dest: F) {
         if else_case == dest {
             let false_case = branch(self, true);
             self.move_double_ff(then_case, dest);
@@ -953,7 +953,7 @@ impl MacroAssemblerX86_64 {
 
     pub fn move_double_conditionally_double_fffff(&mut self, cond: DoubleCondition, left: F, right: F, then_case: F, else_case: F, dest: F) {
         self.select_double_with_branch(
-            |s, inverted| s.branch_double(if inverted { Self::invert_double(cond) } else { cond }, left, right),
+            |s, inverted| s.branch_double_ff(if inverted { Self::invert_double(cond) } else { cond }, left, right),
             then_case,
             else_case,
             dest,
@@ -962,7 +962,7 @@ impl MacroAssemblerX86_64 {
 
     pub fn move_double_conditionally_float_fffff(&mut self, cond: DoubleCondition, left: F, right: F, then_case: F, else_case: F, dest: F) {
         self.select_double_with_branch(
-            |s, inverted| s.branch_float(if inverted { Self::invert_double(cond) } else { cond }, left, right),
+            |s, inverted| s.branch_float_ff(if inverted { Self::invert_double(cond) } else { cond }, left, right),
             then_case,
             else_case,
             dest,

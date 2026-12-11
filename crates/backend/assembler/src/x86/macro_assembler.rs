@@ -321,7 +321,7 @@ impl MacroAssemblerX86_64 {
         }
     }
 
-    fn jcc(&mut self, cond: Condition) -> Jump {
+    pub(crate) fn jcc(&mut self, cond: Condition) -> Jump {
         Jump::new(self.assembler.j_cc(cond))
     }
 
@@ -367,10 +367,10 @@ impl MacroAssemblerX86_64 {
     }
 
     pub fn add32_rrr(&mut self, a: R, b: R, dest: R) {
-        self.x86_lea32(BaseIndex::new(a, b, Scale::TimesOne, 0), dest);
+        self.x86_lea32_br(BaseIndex::new(a, b, Scale::TimesOne, 0), dest);
     }
 
-    pub fn x86_lea32(&mut self, index: BaseIndex, dest: R) {
+    pub fn x86_lea32_br(&mut self, index: BaseIndex, dest: R) {
         if index.scale == Scale::TimesOne && index.offset == 0 {
             if index.base == dest {
                 self.add32_rr(index.index, dest);
@@ -1454,10 +1454,10 @@ impl MacroAssemblerX86_64 {
     }
 
     pub fn add64_rrr(&mut self, a: R, b: R, dest: R) {
-        self.x86_lea64(BaseIndex::new(a, b, Scale::TimesOne, 0), dest);
+        self.x86_lea64_br(BaseIndex::new(a, b, Scale::TimesOne, 0), dest);
     }
 
-    pub fn x86_lea64(&mut self, index: BaseIndex, dest: R) {
+    pub fn x86_lea64_br(&mut self, index: BaseIndex, dest: R) {
         if index.scale == Scale::TimesOne && index.offset == 0 {
             if index.base == dest {
                 self.add64_rr(index.index, dest);
@@ -1472,7 +1472,7 @@ impl MacroAssemblerX86_64 {
     }
 
     pub fn get_effective_address(&mut self, address: BaseIndex, dest: R) {
-        self.x86_lea64(address, dest);
+        self.x86_lea64_br(address, dest);
     }
 
     pub fn lea64_mr(&mut self, address: Address, dest: R) {
@@ -1643,7 +1643,7 @@ impl MacroAssemblerX86_64 {
 
     pub fn lshift64_rir(&mut self, src: R, imm: TrustedImm32, dest: R) {
         if imm.0 == 1 && src != dest {
-            self.x86_lea64(BaseIndex::new(src, src, Scale::TimesOne, 0), dest);
+            self.x86_lea64_br(BaseIndex::new(src, src, Scale::TimesOne, 0), dest);
             return;
         }
         self.move_rr(src, dest);
@@ -2191,8 +2191,8 @@ impl MacroAssemblerX86_64 {
         self.jcc(cond)
     }
 
-    pub fn move_conditionally_on_flags64_rr(&mut self, cond: Condition, src: R, dest: R) {
-        self.cmov(cond, src, dest);
+    pub fn move_conditionally_on_flags64_rr(&mut self, cond: RelationalCondition, src: R, dest: R) {
+        self.cmov(Self::x86_condition(cond), src, dest);
     }
 
     pub fn branch8_mi(&mut self, cond: RelationalCondition, left: Address, right: TrustedImm32) -> Jump {
@@ -2318,7 +2318,7 @@ impl MacroAssemblerX86_64 {
         self.branch_after_bt(cond)
     }
 
-    fn branch_after_bt(&mut self, cond: ResultCondition) -> Jump {
+    pub(crate) fn branch_after_bt(&mut self, cond: ResultCondition) -> Jump {
         if cond == ResultCondition::NonZero {
             self.jcc(Condition::B)
         } else {

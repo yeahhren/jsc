@@ -845,6 +845,29 @@ macro_rules! group3 {
     };
 }
 
+macro_rules! group3_bi {
+    ($group:expr, $l_m:ident, $q_m:ident, $w_m:ident, $b_m:ident) => {
+        impl X86Assembler {
+            pub fn $l_m(&mut self, offset: i32, base: R, index: R, scale: i32) {
+                self.one(OP_GROUP3_Ev, $group, bi(base, index, scale, offset));
+            }
+            pub fn $q_m(&mut self, offset: i32, base: R, index: R, scale: i32) {
+                self.one64(OP_GROUP3_Ev, $group, bi(base, index, scale, offset));
+            }
+            pub fn $w_m(&mut self, offset: i32, base: R, index: R, scale: i32) {
+                self.prefix(PRE_OPERAND_SIZE);
+                self.one(OP_GROUP3_Ev, $group, bi(base, index, scale, offset));
+            }
+            pub fn $b_m(&mut self, offset: i32, base: R, index: R, scale: i32) {
+                self.one(OP_GROUP3_Eb, $group, bi(base, index, scale, offset));
+            }
+        }
+    };
+}
+
+group3_bi!(GROUP3_OP_NEG, negl_m_bi, negq_m_bi, negw_m_bi, negb_m_bi);
+group3_bi!(GROUP3_OP_NOT, notl_m_bi, notq_m_bi, notw_m_bi, notb_m_bi);
+
 group3!(GROUP3_OP_NEG, negl_r, negq_r, negl_m, negq_m, negw_m, negb_m);
 group3!(GROUP3_OP_NOT, notl_r, notq_r, notl_m, notq_m, notw_m, notb_m);
 group3!(GROUP3_OP_MUL, mull_r, mulq_r, mull_m, mulq_m, mulw_m, mulb_m);
@@ -1021,6 +1044,11 @@ impl X86Assembler {
 
     pub fn bt_im(&mut self, bit_offset: i32, offset: i32, base: R) {
         self.two(OP2_GROUP_BT_EvIb, GROUP_BT_OP_BT, m(base, offset));
+        self.imm8(bit_offset);
+    }
+
+    pub fn btw_im(&mut self, bit_offset: i32, offset: i32, base: R) {
+        self.two64(OP2_GROUP_BT_EvIb, GROUP_BT_OP_BT, m(base, offset));
         self.imm8(bit_offset);
     }
 
@@ -2373,6 +2401,25 @@ macro_rules! vex_rrr_comm {
         }
     };
 }
+
+macro_rules! vex_mrr_bi {
+    ($prefix:expr, $opcode:expr, $mrr_bi:ident) => {
+        impl X86Assembler {
+            pub fn $mrr_bi(&mut self, offset: i32, base: R, index: R, scale: i32, b: X, dst: X) {
+                self.vex2op($prefix, false, $opcode, dst as u8, b as u8, bi(base, index, scale, offset));
+            }
+        }
+    };
+}
+
+vex_mrr_bi!(PRE_SSE_F2, OP2_ADDSD_VsdWsd, vaddsd_mrr_bi);
+vex_mrr_bi!(PRE_SSE_F3, OP2_ADDSD_VsdWsd, vaddss_mrr_bi);
+vex_mrr_bi!(PRE_SSE_F2, OP2_SUBSD_VsdWsd, vsubsd_mrr_bi);
+vex_mrr_bi!(PRE_SSE_F3, OP2_SUBSD_VsdWsd, vsubss_mrr_bi);
+vex_mrr_bi!(PRE_SSE_F2, OP2_MULSD_VsdWsd, vmulsd_mrr_bi);
+vex_mrr_bi!(PRE_SSE_F3, OP2_MULSD_VsdWsd, vmulss_mrr_bi);
+vex_mrr_bi!(PRE_SSE_F2, OP2_DIVSD_VsdWsd, vdivsd_mrr_bi);
+vex_mrr_bi!(PRE_SSE_F3, OP2_DIVSD_VsdWsd, vdivss_mrr_bi);
 
 vex_rrr_comm!(PRE_SSE_F2, OP2_ADDSD_VsdWsd, vaddsd_rrr, vaddsd_mrr);
 vex_rrr_comm!(PRE_SSE_F3, OP2_ADDSD_VsdWsd, vaddss_rrr, vaddss_mrr);

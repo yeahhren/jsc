@@ -8,6 +8,7 @@ pub mod executable;
 pub mod link_buffer;
 pub mod reg;
 pub mod relocation;
+pub mod simd;
 pub mod x86;
 
 pub use abstract_masm::{Call, DataLabel32, DataLabelCompact, DataLabelPtr, Jump, JumpList, Label, PatchableJump, Scale, TrustedImm32, TrustedImm64, TrustedImmPtr};

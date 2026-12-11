@@ -6,4 +6,3 @@ pub mod insn_int;
 pub mod insn_simd;
 pub mod link;
 pub mod registers;
-pub mod simd_info;

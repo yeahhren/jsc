@@ -75,3 +75,8 @@ pub const fn element_byte_size(lane: SIMDLane) -> u32 {
         SIMDLane::V128 => 16,
     }
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub struct V128 {
+    pub u64x2: [u64; 2],
+}
