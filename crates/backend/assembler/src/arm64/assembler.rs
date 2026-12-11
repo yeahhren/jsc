@@ -641,6 +641,7 @@ pub struct ARM64Assembler {
     pub index_of_last_watchpoint: i32,
     pub index_of_tail_of_last_watchpoint: i32,
     pub buffer: AssemblerBuffer,
+    pub signs_link_register: bool,
 }
 
 impl Default for ARM64Assembler {
@@ -661,7 +662,16 @@ impl ARM64Assembler {
             index_of_last_watchpoint: i32::MIN,
             index_of_tail_of_last_watchpoint: i32::MIN,
             buffer: AssemblerBuffer::new(),
+            signs_link_register: false,
         }
+    }
+
+    pub fn sign_link_register_from_here_on(&mut self) {
+        self.signs_link_register = true;
+    }
+
+    pub fn signs_link_register(&self) -> bool {
+        self.signs_link_register
     }
 
     pub const fn first_register() -> RegisterID {

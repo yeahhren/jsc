@@ -3268,7 +3268,7 @@ impl crate::link_buffer::LinkableMacroAssembler for MacroAssemblerX86_64 {
             self.assembler.assign_jump_kinds();
             shifts = self.assembler.shorten_jumps().into_iter().map(|s| (s.from, s.shift)).collect();
         }
-        crate::link_buffer::LinkedCode { bytes: self.assembler.take_code(), shifts }
+        crate::link_buffer::LinkedCode { bytes: self.assembler.take_code(), shifts, branch_out_of_reach: false }
     }
 
     fn take_link_tasks(&mut self) -> Vec<crate::link_buffer::LinkTask> {
@@ -3299,8 +3299,8 @@ impl crate::link_buffer::LinkableMacroAssembler for MacroAssemblerX86_64 {
         out.push((jump.label.offset() - 4, ObjectRelocationKind::X86Rel32));
     }
 
-    fn pointer_object_relocation(label: AssemblerLabel) -> (u32, ObjectRelocationKind) {
-        (label.offset() - 8, ObjectRelocationKind::X86Abs64)
+    fn pointer_object_relocations(label: AssemblerLabel, out: &mut Vec<(u32, ObjectRelocationKind)>) {
+        out.push((label.offset() - 8, ObjectRelocationKind::X86Abs64));
     }
 
     fn relocation_size_of(kind: RelocationKind) -> u32 {

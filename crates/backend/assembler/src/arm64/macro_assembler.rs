@@ -105,6 +105,8 @@ pub struct MacroAssemblerARM64 {
     memory_temp_value: i64,
     pub(crate) make_jump_patchable: bool,
     pub records_process_addresses: bool,
+    pub traps_with_illegal_instruction: bool,
+    pub return_address_signing: bool,
 }
 
 impl Default for MacroAssemblerARM64 {
@@ -158,6 +160,8 @@ impl MacroAssemblerARM64 {
             memory_temp_value: 0,
             make_jump_patchable: false,
             records_process_addresses: false,
+            traps_with_illegal_instruction: false,
+            return_address_signing: false,
         }
     }
 

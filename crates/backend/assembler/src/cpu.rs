@@ -105,16 +105,7 @@ fn detect() -> CpuFeatures {
 
 #[cfg(target_arch = "aarch64")]
 fn detect() -> CpuFeatures {
-    CpuFeatures {
-        lse: std::arch::is_aarch64_feature_detected!("lse"),
-        fp16: std::arch::is_aarch64_feature_detected!("fp16"),
-        jscvt: std::arch::is_aarch64_feature_detected!("jsconv"),
-        crc32: std::arch::is_aarch64_feature_detected!("crc"),
-        dotprod: std::arch::is_aarch64_feature_detected!("dotprod"),
-        frint: std::arch::is_aarch64_feature_detected!("frintts"),
-        sha3: std::arch::is_aarch64_feature_detected!("sha3"),
-        ..CpuFeatures::default()
-    }
+    crate::arm64::macro_assembler::MacroAssemblerARM64::collect_cpu_features()
 }
 
 #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]

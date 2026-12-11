@@ -22,6 +22,7 @@ Overture itself is licensed under MIT OR Apache-2.0. Code derived from LGPL-lice
 | crates/backend/assembler/src/relocation.rs | Source/JavaScriptCore/assembler/RelocationKind.h, aot/image/AOTRelocation.h | Oven, Inc. | BSD-2-Clause |
 | crates/backend/assembler/src/x86/macro_assembler_forms.rs | Source/JavaScriptCore/assembler/MacroAssemblerX86_64.h, MacroAssembler.h | Apple Inc. | BSD-2-Clause |
 | crates/backend/assembler/src/arm64/macro_assembler.rs, macro_assembler_int.rs, macro_assembler_mem.rs, macro_assembler_fp.rs, macro_assembler_branch.rs, macro_assembler_misc.rs, macro_assembler_simd.rs | Source/JavaScriptCore/assembler/MacroAssemblerARM64.h, MacroAssemblerARM64.cpp, AbstractMacroAssembler.h, AssemblerCommon.h | Apple Inc. | BSD-2-Clause |
+| crates/backend/assembler/src/arm64/macro_assembler_link.rs | Source/JavaScriptCore/assembler/MacroAssemblerARM64.h, MacroAssemblerARM64.cpp, LinkBuffer.cpp | Apple Inc. | BSD-2-Clause |
 | crates/backend/assembler/src/x86/jump_shortening.rs | Source/JavaScriptCore/assembler/X86JumpShortening.h | Oven, Inc. | BSD-2-Clause |
 | crates/backend/assembler/src/simd.rs | Source/JavaScriptCore/jit/SIMDInfo.h | Apple Inc. | BSD-2-Clause |
 | crates/backend/assembler/src/arm64/registers.rs | Source/JavaScriptCore/assembler/ARM64Registers.h | Apple Inc. | BSD-2-Clause |

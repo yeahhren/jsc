@@ -359,7 +359,7 @@ impl MacroAssemblerARM64 {
     }
 
     pub fn supports_round_float_to_integer_float(&self) -> bool {
-        false
+        self.features.frint
     }
 
     pub fn branch_double(&mut self, cond: DoubleCondition, left: F, right: F) -> Jump {

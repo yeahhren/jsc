@@ -18,3 +18,6 @@ pub use relocation::{ObjectRelocationKind, RelocatableCode, Relocation, Relocati
 
 #[cfg(target_arch = "x86_64")]
 pub use x86::macro_assembler::{Address, BaseIndex, DoubleCondition, MacroAssemblerX86_64 as MacroAssembler, RelationalCondition, ResultCondition, StatusCondition};
+
+#[cfg(target_arch = "aarch64")]
+pub use arm64::macro_assembler::{Address, BaseIndex, DoubleCondition, MacroAssemblerARM64 as MacroAssembler, RelationalCondition, ResultCondition, StatusCondition};

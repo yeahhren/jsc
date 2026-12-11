@@ -127,6 +127,9 @@ impl MacroAssemblerARM64 {
     }
 
     pub fn ret(&mut self) {
+        if self.return_address_signing {
+            self.assembler.hint(31);
+        }
         self.assembler.ret(R::Lr);
     }
 
@@ -905,7 +908,15 @@ impl MacroAssemblerARM64 {
     }
 
     pub fn breakpoint(&mut self, imm: u16) {
+        if self.traps_with_illegal_instruction {
+            self.assembler.illegal_instruction();
+            return;
+        }
         self.assembler.brk(imm);
+    }
+
+    pub fn is_breakpoint(address: *const u8) -> bool {
+        unsafe { ARM64Assembler::is_brk(address) }
     }
 
     pub fn nop(&mut self) {

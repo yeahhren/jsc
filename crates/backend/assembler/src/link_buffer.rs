@@ -17,6 +17,7 @@ use crate::relocation::{
 pub struct LinkedCode {
     pub bytes: Vec<u8>,
     pub shifts: Vec<(u32, u32)>,
+    pub branch_out_of_reach: bool,
 }
 
 impl LinkedCode {
@@ -28,7 +29,7 @@ impl LinkedCode {
         if idx == 0 {
             offset
         } else {
-            offset - self.shifts[idx - 1].1
+            offset.wrapping_sub(self.shifts[idx - 1].1)
         }
     }
 }
@@ -77,7 +78,9 @@ pub trait LinkableMacroAssembler {
 
     fn jump_object_relocations(jump: Jump, out: &mut Vec<(u32, ObjectRelocationKind)>);
 
-    fn pointer_object_relocation(label: AssemblerLabel) -> (u32, ObjectRelocationKind);
+    fn pointer_object_relocations(label: AssemblerLabel, out: &mut Vec<(u32, ObjectRelocationKind)>);
+
+    fn prepare_jump_for_symbol(_code: &mut [u8], _jump: Jump) {}
 
     fn relocation_size_of(kind: RelocationKind) -> u32;
 
@@ -168,11 +171,11 @@ impl<M: LinkableMacroAssembler> LinkBuffer<M> {
         LinkBuffer {
             code,
             size,
-            shifts: LinkedCode { bytes: Vec::new(), shifts: linked.shifts },
+            shifts: LinkedCode { bytes: Vec::new(), shifts: linked.shifts, branch_out_of_reach: false },
             mode,
             did_finalize: false,
             has_process_address: false,
-            has_branch_out_of_reach: false,
+            has_branch_out_of_reach: linked.branch_out_of_reach,
             _marker: PhantomData,
         }
     }
@@ -274,15 +277,18 @@ impl<M: LinkableMacroAssembler> LinkBuffer<M> {
         if call.is_flag_set(Call::NEAR) {
             unsafe { M::link_call_raw(self.code, call, self.code.add(target)) }
         } else {
-            let (offset, kind) = M::pointer_object_relocation(call.label);
-            self.record_local_pointer(offset, kind, target as u32);
+            self.record_local_pointers(call.label, target as u32);
             unsafe { M::link_call_raw(self.code, call, self.code.add(target)) }
         }
     }
 
-    fn record_local_pointer(&mut self, offset: u32, kind: ObjectRelocationKind, target_offset: u32) {
+    fn record_local_pointers(&mut self, label: AssemblerLabel, target_offset: u32) {
         if let Mode::Object { records, .. } = &mut self.mode {
-            records.local_fixups.push(LocalFixup { offset, kind, target_offset });
+            let mut sites = Vec::new();
+            M::pointer_object_relocations(label, &mut sites);
+            for (offset, kind) in sites {
+                records.local_fixups.push(LocalFixup { offset, kind, target_offset });
+            }
         }
     }
 
@@ -295,8 +301,7 @@ impl<M: LinkableMacroAssembler> LinkBuffer<M> {
     pub fn patch_with_label(&mut self, label: DataLabelPtr, value: Label) {
         let target = self.apply_offset(label.label);
         let to = self.apply_offset(value.label).offset();
-        let (offset, kind) = M::pointer_object_relocation(target);
-        self.record_local_pointer(offset, kind, to);
+        self.record_local_pointers(target, to);
         let address = self.code as usize + to as usize;
         unsafe { M::link_pointer_raw(self.code, target, address) }
     }
@@ -313,6 +318,7 @@ impl<M: LinkableMacroAssembler> LinkBuffer<M> {
 
     pub fn link_jump_to_symbol(&mut self, jump: Jump, symbol: Symbol, addend: i64) {
         let jump = self.apply_jump(jump);
+        M::prepare_jump_for_symbol(self.code_bytes_mut(), jump);
         let mut sites = Vec::new();
         M::jump_object_relocations(jump, &mut sites);
         let records = self.records();
@@ -323,8 +329,12 @@ impl<M: LinkableMacroAssembler> LinkBuffer<M> {
 
     pub fn patch_with_symbol(&mut self, label: DataLabelPtr, symbol: Symbol, addend: i64) {
         let target = self.apply_offset(label.label);
-        let (offset, kind) = M::pointer_object_relocation(target);
-        self.records().relocations.push(Relocation { offset, kind, symbol, addend });
+        let mut sites = Vec::new();
+        M::pointer_object_relocations(target, &mut sites);
+        let records = self.records();
+        for (offset, kind) in sites {
+            records.relocations.push(Relocation { offset, kind, symbol, addend });
+        }
     }
 
     pub fn link_relocation_to_symbol(&mut self, site: Label, kind: RelocationKind, symbol: Symbol, addend: i64) {
