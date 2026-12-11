@@ -162,6 +162,11 @@ pub enum Kind {
     Reprofile,
     Tick,
     ExcValue,
+    MaterializeObject { shape: u64, cap: u32 },
+    MaterializeArray,
+    PhantomObject { shape: u64, cap: u32 },
+    PhantomArray,
+    PhantomClosure(u32),
 }
 
 impl Kind {
@@ -256,7 +261,7 @@ impl Kind {
             return e.writes() || e.calls_js() || e.side() || e.allocs();
         }
         self.may_throw() && !matches!(self, Kind::Binop(_) | Kind::Cmp(_) | Kind::Unop(_))
-            || matches!(self, Kind::ArrayPush | Kind::NewObject(_) | Kind::NewArray | Kind::Closure(_) | Kind::VecLoop(_) | Kind::HofElem | Kind::PushNum | Kind::SetEnvVar(..))
+            || matches!(self, Kind::ArrayPush | Kind::NewObject(_) | Kind::NewArray | Kind::Closure(_) | Kind::MaterializeObject { .. } | Kind::MaterializeArray | Kind::VecLoop(_) | Kind::HofElem | Kind::PushNum | Kind::SetEnvVar(..))
     }
 
     pub fn pure(&self) -> bool {
@@ -290,15 +295,19 @@ impl Kind {
                 _ => SpecType::TOP,
             },
             Kind::NumCmp(_) | Kind::Cmp(_) | Kind::Not | Kind::HasProp { .. } | Kind::InOp { .. } | Kind::InstOf => SpecType::BOOL,
-            Kind::NewObject(_) => SpecType::OBJ_ORDINARY,
-            Kind::NewArray => SpecType::ARRAY,
-            Kind::Closure(_) => SpecType::FUNCTION,
+            Kind::NewObject(_) | Kind::MaterializeObject { .. } | Kind::PhantomObject { .. } => SpecType::OBJ_ORDINARY,
+            Kind::NewArray | Kind::MaterializeArray | Kind::PhantomArray => SpecType::ARRAY,
+            Kind::Closure(_) | Kind::PhantomClosure(_) => SpecType::FUNCTION,
             Kind::LoadThis | Kind::CheckShape { .. } | Kind::LoadElemObj => SpecType::OBJECT,
             Kind::Str(_) => SpecType::STRING,
             Kind::Unop(4) => SpecType::STRING,
             Kind::Unop(1) => SpecType::NUMBER,
             _ => SpecType::TOP,
         }
+    }
+
+    pub fn phantom(&self) -> bool {
+        matches!(self, Kind::PhantomObject { .. } | Kind::PhantomArray | Kind::PhantomClosure(_))
     }
 
     pub fn name(&self) -> String {

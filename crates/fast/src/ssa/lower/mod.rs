@@ -1165,8 +1165,16 @@ impl<'a, 'b> Lower<'a, 'b> {
         let xs = self.xfer;
         let xa = self.addr(xs, 0);
         let nl = s.nlocals as usize;
+        let mut memo: HashMap<NodeId, Value> = HashMap::new();
+        for e in s.slots.iter() {
+            if self.g.node(e.node()).kind.phantom() {
+                self.phantom(e.node(), &mut memo, 0);
+            }
+        }
         for (k, e) in s.slots.iter().enumerate() {
-            let v = if e.node() == exc_node {
+            let v = if let Some(&m) = memo.get(&e.node()) {
+                m
+            } else if e.node() == exc_node {
                 let es = self.exc;
                 let a = self.addr(es, 0);
                 self.ld(a, 0)
@@ -1211,6 +1219,70 @@ impl<'a, 'b> Lower<'a, 'b> {
         let c = self.b.ins().call_indirect(sr, target, &[vm, ctx0, args, argc, out, fa, xa, pc]);
         let r = self.b.inst_results(c)[0];
         self.b.ins().return_(&[r]);
+    }
+
+    fn call_raw(&mut self, f: usize, args: &[Value]) {
+        let mut sig = ir::Signature::new(self.b.func.signature.call_conv);
+        for &a in args {
+            let t = self.b.func.dfg.value_type(a);
+            sig.params.push(ir::AbiParam::new(t));
+        }
+        let sr = self.b.import_signature(sig);
+        let fp = self.i64c(f as i64);
+        self.b.ins().call_indirect(sr, fp, args);
+    }
+
+    fn materialize(&mut self, kind: &Kind, vs: &[Value]) -> Value {
+        for (i, v) in vs.iter().enumerate() {
+            let a = self.w(i);
+            self.st(*v, a, 0);
+        }
+        let d = self.w(0);
+        let vm = self.vm;
+        let n = self.i32c(vs.len() as i64);
+        match kind {
+            Kind::MaterializeObject { shape, cap } | Kind::PhantomObject { shape, cap } => {
+                let sh = self.i64c(*shape as i64);
+                let cp = self.i32c(*cap as i64);
+                self.call_raw(overture_engine::fast_ic::ov_f_materialize_object as *const () as usize, &[vm, d, n, sh, cp]);
+            }
+            Kind::MaterializeArray | Kind::PhantomArray => {
+                self.call_raw(overture_engine::fast_ic::ov_f_materialize_array as *const () as usize, &[vm, d, n]);
+            }
+            Kind::PhantomClosure(i) => {
+                let ctx = self.ctx;
+                let ic = self.i32c(*i as i64);
+                self.call("ov_f_closure_plain", &[vm, ctx, ic, d]);
+            }
+            _ => unreachable!(),
+        }
+        let d = self.w(0);
+        self.ld(d, 0)
+    }
+
+    fn phantom(&mut self, n: NodeId, memo: &mut HashMap<NodeId, Value>, depth: u32) -> Value {
+        if let Some(&v) = memo.get(&n) {
+            return v;
+        }
+        assert!(depth < 64, "ssa: phantom nesting too deep");
+        let node = self.g.node(n).clone();
+        let mut vs = Vec::with_capacity(node.kids.len());
+        for e in &node.kids {
+            let m = e.node();
+            let v = if self.g.node(m).kind.phantom() {
+                self.phantom(m, memo, depth + 1)
+            } else if m == self.g.exc {
+                let es = self.exc;
+                let a = self.addr(es, 0);
+                self.ld(a, 0)
+            } else {
+                self.val(*e)
+            };
+            vs.push(v);
+        }
+        let r = self.materialize(&node.kind, &vs);
+        memo.insert(n, r);
+        r
     }
 
     fn unwind(&mut self, _held: &[NodeId]) {
@@ -1850,6 +1922,11 @@ impl<'a, 'b> Lower<'a, 'b> {
                 let d = self.w(0);
                 self.call("ov_f_newarray", &[vm, d]);
                 Some(self.ld(d, 0))
+            }
+            Kind::PhantomObject { .. } | Kind::PhantomArray | Kind::PhantomClosure(_) => unreachable!("ssa: phantom v{} placed in a block", n.0),
+            Kind::MaterializeObject { .. } | Kind::MaterializeArray => {
+                let vs: Vec<Value> = node.kids.iter().map(|e| self.val(*e)).collect();
+                Some(self.materialize(&node.kind, &vs))
             }
             Kind::NumBinop(c)
                 if *c <= 2 && node.fs.is_some() && self.int_phi(n) =>

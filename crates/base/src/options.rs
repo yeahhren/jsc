@@ -154,6 +154,8 @@ define_options! {
     ssa_dfg_backwards_propagation: bool = true, "ssa.dfg-backwards-propagation", "Drop the negative-zero exit of int mul when no use can observe negative zero";
     ssa_dfg_licm: bool = true, "ssa.dfg-licm", "Use the ported DFG LICM (nested loops, pure arithmetic, clobberize heaps) instead of the ssa licm";
     ssa_dfg_cse: bool = true, "ssa.dfg-cse", "Use the ported DFG global CSE with clobberize heaps instead of the ssa gvn";
+    ssa_dfg_sink: bool = false, "ssa.dfg-sink", "Run the ported DFG object allocation sinking (scalar-replace object, array and closure allocations, materialise them where they escape and at exits)";
+    ssa_dfg_type_check_hoisting: bool = false, "ssa.dfg-type-check-hoisting", "Hoist loop-header shape checks on loop phis to the loop entry edges when every back edge already carries a checked value";
     ssa_int: bool = true, "ssa.int", "Speculate integral add, sub and mul in the ssa tier and keep integral values in integer registers";
     ssa_live: bool = true, "ssa.live", "Drop locals that are dead in bytecode from ssa phis and exit states";
     ssa_unreached: bool = true, "ssa.unreached", "Exit and reprofile at call sites that never ran when entering the ssa tier via osr";

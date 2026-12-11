@@ -832,6 +832,29 @@ pub unsafe extern "C" fn ov_f_newobject(vm: *mut Vm, dst: *mut Value, cap: u32) 
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn ov_f_materialize_object(vm: *mut Vm, buf: *mut Value, n: u32, shape: u64, cap: u32) {
+    let n = n as usize;
+    let o = Obj::with_inline(Some((*vm).intr.object_proto.clone()), Class::Ordinary, n.max(cap as usize));
+    if n > 0 {
+        let d = &mut *o.0.data.as_ptr();
+        d.props.reserve_named(n);
+        for i in 0..n {
+            d.props.push_with_shape(shape as usize, std::ptr::read(buf.add(i)));
+        }
+    }
+    std::ptr::write(buf, Value::Obj(o));
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ov_f_materialize_array(vm: *mut Vm, buf: *mut Value, n: u32) {
+    let a = (*vm).new_array(Vec::new());
+    for i in 0..n as usize {
+        (*vm).array_append(&a, std::ptr::read(buf.add(i)));
+    }
+    std::ptr::write(buf, Value::Obj(a));
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn ov_f_newarray(vm: *mut Vm, dst: *mut Value) {
     std::ptr::write(dst, Value::Obj((*vm).new_array(Vec::new())));
 }
@@ -1238,6 +1261,8 @@ pub fn symbols() -> Vec<(&'static str, usize)> {
         ("ov_f_initprop_ic", ov_f_initprop_ic as *const () as usize),
         ("ov_f_newobject", ov_f_newobject as *const () as usize),
         ("ov_f_newarray", ov_f_newarray as *const () as usize),
+        ("ov_f_materialize_object", ov_f_materialize_object as *const () as usize),
+        ("ov_f_materialize_array", ov_f_materialize_array as *const () as usize),
         ("ov_f_newarray_n", ov_f_newarray_n as *const () as usize),
         ("ov_f_arraypush", ov_f_arraypush as *const () as usize),
         ("ov_f_objspread", ov_f_objspread as *const () as usize),

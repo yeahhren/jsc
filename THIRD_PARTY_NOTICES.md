@@ -44,6 +44,8 @@ Overture itself is licensed under MIT OR Apache-2.0. Code derived from LGPL-lice
 | crates/fast/src/ssa/dfg/backwards_propagation.rs | Source/JavaScriptCore/dfg/DFGBackwardsPropagationPhase.cpp | Apple Inc. | BSD-2-Clause |
 | crates/fast/src/ssa/dfg/licm.rs | Source/JavaScriptCore/dfg/DFGLICMPhase.cpp | Apple Inc. | BSD-2-Clause |
 | crates/fast/src/ssa/dfg/cse.rs | Source/JavaScriptCore/dfg/DFGCSEPhase.cpp, DFGClobberize.h, DFGAbstractHeap.h | Apple Inc. | BSD-2-Clause |
+| crates/fast/src/ssa/dfg/object_allocation_sinking.rs | Source/JavaScriptCore/dfg/DFGObjectAllocationSinkingPhase.cpp | Apple Inc. | BSD-2-Clause |
+| crates/fast/src/ssa/dfg/type_check_hoisting.rs | Source/JavaScriptCore/dfg/DFGTypeCheckHoistingPhase.cpp | Apple Inc. | BSD-2-Clause |
 | crates/backend/air/build.rs, crates/backend/air/AirOpcode.opcodes | Source/JavaScriptCore/b3/air/opcode_generator.rb, Source/JavaScriptCore/b3/air/AirOpcode.opcodes | Apple Inc. | BSD-2-Clause |
 | crates/backend/air/src/masm.rs | Source/JavaScriptCore/assembler/MacroAssembler.h, Source/JavaScriptCore/assembler/AbstractMacroAssembler.h | Apple Inc. | BSD-2-Clause |
 | crates/backend/air/src/width.rs | Source/JavaScriptCore/b3/B3Bank.h, Source/JavaScriptCore/b3/B3Width.h | Apple Inc. | BSD-2-Clause |

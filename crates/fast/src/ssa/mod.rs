@@ -106,6 +106,7 @@ pub fn build_graph(fc: &FuncCode, plan: &crate::plan::Plan, sites: &SiteAddrs, o
         }
         cse(&mut g);
     }
+    dfg::run_sinking(&mut g, &sites.fb);
     passes::types::infer(&mut g);
     if passes::types::relax_int_checks(&mut g) {
         passes::types::infer(&mut g);
