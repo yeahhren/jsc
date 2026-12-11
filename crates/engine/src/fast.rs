@@ -180,6 +180,18 @@ pub unsafe extern "C" fn ov_f_truthy(a: *mut Value) -> u32 {
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn ov_f_coercible(vm: *mut Vm, a: *const Value, exc: *mut Value) -> u32 {
+    let v = &*a;
+    if !v.is_nullish() {
+        return 0;
+    }
+    let what = if v.is_null() { "null" } else { "undefined" };
+    let e = (*vm).type_error::<()>(&format!("Cannot destructure '{what}' as it is {what}.")).err().unwrap_or(Value::Undefined);
+    std::ptr::write(exc, e);
+    1
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn ov_f_truthy_ref(a: *const Value) -> u32 {
     (*a).to_boolean() as u32
 }
@@ -1254,6 +1266,7 @@ fn symbols_core() -> Vec<(&'static str, usize)> {
         ("ov_f_unop", ov_f_unop as usize),
         ("ov_f_truthy", ov_f_truthy as usize),
         ("ov_f_truthy_ref", ov_f_truthy_ref as usize),
+        ("ov_f_coercible", ov_f_coercible as usize),
         ("ov_f_getglobal", ov_f_getglobal as usize),
         ("ov_f_setglobal", ov_f_setglobal as usize),
         ("ov_f_setglobal_cached", ov_f_setglobal_cached as usize),

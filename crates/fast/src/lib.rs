@@ -43,6 +43,7 @@ pub const HELPERS: &[(&str, &str, bool)] = &[
     ("ov_f_unop", "pipp", true),
     ("ov_f_truthy", "p", true),
     ("ov_f_truthy_ref", "p", true),
+    ("ov_f_coercible", "ppp", true),
     ("ov_f_getglobal", "ppipp", true),
     ("ov_f_setglobal", "ppipp", true),
     ("ov_f_setglobal_cached", "ppippp", true),

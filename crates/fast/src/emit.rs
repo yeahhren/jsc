@@ -5855,6 +5855,27 @@ impl<'a, 'b> Emitter<'a, 'b> {
                     self.b.ins().store(TRUSTED, words[j - 1], addrs[j], 0);
                 }
             }
+            Op::CheckObjectCoercible => {
+                let i = self.stack.len() - 1;
+                if let Opd::Mem | Opd::Ref(..) = self.stack[i] {
+                    self.materialize(i);
+                    let a = self.pos(i);
+                    let u = self.tag_eq(a, 0);
+                    let n = self.tag_eq(a, 1);
+                    let bad = self.b.ins().bor(u, n);
+                    self.cold_on();
+                    let slow = self.blk();
+                    self.cold_off();
+                    let join = self.blk();
+                    self.b.ins().brif(bad, slow, &[], join, &[]);
+                    self.b.switch_to_block(slow);
+                    let (vm, exc) = (self.vm, self.exc());
+                    let st = self.call("ov_f_coercible", &[vm, a, exc]).unwrap();
+                    self.check(st);
+                    self.b.ins().jump(join, &[]);
+                    self.b.switch_to_block(join);
+                }
+            }
             Op::ToStr => {
                 let i = self.stack.len() - 1;
                 self.materialize(i);
