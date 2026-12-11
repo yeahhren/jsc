@@ -522,3 +522,249 @@ fn associative_tree_folds_constants() {
     validate_result(&proc).unwrap();
     assert!(count(&proc, Add) <= 2);
 }
+
+fn egraph(proc: &mut Procedure) -> bool {
+    proc.reset_reachability();
+    let changed = rewrite_with_egraph(proc);
+    eliminate_dead_code(proc);
+    validate_result(proc).unwrap();
+    changed
+}
+
+fn int_arg(proc: &Procedure) -> ValueId {
+    proc.block(proc.root()).at(0)
+}
+
+fn const_child(proc: &Procedure, v: ValueId, index: usize) -> i64 {
+    let c = proc.child(v, index);
+    assert!(proc.value(c).has_int(), "child {index} is not a constant");
+    proc.value(c).as_int()
+}
+
+#[test]
+fn egraph_rule_names_are_unique() {
+    let mut names: Vec<_> = egraph_rule_names().collect();
+    let total = names.len();
+    names.sort_unstable();
+    names.dedup();
+    assert_eq!(names.len(), total);
+}
+
+#[test]
+fn egraph_sum_of_equal_products_becomes_one_shift() {
+    let mut proc = single(|p, b, arg| {
+        let eight = p.append_const64(b, O, 8);
+        let left = p.append_new(b, Mul, O, &[arg, eight]);
+        let right = p.append_new(b, Mul, O, &[arg, eight]);
+        p.append_new(b, Add, O, &[left, right])
+    });
+    let arg = int_arg(&proc);
+    assert!(egraph(&mut proc));
+    let r = returned(&proc);
+    assert_eq!(proc.opcode(r), Shl);
+    assert_eq!(proc.child(r, 0), arg);
+    assert_eq!(const_child(&proc, r, 1), 4);
+    assert_eq!(count(&proc, Shl), 1);
+    assert_eq!(count(&proc, Mul), 0);
+    assert_eq!(count(&proc, Add), 0);
+}
+
+#[test]
+fn egraph_add_then_sub_cancels() {
+    let mut proc = Procedure::new();
+    let root = proc.add_block(1.0);
+    let a = proc.append_argument_reg(root, O, Reg::gpr(0));
+    let b = proc.append_argument_reg(root, O, Reg::gpr(1));
+    let sum = proc.append_new(root, Add, O, &[a, b]);
+    let diff = proc.append_new(root, Sub, O, &[sum, b]);
+    proc.append_return(root, O, Some(diff));
+    assert!(egraph(&mut proc));
+    assert_eq!(returned(&proc), a);
+    assert_eq!(count(&proc, Add) + count(&proc, Sub), 0);
+}
+
+#[test]
+fn egraph_compare_chain_is_canonicalised() {
+    let mut proc = Procedure::new();
+    let root = proc.add_block(1.0);
+    let a = proc.append_argument_reg(root, O, Reg::gpr(0));
+    let b = proc.append_argument_reg(root, O, Reg::gpr(1));
+    let less = proc.append_new(root, LessThan, O, &[a, b]);
+    let zero = proc.append_const32(root, O, 0);
+    let not_less = proc.append_new(root, Equal, O, &[less, zero]);
+    let again = proc.append_new(root, Equal, O, &[not_less, zero]);
+    proc.append_return(root, O, Some(again));
+    assert!(egraph(&mut proc));
+    let r = returned(&proc);
+    assert_eq!(r, less);
+    assert_eq!(proc.child(r, 0), a);
+    assert_eq!(proc.child(r, 1), b);
+    assert_eq!(count(&proc, Equal), 0);
+}
+
+#[test]
+fn egraph_constant_moves_to_the_right_of_compare() {
+    let mut proc = single(|p, b, arg| {
+        let five = p.append_const64(b, O, 5);
+        p.append_new(b, LessThan, O, &[five, arg])
+    });
+    let arg = int_arg(&proc);
+    assert!(egraph(&mut proc));
+    let r = returned(&proc);
+    assert_eq!(proc.opcode(r), GreaterThan);
+    assert_eq!(proc.child(r, 0), arg);
+    assert_eq!(const_child(&proc, r, 1), 5);
+}
+
+#[test]
+fn egraph_select_of_same_value_folds() {
+    let mut proc = Procedure::new();
+    let root = proc.add_block(1.0);
+    let p = proc.append_argument_reg(root, O, Reg::gpr(0));
+    let x = proc.append_argument_reg(root, O, Reg::gpr(1));
+    let select = proc.append_new(root, Select, O, &[p, x, x]);
+    proc.append_return(root, O, Some(select));
+    assert!(egraph(&mut proc));
+    assert_eq!(returned(&proc), x);
+    assert_eq!(count(&proc, Select), 0);
+}
+
+#[test]
+fn egraph_select_on_inverted_predicate_swaps_arms() {
+    let mut proc = Procedure::new();
+    let root = proc.add_block(1.0);
+    let p = proc.append_argument_reg(root, O, Reg::gpr(0));
+    let x = proc.append_argument_reg(root, O, Reg::gpr(1));
+    let y = proc.append_argument_reg(root, O, Reg::gpr(2));
+    let zero = proc.append_const64(root, O, 0);
+    let is_zero = proc.append_new(root, Equal, O, &[p, zero]);
+    let select = proc.append_new(root, Select, O, &[is_zero, x, y]);
+    proc.append_return(root, O, Some(select));
+    assert!(egraph(&mut proc));
+    let r = returned(&proc);
+    assert_eq!(proc.opcode(r), Select);
+    assert_eq!(proc.child(r, 0), p);
+    assert_eq!(proc.child(r, 1), y);
+    assert_eq!(proc.child(r, 2), x);
+}
+
+#[test]
+fn egraph_reassociates_constants_with_int32_wrapping() {
+    let mut proc = single(|p, b, arg| {
+        let t = p.append_new(b, Trunc, O, &[arg]);
+        let big = p.append_const32(b, O, i32::MAX);
+        let one = p.append_const32(b, O, 1);
+        let first = p.append_new(b, Add, O, &[t, big]);
+        let second = p.append_new(b, Add, O, &[first, one]);
+        p.append_new(b, ZExt32, O, &[second])
+    });
+    assert!(egraph(&mut proc));
+    let r = proc.child(returned(&proc), 0);
+    assert_eq!(proc.opcode(r), Add);
+    assert_eq!(proc.opcode(proc.child(r, 0)), Trunc);
+    assert_eq!(proc.ty(proc.child(r, 1)), Type::Int32);
+    assert_eq!(const_child(&proc, r, 1), i32::MIN as i64);
+    assert_eq!(count(&proc, Add), 1);
+}
+
+#[test]
+fn egraph_int32_product_wraps_to_zero() {
+    let mut proc = single(|p, b, arg| {
+        let t = p.append_new(b, Trunc, O, &[arg]);
+        let k = p.append_const32(b, O, 0x10000);
+        let first = p.append_new(b, Mul, O, &[t, k]);
+        let second = p.append_new(b, Mul, O, &[first, k]);
+        p.append_new(b, ZExt32, O, &[second])
+    });
+    assert!(egraph(&mut proc));
+    let r = returned(&proc);
+    assert!(proc.value(r).is_int64(0) || proc.value(proc.child(r, 0)).is_int32(0));
+    assert_eq!(count(&proc, Mul), 0);
+}
+
+#[test]
+fn egraph_int64_product_becomes_wide_shift() {
+    let mut proc = single(|p, b, arg| {
+        let k = p.append_const64(b, O, 0x10000);
+        let first = p.append_new(b, Mul, O, &[arg, k]);
+        p.append_new(b, Mul, O, &[first, k])
+    });
+    let arg = int_arg(&proc);
+    assert!(egraph(&mut proc));
+    let r = returned(&proc);
+    assert_eq!(proc.opcode(r), Shl);
+    assert_eq!(proc.child(r, 0), arg);
+    assert_eq!(const_child(&proc, r, 1), 32);
+}
+
+#[test]
+fn egraph_multiply_by_nine_becomes_shift_and_add() {
+    let mut proc = single(|p, b, arg| {
+        let nine = p.append_const64(b, O, 9);
+        p.append_new(b, Mul, O, &[arg, nine])
+    });
+    assert!(egraph(&mut proc));
+    let r = returned(&proc);
+    assert_eq!(proc.opcode(r), Add);
+    assert_eq!(count(&proc, Mul), 0);
+    assert_eq!(count(&proc, Shl), 1);
+}
+
+#[test]
+fn egraph_shift_pair_becomes_sign_extension() {
+    let mut proc = single(|p, b, arg| {
+        let t = p.append_new(b, Trunc, O, &[arg]);
+        let k = p.append_const32(b, O, 24);
+        let up = p.append_new(b, Shl, O, &[t, k]);
+        let down = p.append_new(b, SShr, O, &[up, k]);
+        p.append_new(b, ZExt32, O, &[down])
+    });
+    assert!(egraph(&mut proc));
+    let r = proc.child(returned(&proc), 0);
+    assert_eq!(proc.opcode(r), SExt8);
+    assert_eq!(count(&proc, Shl) + count(&proc, SShr), 0);
+}
+
+#[test]
+fn egraph_redundant_mask_after_shift_is_dropped() {
+    let mut proc = single(|p, b, arg| {
+        let sixty = p.append_const32(b, O, 60);
+        let fifteen = p.append_const64(b, O, 15);
+        let shifted = p.append_new(b, ZShr, O, &[arg, sixty]);
+        p.append_new(b, BitAnd, O, &[shifted, fifteen])
+    });
+    assert!(egraph(&mut proc));
+    let r = returned(&proc);
+    assert_eq!(proc.opcode(r), ZShr);
+    assert_eq!(count(&proc, BitAnd), 0);
+}
+
+#[test]
+fn egraph_reuses_dominating_equivalent_value() {
+    let mut proc = Procedure::new();
+    let root = proc.add_block(1.0);
+    let next = proc.add_block(1.0);
+    let a = proc.append_argument_reg(root, O, Reg::gpr(0));
+    let b = proc.append_argument_reg(root, O, Reg::gpr(1));
+    let sum = proc.append_new(root, Add, O, &[a, b]);
+    proc.append_jump(root, O, next);
+    let swapped = proc.append_new(next, Add, O, &[b, a]);
+    let total = proc.append_new(next, Mul, O, &[sum, swapped]);
+    proc.append_return(next, O, Some(total));
+    assert!(egraph(&mut proc));
+    let r = returned(&proc);
+    assert_eq!(proc.child(r, 0), sum);
+    assert_eq!(proc.child(r, 1), sum);
+    assert_eq!(count(&proc, Add), 1);
+}
+
+#[test]
+fn egraph_leaves_effectful_values_alone() {
+    let mut proc = single(|p, b, arg| {
+        let load = p.append_load(b, Load, Type::Int64, O, arg, 0);
+        let zero = p.append_const64(b, O, 0);
+        p.append_new(b, Add, O, &[load, zero])
+    });
+    assert!(egraph(&mut proc));
+    assert_eq!(proc.opcode(returned(&proc)), Load);
+}

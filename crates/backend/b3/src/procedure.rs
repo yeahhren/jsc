@@ -72,6 +72,7 @@ pub struct Policy {
     pub supports_count_population: bool,
     pub folds_implied_comparisons: bool,
     pub eliminates_common_subexpressions: bool,
+    pub rewrites_with_egraph: bool,
     pub limits: crate::limits::LimitValues,
 }
 
@@ -105,6 +106,7 @@ impl Default for Policy {
             supports_count_population: true,
             folds_implied_comparisons: false,
             eliminates_common_subexpressions: true,
+            rewrites_with_egraph: true,
             limits: crate::limits::LimitValues::new(),
         }
     }

@@ -219,6 +219,7 @@ define_options! {
     build_compact_opt: bool = false, "build.compact-opt", "Run the optimizing code generator passes on compact functions";
     build_merge_returns: bool = true, "build.merge-returns", "Share one function epilogue between all returns of compact functions";
     build_near_calls: bool = true, "build.near-calls", "Call runtime helpers with direct relative calls in built executables";
+    build_egraph: bool = true, "build.egraph", "Rewrite pure integer arithmetic with equality saturation in the B3 backend at optimization level 2 and above";
     build_backend: String = "cranelift".to_string(), "build.backend", "Code generator for native functions in built executables (cranelift, b3)";
     build_aot: bool = false, "build.aot", "Ahead-of-time only: no eval or new Function and no in-process native tier (same as runtime.eval=off and runtime.jit=off)";
 

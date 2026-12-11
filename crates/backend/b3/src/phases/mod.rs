@@ -5,6 +5,7 @@ pub mod canonicalize_pre_post_increments;
 pub mod duplicate_tails;
 pub mod eliminate_common_subexpressions;
 pub mod eliminate_dead_code;
+pub mod egraph;
 pub mod fix_ssa;
 pub mod fold_path_constants;
 pub mod hoist_loop_invariant_values;
@@ -22,6 +23,7 @@ pub use break_critical_edges::{break_critical_edges, estimate_static_execution_c
 pub use canonicalize_pre_post_increments::canonicalize_pre_post_increments;
 pub use duplicate_tails::duplicate_tails;
 pub use eliminate_common_subexpressions::eliminate_common_subexpressions;
+pub use egraph::{egraph_rule_names, rewrite_with_egraph};
 pub use eliminate_dead_code::eliminate_dead_code;
 pub use fix_ssa::{demote_values, fix_ssa};
 pub use fold_path_constants::fold_path_constants;
@@ -164,6 +166,17 @@ const STEPS: &[Step] = &[
         run: |p, _| {
             reduce_strength_pass(p, ReduceStrengthPass::Final);
             Cleanups::NONE
+        },
+    },
+    Step {
+        name: "rewriteWithEGraph",
+        is_enabled: |p, _| p.opt_level() >= 2 && p.policy().rewrites_with_egraph,
+        run: |p, _| {
+            if rewrite_with_egraph(p) {
+                Cleanups::of(&[Cleanup::EliminateDeadCode])
+            } else {
+                Cleanups::NONE
+            }
         },
     },
     Step {

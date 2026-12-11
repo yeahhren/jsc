@@ -278,6 +278,7 @@ impl Session {
         policy.addressing.data_section_space = 1;
         policy.addressing.jump_table_space = JUMP_TABLE_SPACE;
         policy.uses_jump_tables = true;
+        policy.rewrites_with_egraph = overture_base::options().build_egraph;
         policy.addressing.relocation_lowering = Some(Arc::new(Lowering { target, syms: syms.clone(), shared: shared.clone() }));
         let mut proc = Procedure::with_policy(policy);
         proc.set_opt_level(opt_level());
