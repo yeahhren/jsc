@@ -17,6 +17,7 @@ pub mod inst;
 pub mod liveness;
 pub mod lower_entry_switch;
 pub mod masm;
+pub mod masm_impl;
 pub mod opcode;
 pub mod pad_interference;
 pub mod reg;
