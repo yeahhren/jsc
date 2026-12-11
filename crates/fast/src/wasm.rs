@@ -1395,6 +1395,24 @@ mod tests {
     }
 
     #[test]
+    fn f32_values_round_trip() {
+        let i = inst(
+            r#"(module
+                (func (export "id") (param f32) (result f32) (local.get 0))
+                (func (export "add") (param f32 f32) (result f32) (f32.add (local.get 0) (local.get 1)))
+                (func (export "k") (result f32) (f32.const 1.5))
+                (func (export "mix") (param f32 f64) (result f64) (f64.add (f64.promote_f32 (local.get 0)) (local.get 1)))
+                (func (export "dem") (param f64) (result f32) (f32.demote_f64 (local.get 0))))"#,
+            vec![],
+        );
+        assert_eq!(call(&i, "id", &[Val::F32(0.1f32)]).unwrap(), vec![Val::F32(0.1f32)]);
+        assert_eq!(call(&i, "add", &[Val::F32(1.25f32), Val::F32(2.5f32)]).unwrap(), vec![Val::F32(3.75f32)]);
+        assert_eq!(call(&i, "k", &[]).unwrap(), vec![Val::F32(1.5f32)]);
+        assert_eq!(call(&i, "mix", &[Val::F32(0.5f32), Val::F64(2.0)]).unwrap(), vec![Val::F64(2.5)]);
+        assert_eq!(call(&i, "dem", &[Val::F64(0.1)]).unwrap(), vec![Val::F32(0.1f32)]);
+    }
+
+    #[test]
     fn host_imports_and_indirect_calls() {
         let ft = FuncType { params: vec![ValType::I32], results: vec![ValType::I32] };
         let host: overture_wasm::HostFn = Rc::new(|a: &[Val]| match a[0] {

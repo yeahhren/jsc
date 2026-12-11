@@ -187,6 +187,8 @@ const STACK_BYTES: usize = 256 * 1024 * 1024;
 
 fn main() {
     overture_engine::strip::install_all(overture_engine::all_gates!());
+    overture_compiler::fast::regex::install();
+    overture_compiler::fast::wasm::install();
     upgrade::cleanup();
     overture_base::crash::install("overture", ui::VERSION);
     let h = std::thread::Builder::new().stack_size(STACK_BYTES).spawn(real_main);

@@ -1842,6 +1842,9 @@ pub mod frontend {
             if !self.func.layout.inserted[b.0 as usize] {
                 self.func.layout.inserted[b.0 as usize] = true;
                 self.place_params(b);
+                if self.origin.0 != 0 && crate::pcmap::enabled() {
+                    self.mark_pc((self.origin.0 - 1) as u32);
+                }
             }
         }
 
@@ -1928,6 +1931,11 @@ pub mod frontend {
             if self.cur.is_none() || !crate::pcmap::enabled() {
                 return;
             }
+            self.mark_pc(loc.0);
+        }
+
+        fn mark_pc(&mut self, pc: u32) {
+            let loc = SourceLoc(pc);
             let b = self.blk();
             let pp = self.proc.add_patchpoint(BType::Void, self.origin);
             if let Some(sm) = self.proc.value_mut(pp).stackmap_mut() {
@@ -2113,7 +2121,9 @@ pub mod frontend {
                         let a = self.proc.add_argument_reg(o, Reg::fpr(r));
                         let a = self.proc.append(root, a);
                         if ty == Type::F32 {
-                            self.proc.append_typed(root, Opcode::DoubleToFloat, BType::Float, o, &[a])
+                            let bits = self.proc.append_typed(root, Opcode::BitwiseCast, BType::Int64, o, &[a]);
+                            let low = self.proc.append_typed(root, Opcode::Trunc, BType::Int32, o, &[bits]);
+                            self.proc.append_typed(root, Opcode::BitwiseCast, BType::Float, o, &[low])
                         } else {
                             a
                         }
