@@ -27,8 +27,15 @@ fn js(s: &str) -> Value {
 }
 
 thread_local! {
-    static BASE: std::cell::RefCell<(Vec<u16>, Vec<u8>, bool)> = const { std::cell::RefCell::new((Vec::new(), Vec::new(), false)) };
+    static BASE: std::cell::RefCell<BaseCache> = const { std::cell::RefCell::new(BaseCache { key: Vec::new(), href: Vec::new(), ok: false, o: None }) };
     static OUT: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+struct BaseCache {
+    key: Vec<u16>,
+    href: Vec<u8>,
+    ok: bool,
+    o: Option<(W::Offs, W::Sch)>,
 }
 
 fn js_str(vm: &mut Vm, v: &Value) -> JsResult<JsStr> {
@@ -116,8 +123,11 @@ fn part(vm: &mut Vm, _: &Value, args: &[Value], _: Option<&Obj>) -> JsResult<Val
 }
 
 fn part_of(href: &JsStr, kind: i32) -> Value {
+    part_with(href, &W::scan(href.units()), kind)
+}
+
+fn part_with(href: &JsStr, o: &W::Offs, kind: i32) -> Value {
     let h = href.units();
-    let o = W::scan(h);
     let sl = |a: usize, b: usize| -> Value { Value::Str(if a >= b { JsStr::empty() } else { href.slice(a, b) }) };
     match kind {
         1 => sl(0, o.scheme_end + 1),
@@ -148,8 +158,24 @@ fn part_of(href: &JsStr, kind: i32) -> Value {
 
 pub struct UrlData {
     href: JsStr,
+    o: Option<W::Offs>,
     sp: Value,
     dirty: bool,
+}
+
+impl UrlData {
+    fn offs(&mut self) -> &W::Offs {
+        if self.o.is_none() {
+            self.o = Some(W::scan(self.href.units()));
+        }
+        self.o.as_ref().unwrap()
+    }
+
+    fn set(&mut self, h: JsStr) {
+        self.href = h;
+        self.o = None;
+        self.dirty = false;
+    }
 }
 
 impl crate::gc::trace::Trace for UrlData {
@@ -182,7 +208,20 @@ fn with_url<R>(vm: &mut Vm, this: &Value, label: &str, f: impl FnOnce(&mut UrlDa
 
 fn new_url(vm: &mut Vm, proto: Option<Obj>, href: JsStr) -> Value {
     let proto = proto.or_else(|| vm.intr.protos.get("URL.prototype").cloned()).unwrap_or_else(|| vm.intr.object_proto.clone());
-    Value::Obj(Obj::new(Some(proto), Class::Host(Box::new(UrlData { href, sp: Value::Undefined, dirty: false }))))
+    Value::Obj(Obj::new(Some(proto), Class::Host(Box::new(UrlData { href, o: None, sp: Value::Undefined, dirty: false }))))
+}
+
+fn url_str(vm: &mut Vm, v: &Value) -> JsResult<JsStr> {
+    if let Some(o) = v.as_object() {
+        if let Class::Host(h) = &o.borrow().class {
+            if let Some(d) = h.downcast_ref::<UrlData>() {
+                if !d.dirty {
+                    return Ok(d.href.clone());
+                }
+            }
+        }
+    }
+    js_str(vm, v)
 }
 
 fn invalid_url(vm: &mut Vm, input: &JsStr, base: Option<&JsStr>) -> Value {
@@ -198,18 +237,36 @@ fn invalid_url(vm: &mut Vm, input: &JsStr, base: Option<&JsStr>) -> Value {
 }
 
 fn parse_str(input: &JsStr, base: Option<&JsStr>) -> Option<JsStr> {
+    let u = input.units();
+    if W::canonical(u) {
+        return Some(input.clone());
+    }
     OUT.with(|o| {
         let mut out = o.borrow_mut();
         let ok = match base {
-            None => W::parse(input.units(), None, &mut out),
+            None => W::parse(u, None, &mut out),
             Some(b) => BASE.with(|c| {
                 let mut c = c.borrow_mut();
-                if c.0.as_slice() != b.units() {
-                    let mut bo = Vec::new();
-                    let ok = W::parse(b.units(), None, &mut bo);
-                    *c = (b.units().to_vec(), bo, ok);
+                if c.key.as_slice() != b.units() {
+                    c.key.clear();
+                    c.key.extend_from_slice(b.units());
+                    let mut bo = std::mem::take(&mut c.href);
+                    bo.clear();
+                    c.ok = W::parse(b.units(), None, &mut bo);
+                    c.href = bo;
+                    c.o = None;
                 }
-                c.2 && W::parse(input.units(), Some(&W::Base::new(&c.1)), &mut out)
+                if !c.ok {
+                    return false;
+                }
+                if c.o.is_none() {
+                    let b = W::Base::new(&c.href);
+                    let v = (b.o, b.sch);
+                    c.o = Some(v);
+                }
+                let (bo, sch) = c.o.unwrap();
+                let base = W::Base { s: &c.href, o: bo, sch };
+                W::simple_rel(u, &base, &mut out) || W::parse(u, Some(&base), &mut out)
             }),
         };
         if !ok {
@@ -228,7 +285,7 @@ fn url_ctor(vm: &mut Vm, _: &Value, args: &[Value], nt: Option<&Obj>) -> JsResul
     let base = match args.get(1) {
         None => None,
         Some(b) if b.is_undefined() => None,
-        Some(b) => Some(js_str(vm, b)?),
+        Some(b) => Some(url_str(vm, b)?),
     };
     let proto = if vm.intr.protos.get("URL").is_some_and(|c| c.ptr_eq(&nt)) {
         None
@@ -250,6 +307,9 @@ fn url_init(vm: &mut Vm, _: &Value, args: &[Value], _: Option<&Obj>) -> JsResult
     }
     if let Some(p) = arg(args, 2).as_object().cloned() {
         vm.intr.protos.insert("URLSearchParams.prototype", p);
+    }
+    if let Some(f) = arg(args, 3).as_object().cloned() {
+        vm.intr.protos.insert("URL.flush", f);
     }
     Ok(Value::Undefined)
 }
@@ -286,7 +346,11 @@ fn url_wrap(vm: &mut Vm, _: &Value, args: &[Value], _: Option<&Obj>) -> JsResult
 }
 
 fn url_new(vm: &mut Vm, _: &Value, args: &[Value], _: Option<&Obj>) -> JsResult<Value> {
-    let (input, base) = input_base(vm, args)?;
+    let input = js_str(vm, &arg(args, 0))?;
+    let base = match arg(args, 1) {
+        b if b.is_undefined() => None,
+        b => Some(url_str(vm, &b)?),
+    };
     Ok(match parse_str(&input, base.as_ref()) {
         Some(h) => new_url(vm, None, h),
         None => Value::Null,
@@ -299,14 +363,29 @@ fn url_get(vm: &mut Vm, _: &Value, args: &[Value], _: Option<&Obj>) -> JsResult<
 }
 
 fn getter(vm: &mut Vm, this: &Value, kind: i32) -> JsResult<Value> {
-    with_url(vm, this, if kind == 0 || kind == 8 { "" } else { "#context" }, |d| {
+    let label = if kind == 0 || kind == 8 { "" } else { "#context" };
+    let r = with_url(vm, this, label, |d| {
         if d.dirty && (kind == 0 || kind == 8) {
             return Value::Null;
         }
         if kind == 0 {
             return Value::Str(d.href.clone());
         }
-        part_of(&d.href, kind)
+        let h = d.href.clone();
+        part_with(&h, d.offs(), kind)
+    })?;
+    if !r.is_null() {
+        return Ok(r);
+    }
+    if let Some(f) = vm.intr.protos.get("URL.flush").cloned() {
+        vm.call_obj(&f, &Value::Undefined, std::slice::from_ref(this))?;
+    }
+    with_url(vm, this, label, |d| {
+        if kind == 0 {
+            return Value::Str(d.href.clone());
+        }
+        let h = d.href.clone();
+        part_with(&h, d.offs(), kind)
     })
 }
 
@@ -317,8 +396,7 @@ fn url_set(vm: &mut Vm, _: &Value, args: &[Value], _: Option<&Obj>) -> JsResult<
         if kind == 0 {
             return match parse_str(&value, None) {
                 Some(h) => {
-                    d.href = h;
-                    d.dirty = false;
+                    d.set(h);
                     Value::int(if d.sp.is_undefined() { 1 } else { 2 })
                 }
                 None => Value::Null,
@@ -329,8 +407,7 @@ fn url_set(vm: &mut Vm, _: &Value, args: &[Value], _: Option<&Obj>) -> JsResult<
                 let old = part_of(&d.href, 8);
                 let nh = JsStr::from_latin1(&h);
                 let changed = !d.sp.is_undefined() && !crate::convert::strict_equals(&old, &part_of(&nh, 8));
-                d.href = nh;
-                d.dirty = false;
+                d.set(nh);
                 Value::int(if changed { 2 } else { 1 })
             }
             None => {
@@ -359,11 +436,19 @@ fn url_state(vm: &mut Vm, _: &Value, args: &[Value], _: Option<&Obj>) -> JsResul
     })
 }
 
-const GETTERS: [(&str, i32); 10] = [("origin", 10), ("protocol", 1), ("username", 2), ("password", 3), ("host", 4), ("hostname", 5), ("port", 6), ("pathname", 7), ("hash", 9), ("href", 0)];
+const GETTERS: [(&str, i32); 11] = [("origin", 10), ("protocol", 1), ("username", 2), ("password", 3), ("host", 4), ("hostname", 5), ("port", 6), ("pathname", 7), ("hash", 9), ("href", 0), ("search", 8)];
 
 pub fn make(vm: &mut Vm, name: &str) -> Option<Obj> {
     if name == "url.URL" {
         return Some(vm.native_ctor("URL", 1, url_ctor));
+    }
+    if let Some(m) = name.strip_prefix("url.method:") {
+        let m: &'static str = match m {
+            "toString" => "toString",
+            "toJSON" => "toJSON",
+            _ => return None,
+        };
+        return Some(vm.native_fn(m, 0, |vm, this, _, _| getter(vm, this, 0)));
     }
     let field = name.strip_prefix("url.get:")?;
     let &(_, kind) = GETTERS.iter().find(|(n, _)| *n == field)?;

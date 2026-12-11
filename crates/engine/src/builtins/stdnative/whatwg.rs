@@ -224,6 +224,220 @@ pub fn scan<T: Copy + Into<u32>>(s: &[T]) -> Offs {
     o
 }
 
+fn dot_seg(s: &[u16]) -> bool {
+    if s.is_empty() || s.len() > 6 || s.iter().any(|&c| c >= 0x80) {
+        return false;
+    }
+    let mut b = [0u8; 6];
+    for (i, &c) in s.iter().enumerate() {
+        b[i] = c as u8;
+    }
+    is_sd(&b[..s.len()]) || is_dd(&b[..s.len()])
+}
+
+fn clean_path(s: &[u16], mut p: usize) -> Option<usize> {
+    let mut seg = p;
+    while p < s.len() {
+        let c = s[p] as u32;
+        if c == b'?' as u32 || c == b'#' as u32 {
+            break;
+        }
+        if c == b'/' as u32 {
+            if dot_seg(&s[seg..p]) {
+                return None;
+            }
+            seg = p + 1;
+        } else if c >= 0x80 || c == b'\\' as u32 || has(PATH, c) {
+            return None;
+        }
+        p += 1;
+    }
+    if dot_seg(&s[seg..p]) {
+        return None;
+    }
+    Some(p)
+}
+
+fn clean_rest(s: &[u16], mut p: usize) -> bool {
+    if p < s.len() && s[p] == QM {
+        p += 1;
+        while p < s.len() && s[p] != HS {
+            let c = s[p] as u32;
+            if c >= 0x80 || has(SPECIAL_QUERY, c) {
+                return false;
+            }
+            p += 1;
+        }
+    }
+    if p < s.len() {
+        p += 1;
+        while p < s.len() {
+            let c = s[p] as u32;
+            if c >= 0x80 || has(FRAGMENT, c) {
+                return false;
+            }
+            p += 1;
+        }
+    }
+    true
+}
+
+pub fn canonical(s: &[u16]) -> bool {
+    let n = s.len();
+    let mut i = 0;
+    while i < n && (s[i] as u32).wrapping_sub(b'a' as u32) < 26 {
+        i += 1;
+    }
+    if i + 2 >= n || s[i] != b':' as u16 || s[i + 1] != SL || s[i + 2] != SL {
+        return false;
+    }
+    let mut sb = [0u8; 5];
+    if i > 5 {
+        return false;
+    }
+    for k in 0..i {
+        sb[k] = s[k] as u8;
+    }
+    let sch = Sch::of(&sb[..i]);
+    if !sch.special() || sch == Sch::File {
+        return false;
+    }
+    let a = i + 3;
+    let mut e = a;
+    let mut at = None;
+    while e < n && !matches!(s[e], SL | QM | HS) {
+        if s[e] == b'@' as u16 {
+            at = Some(e);
+        }
+        e += 1;
+    }
+    if e >= n || s[e] != SL {
+        return false;
+    }
+    let hs = match at {
+        Some(k) => {
+            let col = (a..k).find(|&j| s[j] == b':' as u16);
+            match col {
+                Some(j) if j + 1 == k => return false,
+                None if k == a => return false,
+                _ => {}
+            }
+            for j in a..k {
+                let c = s[j] as u32;
+                if Some(j) == col {
+                    continue;
+                }
+                if c >= 0x80 || has(USERINFO, c) {
+                    return false;
+                }
+            }
+            k + 1
+        }
+        None => a,
+    };
+    let mut he = hs;
+    while he < e && s[he] != b':' as u16 {
+        let c = s[he] as u32;
+        if !((c.wrapping_sub(b'a' as u32) < 26) || digit(c) || c == b'-' as u32 || c == b'.' as u32 || c == b'_' as u32) {
+            return false;
+        }
+        he += 1;
+    }
+    if he == hs {
+        return false;
+    }
+    let mut hb = [0u8; 64];
+    let host = &s[hs..he];
+    if host.len() <= 64 {
+        for (k, &c) in host.iter().enumerate() {
+            hb[k] = c as u8;
+        }
+        let h = &hb[..host.len()];
+        if ends_in_number(h) || h.windows(4).any(|w| w == b"xn--") {
+            return false;
+        }
+    } else {
+        let h: Vec<u8> = host.iter().map(|&c| c as u8).collect();
+        if ends_in_number(&h) || h.windows(4).any(|w| w == b"xn--") {
+            return false;
+        }
+    }
+    if he < e {
+        let ps = he + 1;
+        if ps == e || e - ps > 5 || (s[ps] == b'0' as u16 && e - ps > 1) {
+            return false;
+        }
+        let mut v = 0u32;
+        for &c in &s[ps..e] {
+            if !digit(c as u32) {
+                return false;
+            }
+            v = v * 10 + (c as u32 - b'0' as u32);
+        }
+        if v > 65535 || sch.port() == Some(v as u16) {
+            return false;
+        }
+    }
+    match clean_path(s, e) {
+        Some(p) => clean_rest(s, p),
+        None => false,
+    }
+}
+
+pub fn simple_rel(s: &[u16], base: &Base, out: &mut Vec<u8>) -> bool {
+    if s.is_empty() || !base.o.auth || !base.sch.special() || base.sch == Sch::File {
+        return false;
+    }
+    let c0 = s[0] as u32;
+    if c0 <= 0x20 || matches!(s[0], SL | BS | QM | HS) || (s[s.len() - 1] as u32) <= 0x20 {
+        return false;
+    }
+    if alpha(c0) {
+        let mut k = 1;
+        while k < s.len() && scheme_char(s[k] as u32) {
+            k += 1;
+        }
+        if k < s.len() && s[k] == b':' as u16 {
+            return false;
+        }
+    }
+    if s.len() >= 2 && is_drive(&s[..2]) {
+        return false;
+    }
+    let Some(p) = clean_path(s, 0) else { return false };
+    let bp = base.path();
+    let Some(last) = bp.iter().rposition(|&b| b == b'/') else { return false };
+    out.clear();
+    out.extend_from_slice(&base.s[..base.o.path_start + last + 1]);
+    out.extend(s[..p].iter().map(|&c| c as u8));
+    let mut i = p;
+    if i < s.len() && s[i] == QM {
+        out.push(b'?');
+        i += 1;
+        while i < s.len() && s[i] != HS {
+            let c = s[i] as u32;
+            if c == b'\t' as u32 || c == b'\n' as u32 || c == b'\r' as u32 {
+                i += 1;
+                continue;
+            }
+            i = push_enc(out, s, i, SPECIAL_QUERY);
+        }
+    }
+    if i < s.len() {
+        out.push(b'#');
+        i += 1;
+        while i < s.len() {
+            let c = s[i] as u32;
+            if c == b'\t' as u32 || c == b'\n' as u32 || c == b'\r' as u32 {
+                i += 1;
+                continue;
+            }
+            i = push_enc(out, s, i, FRAGMENT);
+        }
+    }
+    true
+}
+
 pub struct Base<'a> {
     pub s: &'a [u8],
     pub o: Offs,

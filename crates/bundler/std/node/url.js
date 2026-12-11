@@ -274,20 +274,14 @@ markDirty = (u) => { nState(u, 1); };
 function flush(u) {
   nSet(u, 8, spSerialize(paramsList(nState(u, 2))));
 }
-function hrefOf(u) {
-  const h = nGet(u, 0);
-  if (h !== null) return h;
-  flush(u);
-  return nGet(u, 0);
-}
 function setPart(u, k, v) {
   if (nState(u, 0)) flush(u);
   if (nSet(u, k, `${v}`) === 2) resetParams(nState(u, 2), nGet(u, 8));
 }
 
 class URLProto {
-  toString() { return hrefOf(this); }
-  get href() { return hrefOf(this); }
+  toString() {}
+  get href() { return ""; }
   set href(v) {
     nState(this, 0);
     v = `${v}`;
@@ -310,12 +304,7 @@ class URLProto {
   set port(v) { setPart(this, 6, v); }
   get pathname() { return nGet(this, 7); }
   set pathname(v) { setPart(this, 7, v); }
-  get search() {
-    const s = nGet(this, 8);
-    if (s !== null) return s;
-    flush(this);
-    return nGet(this, 8);
-  }
+  get search() { return ""; }
   set search(v) { setPart(this, 8, v); }
   get searchParams() {
     let sp = nState(this, 2);
@@ -328,17 +317,18 @@ class URLProto {
   }
   get hash() { return nGet(this, 9); }
   set hash(v) { setPart(this, 9, v); }
-  toJSON() { return hrefOf(this); }
+  toJSON() {}
   [Symbol.for("nodejs.util.inspect.custom")]() {
     const o = { href: this.href, origin: this.origin, protocol: this.protocol, username: this.username, password: this.password, host: this.host, hostname: this.hostname, port: this.port, pathname: this.pathname, search: this.search, searchParams: this.searchParams, hash: this.hash };
     return "URL " + __host.inspect(o);
   }
 }
 const urlProto = URLProto.prototype;
-for (const k of ["origin", "protocol", "username", "password", "host", "hostname", "port", "pathname", "hash"]) {
+for (const k of ["href", "origin", "protocol", "username", "password", "host", "hostname", "port", "pathname", "search", "hash"]) {
   const d = Object.getOwnPropertyDescriptor(urlProto, k);
   Object.defineProperty(urlProto, k, { get: N("url.get:" + k), set: d.set, enumerable: false, configurable: true });
 }
+for (const k of ["toString", "toJSON"]) Object.defineProperty(urlProto, k, { value: N("url.method:" + k), writable: true, enumerable: false, configurable: true });
 Object.defineProperty(URL, "prototype", { value: urlProto, writable: false, enumerable: false, configurable: false });
 Object.defineProperty(urlProto, "constructor", { value: URL, writable: true, enumerable: false, configurable: true });
 const urlStatics = {
@@ -354,7 +344,7 @@ const urlStatics = {
   revokeObjectURL() {},
 };
 for (const k of Object.keys(urlStatics)) Object.defineProperty(URL, k, { value: urlStatics[k], writable: true, enumerable: true, configurable: true });
-N("url.init")(URL, urlProto, URLSearchParams.prototype);
+N("url.init")(URL, urlProto, URLSearchParams.prototype, flush);
 
 function enumerable(proto, names) {
   for (let i = 0; i < names.length; i++) Object.defineProperty(proto, names[i], { enumerable: true });
