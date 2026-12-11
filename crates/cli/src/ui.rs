@@ -372,7 +372,7 @@ pub fn help() -> String {
         ("init", "Create overture.toml, package.json and a starter project"),
         ("options", "List every runtime option with its default"),
         ("upgrade", "Update overture  (--canary, --stable, --check, --auto on|off)"),
-        ("self", "self uninstall removes overture; self update is upgrade"),
+        ("self", "Uninstall Overture with `self uninstall`, or update it with `self update`"),
         ("version", "Print the version, commit and build target"),
     ];
     let w = run.iter().chain(build).chain(pkgs).chain(tool).map(|c| c.0.len()).max().unwrap_or(0);
@@ -382,7 +382,7 @@ pub fn help() -> String {
     section(&p, &mut s, "Toolchain", tool, w);
     let flags: &[(&str, &str)] = &[
         ("-o <path>", "Output path for build"),
-        ("--target <triple>", "Cross-compile, e.g. aarch64-apple-darwin"),
+        ("--target <triple>", "Target triple (other targets need --emit obj for now)"),
         ("--lto <mode>", "off, thin (default) or aggressive"),
         ("--native", "Allow host-specific CPU features (not portable)"),
         ("--typed", "Force the typed-subset compiler for .ts files"),
@@ -403,7 +403,7 @@ pub fn help() -> String {
         ("-w <name>", "With add/remove: edit that workspace's package.json"),
     ];
     let g: &[(&str, &str)] = &[
-        ("-O, --option k=v", "Set a runtime option (repeatable); see `overture options`"),
+        ("-O, --option k=v", "Set a runtime option, repeatable (list them with `overture options`)"),
         ("--color <mode>", "auto, always or never (NO_COLOR is respected)"),
         ("-q, --quiet", "Only print errors"),
         ("-h, --help", "Show this help"),
@@ -416,7 +416,7 @@ pub fn help() -> String {
     let cfg: &[(&str, &str)] = &[
         ("overture.toml", "Runtime and build settings, one table per area"),
         ("package.json", "Project manifest, scripts and workspaces"),
-        ("overture.lock", "Exact dependency versions and integrity hashes; package-lock.json is read too"),
+        ("overture.lock", "Exact dependency versions and integrity hashes (package-lock.json is read too)"),
         ("OVERTURE_OPTIONS", "Comma-separated key=value overrides, e.g. gc.nursery-mb=16,tier.hot=2"),
     ];
     let w = cfg.iter().map(|c| c.0.len()).max().unwrap_or(0);

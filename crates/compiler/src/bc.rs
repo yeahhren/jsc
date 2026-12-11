@@ -164,7 +164,7 @@ impl NativeJit {
                         ctx.clear();
                         fbc = FunctionBuilderContext::new();
                         if overture_base::log::enabled(overture_base::log::Level::Debug, "tier") {
-                            overture_base::log::debug("tier", format_args!("fast codegen panicked for {} ({} ops); using the bytecode stepper", code.name.to_string(), code.ops.len()));
+                            overture_base::log::debug("tier", format_args!("fast codegen panicked for {} ({} ops), using the bytecode stepper", code.name.to_string(), code.ops.len()));
                         }
                     }
                 }

@@ -123,7 +123,7 @@ fn target_manifest(p: &Project, create: bool) -> Result<Manifest> {
         return Manifest::load(&path);
     }
     if !create {
-        bail!("no package.json in {}; run `overture add <package>` or `overture init` first", dir.display());
+        bail!("no package.json in {} (run `overture init` or `overture add <package>` first)", dir.display());
     }
     let name = dir.file_name().map(|n| n.to_string_lossy().to_lowercase().replace(' ', "-")).filter(|n| !n.is_empty()).unwrap_or_else(|| "app".to_string());
     Ok(Manifest::create(&path, &name))
@@ -140,7 +140,7 @@ fn load_lock(root: &Path, rep: &dyn Reporter) -> Option<Lock> {
         match Lock::parse(&text) {
             Ok(l) => {
                 if file == NPM_LOCK_FILE {
-                    rep.note(&format!("using {label} as the starting point; the result is saved to {LOCK_FILE}"));
+                    rep.note(&format!("starting from {label} and saving the result to {LOCK_FILE}"));
                 }
                 return Some(l);
             }
@@ -176,7 +176,7 @@ fn plan(root: &Path, reg: &Registry, reqs: &Requirements, members: &[Member], re
         Ok(()) => old.clone(),
         Err(why) => {
             if frozen {
-                bail!("the lockfile is out of date ({why}); run `overture install` without --frozen to refresh it");
+                bail!("the lockfile is out of date ({why}), run `overture install` without --frozen to refresh it");
             }
             rep.step("resolve", &format!("{} direct dependenc{}", reqs.all_names().len(), if reqs.all_names().len() == 1 { "y" } else { "ies" }));
             overture_base::progress::phase("resolve", "packages", 0);
@@ -242,7 +242,7 @@ fn registry_for(p: &Project) -> Registry {
 fn load_manifest(p: &Project) -> Result<Manifest> {
     let path = p.root.join("package.json");
     if !path.is_file() {
-        bail!("no package.json in {}; run `overture add <package>` or `overture init` first", p.root.display());
+        bail!("no package.json in {} (run `overture init` or `overture add <package>` first)", p.root.display());
     }
     Manifest::load(&path)
 }
@@ -274,7 +274,7 @@ fn saved_range(name: &str, given: Option<&str>, reg: &Registry) -> Result<String
         Some(g) => match spec::parse(g) {
             Spec::Registry { alias_of: Some(_), .. } => Ok(g.to_string()),
             Spec::Registry { want: Want::Tag(t), .. } => {
-                let v = pk.tags.get(&t).ok_or_else(|| anyhow!("`{name}` has no dist-tag `{t}`; tags: {}", pk.tags.keys().cloned().collect::<Vec<_>>().join(", ")))?;
+                let v = pk.tags.get(&t).ok_or_else(|| anyhow!("`{name}` has no dist-tag `{t}` (available tags: {})", pk.tags.keys().cloned().collect::<Vec<_>>().join(", ")))?;
                 let ver = Version::parse(v).ok_or_else(|| anyhow!("`{name}` tag `{t}` points at `{v}`"))?;
                 Ok(format!("^{ver}"))
             }

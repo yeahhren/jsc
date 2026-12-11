@@ -125,6 +125,10 @@ fn archive_name() -> String {
 
 fn install_dir() -> Result<PathBuf> {
     let exe = std::env::current_exe()?.canonicalize()?;
+    let exe = match exe.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+        Some(s) if !s.starts_with("UNC\\") => PathBuf::from(s),
+        _ => exe,
+    };
     exe.parent().map(|p| p.to_path_buf()).ok_or_else(|| anyhow!("cannot locate the install directory"))
 }
 
@@ -250,7 +254,7 @@ pub fn run(opts: Options) -> Result<()> {
     }
     let kind = if rel.prerelease { "pre-release" } else { "stable" };
     if fallback {
-        println!("no stable release yet; using the latest pre-release");
+        println!("no stable release yet, so using the latest pre-release");
     }
     if !opts.force && opts.version.is_none() && rel.version <= cur {
         println!("overture {} is up to date ({} channel)", version::VERSION, chan.name());
@@ -422,7 +426,7 @@ pub fn notice() -> Option<String> {
         return Some(format!("updated overture {from} -> {tag} in the background · {changes}"));
     }
     let tag = st["latest"].as_str()?;
-    (Semver::parse(tag)? > current()).then(|| format!("overture {tag} is available (you have {}); run `overture upgrade`", version::VERSION))
+    (Semver::parse(tag)? > current()).then(|| format!("overture {tag} is available (you have {}), run `overture upgrade` to update", version::VERSION))
 }
 
 fn now() -> u64 {

@@ -154,7 +154,7 @@ impl Registry {
                     bail!("package `{name}` was not found in the registry ({})", self.config.registry_for(name));
                 }
                 if text.contains("401") || text.contains("403") {
-                    bail!("the registry refused access to `{name}` ({text}); set an auth token with NPM_TOKEN or in .npmrc");
+                    bail!("the registry refused access to `{name}` ({text}), set an auth token with NPM_TOKEN or in .npmrc");
                 }
                 return Err(e).with_context(|| format!("cannot fetch metadata for `{name}` from {url}"));
             }

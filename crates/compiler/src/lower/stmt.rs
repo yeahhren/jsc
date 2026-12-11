@@ -235,7 +235,7 @@ impl<'r, 'a> Lowerer<'r, 'a> {
                     t.clone()
                 }
                 None => match val.ty {
-                    Ty::Null => return err(decl.span.start, "cannot infer a type from `null`; add a type annotation"),
+                    Ty::Null => return err(decl.span.start, "cannot infer a type from `null`, add a type annotation"),
                     Ty::Void => return err(decl.span.start, "cannot assign a `void` value"),
                     ref t => t.clone(),
                 },

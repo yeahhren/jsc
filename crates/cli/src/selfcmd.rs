@@ -15,7 +15,7 @@ fn same(a: &Path, b: &Path) -> bool {
 
 fn confirm(question: &str) -> Result<bool> {
     if !std::io::stdin().is_terminal() {
-        bail!("no terminal to ask on; rerun with -y to confirm");
+        bail!("cannot ask for confirmation without a terminal, so rerun with -y to confirm");
     }
     eprint!(" ? {question} [y/N] ");
     std::io::stderr().flush()?;
@@ -28,7 +28,7 @@ pub fn run(sub: Option<&str>, yes: bool) -> Result<()> {
     match sub {
         Some("uninstall") => uninstall(yes),
         Some("update") => crate::upgrade::run(crate::upgrade::Options { check: false, pre: None, version: None, force: false, auto: None, background: false }),
-        Some(other) => bail!("unknown `self` command `{other}`; use `overture self uninstall` or `overture self update`"),
+        Some(other) => bail!("unknown `self` command `{other}` (use `overture self uninstall` or `overture self update`)"),
         None => bail!("usage: overture self uninstall | overture self update"),
     }
 }
@@ -39,7 +39,7 @@ fn uninstall(yes: bool) -> Result<()> {
     let exe = std::env::current_exe()?;
     let Some(exe_dir) = exe.parent() else { bail!("cannot locate the running executable") };
     if !same(exe_dir, &bin) {
-        bail!("this overture ({}) was not installed by the overture installer; remove it the way you installed it", exe.display());
+        bail!("{} was not installed by the Overture installer, so remove it the same way you installed it", exe.display());
     }
     let profiles = read_profiles(&home);
     eprintln!();
@@ -51,7 +51,7 @@ fn uninstall(yes: bool) -> Result<()> {
         eprintln!("   the overture line in {}", p.display());
     }
     eprintln!();
-    eprintln!(" downloaded npm packages stay in the package cache.");
+    eprintln!(" downloaded npm packages stay in the package cache");
     eprintln!();
     if !yes && !confirm("uninstall overture?")? {
         eprintln!(" cancelled");
@@ -80,7 +80,7 @@ fn uninstall(yes: bool) -> Result<()> {
         }
     }
     remove_home(&home)?;
-    eprintln!(" overture is uninstalled. open a new terminal to refresh your PATH.");
+    eprintln!(" overture is uninstalled, open a new terminal to refresh your PATH");
     Ok(())
 }
 

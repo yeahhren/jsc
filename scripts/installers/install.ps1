@@ -77,7 +77,7 @@ if ($Version) {
     $release = $list | Where-Object { -not $_.prerelease } | Select-Object -First 1
     if (-not $release) {
       $release = $list | Select-Object -First 1
-      $note = "no stable release yet; installing the latest pre-release"
+      $note = "no stable release yet, so installing the latest pre-release"
     }
   }
 }
@@ -159,16 +159,16 @@ try {
 
 if (-not $NoLinkerCheck -and -not $vs) {
   Say ""
-  Step "!" Yellow "overture build needs the MSVC linker (link.exe) from the Visual Studio Build Tools; everything else works without it"
+  Step "!" Yellow "overture build needs the MSVC linker (link.exe) from the Visual Studio Build Tools, and everything else works without it"
   $winget = Get-Command winget -ErrorAction SilentlyContinue
   if ($winget -and -not $Yes) {
     Say "   1) install the Build Tools with the C++ workload now (a few GB, asks for admin approval)"
-    Say "   2) skip; I'll install them myself"
+    Say "   2) skip, I'll install them myself"
     $pick = Ask "choose [1/2]" "1"
     if ($pick -eq "1") {
       Step ">" Magenta "installing Visual Studio Build Tools through winget"
       & winget install --id Microsoft.VisualStudio.2022.BuildTools -e --source winget --accept-package-agreements --accept-source-agreements --override "--wait --passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
-      if (Find-Linker) { Step "+" Green "MSVC build tools installed" } else { Step "!" Yellow "the Build Tools install did not finish; rerun it from the Visual Studio Installer" }
+      if (Find-Linker) { Step "+" Green "MSVC build tools installed" } else { Step "!" Yellow "the Build Tools install did not finish, rerun it from the Visual Studio Installer" }
     } else {
       Say "   get them from https://visualstudio.microsoft.com/visual-cpp-build-tools/ (workload: Desktop development with C++)"
     }

@@ -222,7 +222,7 @@ impl<'r, 'a> Lowerer<'r, 'a> {
 
     pub fn make_nullable(&self, t: Ty, pos: u32) -> R<Ty> {
         if matches!(t, Ty::Num | Ty::Bool) {
-            return err(pos, "`number | null` / `boolean | null` need boxing, which is not supported yet; use a sentinel or wrap in an object");
+            return err(pos, "`number | null` / `boolean | null` need boxing, which is not supported yet (use a sentinel value or wrap it in an object)");
         }
         Ok(t.nullable())
     }
@@ -474,7 +474,7 @@ impl<'r, 'a> Lowerer<'r, 'a> {
                 },
                 _ => return err(n.span.start, "annotate this field's type"),
             },
-            _ => return err(0, "cannot infer the type of this field; add a type annotation"),
+            _ => return err(0, "cannot infer the type of this field, add a type annotation"),
         })
     }
 

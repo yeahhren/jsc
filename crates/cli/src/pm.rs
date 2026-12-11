@@ -65,7 +65,7 @@ fn project(cwd: &Path, cfg: &Config, o: &Opts, create: bool) -> Result<Project> 
     let (root, mut member) = match overture_pm::locate(cwd) {
         Some(r) => r,
         None if create => (cwd.to_path_buf(), None),
-        None => bail!("no package.json in {} or any parent; run `overture add <package>` to start one", cwd.display()),
+        None => bail!("no package.json in {} or any parent directory (run `overture add <package>` to create one)", cwd.display()),
     };
     if let Some(w) = &o.workspace {
         let members = overture_pm::members(&root)?;
@@ -76,7 +76,7 @@ fn project(cwd: &Path, cfg: &Config, o: &Opts, create: bool) -> Result<Project> 
             if known.is_empty() {
                 anyhow!("this project has no workspaces")
             } else {
-                anyhow!("no workspace named `{w}`; workspaces: {}", known.join(", "))
+                anyhow!("no workspace named `{w}` (this project has {})", known.join(", "))
             }
         })?;
         member = Some(hit.path.clone());
@@ -248,7 +248,7 @@ pub fn list_workspaces(cwd: &Path) -> Result<()> {
     let members = overture_pm::members(&root)?;
     ui::banner("workspaces");
     if members.is_empty() {
-        ui::note("this project has no workspaces; add `\"workspaces\": [\"packages/*\"]` to package.json");
+        ui::note("this project has no workspaces (add `\"workspaces\": [\"packages/*\"]` to package.json to define them)");
         println!();
         return Ok(());
     }

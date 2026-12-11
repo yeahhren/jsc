@@ -116,7 +116,7 @@ define_options! {
     gc_verify: bool = false, "gc.verify", "Check heap invariants after every collection (slow)";
     gc_verify_tick: bool = false, "gc.verify-tick", "Check heap invariants on every allocation tick (very slow)";
 
-    lang_tail_calls: bool = false, "lang.tail-calls", "Proper tail calls in strict code (the interpreter runs them; the native tier cannot)";
+    lang_tail_calls: bool = false, "lang.tail-calls", "Proper tail calls in strict code (the interpreter runs them, the native tier cannot yet)";
 
     tier_enabled: bool = true, "tier.enabled", "Recompile hot functions while the program runs";
     tier_hot: usize = 300, "tier.hot", "Calls or loop iterations before a function is considered hot";
@@ -127,13 +127,13 @@ define_options! {
     regex_jit_hot: usize = 8, "regex.jit-hot", "Executions of a regular expression before it is compiled to native code";
     regex_jit_work: usize = 2048, "regex.jit-work", "Interpreter steps per program instruction a regular expression must spend before it is compiled to native code";
     tier_fb_inline: bool = true, "tier.fallback-inline", "Inline calls to fallback functions in hot code";
-    tier_max_insts: usize = 20000, "tier.max-insts", "Largest hot-code unit in IR instructions; bigger units are retried without fallback inlining, then left on quick code";
+    tier_max_insts: usize = 20000, "tier.max-insts", "Largest hot-code unit in IR instructions. Bigger units are retried without fallback inlining, then left on quick code";
 
     ssa_enabled: bool = false, "ssa.enabled", "Compile hot functions with the SSA optimising tier";
     ssa_hot: usize = 0, "ssa.hot", "Extra calls before the SSA tier replaces quick hot code (0 compiles SSA at the first hot-code compile)";
     ssa_force_exit: usize = 0, "ssa.force-exit", "Leave SSA code for the generic landing at every Nth check (testing)";
     ssa_verify: bool = false, "ssa.verify", "Verify the SSA graph after every pass";
-    ssa_dump: Vec<String> = Vec::new(), "ssa.dump", "Print the SSA graph after these passes (all, build, rc, ...; separated by +)";
+    ssa_dump: Vec<String> = Vec::new(), "ssa.dump", "Print the SSA graph after these passes (all, build, rc and so on, separated by +)";
     ssa_off: Vec<String> = Vec::new(), "ssa.off", "SSA passes to skip (separated by +)";
     ssa_only: Vec<String> = Vec::new(), "ssa.only", "Compile only these functions with the SSA tier (names separated by +)";
     ssa_gvn: bool = true, "ssa.gvn", "Value-number pure nodes and heap checks and loads across dominating blocks in the ssa tier, then drop dead ones";
@@ -149,7 +149,7 @@ define_options! {
     ssa_landing_test: bool = false, "ssa.landing-test", "Run hot functions through the generic landing entry instead of quick code (testing)";
 
     opt_dce: bool = true, "opt.dce", "Remove unused top-level declarations from bundled modules";
-    opt_adce: bool = false, "opt.adce", "Also remove exports no importer uses, across the whole module graph (assumes bundled modules are never looked up at run time; implied by build.aot)";
+    opt_adce: bool = false, "opt.adce", "Also remove exports no importer uses, across the whole module graph (assumes bundled modules are never looked up at run time, and implied by build.aot)";
     opt_inline: bool = true, "opt.inline", "Inline small functions";
     opt_selfhost: bool = false, "opt.selfhost", "Compile self-hosted built-ins (Array callback methods) into the program";
     opt_tni: bool = true, "opt.tni", "Call typed native entries of known built-ins directly from compiled code";
@@ -203,7 +203,7 @@ define_options! {
     build_dynrt_lib: Option<String> = None, "build.dynrt-lib", "Path to the dynamic runtime library";
     build_aot: bool = false, "build.aot", "Ahead-of-time only: no eval or new Function and no in-process native tier (same as runtime.eval=off and runtime.jit=off)";
 
-    runtime_features: Vec<String> = Vec::new(), "runtime.features", "Runtime modules to link even when the program does not use them (tls, sqlite, compress, password, pubcrypto, ffi, wasm, bundler, intl, ui; separated by +)";
+    runtime_features: Vec<String> = Vec::new(), "runtime.features", "Runtime modules to link even when the program does not use them (tls, sqlite, compress, password, pubcrypto, ffi, wasm, bundler, intl or ui, separated by +)";
     runtime_eval: bool = true, "runtime.eval", "Link the JavaScript front end so eval, new Function and runtime module loading work";
     runtime_jit: bool = true, "runtime.jit", "Link the in-process native tier that recompiles hot functions";
 }
@@ -266,7 +266,7 @@ fn distance(a: &str, b: &str) -> usize {
 pub fn unknown(key: &str) -> String {
     let best = ENTRIES.iter().map(|e| (distance(key, e.key), e.key)).min();
     match best {
-        Some((d, k)) if d <= 3 || k.contains(key) => format!("unknown option `{key}`; did you mean `{k}`?"),
+        Some((d, k)) if d <= 3 || k.contains(key) => format!("unknown option `{key}`, did you mean `{k}`?"),
         _ => format!("unknown option `{key}`"),
     }
 }

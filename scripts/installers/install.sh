@@ -56,7 +56,7 @@ tty_ok() { [ -r /dev/tty ] && (exec 3</dev/tty) 2>/dev/null; }
 ask() {
   if [ "$yes" = 1 ]; then REPLY="$2"; return; fi
   if ! tty_ok; then
-    fail "no terminal to ask on; rerun with -y to accept the defaults"
+    fail "cannot ask questions without a terminal, so rerun with -y to accept the defaults"
   fi
   printf ' %s?%s %s ' "$pink" "$reset" "$1" >&2
   read -r REPLY </dev/tty || REPLY=""
@@ -78,7 +78,7 @@ if [ "$os" = apple-darwin ] && [ "$arch" = x86_64 ] && [ "$(sysctl -n sysctl.pro
   arch=aarch64
 fi
 if [ "$os" = unknown-linux-gnu ] && ! (ldd --version 2>&1 | grep -qiE 'glibc|gnu libc'); then
-  fail "overture needs glibc; musl-based distributions such as Alpine are not supported yet"
+  fail "overture needs glibc (musl-based distributions such as Alpine are not supported yet)"
 fi
 target="$arch-$os"
 command -v curl >/dev/null 2>&1 || fail "curl is required"
@@ -112,7 +112,7 @@ else
     json="$(printf '%s\n' "$list" | grep '"prerelease": *false' | head -1 || true)"
     if [ -z "$json" ]; then
       json="$(printf '%s\n' "$list" | head -1)"
-      note="no stable release yet; installing the latest pre-release"
+      note="no stable release yet, so installing the latest pre-release"
     fi
   fi
 fi
@@ -234,7 +234,7 @@ fi
 
 if [ -n "$linker_fix" ]; then
   say ""
-  step "$yellow" "!" "overture build needs a system linker; everything else works without one"
+  step "$yellow" "!" "overture build needs a system linker (everything else works without one)"
   if [ "$linker_fix" = xcode ]; then
     if [ "$yes" = 1 ]; then REPLY=n; else ask "install the Xcode command line tools now? [Y/n]" y; fi
     case "$REPLY" in

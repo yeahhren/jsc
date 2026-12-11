@@ -91,7 +91,7 @@ pub fn find_lib(rt: Runtime) -> Result<PathBuf> {
             dir = dir.and_then(|d| d.parent().map(|p| p.to_path_buf()));
         }
     }
-    bail!("cannot find the runtime library `{name}`; build it with `cargo build -p overture-rt --release` or set build.rt-lib in overture.toml")
+    bail!("cannot find the runtime library `{name}` (build it with `cargo build -p overture-rt --release` or set build.rt-lib in overture.toml)")
 }
 
 pub fn link_executable(obj: &[u8], out: &Path, target: Option<&str>) -> Result<PathBuf> {
@@ -107,7 +107,7 @@ pub fn link_with(obj: &[u8], out: &Path, target: Option<&str>, runtime: Runtime,
     let rt = find_lib(runtime)?;
     for m in modules {
         if !archive_has(&rt, &format!("ov_feature_{m}")) {
-            bail!("the runtime library {} was built without the `{m}` module; rebuild it with scripts/build-runtimes.sh on a platform that supports it", rt.display());
+            bail!("the runtime library {} was built without the `{m}` module, rebuild it with scripts/build-runtimes.sh on a platform that supports it", rt.display());
         }
     }
     let ui = modules.iter().any(|m| m == "ui");

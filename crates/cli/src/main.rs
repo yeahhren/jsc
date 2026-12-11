@@ -158,7 +158,7 @@ fn parse_args() -> Result<Args> {
                     Some(it.next().and_then(|s| s.parse().ok()).ok_or_else(|| anyhow!("--frames needs a number"))?)
             }
             s if s.starts_with("-O") && s.len() > 2 => a.option_flags.push(s[2..].to_string()),
-            s if s.starts_with('-') => bail!("unknown flag `{s}`; run `overture help` for the list"),
+            s if s.starts_with('-') => bail!("unknown flag `{s}`, run `overture help` to see every flag"),
             s => {
                 if !cmd_seen && a.cmd.is_empty() {
                     a.cmd = s.to_string();
@@ -283,7 +283,7 @@ fn workspace_scripts(cwd: &Path, name: &str, filters: &[String], extra: &[String
     let (root, _) = overture_pm::locate(cwd).ok_or_else(|| anyhow!("no package.json in {} or any parent", cwd.display()))?;
     let members = overture_pm::members(&root)?;
     if members.is_empty() {
-        bail!("this project has no workspaces; add `\"workspaces\": [\"packages/*\"]` to {}", root.join("package.json").display());
+        bail!("this project has no workspaces (add `\"workspaces\": [\"packages/*\"]` to {} to define them)", root.join("package.json").display());
     }
     let picked: Vec<usize> = overture_pm::workspace::topo(&members)
         .into_iter()
@@ -521,10 +521,26 @@ fn real_main() -> Result<()> {
         }
         None => match cfg.entry_path() {
             Some(p) => p,
-            None => bail!("no input file; pass one, or set `entry` under [project] in overture.toml"),
+            None => bail!("no input file: pass one, or set `entry` under [project] in overture.toml"),
         },
     };
     match a.cmd.as_str() {
+        "check" if use_dynamic(&file, &a) => {
+            let t = Instant::now();
+            let p = overture_compiler::dynbuild::prepare(&file)?;
+            let origin: std::rc::Rc<str> = std::rc::Rc::from(std::path::absolute(&file).unwrap_or_else(|_| file.clone()).to_string_lossy().as_ref());
+            let code = overture_engine::compiler::compile_script_in(&p.text, origin).map_err(|e| anyhow!("{}", e.0))?;
+            fn count(c: &overture_engine::bytecode::FuncCode) -> usize {
+                1 + c.funcs.iter().map(|f| count(f)).sum::<usize>()
+            }
+            let modules = if p.modules == 1 { "1 module".to_string() } else { format!("{} modules", p.modules) };
+            ui::success("checked", &file.display().to_string(), &format!("{modules}, {} functions in {}", count(&code), ms(t.elapsed())));
+            Ok(())
+        }
+        "mir" if use_dynamic(&file, &a) => bail!(
+            "`mir` shows the typed compiler's IR, but {} uses modules or features that run on the full JavaScript engine, so there is no IR to show (`overture bundle` prints the code that gets compiled)",
+            file.display()
+        ),
         "check" => {
             let src = read(&file)?;
             let fe = overture_compiler::frontend(&src, &file.to_string_lossy(), &a.opts)?;
@@ -616,8 +632,31 @@ fn real_main() -> Result<()> {
             run_jit(&file, &a)
         }
         "dev" => dev(&file, &a),
-        other => bail!("unknown command `{other}`; run `overture help` for the list"),
+        other => match suggest(other) {
+            Some(s) => bail!("unknown command `{other}`, did you mean `{s}`?"),
+            None => bail!("unknown command `{other}`, run `overture help` to see every command"),
+        },
     }
+}
+
+fn suggest(cmd: &str) -> Option<&'static str> {
+    const COMMANDS: &[&str] = &[
+        "run", "dev", "test", "exec", "build", "bundle", "check", "mir", "install", "add", "remove", "update", "workspaces", "init", "options", "upgrade", "version", "help", "self",
+    ];
+    fn dist(a: &str, b: &str) -> usize {
+        let b: Vec<char> = b.chars().collect();
+        let mut prev: Vec<usize> = (0..=b.len()).collect();
+        for (i, ca) in a.chars().enumerate() {
+            let mut cur = vec![i + 1; b.len() + 1];
+            for (j, cb) in b.iter().enumerate() {
+                cur[j + 1] = (prev[j] + (ca != *cb) as usize).min(prev[j + 1] + 1).min(cur[j] + 1);
+            }
+            prev = cur;
+        }
+        prev[b.len()]
+    }
+    let cmd = cmd.to_ascii_lowercase();
+    COMMANDS.iter().map(|c| (dist(&cmd, c), *c)).filter(|(d, c)| *d <= 2.max(c.len() / 3)).min_by_key(|(d, _)| *d).map(|(_, c)| c)
 }
 
 fn use_dynamic(file: &Path, a: &Args) -> bool {

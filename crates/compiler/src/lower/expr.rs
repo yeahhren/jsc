@@ -97,7 +97,7 @@ impl<'r, 'a> Lowerer<'r, 'a> {
             }
             Expression::ChainExpression(c) => err(c.span.start, "optional chaining (`?.`) is not supported yet"),
             Expression::FunctionExpression(f) => {
-                err(f.span.start, "function expressions are not supported yet; use an arrow function")
+                err(f.span.start, "function expressions are not supported yet, use an arrow function instead")
             }
             Expression::ClassExpression(c) => err(c.span.start, "class expressions are not supported"),
             Expression::AwaitExpression(a) => err(a.span.start, "async/await is not supported yet"),
@@ -730,7 +730,7 @@ impl<'r, 'a> Lowerer<'r, 'a> {
             let v = self.expr(e, elem_ty.as_ref())?;
             if elem_ty.is_none() {
                 if v.ty == Ty::Null || v.ty == Ty::Void {
-                    return err(pos, "cannot infer the array element type; add a type annotation");
+                    return err(pos, "cannot infer the array element type, add a type annotation");
                 }
                 elem_ty = Some(v.ty.clone());
             }
@@ -738,7 +738,7 @@ impl<'r, 'a> Lowerer<'r, 'a> {
             vals.push(v);
         }
         let Some(elem_ty) = elem_ty else {
-            return err(pos, "cannot infer the type of an empty array literal; add a type annotation (e.g. `const xs: number[] = []`)");
+            return err(pos, "cannot infer the type of an empty array literal, add a type annotation such as `const xs: number[] = []`");
         };
         let d = self.vreg(MTy::Rc);
         let kind = if elem_ty.is_rc() {
@@ -798,7 +798,7 @@ impl<'r, 'a> Lowerer<'r, 'a> {
                 let fields: Vec<(String, Ty)> = lowered.iter().map(|(n, v)| (n.clone(), v.ty.clone())).collect();
                 for (n, t) in &fields {
                     if *t == Ty::Null || *t == Ty::Void {
-                        return err(pos, format!("cannot infer the type of property `{n}`; annotate the object"));
+                        return err(pos, format!("cannot infer the type of property `{n}`, annotate the object"));
                     }
                 }
                 self.record_for(fields)

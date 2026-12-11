@@ -71,7 +71,7 @@ impl<'a> Resolver<'a> {
         let p = self.reg.packument(name)?;
         match want {
             Want::Tag(t) => {
-                let v = p.tags.get(t).ok_or_else(|| anyhow!("`{name}` has no dist-tag `{t}`; tags: {}", p.tags.keys().cloned().collect::<Vec<_>>().join(", ")))?;
+                let v = p.tags.get(t).ok_or_else(|| anyhow!("`{name}` has no dist-tag `{t}` (available tags: {})", p.tags.keys().cloned().collect::<Vec<_>>().join(", ")))?;
                 let ver = Version::parse(v).ok_or_else(|| anyhow!("`{name}` tag `{t}` points at `{v}`, which is not a version"))?;
                 p.versions.get(&ver).cloned().ok_or_else(|| anyhow!("`{name}` tag `{t}` points at {v}, which is not published"))
             }
@@ -214,7 +214,7 @@ impl<'a> Resolver<'a> {
         let first = blocker.map(|b| b + 1).unwrap_or(0);
         if first >= path.len() {
             let existing = node_key(path.last().unwrap(), &req.key);
-            self.warnings.push(format!("`{}` is required twice with conflicting ranges; keeping the first", req.key));
+            self.warnings.push(format!("`{}` is required twice with conflicting ranges, keeping the first", req.key));
             self.record(&req.key, &req.from, &existing);
             return Ok(None);
         }
