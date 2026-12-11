@@ -3,7 +3,7 @@
 use crate::heap::HeapRange;
 use crate::insertion_set::InsertionSet;
 use crate::opcode::*;
-use crate::phases::pure_cse::{is_legal_offset_for_width, is_x86};
+use crate::phases::legalize_memory_offsets::{is_legal_offset_for_width, is_x86};
 use crate::procedure::Procedure;
 use crate::value::{BlockId, Value, ValueId, ValueKey};
 use std::collections::{HashMap, HashSet};
