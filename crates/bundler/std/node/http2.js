@@ -454,6 +454,8 @@ class Http2Stream extends Duplex {
     if (code !== EC.NO_ERROR && code !== EC.CANCEL) err = h2err("ERR_HTTP2_STREAM_ERROR", "Stream closed with error code " + (EC_NAME[code] || code));
     if (err || this._endEmitted) {
       this._eofOnce();
+      const ws = this._writableState;
+      if (!err && ws.ending && !ws.finished && !ws.destroyed) { this.once("finish", () => this.destroy()); return; }
       this.destroy(err);
       return;
     }
@@ -1240,12 +1242,22 @@ class Http2ServerResponse extends Writable {
     this.statusMessage = "";
     this.sendDate = !options || options.sendDate !== false;
     this._ended = false;
-    this.finished = false;
-    stream.on("close", () => { this.emit("close"); });
-    stream.on("finish", () => { this.finished = true; this.emit("finish"); });
+    this._closedRes = false;
+    stream.on("close", () => {
+      if (this._closedRes) return;
+      this._closedRes = true;
+      this.emit("finish");
+      this.emit("close");
+    });
+    stream.on("drain", () => this.emit("drain"));
     stream.on("error", (e) => this.emit("error", e));
     stream.on("wantTrailers", () => { stream.sendTrailers(this._trailers || {}); });
   }
+  get finished() { return this._ended; }
+  set finished(v) {}
+  get writable() { return !this._ended && !this._stream.destroyed; }
+  set writable(v) {}
+  get writableFinished() { return this._closedRes; }
   get stream() { return this._stream; }
   get socket() { return this._stream.session.socket; }
   get connection() { return this._stream.session.socket; }
@@ -1298,30 +1310,41 @@ class Http2ServerResponse extends Writable {
     if (this.sendDate && h.date === undefined) h.date = new Date().toUTCString();
     this._stream.respond(h, { endStream: end, waitForTrailers: !!this._trailers });
   }
-  _write(chunk, enc, cb) {
-    this._sendHead(false);
-    if (this._stream.destroyed || this._stream.closed) { cb(); return; }
-    this._stream.write(chunk, enc, cb);
-  }
-  _final(cb) {
-    if (this._stream.destroyed || this._stream.closed) { cb(); return; }
-    const noBody = !this._stream.headersSent && !this._trailers;
-    if (noBody) {
-      this._sendHead(true);
-      cb();
-      return;
+  write(chunk, enc, cb) {
+    if (typeof enc === "function") { cb = enc; enc = undefined; }
+    const stream = this._stream;
+    if (this._ended) {
+      const e = h2err("ERR_STREAM_WRITE_AFTER_END", "write after end");
+      if (typeof cb === "function") process.nextTick(cb, e);
+      process.nextTick(() => this.emit("error", e));
+      return false;
+    }
+    if (this._closedRes || stream.destroyed || stream.closed) {
+      if (typeof cb === "function") process.nextTick(cb, h2err("ERR_HTTP2_INVALID_STREAM", "The stream has been destroyed"));
+      return false;
     }
     this._sendHead(false);
-    if (this._trailers) this._stream._wantTrailers = true;
-    this._stream.end(cb);
+    if (stream._head) { if (typeof cb === "function") process.nextTick(cb); return true; }
+    return stream.write(chunk, enc, cb);
   }
   end(chunk, enc, cb) {
     if (typeof chunk === "function") { cb = chunk; chunk = null; enc = null; }
     else if (typeof enc === "function") { cb = enc; enc = null; }
-    if (this._ended) { if (cb) process.nextTick(cb); return this; }
+    const stream = this._stream;
+    if (this._ended || this._closedRes) { if (typeof cb === "function") process.nextTick(cb); return this; }
+    if (chunk !== null && chunk !== undefined) this.write(chunk, enc);
     this._ended = true;
-    if (this._trailers && !this._stream.headersSent) this._stream._wantTrailers = true;
-    return super.end(chunk, enc, cb);
+    if (typeof cb === "function") stream.once("finish", cb);
+    if (this._closedRes || stream.destroyed || stream.closed) {
+      if (!this._closedRes) { this._closedRes = true; this.emit("finish"); this.emit("close"); }
+      return this;
+    }
+    if (!stream.headersSent) {
+      if (this._trailers) { this._sendHead(false); stream._wantTrailers = true; }
+      else { this._sendHead(true); return this; }
+    } else if (this._trailers) stream._wantTrailers = true;
+    stream.end();
+    return this;
   }
   setTimeout(ms, cb) { this._stream.setTimeout(ms, cb); return this; }
   createPushResponse(headers, cb) {
