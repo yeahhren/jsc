@@ -23,6 +23,7 @@ mod tni;
 mod hoist;
 mod exits;
 mod ic_patch;
+mod regs;
 pub mod osr_exit;
 pub mod cl;
 pub mod define;
@@ -261,6 +262,7 @@ pub struct Emitter<'a, 'b> {
     forin_vars: HashMap<usize, Variable>,
     co_spill: Vec<(usize, usize)>,
     exits: exits::ExitState,
+    regs: regs::Hints,
 }
 
 #[derive(Clone, Copy)]
@@ -480,6 +482,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             forin_vars: HashMap::new(),
             co_spill,
             exits: exits::ExitState::default(),
+            regs: regs::Hints::default(),
         }
     }
 
@@ -2119,6 +2122,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.b.finalize(frontend);
             return;
         }
+        let frame_slot = self.frame_slot(base);
         self.call("ov_f_unwind", &[base, tot, exc, out]);
         self.release_env();
         if self.num_arity.is_some() {
@@ -2133,6 +2137,19 @@ impl<'a, 'b> Emitter<'a, 'b> {
         }
         self.b.seal_all_blocks();
         self.b.finalize(frontend);
+        self.promote_frame(frame_slot);
+    }
+
+    fn frame_slot(&self, base: Value) -> overture_b3::StackSlotId {
+        let id = self.b.func.dfg.vals[base.as_u32() as usize].id;
+        self.b.proc.value(id).slot()
+    }
+
+    fn promote_frame(&mut self, slot: overture_b3::StackSlotId) {
+        if !overture_base::options().b3_frame_regs || self.resumable {
+            return;
+        }
+        regs::promote(self.b.proc, slot, &self.regs);
     }
 
     fn try_typed_jump(&mut self, pc: usize, t: usize) -> bool {

@@ -93,6 +93,7 @@ pub struct OsrExitDescriptor {
     pub flag: usize,
     pub set_flag: bool,
     pub count: AtomicU32,
+    pub extra: std::sync::Mutex<Vec<(u32, u32)>>,
 }
 
 impl OsrExitDescriptor {
@@ -216,6 +217,11 @@ pub unsafe extern "C" fn ov_b3_osr_exit(exit: *const OsrExit, saved: *const u64,
     let arg = |a: ExitArgument| read_rep(exit.value_reps[a.argument() as usize], saved, fp);
     let frame = arg(d.frame) as *mut u64;
     let xfer = (frame as *mut u8).add(d.xfer_offset as usize) as *mut u64;
+    if let Ok(ex) = d.extra.lock() {
+        for &(cell, a) in ex.iter() {
+            *frame.add(cell as usize) = read_rep(exit.value_reps[a as usize], saved, fp);
+        }
+    }
     for (dest, value) in &d.values {
         let (bits, format) = match *value {
             ExitValue::Dead => continue,

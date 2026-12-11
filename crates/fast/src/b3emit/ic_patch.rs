@@ -599,6 +599,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             sym_get: self.hsym("ov_f_getprop_ic"),
         };
         let gen = gen_get(ic, self.b.syms_handle());
+        self.regs.precise_pp.insert(super::regs::gen_key(&gen));
         let r = self.b.ic_patchpoint(true, &ins, 3, &succs, &clobbers, gen).unwrap();
         self.b.switch_to_block(fast);
         if want_num {
@@ -724,6 +725,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             sym_barrier: self.hsym("ov_f_barrier"),
         };
         let gen = gen_put(ic, self.b.syms_handle());
+        self.regs.precise_pp.insert(super::regs::gen_key(&gen));
         self.b.ic_patchpoint(false, &ins, 3, &succs, &clobbers, gen);
         self.b.switch_to_block(fast);
         self.b.ins().jump(join, &[]);

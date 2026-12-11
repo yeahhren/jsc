@@ -142,6 +142,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             flag: self.exits.flag,
             set_flag,
             count: AtomicU32::new(0),
+            extra: Default::default(),
         })
     }
 
@@ -164,7 +165,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let Some((live, values, gen)) = self.exit_state(resume, clone) else { return false };
         let desc = self.exit_descriptor(resume, kind, set_flag, values, gen);
         let fail = self.b.ins().icmp_imm(IntCC::Equal, ok, 0);
-        self.b.check_exit(fail, &live, desc.generator());
+        let g = desc.generator();
+        self.regs.exits.insert(super::regs::gen_key(&g), desc.clone());
+        self.b.check_exit(fail, &live, g);
         true
     }
 
@@ -186,7 +189,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let desc = self.exit_descriptor(resume, ExitKind::Overflow, false, values, gen);
         let x = self.b.ins().ireduce(types::I32, a);
         let y = self.b.ins().ireduce(types::I32, b);
-        let r = self.b.check_arith(op, x, y, &live, desc.generator());
+        let g = desc.generator();
+        self.regs.exits.insert(super::regs::gen_key(&g), desc.clone());
+        let r = self.b.check_arith(op, x, y, &live, g);
         let r64 = self.b.ins().sextend(types::I64, r);
         self.note_i32(r64);
         Some(r64)
