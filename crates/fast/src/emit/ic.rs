@@ -161,20 +161,23 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 return vp;
             }
         }
-        let m0 = self.obj_memo(rl);
-        let mvalid = if self.memo_ready.contains(&rl) { self.b.use_var(m0.valid) } else { self.b.ins().iconst(types::I8, 0) };
-        let msh = self.b.use_var(m0.sh);
-        let meq = self.shape_eq(msh, shape);
-        let mhit = self.b.ins().band(mvalid, meq);
-        let mh = self.blk();
-        let full = self.blk();
+        let ready = self.memo_ready.contains(&rl);
         let mjoin = self.blk();
         self.b.append_block_param(mjoin, types::I64);
-        self.b.ins().brif(mhit, mh, &[], full, &[]);
-        self.b.switch_to_block(mh);
-        let mvp = self.b.use_var(m0.vp);
-        self.b.ins().jump(mjoin, &[mvp.into()]);
-        self.b.switch_to_block(full);
+        if ready {
+            let m0 = self.obj_memo(rl);
+            let mvalid = self.b.use_var(m0.valid);
+            let msh = self.b.use_var(m0.sh);
+            let meq = self.shape_eq(msh, shape);
+            let mhit = self.b.ins().band(mvalid, meq);
+            let mh = self.blk();
+            let full = self.blk();
+            self.b.ins().brif(mhit, mh, &[], full, &[]);
+            self.b.switch_to_block(mh);
+            let mvp = self.b.use_var(m0.vp);
+            self.b.ins().jump(mjoin, &[mvp.into()]);
+            self.b.switch_to_block(full);
+        }
         self.cold_on();
         let bb = self.blk();
         self.cold_off();
@@ -199,11 +202,13 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.cold_off();
         self.b.switch_to_block(c3);
         let vp = self.b.ins().load(types::I64, TRUSTED, o, l.vals_ptr as i32);
-        let m = self.obj_memo(rl);
-        let one = self.b.ins().iconst(types::I8, 1);
-        self.b.def_var(m.valid, one);
-        self.b.def_var(m.sh, sh);
-        self.b.def_var(m.vp, vp);
+        if ready {
+            let m = self.obj_memo(rl);
+            let one = self.b.ins().iconst(types::I8, 1);
+            self.b.def_var(m.valid, one);
+            self.b.def_var(m.sh, sh);
+            self.b.def_var(m.vp, vp);
+        }
         self.b.ins().jump(mjoin, &[vp.into()]);
         self.b.switch_to_block(mjoin);
         let vp = self.b.block_params(mjoin)[0];
@@ -445,7 +450,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         }
         let dst = self.pos(i);
         let a = borrowed.unwrap_or(dst);
-        let memo_l = self.cur_ref.take().filter(|r| self.spec && borrowed.is_some() && self.layout.is_some() && self.objmemo.contains_key(r));
+        let memo_l = self.cur_ref.take().filter(|r| self.spec && borrowed.is_some() && self.layout.is_some() && self.memo_ready.contains(r));
         let Some(l) = self.layout else {
             if borrowed.is_some() {
                 self.copy_or_clone(dst, a);
@@ -788,7 +793,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let a = self.pos(n - 2);
         let v = self.pos(n - 1);
         let ab = borrowed.unwrap_or(a);
-        let memo_l = self.cur_ref.take().filter(|r| self.spec && borrowed.is_some() && self.layout.is_some() && self.objmemo.contains_key(r));
+        let memo_l = self.cur_ref.take().filter(|r| self.spec && borrowed.is_some() && self.layout.is_some() && self.memo_ready.contains(r));
         let layout = if is_length { None } else { self.layout };
         let Some(l) = layout else {
             if borrowed.is_some() {
