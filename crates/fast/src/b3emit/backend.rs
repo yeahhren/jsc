@@ -175,7 +175,7 @@ impl RelocationLowering for Lowering {
                 let shared = self.shared.clone();
                 let g: StackmapGenerator = Arc::new(move |jit: &mut dyn AirMasm, params: &mut StackmapGenerationParams<'_>| {
                     let r = params.get(0).get_reg().to_air().gpr();
-                    let site = jit.move_pc_relative_address(r);
+                    let site = if cfg!(target_arch = "aarch64") { jit.move_pc_relative_address_far(r) } else { jit.move_pc_relative_address(r) };
                     if let Ok(mut s) = shared.lock() {
                         s.tables.push((site, table));
                     }
@@ -249,8 +249,9 @@ fn jump_table_bytes(proc: &Procedure) -> usize {
     (0..proc.number_of_jump_tables()).map(|i| proc.jump_table(i).target_offsets.lock().map(|o| o.len() * 4 + 4).unwrap_or(0)).sum()
 }
 
-fn place_jump_tables(proc: &Procedure, tables: &[(u32, u32)], code_size: usize, mut write: impl FnMut(usize, &[u8])) -> usize {
+fn place_jump_tables(proc: &Procedure, tables: &[(u32, u32)], code_size: usize, mut write: impl FnMut(usize, &[u8])) -> (usize, Vec<(usize, usize)>) {
     let mut end = code_size;
+    let mut sites = Vec::with_capacity(tables.len());
     let mut placed: HashMap<u32, usize> = HashMap::new();
     for &(site, table) in tables {
         let at = match placed.get(&table) {
@@ -271,10 +272,26 @@ fn place_jump_tables(proc: &Procedure, tables: &[(u32, u32)], code_size: usize, 
                 at
             }
         };
-        let next = site as usize + 7;
-        write(next - 4, &((at as i64 - next as i64) as i32).to_le_bytes());
+        sites.push((site as usize, at));
     }
-    end
+    (end, sites)
+}
+
+fn x86_rip_disp(site: usize, at: usize) -> [u8; 4] {
+    ((at as i64 - (site as i64 + 7)) as i32).to_le_bytes()
+}
+
+fn arm64_adrp(word: u32, pc: u64, target: u64) -> Option<u32> {
+    let pages = (target >> 12) as i64 - (pc >> 12) as i64;
+    if !(-(1 << 20)..(1 << 20)).contains(&pages) {
+        return None;
+    }
+    let imm = pages as u32;
+    Some((word & 0x9f00_001f) | ((imm & 3) << 29) | (((imm >> 2) & 0x7_ffff) << 5))
+}
+
+fn arm64_add_lo12(word: u32, target: u64) -> u32 {
+    (word & !(0xfff << 10)) | (((target & 0xfff) as u32) << 10)
 }
 
 fn opaque(proc: &mut Procedure, ins: &mut InsertionSet, index: usize, origin: overture_b3::Origin, addr: i64) -> ValueId {
@@ -405,13 +422,21 @@ impl Session {
             rc.relocations.iter().map(|r| ObjReloc { offset: r.offset, target: decode_symbol(r.symbol), addend: r.addend, kind: r.kind }).collect();
         let mut bytes = rc.bytes;
         let code_size = bytes.len();
-        place_jump_tables(&self.proc, &tables, code_size, |at, data| {
+        let (_, sites) = place_jump_tables(&self.proc, &tables, code_size, |at, data| {
             if bytes.len() < at + data.len() {
                 bytes.resize(at + data.len(), 0);
             }
             bytes[at..at + data.len()].copy_from_slice(data);
         });
-        let locals = rc.local_fixups.iter().map(|f| ObjLocal { offset: f.offset, target: f.target_offset, kind: f.kind }).collect();
+        let mut locals: Vec<ObjLocal> = rc.local_fixups.iter().map(|f| ObjLocal { offset: f.offset, target: f.target_offset, kind: f.kind }).collect();
+        for (site, at) in sites {
+            if cfg!(target_arch = "aarch64") {
+                locals.push(ObjLocal { offset: site as u32, target: at as u32, kind: ObjectRelocationKind::Arm64AdrpPage21 });
+                locals.push(ObjLocal { offset: site as u32 + 4, target: at as u32, kind: ObjectRelocationKind::Arm64AddLo12 });
+            } else {
+                bytes[site + 3..site + 7].copy_from_slice(&x86_rip_disp(site, at));
+            }
+        }
         let names = self.syms.lock().map(|s| s.names.clone()).unwrap_or_default();
         Ok(ObjCode { bytes, relocs, locals, data: shared.data, names, frame, rows })
     }
@@ -435,12 +460,31 @@ impl Session {
         let end = match mem.writable() {
             Some(w) => {
                 let origin = start - base;
-                place_jump_tables(&self.proc, &tables, size, |at, data| {
+                let (end, sites) = place_jump_tables(&self.proc, &tables, size, |at, data| {
                     let from = origin + at;
                     if from + data.len() <= w.len() {
                         w[from..from + data.len()].copy_from_slice(data);
                     }
-                })
+                });
+                for (site, at) in sites {
+                    let from = origin + site;
+                    if cfg!(target_arch = "aarch64") {
+                        if from + 8 > w.len() {
+                            continue;
+                        }
+                        let read = |w: &[u8], i: usize| u32::from_le_bytes(w[i..i + 4].try_into().unwrap_or_default());
+                        let (pc, target) = ((start + site) as u64, (start + at) as u64);
+                        let Some(adrp) = arm64_adrp(read(w, from), pc, target) else {
+                            return Err(anyhow!("jump table out of adrp range"));
+                        };
+                        let add = arm64_add_lo12(read(w, from + 4), target);
+                        w[from..from + 4].copy_from_slice(&adrp.to_le_bytes());
+                        w[from + 4..from + 8].copy_from_slice(&add.to_le_bytes());
+                    } else if from + 7 <= w.len() {
+                        w[from + 3..from + 7].copy_from_slice(&x86_rip_disp(site, at));
+                    }
+                }
+                end
             }
             None => size,
         };
@@ -530,3 +574,21 @@ fn install_unwind(mem: &mut ExecutableMemory, start: usize, size: usize, end: us
 
 #[cfg(not(windows))]
 fn install_unwind(_mem: &mut ExecutableMemory, _start: usize, _size: usize, _end: usize, _frame: &Frame) {}
+
+#[cfg(test)]
+mod jump_table_tests {
+    use super::{arm64_add_lo12, arm64_adrp, x86_rip_disp};
+
+    #[test]
+    fn encodes_arm64_table_address() {
+        assert_eq!(arm64_adrp(0x9000_0005, 0x1000, 0x2010), Some(0xb000_0005));
+        assert_eq!(arm64_adrp(0x9000_0005, 0x5000, 0x1000), Some(0x90ff_ffe5));
+        assert_eq!(arm64_adrp(0x9000_0005, 0, 1 << 33), None);
+        assert_eq!(arm64_add_lo12(0x9100_00a5, 0x7123), 0x9104_8ca5);
+    }
+
+    #[test]
+    fn encodes_x86_table_displacement() {
+        assert_eq!(x86_rip_disp(16, 64), 41i32.to_le_bytes());
+    }
+}
