@@ -134,6 +134,29 @@ pub unsafe extern "C" fn ov_f_binop(vm: *mut Vm, op: u32, a: *mut Value, b: *mut
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn ov_f_concat(vm: *mut Vm, at: *mut Value, n: u32, exc: *mut Value) -> u32 {
+    let parts = std::slice::from_raw_parts_mut(at, n as usize);
+    let r = crate::string::JsStr::concat_values(parts);
+    for p in parts.iter_mut() {
+        take(p);
+    }
+    match r {
+        Some(s) => {
+            std::ptr::write(at, Value::Str(s));
+            0
+        }
+        None => done((*vm).range_error("Invalid string length"), at, exc),
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ov_f_tostr(vm: *mut Vm, a: *mut Value, exc: *mut Value) -> u32 {
+    let v = take(a);
+    let r = (*vm).to_string(&v).map(Value::Str);
+    done(r, a, exc)
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn ov_f_cmp(vm: *mut Vm, op: u32, a: *mut Value, b: *mut Value, exc: *mut Value) -> u32 {
     let vm = &mut *vm;
     let (x, y) = (take(a), take(b));
@@ -1262,6 +1285,8 @@ fn symbols_core() -> Vec<(&'static str, usize)> {
         ("ov_f_drop", ov_f_drop as usize),
         ("ov_f_str", ov_f_str as usize),
         ("ov_f_binop", ov_f_binop as usize),
+        ("ov_f_concat", ov_f_concat as usize),
+        ("ov_f_tostr", ov_f_tostr as usize),
         ("ov_f_cmp", ov_f_cmp as usize),
         ("ov_f_unop", ov_f_unop as usize),
         ("ov_f_truthy", ov_f_truthy as usize),

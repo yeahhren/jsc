@@ -6099,6 +6099,37 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 let cap = self.iconst32(self.literal_width(pc) as i64);
                 self.call("ov_f_newobject", &[vm, dst, cap]);
             }
+            Op::ToStr => {
+                let i = self.stack.len() - 1;
+                self.materialize(i);
+                let a = self.pos(i);
+                let isnum = self.tag_eq(a, 3);
+                let isstr = self.tag_eq(a, 5);
+                let ok = self.b.ins().bor(isnum, isstr);
+                let slow = self.blk();
+                let cont = self.blk();
+                self.b.ins().brif(ok, cont, &[], slow, &[]);
+                self.b.switch_to_block(slow);
+                let (vm, exc) = (self.vm, self.exc());
+                let st = self.call("ov_f_tostr", &[vm, a, exc]).unwrap();
+                self.check(st);
+                self.b.ins().jump(cont, &[]);
+                self.b.switch_to_block(cont);
+            }
+            Op::Concat(n) => {
+                let n = *n as usize;
+                let at = self.stack.len() - n;
+                for i in at..self.stack.len() {
+                    self.materialize(i);
+                }
+                let a = self.pos(at);
+                let (vm, exc) = (self.vm, self.exc());
+                let k = self.iconst32(n as i64);
+                let st = self.call("ov_f_concat", &[vm, a, k, exc]).unwrap();
+                self.check(st);
+                self.stack.truncate(at);
+                self.stack.push(Opd::Mem);
+            }
             Op::NewArray if self.emit_new_array() => {}
             Op::NewArray => {
                 let p = self.stack.len();

@@ -39,6 +39,8 @@ pub const HELPERS: &[(&str, &str, bool)] = &[
     ("ov_f_drop", "p", false),
     ("ov_f_str", "pip", false),
     ("ov_f_binop", "pipppp", true),
+    ("ov_f_concat", "ppip", true),
+    ("ov_f_tostr", "ppp", true),
     ("ov_f_cmp", "pippp", true),
     ("ov_f_unop", "pipp", true),
     ("ov_f_truthy", "p", true),

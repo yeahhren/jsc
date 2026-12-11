@@ -466,13 +466,24 @@ impl JsStr {
     }
 
     pub fn concat_values(parts: &[crate::value::Value]) -> Option<JsStr> {
+        thread_local! {
+            static SCRATCH: std::cell::Cell<(Vec<u8>, Vec<usize>)> = const { std::cell::Cell::new((Vec::new(), Vec::new())) };
+        }
+        let (mut scratch, mut ends) = SCRATCH.with(|c| c.take());
+        scratch.clear();
+        ends.clear();
+        let r = Self::concat_with(parts, &mut scratch, &mut ends);
+        SCRATCH.with(|c| c.set((scratch, ends)));
+        r
+    }
+
+    fn concat_with(parts: &[crate::value::Value], scratch: &mut Vec<u8>, ends: &mut Vec<usize>) -> Option<JsStr> {
         use crate::value::View;
-        let mut scratch: Vec<u8> = Vec::new();
-        let mut ends: Vec<usize> = Vec::new();
         let mut total = 0usize;
         let mut wide = false;
         let mut only: Option<&JsStr> = None;
         let mut nonempty = 0usize;
+        let mut biggest = 0usize;
         for p in parts {
             match p.view() {
                 View::Str(s) => {
@@ -481,10 +492,11 @@ impl JsStr {
                         wide |= s.is_wide();
                         nonempty += 1;
                         only = Some(s);
+                        biggest = biggest.max(s.len());
                     }
                 }
                 View::Num(n) => {
-                    crate::convert::push_number(n, &mut scratch);
+                    crate::convert::push_number(n, scratch);
                     ends.push(scratch.len());
                 }
                 View::Bool(b) => {
@@ -516,18 +528,36 @@ impl JsStr {
         if total == 0 {
             return Some(Self::empty());
         }
+        if total >= ROPE_MIN * 4 && biggest * 2 >= total {
+            let mut acc = Self::empty();
+            let mut sc = 0usize;
+            let mut ends = ends.iter();
+            for p in parts {
+                let piece = match p.view() {
+                    View::Str(x) => x.clone(),
+                    View::Num(_) | View::Bool(_) | View::Null | View::Undefined => {
+                        let start = sc;
+                        sc = ends.next().copied().unwrap_or(start);
+                        Self::from_latin1(&scratch[start..sc])
+                    }
+                    _ => continue,
+                };
+                acc = acc.concat(&piece);
+            }
+            return Some(acc);
+        }
         let wide = wide || !NARROW;
         let w = wide as usize;
         let (s, d) = Self::fresh(total, total, wide);
         let mut off = 0usize;
         let mut sc = 0usize;
-        let mut ends = ends.into_iter();
+        let mut ends = ends.iter();
         for p in parts {
             let r = match p.view() {
                 View::Str(x) => x.repr(),
                 View::Num(_) | View::Bool(_) | View::Null | View::Undefined => {
                     let start = sc;
-                    sc = ends.next().unwrap_or(start);
+                    sc = ends.next().copied().unwrap_or(start);
                     Repr::L(&scratch[start..sc])
                 }
                 _ => continue,
