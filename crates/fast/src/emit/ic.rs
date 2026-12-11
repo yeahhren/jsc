@@ -332,9 +332,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
 
     pub(super) fn has_cold(&self) -> (bool, bool, bool) {
         let snap = self.t2_prop_snap();
-        let cold = snap.is_some_and(|s| s.shape == 0 && s.kind == 0 && s.poly == 0);
+        let cold = self.compact || snap.is_some_and(|s| s.shape == 0 && s.kind == 0 && s.poly == 0);
         let own_only = snap.is_some_and(|s| s.kind as i64 == KIND_HAS_OWN);
-        let poly_ok = snap.is_none_or(|s| s.poly != 0);
+        let poly_ok = !self.compact && snap.is_none_or(|s| s.poly != 0);
         (cold, own_only, poly_ok)
     }
 
@@ -451,7 +451,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let dst = self.pos(i);
         let a = borrowed.unwrap_or(dst);
         let memo_l = self.cur_ref.take().filter(|r| self.spec && borrowed.is_some() && self.layout.is_some() && self.memo_ready.contains(r));
-        let Some(l) = self.layout else {
+        let Some(l) = self.layout.filter(|_| !self.compact) else {
             if borrowed.is_some() {
                 self.copy_or_clone(dst, a);
             }
@@ -794,7 +794,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let v = self.pos(n - 1);
         let ab = borrowed.unwrap_or(a);
         let memo_l = self.cur_ref.take().filter(|r| self.spec && borrowed.is_some() && self.layout.is_some() && self.memo_ready.contains(r));
-        let layout = if is_length { None } else { self.layout };
+        let layout = if is_length || self.compact { None } else { self.layout };
         let Some(l) = layout else {
             if borrowed.is_some() {
                 self.copy_or_clone(a, ab);
@@ -1286,7 +1286,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let dst = self.pos(p);
         let cache = self.site(false);
         let (vm, ctx, exc) = (self.vm, self.ctx, self.exc());
-        let Some(l) = self.layout else {
+        let Some(l) = self.layout.filter(|_| !self.compact) else {
             let k = self.iconst32(idx as i64);
             let st = self.call("ov_f_getglobal_cached", &[vm, ctx, k, dst, exc, cache]).unwrap();
             self.check(st);
@@ -1318,7 +1318,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
 
     pub(super) fn emit_initprop(&mut self, idx: u32, n: usize) {
         let a = self.pos(n - 2);
-        let Some(l) = self.layout else {
+        let Some(l) = self.layout.filter(|_| !self.compact) else {
             self.helper_ic("ov_f_initprop_ic", idx, a);
             return;
         };
@@ -1820,7 +1820,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.materialize_ref(n - 1);
         let a = self.pos(n - 2);
         let ab = borrowed.unwrap_or(a);
-        let Some(l) = self.layout else {
+        let Some(l) = self.layout.filter(|_| !self.compact) else {
             if borrowed.is_some() {
                 self.copy_or_clone(a, ab);
             }
@@ -2473,7 +2473,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.materialize_ref(n - 2);
         let a = self.pos(n - 3);
         let ab = borrowed.unwrap_or(a);
-        let Some(l) = self.layout else {
+        let Some(l) = self.layout.filter(|_| !self.compact) else {
             if borrowed.is_some() {
                 self.copy_or_clone(a, ab);
             }

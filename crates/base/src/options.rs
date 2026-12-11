@@ -201,6 +201,10 @@ define_options! {
 
     build_rt_lib: Option<String> = None, "build.rt-lib", "Path to the typed runtime library";
     build_dynrt_lib: Option<String> = None, "build.dynrt-lib", "Path to the dynamic runtime library";
+    build_compact: String = "deps".to_string(), "build.compact", "Functions compiled to compact native code that calls shared helpers instead of inline fast paths: none, deps (dependency packages and built-in modules) or all";
+    build_compact_opt: bool = false, "build.compact-opt", "Run the optimizing code generator passes on compact functions";
+    build_merge_returns: bool = true, "build.merge-returns", "Share one function epilogue between all returns of compact functions";
+    build_near_calls: bool = true, "build.near-calls", "Call runtime helpers with direct relative calls in built executables";
     build_aot: bool = false, "build.aot", "Ahead-of-time only: no eval or new Function and no in-process native tier (same as runtime.eval=off and runtime.jit=off)";
 
     runtime_features: Vec<String> = Vec::new(), "runtime.features", "Runtime modules to link even when the program does not use them (tls, sqlite, compress, password, pubcrypto, ffi, wasm, bundler, intl or ui, separated by +)";

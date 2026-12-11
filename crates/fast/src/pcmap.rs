@@ -30,6 +30,21 @@ pub fn unit_of(func: &Function, code: &CompiledCode) -> Unit {
             rows.push(Row { off: s.start, pc: loc.bits() });
         }
     }
+    let mut rets: Vec<u32> = code.buffer.call_sites().map(|c| c.ret_addr.saturating_sub(1)).collect();
+    if !rets.is_empty() && rows.len() > 1 {
+        rets.sort_unstable();
+        let mut keep: Vec<Row> = Vec::with_capacity(rets.len().min(rows.len()));
+        let mut k = 0;
+        for at in rets {
+            while k + 1 < rows.len() && rows[k + 1].off <= at {
+                k += 1;
+            }
+            if rows[k].off <= at && keep.last().map_or(true, |r: &Row| r.off != rows[k].off) {
+                keep.push(Row { off: rows[k].off, pc: rows[k].pc });
+            }
+        }
+        rows = keep;
+    }
     Unit { size: code.code_buffer().len(), rows }
 }
 

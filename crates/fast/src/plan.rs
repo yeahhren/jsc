@@ -19,6 +19,7 @@ pub enum Use {
     Unknown,
 }
 
+#[derive(Clone)]
 pub struct LocalInfo {
     pub sid: usize,
     pub layout: u32,
@@ -27,6 +28,7 @@ pub struct LocalInfo {
     pub special: bool,
 }
 
+#[derive(Clone)]
 pub struct Plan {
     pub depth: Vec<i32>,
     pub scopes: Vec<Vec<usize>>,
@@ -581,8 +583,23 @@ pub fn resolve(plan_scopes: &[usize], hops: u32) -> Result<usize, u32> {
     }
 }
 
+thread_local! {
+    static PLANS: std::cell::RefCell<HashMap<(usize, bool, bool), (Option<Plan>, (&'static str, usize))>> = std::cell::RefCell::new(HashMap::new());
+}
+
 pub fn build(code: &FuncCode) -> Option<Plan> {
-    build_with(code, &[])
+    if !CAPTURES.with(|c| c.borrow().is_some()) {
+        return build_with(code, &[]);
+    }
+    let key = (code as *const FuncCode as usize, LAZY.with(|l| l.get()), ANALYSIS.with(|a| a.get()));
+    if let Some((p, why)) = PLANS.with(|m| m.borrow().get(&key).cloned()) {
+        WHY.with(|w| w.set(why));
+        return p;
+    }
+    let p = build_with(code, &[]);
+    let why = WHY.with(|w| w.get());
+    PLANS.with(|m| m.borrow_mut().insert(key, (p.clone(), why)));
+    p
 }
 
 thread_local! {
@@ -1097,7 +1114,53 @@ fn arguments_unmappable(code: &FuncCode, depth: &[i32], scopes: &[Vec<usize>]) -
     true
 }
 
+thread_local! {
+    static CAPTURES: std::cell::RefCell<Option<HashMap<(usize, bool, bool, u8), bool>>> = const { std::cell::RefCell::new(None) };
+}
+
+pub struct CaptureMemo(bool);
+
+impl CaptureMemo {
+    pub fn enter() -> Self {
+        CaptureMemo(CAPTURES.with(|c| {
+            let mut c = c.borrow_mut();
+            let had = c.is_some();
+            if !had {
+                *c = Some(HashMap::new());
+            }
+            had
+        }))
+    }
+}
+
+impl Drop for CaptureMemo {
+    fn drop(&mut self) {
+        if !self.0 {
+            CAPTURES.with(|c| *c.borrow_mut() = None);
+            PLANS.with(|m| m.borrow_mut().clear());
+        }
+    }
+}
+
 fn captures(code: &FuncCode) -> bool {
+    memoized(code, 0, || captures_uncached(code))
+}
+
+pub fn memoized(code: &FuncCode, tag: u8, f: impl FnOnce() -> bool) -> bool {
+    let key = (code as *const FuncCode as usize, LAZY.with(|l| l.get()), ANALYSIS.with(|a| a.get()), tag);
+    if let Some(r) = CAPTURES.with(|c| c.borrow().as_ref().and_then(|m| m.get(&key).copied())) {
+        return r;
+    }
+    let r = f();
+    CAPTURES.with(|c| {
+        if let Some(m) = c.borrow_mut().as_mut() {
+            m.insert(key, r);
+        }
+    });
+    r
+}
+
+fn captures_uncached(code: &FuncCode) -> bool {
     let Some(p) = build(code) else { return true };
     let direct = code.ops.iter().enumerate().any(|(pc, op)| {
         p.depth[pc] >= 0

@@ -162,6 +162,9 @@ pub struct Emitter<'a, 'b> {
     fb: Option<std::sync::Arc<crate::Feedback>>,
     accs: HashMap<usize, Vec<overture_engine::poly_ic::AccEnt>>,
     pub tier2: bool,
+    pub compact: bool,
+    pub compact_mask: Option<Vec<bool>>,
+    undef: Option<Value>,
     pub trace_pcs: bool,
     pred: Option<std::rc::Rc<crate::predict::FnPred>>,
     shape_tab: Option<ir::GlobalValue>,
@@ -378,6 +381,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
             fb: None,
             accs: HashMap::new(),
             tier2: false,
+            compact: false,
+            compact_mask: None,
+            undef: None,
             trace_pcs: super::pcmap::enabled(),
             pred: None,
             shape_tab: None,
@@ -1436,7 +1442,10 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.mask_ptr(w)
     }
     fn store_word_imm(&mut self, a: Value, bits: u64) {
-        let v = self.b.ins().iconst(types::I64, bits as i64);
+        let v = match self.undef {
+            Some(u) if self.compact && bits == overture_engine::value::UNDEFINED_BITS => u,
+            _ => self.b.ins().iconst(types::I64, bits as i64),
+        };
         self.b.ins().store(TRUSTED, v, a, 0);
     }
     fn store_tag(&mut self, a: Value, t: i64) {
@@ -1878,6 +1887,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
         }
         self.b.switch_to_block(entry);
         let p = self.b.block_params(entry).to_vec();
+        if self.compact || self.compact_mask.is_some() {
+            self.undef = Some(self.b.ins().iconst(types::I64, overture_engine::value::UNDEFINED_BITS as i64));
+        }
         if let Some(k) = self.num_arity {
             self.vm = p[0];
             let nctx = self.b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 40, 3));
@@ -5456,7 +5468,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let vm = self.vm;
         let csnap = self.t2_call_snap();
         let natives = csnap.is_none_or(|s| s.nobj != 0);
-        if csnap.is_some_and(|s| s.obj == 0 && s.nobj == 0) {
+        if (self.compact && nums.is_none()) || csnap.is_some_and(|s| s.obj == 0 && s.nobj == 0) {
             let exc = self.exc();
             let argc_v = self.iconst32(argc as i64);
             let st = self.call("ov_f_call_cached", &[vm, argc_v, a, exc, cache]).unwrap();
@@ -5617,6 +5629,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
     }
 
     fn op(&mut self, pc: usize) {
+        if let Some(m) = &self.compact_mask {
+            self.compact = m.get(pc).copied().unwrap_or(false);
+        }
         let code = self.code;
         let synth = self.synth.take();
         let op = synth.as_ref().unwrap_or(&code.ops[pc]);

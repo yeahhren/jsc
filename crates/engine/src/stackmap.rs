@@ -13,14 +13,65 @@ pub struct Row {
 pub enum Table {
     Static(&'static [Row]),
     Owned(Vec<Row>),
+    Packed(&'static [u8]),
+}
+
+fn uleb(b: &[u8], p: &mut usize) -> u32 {
+    let mut x = 0u32;
+    let mut sh = 0u32;
+    while let Some(&c) = b.get(*p) {
+        *p += 1;
+        x |= ((c & 0x7f) as u32).wrapping_shl(sh);
+        if c & 0x80 == 0 {
+            break;
+        }
+        sh += 7;
+    }
+    x
 }
 
 impl Table {
-    fn rows(&self) -> &[Row] {
-        match self {
+    fn pc_at(&self, at: u32) -> u32 {
+        let rows: &[Row] = match self {
             Table::Static(s) => s,
             Table::Owned(v) => v,
+            Table::Packed(b) => {
+                let (mut p, mut off, mut pc) = (0usize, 0u32, 0u32);
+                let mut hit = None;
+                while p < b.len() {
+                    off = off.wrapping_add(uleb(b, &mut p));
+                    let d = uleb(b, &mut p);
+                    pc = pc.wrapping_add(((d >> 1) as i32 ^ -((d & 1) as i32)) as u32);
+                    if off > at && hit.is_some() {
+                        break;
+                    }
+                    hit = Some(pc);
+                }
+                return hit.unwrap_or(0);
+            }
+        };
+        let k = rows.partition_point(|e| e.off <= at).saturating_sub(1);
+        rows.get(k).map_or(0, |e| e.pc)
+    }
+}
+
+pub fn pack(rows: &[Row], out: &mut Vec<u8>) {
+    let put = |out: &mut Vec<u8>, mut x: u32| loop {
+        let b = (x & 0x7f) as u8;
+        x >>= 7;
+        if x == 0 {
+            out.push(b);
+            break;
         }
+        out.push(b | 0x80);
+    };
+    let (mut off, mut pc) = (0u32, 0u32);
+    for r in rows {
+        put(out, r.off.wrapping_sub(off));
+        let d = r.pc.wrapping_sub(pc) as i32;
+        put(out, ((d << 1) ^ (d >> 31)) as u32);
+        off = r.off;
+        pc = r.pc;
     }
 }
 
@@ -81,10 +132,8 @@ fn lookup(r: &Registry, addr: usize) -> Option<Hit> {
         return None;
     }
     let off = (addr - u.start) as u32;
-    let rows = u.table.rows();
     let at = off.saturating_sub(1);
-    let k = rows.partition_point(|e| e.off <= at).saturating_sub(1);
-    let pc = rows.get(k).map_or(0, |e| e.pc) as usize;
+    let pc = u.table.pc_at(at) as usize;
     Some(Hit { code: u.code as *const FuncCode, pos: u.pos as *const FuncCode, pc, osr: u.osr })
 }
 

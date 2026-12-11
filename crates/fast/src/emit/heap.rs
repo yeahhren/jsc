@@ -135,6 +135,10 @@ impl<'a, 'b> Emitter<'a, 'b> {
     }
 
     pub(crate) fn drop_known(&mut self, a: Value, tag: Value) {
+        if self.compact {
+            self.call("ov_f_drop", &[a]);
+            return;
+        }
         let heap = self.is_heap_tag(tag);
         let d = self.blk();
         let cont = self.blk();
@@ -274,6 +278,10 @@ impl<'a, 'b> Emitter<'a, 'b> {
     }
 
     pub(crate) fn copy_or_clone(&mut self, dst: Value, src: Value) {
+        if self.compact {
+            self.call("ov_f_clone", &[dst, src]);
+            return;
+        }
         let tag = self.load_tag(src);
         let heap = self.is_heap_tag(tag);
         let cl = self.blk();

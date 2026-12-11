@@ -1448,7 +1448,15 @@ impl Facts {
 
     pub fn encode(&self) -> Vec<u8> {
         let mut v = Vec::new();
-        let put = |v: &mut Vec<u8>, x: u32| v.extend_from_slice(&x.to_le_bytes());
+        let put = |v: &mut Vec<u8>, mut x: u32| loop {
+            let b = (x & 0x7f) as u8;
+            x >>= 7;
+            if x == 0 {
+                v.push(b);
+                break;
+            }
+            v.push(b | 0x80);
+        };
         put(&mut v, 0x4F56_4654);
         put(&mut v, self.closed as u32 | (self.sealed as u32) << 1 | (self.static_code as u32) << 2);
         put(&mut v, self.funcs.len() as u32);
@@ -1481,9 +1489,17 @@ impl Facts {
     pub fn decode(b: &[u8]) -> Option<Facts> {
         let mut p = 0usize;
         let mut get = || -> Option<u32> {
-            let x = u32::from_le_bytes(b.get(p..p + 4)?.try_into().ok()?);
-            p += 4;
-            Some(x)
+            let mut x = 0u32;
+            let mut sh = 0;
+            loop {
+                let c = *b.get(p)?;
+                p += 1;
+                x |= ((c & 0x7f) as u32).checked_shl(sh)?;
+                if c & 0x80 == 0 {
+                    return Some(x);
+                }
+                sh += 7;
+            }
         };
         if get()? != 0x4F56_4654 {
             return None;

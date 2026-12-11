@@ -342,11 +342,27 @@ pub fn report_fallback(code: &FuncCode, stage: &str) {
     overture_base::log::info("fallback", format_args!("{stage} {} kind={:?} ops={}: {why}", site_of(code), code.kind, code.ops.len()));
 }
 
+pub fn outside_loops(code: &FuncCode) -> Vec<bool> {
+    let mut out = vec![true; code.ops.len()];
+    for (pc, op) in code.ops.iter().enumerate() {
+        let t = match op {
+            Op::Jump(t) | Op::JumpIfFalse(t) | Op::JumpIfTrue(t) | Op::JumpIfFalseKeep(t) | Op::JumpIfTrueKeep(t) | Op::JumpIfNotNullishKeep(t) | Op::JumpIfNotUndefinedKeep(t) => *t as usize,
+            _ => continue,
+        };
+        if t <= pc {
+            for o in &mut out[t..=pc] {
+                *o = false;
+            }
+        }
+    }
+    out
+}
+
 pub fn definable(code: &FuncCode) -> bool {
-    match plan::build(code) {
+    plan::memoized(code, 1, || match plan::build(code) {
         Some(p) => !(p.env_mode && layout().is_none()),
         None => false,
-    }
+    })
 }
 
 pub mod inline;
@@ -365,6 +381,8 @@ pub struct SiteData {
     pub prof: Option<DataId>,
     pub shapes: Option<DataId>,
     pub pred: Option<Rc<predict::FnPred>>,
+    pub compact: bool,
+    pub split: bool,
 }
 
 pub struct SiteAddrs {
@@ -566,6 +584,14 @@ pub fn define<M: Module>(
     if plan.spec && matches!(sites, Some(Sites::Addrs(_))) && matches!(mode, Mode::Fast | Mode::Osr { .. }) && !overture_engine::coro::resumable(code) && plan::spec_sparse(code, &plan) {
         plan.spec = false;
     }
+    let compact = matches!(sites, Some(Sites::Packed(sd)) if sd.compact);
+    let split = !compact && matches!(sites, Some(Sites::Packed(sd)) if sd.split);
+    if split {
+        plan.spec = false;
+    }
+    if compact {
+        plan.spec = false;
+    }
     if overture_base::options().dumps("ops") {
         eprintln!("== {} kind={:?} this={:?}", code.name.to_string(), code.kind, code.this_slot);
         eprintln!("num={:?} spec={:?} int={:?} spec_on={} hints={:?}", plan.num_class, plan.spec_class, plan.int_class, plan.spec, hints);
@@ -599,6 +625,10 @@ pub fn define<M: Module>(
             hrefs.insert(*name, module.declare_func_in_func(*fid, b.func));
         }
         let mut em = emit::Emitter::new(b, code, &plan, hrefs);
+        em.compact = compact;
+        if split {
+            em.compact_mask = Some(outside_loops(code));
+        }
         match sites {
             Some(Sites::Packed(sd)) => {
                 let mut pool = |d: Option<DataId>, stride: usize, f: &mut emit::Emitter| match d {

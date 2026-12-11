@@ -6,7 +6,7 @@ use overture_engine::poly_ic::{ME_E, ME_KHASH, ME_KID, ME_OP, ME_SIZE, MEGA_MUL,
 
 impl<'a, 'b> Emitter<'a, 'b> {
     pub(super) fn poly_on(&self) -> bool {
-        self.layout.is_some() && overture_base::options().opt_poly_inline
+        !self.compact && self.layout.is_some() && overture_base::options().opt_poly_inline
     }
 
     fn poly_find(&mut self, l: &Layout, a: Value, cache: Value, named: bool, miss: ir::Block) -> (Value, Value, Value) {

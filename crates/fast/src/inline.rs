@@ -1243,17 +1243,24 @@ pub struct Tree {
 }
 
 pub fn expand_tree(root: &Rc<FuncCode>) -> Tree {
+    expand_tree_cold(root, &[])
+}
+
+pub fn expand_tree_cold(root: &Rc<FuncCode>, cold: &[bool]) -> Tree {
     let all = overture_engine::aot::flatten(root);
+    let is_cold = |i: usize| cold.get(i).copied().unwrap_or(false);
     if !overture_base::options().opt_inline {
         return Tree { root: root.clone(), targets: vec![Vec::new(); all.len()] };
     }
+    let memo = plan::CaptureMemo::enter();
     let definable: Vec<bool> = all.iter().map(|c| super::definable(c)).collect();
     let index = Index::build(&all);
     let prog = super::ea::Prog::build(&all, &definable);
+    drop(memo);
     let use_ea = overture_base::options().opt_escape;
     let mut exps: Vec<Option<Expanded>> = (0..all.len())
         .map(|i| {
-            if !definable[i] {
+            if !definable[i] || is_cold(i) {
                 return None;
             }
             let base = if use_ea { super::ea::run(&prog, i) } else { None };
@@ -1278,7 +1285,7 @@ pub fn expand_tree(root: &Rc<FuncCode>) -> Tree {
             .collect();
         let mut changed = false;
         for i in 0..all.len() {
-            if !definable[i] {
+            if !definable[i] || is_cold(i) {
                 continue;
             }
             let init: Vec<usize> = exps[i].as_ref().map(|e| e.targets.clone()).unwrap_or_default();

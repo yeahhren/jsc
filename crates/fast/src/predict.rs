@@ -49,7 +49,7 @@ pub struct SitePred {
     pub write: bool,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct FnPred {
     pub hints: Vec<u8>,
     pub props: HashMap<usize, SitePred>,
