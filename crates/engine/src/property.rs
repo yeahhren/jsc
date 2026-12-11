@@ -148,7 +148,7 @@ impl PropKey {
 
     pub fn to_value(&self) -> Value {
         match self {
-            PropKey::Index(i) => Value::Str(JsStr::from(i.to_string())),
+            PropKey::Index(i) => Value::Str(crate::convert::int_to_jsstr(*i as i64)),
             PropKey::Str(s) => Value::Str(s.clone()),
             PropKey::Sym(s) => Value::Sym(s.clone()),
         }
@@ -168,7 +168,7 @@ impl PropKey {
 
     pub fn as_jsstr(&self) -> Option<JsStr> {
         match self {
-            PropKey::Index(i) => Some(JsStr::from(i.to_string())),
+            PropKey::Index(i) => Some(crate::convert::int_to_jsstr(*i as i64)),
             PropKey::Str(s) => Some(s.clone()),
             PropKey::Sym(_) => None,
         }
@@ -1033,10 +1033,7 @@ impl PropMap {
             return true;
         }
         let Some(shape) = self.shape else { return false };
-        if let Some(e) = shape.enumerator() {
-            return !e.is_empty();
-        }
-        shape.keys().iter().zip(shape.attrs()).any(|(k, a)| !k.is_symbol() && a & ENUMERABLE != 0)
+        shape.has_enum_string_keys()
     }
 
     pub fn shape_linear(&self) -> bool {
@@ -1321,6 +1318,11 @@ impl PropMap {
             Some(s) => s,
             None => Shape::root(),
         };
+        if let Some(next) = shape.cached_add(&key, attr) {
+            self.set_shape(Some(next));
+            self.vals.push(prop.slot);
+            return None;
+        }
         if let Some(i) = shape.find(&key) {
             let old_flags = shape.flags(i);
             if shape.attr(i) != attr {

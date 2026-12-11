@@ -160,6 +160,7 @@ pub struct Shape {
     kid: Cell<Option<&'static Shape>>,
     more: OnceCell<RefCell<FxHashMap<TKey, &'static Shape>>>,
     enumc: Cell<usize>,
+    enum_str: Cell<u8>,
 }
 
 pub type ShapeRef = &'static Shape;
@@ -194,6 +195,7 @@ fn make(table: &'static Table, len: usize, kind: u8, parent: Option<&'static Sha
         kid: Cell::new(None),
         more: OnceCell::new(),
         enumc: Cell::new(0),
+        enum_str: Cell::new(0),
     })
 }
 
@@ -259,6 +261,21 @@ impl Shape {
             }
             1 => None,
             p => Some(unsafe { &*(p as *const crate::enumerator::Enumerator) }),
+        }
+    }
+
+    pub fn has_enum_string_keys(&'static self) -> bool {
+        match self.enum_str.get() {
+            1 => false,
+            2 => true,
+            _ => {
+                let r = match self.enumerator() {
+                    Some(e) => !e.is_empty(),
+                    None => self.keys().iter().zip(self.attrs()).any(|(k, a)| !k.is_symbol() && a & crate::property::ENUMERABLE != 0),
+                };
+                self.enum_str.set(if r { 2 } else { 1 });
+                r
+            }
         }
     }
 
@@ -353,6 +370,11 @@ impl Shape {
     }
 
     #[inline]
+    #[inline]
+    pub fn cached_add(&'static self, key: &PropKey, attr: u8) -> Option<&'static Shape> {
+        self.lookup(key, attr, T_ADD)
+    }
+
     pub fn add_attr(&'static self, key: &PropKey, attr: u8) -> Option<&'static Shape> {
         if let Some(s) = self.lookup(key, attr, T_ADD) {
             return Some(s);
