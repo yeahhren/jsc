@@ -83,6 +83,65 @@ pub fn color(s: Stream) -> bool {
     on
 }
 
+#[cfg(windows)]
+pub fn width() -> usize {
+    #[repr(C)]
+    struct Info {
+        size: [i16; 2],
+        cursor: [i16; 2],
+        attr: u16,
+        window: [i16; 4],
+        max: [i16; 2],
+    }
+    extern "system" {
+        fn GetStdHandle(n: u32) -> isize;
+        fn GetConsoleScreenBufferInfo(h: isize, i: *mut Info) -> i32;
+    }
+    unsafe {
+        let h = GetStdHandle(0xFFFF_FFF4u32);
+        let mut i: Info = std::mem::zeroed();
+        if h != 0 && h != -1 && GetConsoleScreenBufferInfo(h, &mut i) != 0 {
+            let w = (i.window[2] - i.window[0] + 1) as i32;
+            if w > 10 {
+                return w as usize;
+            }
+        }
+    }
+    env_width()
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub fn width() -> usize {
+    #[repr(C)]
+    struct Ws {
+        row: u16,
+        col: u16,
+        x: u16,
+        y: u16,
+    }
+    extern "C" {
+        fn ioctl(fd: i32, req: std::ffi::c_ulong, ...) -> i32;
+    }
+    #[cfg(target_os = "linux")]
+    const TIOCGWINSZ: std::ffi::c_ulong = 0x5413;
+    #[cfg(target_os = "macos")]
+    const TIOCGWINSZ: std::ffi::c_ulong = 0x4008_7468;
+    let mut ws = Ws { row: 0, col: 0, x: 0, y: 0 };
+    if unsafe { ioctl(2, TIOCGWINSZ, &mut ws as *mut Ws) } == 0 && ws.col > 10 {
+        return ws.col as usize;
+    }
+    env_width()
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+pub fn width() -> usize {
+    env_width()
+}
+
+fn env_width() -> usize {
+    std::env::var("COLUMNS").ok().and_then(|c| c.parse().ok()).filter(|w: &usize| *w > 10).unwrap_or(80)
+}
+
 fn truecolor() -> bool {
     cfg!(windows) || std::env::var("COLORTERM").is_ok_and(|v| v.contains("truecolor") || v.contains("24bit"))
 }
@@ -151,6 +210,16 @@ impl Painter {
             format!("\x1b[1;{}m{}\x1b[0m", self.code(t), x)
         } else {
             x.to_string()
+        }
+    }
+
+    pub fn rgb(&self, c: (u8, u8, u8), fallback: Tone, x: impl Display) -> String {
+        if !self.on {
+            x.to_string()
+        } else if self.tc {
+            format!("\x1b[38;2;{};{};{}m{}\x1b[0m", c.0, c.1, c.2, x)
+        } else {
+            self.tone(fallback, x)
         }
     }
 
