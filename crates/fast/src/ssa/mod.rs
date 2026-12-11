@@ -99,7 +99,11 @@ pub fn build_graph(fc: &FuncCode, plan: &crate::plan::Plan, sites: &SiteAddrs, o
     };
     cse(&mut g);
     if overture_base::options().ssa_licm {
-        passes::licm::run(&mut g);
+        if overture_base::options().ssa_dfg_licm {
+            dfg::licm::run(&mut g);
+        } else {
+            passes::licm::run(&mut g);
+        }
         cse(&mut g);
     }
     passes::types::infer(&mut g);

@@ -150,6 +150,7 @@ define_options! {
     ssa_dfg_fold_branches: bool = true, "ssa.dfg-fold-branches", "Let DFG constant folding prove branch directions, skip infeasible edges and drop the dead side";
     ssa_dfg_cfg_simplification: bool = true, "ssa.dfg-cfg", "Run the ported DFG CFG simplification (merge straight-line blocks, turn same-target branches into jumps)";
     ssa_dfg_strength_reduction: bool = true, "ssa.dfg-strength", "Run the ported DFG strength reduction (arithmetic identities, reciprocal division, negated branches)";
+    ssa_dfg_licm: bool = true, "ssa.dfg-licm", "Use the ported DFG LICM (nested loops, pure arithmetic, clobberize heaps) instead of the ssa licm";
     ssa_dfg_cse: bool = true, "ssa.dfg-cse", "Use the ported DFG global CSE with clobberize heaps instead of the ssa gvn";
     ssa_int: bool = true, "ssa.int", "Speculate integral add, sub and mul in the ssa tier and keep integral values in integer registers";
     ssa_live: bool = true, "ssa.live", "Drop locals that are dead in bytecode from ssa phis and exit states";
