@@ -246,27 +246,34 @@ impl<'a> LowerToAir<'a> {
         }
 
         let op = self.op(value);
-        if self.can_be_internal(value) || self.owner(value).is_none() {
+        let root = value == self.value;
+        if root || self.can_be_internal(value) || self.owner(value).is_none() {
             if self.num_children(value) == 2 {
                 let left = self.ch(value, 0);
                 let right = self.ch(value, 1);
                 if self.ty(left).is_int() {
                     if let Some(cond) = relational_for(op) {
                         if self.try_compare_int(mode, cond, left, right, inverted) {
-                            self.commit(value);
+                            if !root {
+                                self.commit(value);
+                            }
                             return;
                         }
                     }
                     if op == BitAnd && (IS_X86 || !matches!(mode, CompareMode::Compare)) {
                         if self.try_test(mode, ResultCondition::NonZero, left, Some(right), inverted) {
-                            self.commit(value);
+                            if !root {
+                                self.commit(value);
+                            }
                             return;
                         }
                     }
                 } else if self.ty(left).is_float() {
                     if let Some(cond) = double_for(op) {
                         if self.try_compare_fp(mode, cond, left, right, inverted) {
-                            self.commit(value);
+                            if !root {
+                                self.commit(value);
+                            }
                             return;
                         }
                     }
