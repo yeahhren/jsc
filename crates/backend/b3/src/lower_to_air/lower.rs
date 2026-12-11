@@ -667,7 +667,8 @@ impl<'a> LowerToAir<'a> {
         use overture_air::emit_shuffle::{create_shuffle, ShufflePair};
         let me = self.value;
         let origin = air_origin(me);
-        let defer_to_after_reg_alloc = self.is_rare && self.code.opt_level() >= 2;
+        let direct_callee = self.proc.direct_callee(me);
+        let defer_to_after_reg_alloc = self.is_rare && self.code.opt_level() >= 2 && direct_callee.is_none();
         if defer_to_after_reg_alloc {
             let mut args = vec![Arg::special(self.code.c_call_special())];
             let callee = self.ch(me, 0);
@@ -723,11 +724,25 @@ impl<'a> LowerToAir<'a> {
                 }
             }
         }
-        let callee = self.ch(me, 0);
-        destinations[0] = self.tmp(callee).into();
+        destinations[0] = match direct_callee {
+            Some(_) => {
+                let placeholder = self.ch(me, 0);
+                if self.can_be_internal(placeholder) {
+                    self.commit_internal(Some(placeholder));
+                }
+                Arg::big_imm(0)
+            }
+            None => {
+                let callee = self.ch(me, 0);
+                self.tmp(callee).into()
+            }
+        };
         let result_dst0 = if result_count >= 1 { result_dsts[0].clone() } else { Arg::default() };
         let result_dst1 = if result_count >= 2 { result_dsts[1].clone() } else { Arg::default() };
-        let call = build_ccall(self.code, origin, &destinations);
+        let mut call = build_ccall(self.code, origin, &destinations);
+        if let Some(direct) = direct_callee {
+            call.args[0] = Arg::special(self.code.direct_c_call_special(direct.symbol, direct.addend));
+        }
         self.push(call);
         match self.ty(me) {
             Type::Void => {}

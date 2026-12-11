@@ -247,3 +247,55 @@ fn check_wraps_fused_branch() {
     assert_eq!(&kinds(&patches[0])[..4], &[ArgKind::Special, ArgKind::RelCond, ArgKind::Tmp, ArgKind::Imm]);
     assert!(find_air(&insts, A::Compare32).is_empty());
 }
+
+struct DirectLowering;
+
+impl crate::relocatable::RelocationLowering for DirectLowering {
+    fn lower(&self, proc: &mut Procedure, insertion_set: &mut crate::insertion_set::InsertionSet, index: usize, relocatable: ValueId) -> Option<ValueId> {
+        let origin = proc.value(relocatable).origin;
+        Some(insertion_set.insert_int_constant(proc, index, origin, Type::Int64, 0x1000))
+    }
+    fn direct_callee(&self, proc: &Procedure, relocatable: ValueId) -> Option<crate::relocatable::DirectCallee> {
+        let (symbol, addend) = proc.value(relocatable).relocation();
+        (symbol.space == 7).then_some(crate::relocatable::DirectCallee { symbol: overture_assembler::relocation::Symbol(symbol.index), addend })
+    }
+}
+
+fn call_proc(space: u32) -> Procedure {
+    let mut policy = crate::procedure::Policy::default();
+    policy.addressing.relocation_lowering = Some(std::sync::Arc::new(DirectLowering));
+    let mut proc = Procedure::with_policy(policy);
+    let root = proc.add_block(1.0);
+    let arg = proc.append_argument_reg(root, O, Reg::gpr(0));
+    let callee = proc.add_relocatable(O, crate::relocatable::RelocationSymbol { space, index: 42 }, 0);
+    let callee = proc.append(root, callee);
+    let call = proc.add_ccall(Type::Int64, O, crate::effects::Effects::for_call(), &[callee, arg]);
+    let call = proc.append(root, call);
+    proc.append_return(root, O, Some(call));
+    proc
+}
+
+fn calls_named<'a>(insts: &'a [Inst], name: &str) -> Vec<&'a Inst> {
+    insts.iter().filter(|i| i.kind.opcode == A::Patch && i.args[0].special_ref().name() == name).collect()
+}
+
+#[test]
+fn ccall_to_symbol_uses_direct_callee_form() {
+    let mut proc = call_proc(7);
+    crate::phases::lower_relocatable_values(&mut proc);
+    let insts = lower_insts(&mut proc);
+    let calls = calls_named(&insts, "DirectCCall");
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].args[1].is_big_imm());
+    assert!(calls_named(&insts, "CCall").is_empty());
+}
+
+#[test]
+fn ccall_without_direct_target_keeps_register_callee() {
+    let mut proc = call_proc(8);
+    crate::phases::lower_relocatable_values(&mut proc);
+    let insts = lower_insts(&mut proc);
+    let calls = calls_named(&insts, "CCall");
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].args[1].kind(), ArgKind::Tmp);
+}

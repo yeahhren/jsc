@@ -3,7 +3,8 @@
 use crate::arg::{ArgKind, Role};
 use crate::generation_context::GenerationContext;
 use crate::inst::Inst;
-use crate::masm::{Jump, MacroAssembler};
+use crate::masm::{call_to_asm, Jump, Linker, MacroAssembler, Symbol};
+use std::sync::Arc;
 use crate::procedure::Procedure;
 use crate::reg::{FPRInfo, GPRInfo, GPRReg, RegisterSet};
 use crate::special::Special;
@@ -15,6 +16,7 @@ pub struct CCallSpecial {
     clobbered_regs: RegisterSet,
     is_simd_context: bool,
     proc: Option<*const dyn Procedure>,
+    direct_callee: Option<(Symbol, i64)>,
 }
 
 impl CCallSpecial {
@@ -39,13 +41,22 @@ impl CCallSpecial {
         clobbered_regs.remove(GPRInfo::RETURN_VALUE_GPR.into());
         clobbered_regs.remove(GPRInfo::RETURN_VALUE_GPR2.into());
         clobbered_regs.remove(FPRInfo::RETURN_VALUE_FPR.into());
-        CCallSpecial { clobbered_regs, is_simd_context, proc: None }
+        CCallSpecial { clobbered_regs, is_simd_context, proc: None, direct_callee: None }
     }
 
     pub fn with_procedure(is_simd_context: bool, proc: *const dyn Procedure) -> Self {
         let mut special = Self::new(is_simd_context);
         special.proc = Some(proc);
         special
+    }
+
+    pub fn with_direct_callee(mut self, symbol: Symbol, addend: i64) -> Self {
+        self.direct_callee = Some((symbol, addend));
+        self
+    }
+
+    pub fn direct_callee(&self) -> Option<(Symbol, i64)> {
+        self.direct_callee
     }
 
     pub fn proc(&self) -> &dyn Procedure {
@@ -55,6 +66,9 @@ impl CCallSpecial {
 
 impl Special for CCallSpecial {
     fn name(&self) -> String {
+        if self.direct_callee.is_some() {
+            return "DirectCCall".to_string();
+        }
         "CCall".to_string()
     }
 
@@ -133,6 +147,13 @@ impl Special for CCallSpecial {
     fn report_used_registers(&self, _inst: &Inst, _used: &RegisterSet) {}
 
     fn generate(&self, inst: &Inst, jit: &mut dyn MacroAssembler, _context: &mut GenerationContext) -> Jump {
+        if let Some((symbol, addend)) = self.direct_callee {
+            let call = call_to_asm(jit.near_call());
+            jit.add_link_task(Arc::new(move |linker: &mut dyn Linker| {
+                linker.link_call_to_symbol(call, symbol, addend);
+            }));
+            return Jump::default();
+        }
         let callee = &inst.args[Self::CALLEE_ARG_OFFSET];
         match callee.kind() {
             ArgKind::Imm | ArgKind::BigImm => {

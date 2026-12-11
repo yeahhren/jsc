@@ -11,7 +11,7 @@ use overture_assembler::link_buffer::{LinkBuffer, LinkableMacroAssembler};
 pub use overture_assembler::relocation::ObjectRelocationKind;
 use overture_b3::insertion_set::InsertionSet;
 use overture_b3::procedure::Policy;
-use overture_b3::relocatable::{RelocationLowering, RuntimeFunction, RUNTIME_FUNCTION_SPACE};
+use overture_b3::relocatable::{DirectCallee, RelocationLowering, RuntimeFunction, RUNTIME_FUNCTION_SPACE};
 use overture_b3::stackmap::{StackmapGenerationParams, StackmapGenerator};
 use overture_b3::value_rep::{ValueRep, ValueRepKind};
 use overture_b3::{Effects, Opcode, Procedure, Type as BType, ValueId};
@@ -122,6 +122,19 @@ struct Lowering {
 }
 
 impl RelocationLowering for Lowering {
+    fn direct_callee(&self, proc: &Procedure, rel: ValueId) -> Option<DirectCallee> {
+        if !matches!(self.target, Target::Object) {
+            return None;
+        }
+        let (sym, addend) = proc.value(rel).relocation();
+        let name = match sym.space {
+            RUNTIME_FUNCTION_SPACE => self.syms.lock().ok()?.intern(super::rt::runtime_symbol(RuntimeFunction::from_index(sym.index)?)?),
+            SYM_SPACE => sym.index,
+            _ => return None,
+        };
+        Some(DirectCallee { symbol: encode_symbol(RelocTarget::Name(name)), addend })
+    }
+
     fn lower(&self, proc: &mut Procedure, ins: &mut InsertionSet, index: usize, rel: ValueId) -> Option<ValueId> {
         let (sym, addend) = proc.value(rel).relocation();
         let origin = proc.value(rel).origin;

@@ -6,7 +6,7 @@ use crate::effects::Effects;
 use crate::heap::{HeapRange, HeapSetTable};
 use crate::opcode::*;
 use crate::origin::Origin;
-use crate::relocatable::{RelocationLowering, RelocationSymbol, RuntimeFunctionAddresses, RUNTIME_FUNCTION_SPACE};
+use crate::relocatable::{DirectCallee, RelocationLowering, RelocationSymbol, RuntimeFunctionAddresses, RUNTIME_FUNCTION_SPACE};
 use crate::stackmap::{ConstrainedValue, StackmapData};
 use crate::types::{pointer_type, Type, Width};
 use crate::value::*;
@@ -163,6 +163,7 @@ pub struct Procedure {
     is_wasm: bool,
     name: String,
     needs_used_registers: bool,
+    direct_callees: std::collections::HashMap<ValueId, DirectCallee>,
 }
 
 impl Default for Procedure {
@@ -198,6 +199,7 @@ impl Procedure {
             num_entrypoints: 1,
             has_quirks: false,
             pinned_regs: RegisterSet::new(),
+            direct_callees: std::collections::HashMap::new(),
             opcodes_ever_added: [false; NUMBER_OF_OPCODES],
             report: CompilationReport::default(),
             data_sections: Vec::new(),
@@ -828,6 +830,12 @@ impl Procedure {
         self.delete_value(last);
     }
 
+    pub fn set_direct_callee(&mut self, ccall: ValueId, callee: DirectCallee) {
+        self.direct_callees.insert(ccall, callee);
+    }
+    pub fn direct_callee(&self, ccall: ValueId) -> Option<DirectCallee> {
+        self.direct_callees.get(&ccall).copied()
+    }
     pub fn fold_identity(&self, mut id: ValueId) -> ValueId {
         while self.opcode(id) == Identity {
             id = self.child(id, 0);

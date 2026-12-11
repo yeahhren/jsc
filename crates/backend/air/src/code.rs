@@ -128,6 +128,7 @@ pub struct Code {
     stack_slots: Vec<StackSlot>,
     specials: Vec<Box<Box<dyn Special>>>,
     c_call_special: Option<*const Box<dyn Special>>,
+    direct_c_call_specials: std::collections::HashMap<(u32, i64), *const Box<dyn Special>>,
     num_gp_tmps: u32,
     num_fp_tmps: u32,
     frame_size: u32,
@@ -194,6 +195,7 @@ impl Code {
             stack_slots: Vec::new(),
             specials: Vec::new(),
             c_call_special: None,
+            direct_c_call_specials: std::collections::HashMap::new(),
             num_gp_tmps: 0,
             num_fp_tmps: 0,
             frame_size: 0,
@@ -481,6 +483,16 @@ impl Code {
         let proc: *const dyn Procedure = &*self.proc;
         let p = self.add_special(Box::new(CCallSpecial::with_procedure(self.uses_simd, proc)));
         self.c_call_special = Some(p);
+        p
+    }
+
+    pub fn direct_c_call_special(&mut self, symbol: crate::masm::Symbol, addend: i64) -> *const Box<dyn Special> {
+        if let Some(&p) = self.direct_c_call_specials.get(&(symbol.0, addend)) {
+            return p;
+        }
+        let proc: *const dyn Procedure = &*self.proc;
+        let p = self.add_special(Box::new(CCallSpecial::with_procedure(self.uses_simd, proc).with_direct_callee(symbol, addend)));
+        self.direct_c_call_specials.insert((symbol.0, addend), p);
         p
     }
 

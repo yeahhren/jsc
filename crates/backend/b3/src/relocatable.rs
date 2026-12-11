@@ -58,8 +58,17 @@ impl fmt::Display for RelocationSymbol {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DirectCallee {
+    pub symbol: overture_assembler::relocation::Symbol,
+    pub addend: i64,
+}
+
 pub trait RelocationLowering: Send + Sync {
     fn lower(&self, proc: &mut Procedure, insertion_set: &mut InsertionSet, index: usize, relocatable: ValueId) -> Option<ValueId>;
+    fn direct_callee(&self, _proc: &Procedure, _relocatable: ValueId) -> Option<DirectCallee> {
+        None
+    }
 }
 
 pub trait RuntimeFunctionAddresses: Send + Sync {
