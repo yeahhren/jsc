@@ -3,7 +3,7 @@ name: prerelease
 on:
   push:
     branches: [canary]
-    paths-ignore: ["**.md", "docs/**"]
+    paths-ignore: ["**.md", "site/**"]
   workflow_dispatch:
 
 permissions:

@@ -1,0 +1,93 @@
+---
+layout: ../../layouts/Docs.astro
+title: packages & workspaces
+description: Install npm packages, manage the lockfile and run monorepos with overture's built-in package manager.
+---
+
+overture installs npm packages itself. You don't need npm, Node or Bun.
+
+| command | what it does |
+| --- | --- |
+| `overture install` | install everything in `package.json`. A repeat run with a current lockfile only verifies the tree. |
+| `overture add <pkg>[@range]` | add packages. `-D` for devDependencies, `--optional` for optionalDependencies. Creates `package.json` if there is none. |
+| `overture remove <pkg>` | remove packages and prune `node_modules` |
+| `overture update [pkg]` | re-resolve within the declared ranges and move `^` and `~` ranges up to the new versions |
+
+| flag | effect |
+| --- | --- |
+| `--production` | skip devDependencies |
+| `--frozen`, `--ci` | fail instead of changing the lockfile |
+| `--offline` | use only the cache |
+
+## layout
+
+overture builds a hoisted `node_modules` tree, resolved the way Node resolves it. Shared dependencies sit at the top and conflicting versions are nested under the package that needs them. Packages are laid out exactly as published, so scoped packages and `exports` and `imports` conditions work. `bin` entries are linked into `node_modules/.bin`.
+
+## lockfile
+
+`overture.lock` uses the `package-lock.json` v3 schema with sorted keys. It is deterministic, and tools that read npm lockfiles can read it. Without an `overture.lock`, an existing `package-lock.json` is used as the starting point.
+
+## workspaces
+
+List workspace directories in the root `package.json`:
+
+```json
+{
+  "name": "my-monorepo",
+  "private": true,
+  "workspaces": ["packages/*"]
+}
+```
+
+`overture install` at the root links every workspace into `node_modules/<name>`, with a symlink on macOS and Linux and a junction on Windows. A workspace can depend on another by name, or with `workspace:*`:
+
+```json
+{ "dependencies": { "@mono/core": "workspace:*" } }
+```
+
+| command | effect |
+| --- | --- |
+| `overture workspaces` | list workspaces in dependency order, with their local dependencies |
+| `overture run --workspaces <script>` | run a script in every workspace that has it, dependencies first |
+| `overture run --filter <glob> <script>` | only in workspaces whose name or path matches |
+| `overture add -w <name> <pkg>` | add a package to one workspace's `package.json` |
+
+Commands run inside a workspace directory find the workspace root on their own.
+
+## integrity and cache
+
+Every tarball is verified against the registry's `sha512` as it downloads. Verified tarballs are stored once per content hash and shared by every project:
+
+| os | cache |
+| --- | --- |
+| windows | `%LOCALAPPDATA%\overture\cache` |
+| macos | `~/Library/Caches/overture` |
+| linux | `$XDG_CACHE_HOME/overture`, or `~/.cache/overture` |
+
+Registry metadata is cached with its ETag and checked again after five minutes.
+
+## install scripts
+
+`preinstall`, `install` and `postinstall` scripts don't run by default. After an install, overture lists the packages that ship one. Allow specific packages in `overture.toml`:
+
+```toml
+[pm]
+trusted = ["esbuild", "sharp"]
+```
+
+`trusted = ["*"]` allows all of them.
+
+## registries
+
+The registry comes from the first of these that is set:
+
+1. `[pm] registry` in `overture.toml`
+2. `OVERTURE_REGISTRY` or `NPM_CONFIG_REGISTRY`
+3. `.npmrc` in the project, then in your home directory
+4. `https://registry.npmjs.org`
+
+Scoped registries (`@scope:registry=`) and tokens (`//host/path/:_authToken=`, `NPM_TOKEN`, `OVERTURE_AUTH_TOKEN`) are honoured.
+
+## not supported yet
+
+Git, tarball URL, `file:` and `link:` dependencies.

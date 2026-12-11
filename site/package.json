@@ -1,0 +1,15 @@
+{
+  "name": "overture-site",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "prebuild": "node scripts/installers.mjs",
+    "build": "astro build",
+    "predev": "node scripts/installers.mjs",
+    "dev": "astro dev"
+  },
+  "dependencies": {
+    "@astrojs/mdx": "^8.2.0",
+    "astro": "^7.5.0"
+  }
+}

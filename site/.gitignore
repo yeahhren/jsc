@@ -1,0 +1,8 @@
+node_modules/
+dist/
+.astro/
+public/install
+public/install.sh
+public/install.ps1
+public/CNAME
+public/.nojekyll

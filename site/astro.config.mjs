@@ -1,0 +1,11 @@
+import { defineConfig } from "astro/config";
+import mdx from "@astrojs/mdx";
+
+export default defineConfig({
+  site: "https://overturelang.com",
+  integrations: [mdx()],
+  build: { inlineStylesheets: "always" },
+  markdown: {
+    shikiConfig: { theme: "vesper", wrap: false },
+  },
+});

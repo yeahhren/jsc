@@ -1,0 +1,71 @@
+---
+layout: ../../layouts/Docs.astro
+title: configuration
+description: Configure overture with overture.toml, package.json, runtime options and environment variables.
+---
+
+overture reads its settings from `overture.toml` and `package.json` at the project root, the nearest directory above the current one that has either file.
+
+## overture.toml
+
+```toml
+[project]
+entry = "src/index.ts"
+
+[build]
+out = "dist/app"
+lto = "thin"
+aot = false
+intl = false
+native = false
+
+[runtime]
+features = ["sqlite"]
+eval = true
+jit = true
+
+[pm]
+registry = "https://registry.npmjs.org"
+trusted = ["esbuild"]
+
+[gc]
+nursery-mb = 16
+```
+
+| table | keys |
+| --- | --- |
+| `[project]` | `entry`: the file `run` and `build` use when none is given |
+| `[build]` | `out`, `lto`, `aot`, `intl`, `native`, `optimize`, `inline`, `target` |
+| `[runtime]` | `features`, `eval`, `jit`. See [runtime modules](/docs/runtime). |
+| `[pm]` | `registry`, `trusted`, `cache-dir`, `concurrency` |
+
+Any other table sets runtime options: `[gc] nursery-mb = 16` is the same as `-O gc.nursery-mb=16`.
+
+## runtime options
+
+Runtime options tune the garbage collector, the in-process tier, regular expressions and the optimiser. List them all with their defaults:
+
+```sh
+overture options
+```
+
+Set them in three ways. Later ones win:
+
+1. a table in `overture.toml`
+2. the `OVERTURE_OPTIONS` environment variable: `OVERTURE_OPTIONS=gc.nursery-mb=16,tier.hot=200`
+3. `-O key=value` on the command line, repeatable
+
+## package.json
+
+overture uses `main` as the fallback entry point, `scripts` for `overture run <name>`, `workspaces` for [workspaces](/docs/packages#workspaces), and the dependency fields for installs.
+
+## environment variables
+
+| variable | effect |
+| --- | --- |
+| `OVERTURE_OPTIONS` | runtime options, comma-separated `key=value` |
+| `OVERTURE_HOME` | where overture is installed, `~/.overture` by default |
+| `OVERTURE_NO_UPDATE_CHECK` | turn off update checks and automatic updates |
+| `OVERTURE_REGISTRY` | npm registry URL |
+| `NO_COLOR` | plain output. `--color always` overrides it. |
+| `CC` | the C compiler driver used to link on macOS and Linux |

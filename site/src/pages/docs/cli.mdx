@@ -1,0 +1,84 @@
+---
+layout: ../../layouts/Docs.astro
+title: command line
+description: Every overture command and flag.
+---
+
+```sh
+overture <command> [file] [options]
+```
+
+`overture --help` prints the same reference in your terminal.
+
+## run
+
+| command | what it does |
+| --- | --- |
+| `run [file]` | compile in memory and run a file, or run a `package.json` script by name |
+| `dev [file]` | run with hot reload of changed functions |
+| `test` | run `*.test.*` and `*.spec.*` files |
+| `exec <file>` | run plain JavaScript on the dynamic engine |
+
+## build
+
+| command | what it does |
+| --- | --- |
+| `build [file]` | compile to a native executable. See [building executables](/docs/build). |
+| `bundle [file]` | print the single-file JavaScript bundle for an entry point |
+| `check [file]` | type-check and lower a file without generating code |
+| `mir [file]` | print the optimised intermediate representation |
+
+## packages
+
+| command | what it does |
+| --- | --- |
+| `install` | install dependencies and link workspaces |
+| `add <pkg>[@range]` | add packages |
+| `remove <pkg>` | remove packages |
+| `update [pkg]` | update packages within their ranges |
+| `workspaces` | list the workspaces of this project |
+
+See [packages and workspaces](/docs/packages).
+
+## toolchain
+
+| command | what it does |
+| --- | --- |
+| `init [dir]` | create `overture.toml`, `package.json` and a starter project |
+| `options` | list every runtime option with its default |
+| `upgrade` | update overture. See [updating overture](/docs/upgrade). |
+| `self uninstall` | remove overture and undo the installer's `PATH` changes. `-y` skips the prompt. |
+| `self update` | the same as `upgrade` |
+| `version` | print the version, commit, build date and target |
+
+## global flags
+
+| flag | effect |
+| --- | --- |
+| `-O`, `--option key=value` | set a runtime option, repeatable |
+| `--color auto`, `always`, `never` | colour output. `NO_COLOR` is respected. |
+| `-q`, `--quiet` | only print errors |
+| `-h`, `--help` | show help |
+| `-V`, `--version` | show the version |
+
+## build flags
+
+See [building executables](/docs/build#flags).
+
+## workspace flags
+
+| flag | effect |
+| --- | --- |
+| `--workspaces` | with `run`: run the script in every workspace that has it |
+| `--filter <glob>` | with `run`: only workspaces whose name or path matches |
+| `-w <name>` | with `add` and `remove`: edit that workspace's `package.json` |
+
+## package flags
+
+| flag | effect |
+| --- | --- |
+| `-D`, `--dev` | add as a devDependency |
+| `--optional` | add as an optionalDependency |
+| `--production` | skip devDependencies |
+| `--frozen`, `--ci` | fail instead of changing the lockfile |
+| `--offline` | use only the cache |

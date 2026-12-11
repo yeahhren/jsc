@@ -1,0 +1,56 @@
+---
+layout: ../../layouts/Docs.astro
+title: quick start
+description: Create, run, test and build an overture project in a few minutes.
+---
+
+You need overture [installed](/docs/install).
+
+## create a project
+
+```sh
+overture init my-app
+cd my-app
+```
+
+This creates `package.json`, `overture.toml` and a starter entry point.
+
+## run it
+
+```sh
+overture run src/index.ts
+```
+
+`run` compiles the program in memory and runs it. TypeScript needs no setup. With no file, `overture run` uses `[project] entry` from `overture.toml`, or `main` from `package.json`. `overture run <name>` runs a `package.json` script.
+
+While you work, `overture dev` reloads changed functions in place without restarting the program:
+
+```sh
+overture dev src/index.ts
+```
+
+## add a dependency
+
+```sh
+overture add zod
+overture add -D @types/node
+```
+
+Imports resolve from `node_modules` the way Node resolves them. See [packages and workspaces](/docs/packages).
+
+## test it
+
+```sh
+overture test
+```
+
+This runs every `*.test.*` and `*.spec.*` file.
+
+## build an executable
+
+```sh
+overture build src/index.ts -o my-app
+./my-app
+```
+
+The result is one native executable. It runs on machines with no overture, Node or Bun installed. See [building executables](/docs/build).

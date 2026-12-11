@@ -1,0 +1,46 @@
+---
+layout: ../../layouts/Docs.astro
+title: runtime modules
+description: Which parts of the overture runtime get linked into an executable, and how to control them.
+---
+
+`overture build` links only the parts of the runtime a program uses. There are no separate lean, full or Intl builds of overture to choose between.
+
+| module | provides | linked when |
+| --- | --- | --- |
+| `tls` | TLS for `fetch`, `https`, `node:tls` | the program uses TLS |
+| `sqlite` | `bun:sqlite`, `node:sqlite` | the program uses SQLite |
+| `compress` | zlib, brotli, gzip | the program uses compression |
+| `password` | `Bun.password` | the program uses it |
+| `pubcrypto` | RSA, EC, Ed25519, AES in `node:crypto` and WebCrypto | the program uses them |
+| `ffi` | `bun:ffi` and `overture:ffi` | the program uses FFI |
+| `wasm` | the `WebAssembly` global | the program uses `WebAssembly` |
+| `bundler` | `Bun.build`, `Bun.Transpiler` | the program uses them |
+| `intl` | `Intl` and `Temporal` | the program uses them, or `--intl` |
+| `ui` | the `overture:ui` Skia backend | the program imports `overture:ui` |
+| `compile` | `eval`, `new Function`, loading modules at run time | by default |
+| `jit` | the in-process tier that recompiles hot functions | by default |
+
+## forcing modules in or out
+
+The compiler can't see a feature that is reached only through a name computed at run time. Add it by hand:
+
+```toml
+[runtime]
+features = ["sqlite"]
+```
+
+| setting | flag | effect |
+| --- | --- | --- |
+| `runtime.eval = false` | `--no-eval` | leave out the JavaScript front end. `eval`, `new Function` and loading modules at run time throw `EvalError`. |
+| `runtime.jit = false` | `--no-jit` | leave out the in-process tier |
+| `build.aot = true` | `--aot` | both of the above, plus removing exports no importer uses |
+| `opt.dce = false` | | keep unused top-level declarations of bundled modules |
+
+## webassembly
+
+The `wasm` module provides the standard `WebAssembly` global. Modules are validated and compiled to native code when they are created. Only `funcref` tables and the four numeric value types are supported. `externref`, `v128` and shared memories are not.
+
+## missing modules
+
+An unresolved `require()` compiles to a module that throws `MODULE_NOT_FOUND` when it runs, like Node, so optional dependencies guarded by `try`/`catch` work. Native addons (`.node`) and `.wasm` files loaded through `require` throw `ERR_DLOPEN_FAILED`.

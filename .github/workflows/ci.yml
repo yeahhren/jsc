@@ -3,9 +3,9 @@ name: ci
 on:
   push:
     branches: ["feat/**", "fix/**"]
-    paths-ignore: ["**.md", "docs/**", "LICENSE*"]
+    paths-ignore: ["**.md", "site/**", "LICENSE*"]
   pull_request:
-    paths-ignore: ["**.md", "docs/**", "LICENSE*"]
+    paths-ignore: ["**.md", "site/**", "LICENSE*"]
 
 permissions:
   contents: read

@@ -1,0 +1,34 @@
+---
+layout: ../../layouts/Docs.astro
+title: standard library
+description: The overture/* modules, small batteries-included libraries linked only when you import them.
+---
+
+Modules under `overture/*` are plain JavaScript linked into a program only when it imports them, so unused ones cost nothing. They depend only on `node:*` built-ins.
+
+```ts
+import { limit, retry } from "overture/async";
+import { s } from "overture/schema";
+
+const User = s.object({ name: s.string(), email: s.string().email() });
+const run = limit(4);
+const getUser = (id) => run(() => retry(() => fetch(`https://api.example.com/users/${id}`).then((r) => r.json())));
+```
+
+| module | what it gives you |
+| --- | --- |
+| `overture/async` | `sleep`, `deferred`, `timeout`, `Semaphore`, `Mutex`, `limit`, concurrent `map` and `filter`, `retry` with backoff and jitter, `debounce`, `throttle`, `memoize`, `Channel`, `Queue`, `settle`, `batch` |
+| `overture/cache` | `LRUCache` with TTL, weighted size limits, eviction callbacks and de-duplicated `fetch(key, loader)` |
+| `overture/schema` | validation schemas (`s.object`, `s.string().email()`, unions, tuples, records, defaults, `refine`, `transform`) with path-aware issues |
+| `overture/signals` | `signal`, `computed`, `effect`, `batch`, `untracked`, `store` |
+| `overture/router` | fetch-style `Router` with params, wildcards, middleware, `cors`, `logger`, `json`, `html`, `redirect`, `serve` |
+| `overture/log` | structured logger with levels, child loggers, and JSON or coloured output |
+| `overture/cli` | `parseArgs`, `help`, `table`, `progress`, `spinner`, `ask`, `confirm` |
+| `overture/color` | colour parsing and manipulation (hex, rgb, hsl, mix, contrast) and chainable ANSI `style` |
+| `overture/markdown` | Markdown to HTML with tables, task lists, fenced code and URL sanitising, plus `toc` |
+| `overture/template` | Mustache-style templates with sections, partials and custom delimiters |
+| `overture/diff` | line, word and character diffs, unified patches and `applyPatch` |
+| `overture/csv` | RFC 4180 `parse` and `stringify` |
+| `overture/kv` | durable JSON key-value store with TTL and atomic writes |
+| `overture/id` | `nanoid`, `ulid`, `uuidv4`, `uuidv7`, `slug` |
+| `overture/units` | parse and format durations, byte sizes, numbers and relative times |

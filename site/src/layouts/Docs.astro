@@ -1,0 +1,33 @@
+---
+import Base from "./Base.astro";
+import { nav } from "../nav.js";
+
+const { frontmatter } = Astro.props;
+const here = Astro.url.pathname.replace(/\.html$/, "").replace(/\/index$/, "").replace(/\/$/, "") || "/";
+const flat = nav.flatMap(([, items]) => items);
+const i = flat.findIndex(([href]) => href === here);
+const prev = flat[i - 1];
+const next = flat[i + 1];
+---
+<Base title={`${frontmatter.title} · overture`} description={frontmatter.description}>
+  <div class="docs">
+    <aside class="side">
+      <nav>
+        {nav.map(([group, items]) => (
+          <>
+            <div class="label">{group}</div>
+            {items.map(([href, label]) => <a href={href} class={href === here ? "on" : undefined}>{label}</a>)}
+          </>
+        ))}
+      </nav>
+    </aside>
+    <main class="article">
+      <h1><span class="hash">#</span> {frontmatter.title}</h1>
+      <slot />
+      <nav class="pager">
+        {prev ? <a href={prev[0]}>&lt;- {prev[1]}</a> : <span />}
+        {next ? <a href={next[0]}>{next[1]} -&gt;</a> : <span />}
+      </nav>
+    </main>
+  </div>
+</Base>

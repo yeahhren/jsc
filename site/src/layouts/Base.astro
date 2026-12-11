@@ -1,0 +1,40 @@
+---
+import "../styles/site.css";
+import script from "../scripts/site.js?raw";
+import { repo } from "../nav.js";
+
+const { title, description } = Astro.props;
+const canonical = new URL(Astro.url.pathname, Astro.site);
+---
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{title}</title>
+  <meta name="description" content={description}>
+  <meta name="theme-color" content="#09090d">
+  <meta property="og:title" content={title}>
+  <meta property="og:description" content={description}>
+  <meta property="og:url" content={canonical.href}>
+  <link rel="canonical" href={canonical.href}>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+</head>
+<body>
+  <header class="top">
+    <a class="brand" href="/"><span class="grad">overture</span><span class="cursor">_</span></a>
+    <nav>
+      <a href="/docs">[docs]</a>
+      <a href="/docs/install">[install]</a>
+      <a href="/docs/cli">[cli]</a>
+      <a href={repo}>[github]</a>
+    </nav>
+  </header>
+  <slot />
+  <footer class="foot">
+    <span class="dim">overture is pre-release software. flags and behaviour may change between builds.</span>
+    <span><a href={repo}>[github]</a> <a href={`${repo}/releases`}>[releases]</a> <a href="/docs/install">[install]</a></span>
+  </footer>
+  <script is:inline set:html={script}></script>
+</body>
+</html>

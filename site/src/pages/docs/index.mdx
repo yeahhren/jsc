@@ -1,0 +1,36 @@
+---
+layout: ../../layouts/Docs.astro
+title: introduction
+description: What overture is, an ahead-of-time compiler, runtime, bundler and package manager for JavaScript and TypeScript.
+---
+
+overture compiles JavaScript and TypeScript ahead of time. One binary, `overture`, is the compiler, the runtime, the bundler and the package manager.
+
+```sh
+overture run src/index.ts             # compile in memory and run
+overture build src/index.ts -o app    # compile to a native executable
+overture add zod                      # install a package
+```
+
+## how it works
+
+`overture build` bundles your entry point and everything it imports, `node_modules` included. It compiles every function to machine code and links the result with the parts of the runtime the program uses, using your system's linker. The output is one executable with no dependencies.
+
+The executable runs in two tiers:
+
+- **ahead-of-time code** for the whole program, optimised with whole-program analysis: inlining, escape analysis, and type and shape prediction.
+- **an in-process tier** that recompiles hot functions while the program runs, using what it has seen at run time. Leave it out with `--no-jit`.
+
+`eval` and `new Function` work through a JavaScript front end linked into the executable. Leave it out with `--no-eval`, or build fully ahead of time with `--aot`.
+
+## compatibility
+
+overture implements the Node.js and Bun APIs most programs use: `fs`, `path`, `http`, `https`, `http2`, `net`, `tls`, streams, `crypto`, `zlib`, `worker_threads`, `child_process`, `bun:sqlite`, `bun:ffi` and more. Larger features are linked only when a program uses them. See [runtime modules](/docs/runtime).
+
+> **pre-release.** overture is under active development. Every commit to the canary branch is published as a pre-release, and flags or behaviour may change between builds.
+
+## next
+
+- [installation](/docs/install): one command on every OS
+- [quick start](/docs/quickstart): a project from scratch in a few minutes
+- [command line](/docs/cli): every command and flag
