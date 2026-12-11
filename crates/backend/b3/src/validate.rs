@@ -54,6 +54,9 @@ impl<'a> Validater<'a> {
                     check!(dominators.dominates(co, vo), "{}: child @{} does not dominate", self.at(id), child.0);
                 }
                 check!(proc.ty(child) != Type::Void, "{}: void child @{}", self.at(id), child.0);
+                if proc.value(child).effects().terminal {
+                    check!(Self::first_successor_edge_dominates(proc, &dominators, co, vo), "TerminalResult: {}: child @{}", self.at(id), child.0);
+                }
             }
         }
         for &b in proc.block_order() {
@@ -180,6 +183,11 @@ impl<'a> Validater<'a> {
                 } else {
                     check!(pp.result_constraints.len() == proc.result_count(ty), "{}", at());
                 }
+                if pp.number_of_successor_clobbers() != 0 {
+                    check!(pp.effects.terminal, "SuccessorClobbers: {}", at());
+                    check!(pp.number_of_successor_clobbers() <= num_succ, "SuccessorClobbers: {}", at());
+                    check!(ty == Type::Void || pp.late_clobbered_on_successor(0).is_empty(), "SuccessorClobbers: {}", at());
+                }
                 self.validate_stackmap(id, 0)?;
             }
             Extract => check!(n == 1 && c(0).is_tuple() && ty.is_numeric(), "{}", at()),
@@ -222,6 +230,24 @@ impl<'a> Validater<'a> {
             EntrySwitch => check!(n == 0 && ty == Type::Void && num_succ as u32 == proc.num_entrypoints(), "{}", at()),
         }
         Ok(())
+    }
+
+    fn first_successor_edge_dominates(proc: &Procedure, dominators: &Dominators, block: BlockId, to: BlockId) -> bool {
+        let b = proc.block(block);
+        if b.num_successors() == 0 {
+            return false;
+        }
+        let successor = b.successor_block(0);
+        if (1..b.num_successors()).any(|i| b.successor_block(i) == successor) {
+            return false;
+        }
+        if dominators.dominates(successor, block) {
+            return false;
+        }
+        if proc.block(successor).predecessors.iter().any(|&p| p != block && !dominators.dominates(successor, p)) {
+            return false;
+        }
+        dominators.dominates(successor, to)
     }
 
     fn validate_stackmap(&self, id: ValueId, first_constrained: usize) -> Result<(), String> {
