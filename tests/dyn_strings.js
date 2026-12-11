@@ -120,5 +120,25 @@ p("concaterr", thrown.join(","), ord.join(","), typeof `${1}`, `${"Ā"}${255}`.l
 let acc = "";
 for (let i = 0; i < 50; i++) acc = `${acc}${i},`;
 p("concatloop", acc.length, acc.slice(-6), "n" + 2147483647 + -2147483648 + 4294967296 + 1e300 + NaN + Infinity);
+const numsrc = [" 42 ", "  3.5e2x", "﻿-0x1F", "  -12px", "0b101", "Infinityx", "+.5", "1e", "Ā 1", "7Ā", "\t\n 99  ", "123456789012345678901"];
+for (const t of numsrc) p("num", t, Number(t), parseFloat(t), parseInt(t), parseInt(t, 16), +t);
+const wideSrc = "Ā" + "key-alpha-beta-gamma-delta";
+const viewKey = wideSrc.slice(1);
+const m3 = new Map([["key-alpha-beta-gamma-delta", 1], ["k", 2], ["Ā", 3]]);
+const s3 = new Set(["key-alpha-beta-gamma-delta", "x"]);
+let mapHits = 0;
+for (let i = 0; i < 300; i++) {
+  if (m3.get(viewKey) === 1 && m3.has("k") && m3.get("Ā") === 3 && s3.has(viewKey) && !m3.has("key-alpha-beta-gamma-delt")) mapHits++;
+  m3.set(viewKey, 1);
+}
+p("mapwide", mapHits, m3.size, [...m3.keys()].join("|"));
+const arr3 = ["a", "key-alpha-beta-gamma-delta", "Ā", 1];
+let arrHits = 0;
+for (let i = 0; i < 300; i++) if (arr3.includes(viewKey) && arr3.indexOf("Ā") === 2 && arr3.lastIndexOf(viewKey) === 1 && !arr3.includes("A")) arrHits++;
+p("arrwide", arrHits);
+let tcount = 0;
+const vals = [1, "s", null, undefined, {}, () => 0, 1n, Symbol.iterator, true];
+for (let i = 0; i < 300; i++) for (const v of vals) if (typeof v === "string" || typeof v === "function" || typeof v === "bigint") tcount++;
+p("typeofs", tcount, [..."aÿĀ😀b"].length, "xyz".search(/y/), (wideSrc + "z").search(/a-b/), "lat".search(/q/));
 
 console.log(out.join("\n"));
