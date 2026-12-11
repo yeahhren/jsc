@@ -42,8 +42,43 @@ pub fn plain(name: &str) -> Option<(Native, u32, &'static str)> {
         "buffer.isUtf8" => (is_utf8, 1, "isUtf8"),
         "buffer.isAscii" => (is_ascii, 1, "isAscii"),
         "buffer.transcode" => (transcode, 3, "transcode"),
+        "buffer.markUntransferable" => (mark_untransferable, 1, "markUntransferable"),
+        "buffer.transferable" => (transferable, 2, "transferable"),
         _ => return None,
     })
+}
+
+fn mark_untransferable(_: &mut Vm, _: &Value, args: &[Value], _: Option<&Obj>) -> JsResult<Value> {
+    let Some(o) = arg(args, 0).as_object().cloned() else { return Ok(Value::Bool(false)) };
+    let r = crate::builtins::arraybuffer::with_buffer(&o, |b| {
+        if b.shared {
+            return false;
+        }
+        b.untransferable = true;
+        true
+    });
+    Ok(Value::Bool(r.unwrap_or(false)))
+}
+
+fn transferable(vm: &mut Vm, _: &Value, args: &[Value], _: Option<&Obj>) -> JsResult<Value> {
+    let a = arg(args, 0);
+    let Some(o) = a.as_object().cloned() else { return Ok(Value::int(0)) };
+    let st = crate::builtins::arraybuffer::with_buffer(&o, |b| {
+        if b.shared {
+            0
+        } else if b.untransferable {
+            3
+        } else if b.detached || b.immutable || b.foreign {
+            2
+        } else {
+            1
+        }
+    });
+    let st = st.unwrap_or(0);
+    if st == 1 && arg(args, 1).to_boolean() {
+        crate::builtins::arraybuffer::detach(vm, &a)?;
+    }
+    Ok(Value::int(st))
 }
 
 #[derive(Clone, Copy)]
@@ -248,7 +283,7 @@ fn pool_reserve(vm: &mut Vm, max: usize) -> JsResult<Option<(Obj, usize, *mut u8
     let bytes = create_bytes(vm, size)?;
     let ptr = bytes.as_ptr() as *mut u8;
     let ab_proto = crate::builtins::arraybuffer::buffer_proto(vm);
-    let data = BufferData { bytes, max: None, detached: false, shared: false, immutable: false, foreign: false };
+    let data = BufferData { bytes, max: None, detached: false, shared: false, immutable: false, foreign: false, untransferable: true };
     let ab = Obj::new(Some(ab_proto), Class::ArrayBuffer(Box::new(data)));
     vm.intr.protos.insert("Buffer.pool", ab);
     POOL.with(|p| p.set((Some(ab), 0, size)));
@@ -263,7 +298,7 @@ fn own_buffer(vm: &mut Vm, n: usize, fill: impl FnOnce(&mut [u8]) -> usize) -> J
     }
     let proto = buf_proto(vm);
     let ab_proto = crate::builtins::arraybuffer::buffer_proto(vm);
-    let data = BufferData { bytes, max: None, detached: false, shared: false, immutable: false, foreign: false };
+    let data = BufferData { bytes, max: None, detached: false, shared: false, immutable: false, foreign: false, untransferable: false };
     let ab = Obj::new(Some(ab_proto), Class::ArrayBuffer(Box::new(data)));
     Ok(Value::Obj(make_typed(proto, ViewData::new(Kind::Uint8, ab, 0, Some(used)))))
 }

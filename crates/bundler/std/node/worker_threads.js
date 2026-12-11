@@ -7,6 +7,32 @@ const writeOp = H.op("net.write");
 const cfg = globalThis.__ov_worker;
 const isMainThread = !cfg;
 const cloneErr = (msg) => new DOMException(msg, "DataCloneError");
+const TR = require("overture:web").__transfer;
+const nTransferable = H.fn("buffer.transferable");
+const nMark = H.fn("buffer.markUntransferable");
+const marked = new WeakSet();
+const isObj = (v) => v !== null && (typeof v === "object" || typeof v === "function");
+const iterErr = () => Object.assign(new TypeError("Optional transferList argument must be an iterable"), { code: "ERR_INVALID_ARG_TYPE" });
+function takeTransfer(t) {
+  if (t === undefined || t === null) return [];
+  if (!isObj(t)) throw iterErr();
+  let it = t;
+  if (typeof t[Symbol.iterator] !== "function") {
+    it = t.transfer;
+    if (it === undefined) return [];
+    if (!isObj(it) || typeof it[Symbol.iterator] !== "function") throw iterErr();
+  }
+  return TR.checkTransfer(Array.from(it), (x) => x instanceof MessagePort);
+}
+function markAsUntransferable(obj) {
+  if (!isObj(obj)) return;
+  nMark(obj);
+  marked.add(obj);
+}
+function isMarkedAsUntransferable(obj) {
+  if (!isObj(obj)) return false;
+  return marked.has(obj) || nTransferable(obj, false) === 3;
+}
 
 const B64 = (u8) => Buffer.from(u8.buffer, u8.byteOffset, u8.byteLength).toString("base64");
 const UNB64 = (s) => new Uint8Array(Buffer.from(s, "base64"));
@@ -87,7 +113,9 @@ class MessagePort extends EventEmitter {
     this.on("newListener", (ev) => { if (ev === "message") this.start(); });
   }
   postMessage(value, transfer) {
+    const bufs = takeTransfer(transfer);
     const clone = cloneValue(value);
+    TR.detachAll(bufs);
     const o = this._other;
     if (!o || this._closed || o._closed) return;
     o._queue.push(clone);
@@ -189,7 +217,7 @@ if (cfg) {
   workerData = raw === undefined ? undefined : deserialize(raw);
   try { delete process.env.OVERTURE_WORKER; } catch {}
   class ParentPort extends MessagePort {
-    postMessage(v) { out.send({ t: "msg", d: serialize(v) }); }
+    postMessage(v, transfer) { const bufs = takeTransfer(transfer); const d = serialize(v); TR.detachAll(bufs); out.send({ t: "msg", d }); }
     close() { out.send({ t: "close" }); this.emit("close"); }
   }
   parentPort = new ParentPort();
@@ -300,8 +328,10 @@ class Worker extends EventEmitter {
     for (const r of this._termWaiters || []) r(this._exitCode);
   }
   postMessage(v, transfer) {
+    const bufs = takeTransfer(transfer);
     if (this._exited) return;
     const o = { t: "msg", d: serialize(v) };
+    TR.detachAll(bufs);
     if (this._wire) this._wire.send(o); else this._queue.push(o);
   }
   terminate() {
@@ -321,7 +351,7 @@ class Worker extends EventEmitter {
 const envData = new Map();
 module.exports = {
   isMainThread, parentPort, workerData, threadId, resourceLimits: {}, Worker, MessageChannel, MessagePort, BroadcastChannel,
-  SHARE_ENV: Symbol.for("nodejs.worker_threads.SHARE_ENV"), receiveMessageOnPort, markAsUntransferable() {}, isMarkedAsUntransferable: () => false,
+  SHARE_ENV: Symbol.for("nodejs.worker_threads.SHARE_ENV"), receiveMessageOnPort, markAsUntransferable, isMarkedAsUntransferable,
   moveMessagePortToContext: (p) => p,
   getEnvironmentData: (k) => envData.get(k), setEnvironmentData: (k, v) => { if (v === undefined) envData.delete(k); else envData.set(k, v); },
   isInternalThread: false,

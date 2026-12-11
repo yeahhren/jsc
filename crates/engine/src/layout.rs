@@ -83,7 +83,7 @@ fn measure_env() -> Option<(u32, u32)> {
 fn measure_ta(hdr_of: impl Fn(&crate::object::ObjData, usize) -> usize) -> Option<[u32; 8]> {
     use crate::builtins::arraybuffer::{BufferData, ViewData};
     use crate::builtins::typedarray::Kind;
-    let buf = Obj::new(None, Class::ArrayBuffer(Box::new(BufferData { bytes: vec![0; 16], max: None, detached: false, shared: false, immutable: false, foreign: false })));
+    let buf = Obj::new(None, Class::ArrayBuffer(Box::new(BufferData { bytes: vec![0; 16], max: None, detached: false, shared: false, immutable: false, foreign: false, untransferable: false })));
     let view = Box::new(ViewData::new(Kind::Uint8, buf.clone(), 0, Some(16)));
     let vp = &*view as *const ViewData as usize;
     let ta = Obj::new(None, Class::TypedArray(view));
@@ -107,7 +107,7 @@ fn measure_ta(hdr_of: impl Fn(&crate::object::ObjData, usize) -> usize) -> Optio
         unsafe { *(&od.class as *const Class as *const u8) }
     };
     let dv = Box::new(ViewData::new(Kind::Uint8, buf.clone(), 0, Some(16)));
-    if other(Class::Ordinary) == tag || other(Class::Array) == tag || other(Class::DataView(dv)) == tag || other(Class::ArrayBuffer(Box::new(BufferData { bytes: Vec::new(), max: None, detached: false, shared: false, immutable: false, foreign: false }))) == tag {
+    if other(Class::Ordinary) == tag || other(Class::Array) == tag || other(Class::DataView(dv)) == tag || other(Class::ArrayBuffer(Box::new(BufferData { bytes: Vec::new(), max: None, detached: false, shared: false, immutable: false, foreign: false, untransferable: false }))) == tag {
         return None;
     }
     let h = hdr_of(&d, base);

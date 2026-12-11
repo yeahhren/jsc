@@ -122,12 +122,58 @@ class AbortController {
 }
 
 const cloneFastOp = __host.fn("web.cloneFast");
+const transferableOp = __host.fn("buffer.transferable");
+const isObj = (v) => v !== null && (typeof v === "object" || typeof v === "function");
+const argErr = (m) => Object.assign(new TypeError(m), { code: "ERR_INVALID_ARG_TYPE" });
+function checkTransfer(list, ok) {
+  const seen = [];
+  for (const x of list) {
+    const st = transferableOp(x, false);
+    if (st === 0) {
+      if (ok && ok(x)) continue;
+      throw new DOMException("Found invalid value in transferList.", "DataCloneError");
+    }
+    if (st !== 1) throw new DOMException("Cannot transfer object of unsupported type.", "DataCloneError");
+    if (seen.includes(x)) throw new DOMException("Transfer list contains duplicate ArrayBuffer", "DataCloneError");
+    seen.push(x);
+  }
+  return seen;
+}
+function detachAll(bufs) {
+  for (const x of bufs) transferableOp(x, true);
+}
+function transferOption(options) {
+  if (options === undefined || options === null) return [];
+  if (!isObj(options)) throw argErr("Failed to execute 'structuredClone': Options cannot be converted to a dictionary");
+  const t = options.transfer;
+  if (t === undefined) return [];
+  if (!isObj(t) || typeof t[Symbol.iterator] !== "function") throw argErr("Failed to execute 'structuredClone': transfer in Options cannot be converted to sequence.");
+  const list = [];
+  for (const x of t) {
+    if (!isObj(x)) throw argErr("Failed to execute 'structuredClone': transfer in Options[" + list.length + "] is not an object.");
+    list.push(x);
+  }
+  return list;
+}
 function structuredClone(value, options) {
+  const list = transferOption(options);
+  if (list.length) {
+    const bufs = checkTransfer(list);
+    const moved = new Map();
+    for (const b of bufs) moved.set(b, b.slice(0));
+    const r = cloneWith(value, moved);
+    detachAll(bufs);
+    return r;
+  }
   if (value !== null && typeof value === "object") {
     const r = cloneFastOp(value);
     if (r !== undefined) return r;
   }
+  return cloneWith(value, null);
+}
+function cloneWith(value, moved) {
   const seen = new Map();
+  if (moved) for (const [k, v] of moved) seen.set(k, v);
   const clone = (v) => {
     if (typeof v === "function") throw new DOMException(String(v) + " could not be cloned.", "DataCloneError");
     if (typeof v === "symbol") throw new DOMException(String(v) + " could not be cloned.", "DataCloneError");
@@ -139,6 +185,7 @@ function structuredClone(value, options) {
     else if (v instanceof Map) { out = new Map(); seen.set(v, out); for (const [k, x] of v) out.set(clone(k), clone(x)); return out; }
     else if (v instanceof Set) { out = new Set(); seen.set(v, out); for (const x of v) out.add(clone(x)); return out; }
     else if (v instanceof ArrayBuffer) out = v.slice(0);
+    else if (ArrayBuffer.isView(v) && moved && moved.has(v.buffer)) { const C = v.constructor === Buffer ? Uint8Array : v.constructor; const m = moved.get(v.buffer); out = v instanceof DataView ? new DataView(m, v.byteOffset, v.byteLength) : new C(m, v.byteOffset, v.length); }
     else if (ArrayBuffer.isView(v)) { const C = v.constructor === Buffer ? Uint8Array : v.constructor; out = v instanceof DataView ? new DataView(v.buffer.slice(0), v.byteOffset, v.byteLength) : new C(v); }
     else if (v instanceof Error) { out = new (globalThis[v.name] || Error)(v.message); seen.set(v, out); if (v.stack) out.stack = v.stack; if ("cause" in v) out.cause = clone(v.cause); return out; }
     else if (v instanceof Boolean || v instanceof Number || v instanceof String) out = Object(v.valueOf());
@@ -153,3 +200,4 @@ function structuredClone(value, options) {
 class BroadcastChannel extends EventTarget { constructor(name) { super(); this.name = name; } postMessage() {} close() {} }
 
 module.exports = { DOMException, Event, CustomEvent, EventTarget, AbortSignal, AbortController, structuredClone, BroadcastChannel };
+Object.defineProperty(module.exports, "__transfer", { value: { checkTransfer, detachAll } });

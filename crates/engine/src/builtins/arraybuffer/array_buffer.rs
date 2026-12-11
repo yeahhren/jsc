@@ -124,7 +124,7 @@ enum Mode {
 
 fn new_buffer(vm: &mut Vm, bytes: Vec<u8>, max: Option<usize>, immutable: bool) -> Value {
     let proto = buffer_proto(vm);
-    let data = super::BufferData { bytes, max, detached: false, shared: false, immutable, foreign: false };
+    let data = super::BufferData { bytes, max, detached: false, shared: false, immutable, foreign: false, untransferable: false };
     Value::Obj(Obj::new(Some(proto), Class::ArrayBuffer(Box::new(data))))
 }
 
@@ -144,6 +144,9 @@ fn copy_and_detach(vm: &mut Vm, this: &Value, args: &[Value], mode: Mode) -> JsR
     };
     if is_immutable(&o) {
         return vm.type_error(&format!("Cannot perform ArrayBuffer.prototype.{method} on an immutable ArrayBuffer"));
+    }
+    if with_buffer(&o, |b| b.untransferable).unwrap_or(false) {
+        return vm.type_error("ArrayBuffer is not detachable and could not be cloned.");
     }
     let max = if mode == Mode::Preserve { with_buffer(&o, |b| b.max).flatten() } else { None };
     if max.is_some_and(|m| new_len > m) {
