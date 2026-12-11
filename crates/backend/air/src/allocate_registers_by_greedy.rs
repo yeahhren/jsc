@@ -174,7 +174,7 @@ mod greedy {
         }
 
         fn is_set(&self) -> bool {
-            *self != Interval::default()
+            self.begin != self.end
         }
 
         fn contains(&self, point: Point) -> bool {
@@ -2292,7 +2292,7 @@ mod greedy {
                     continue;
                 }
                 let tmp_widths = &mut widths[tmps[i] as usize];
-                let width = decode_form_width(((traits >> Mentions::WIDTH_SHIFT) & Mentions::WIDTH_MASK) as u8);
+                let width = Mentions::width_from_u32((traits >> Mentions::WIDTH_SHIFT) & Mentions::WIDTH_MASK);
                 if traits & Mentions::ANY_USE != 0 {
                     tmp_widths.use_ = tmp_widths.use_.max(width);
                 }

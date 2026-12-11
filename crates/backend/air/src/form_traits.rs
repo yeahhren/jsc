@@ -81,7 +81,7 @@ impl Mentions {
         }
     }
 
-    const fn width_from_u32(v: u32) -> Width {
+    pub const fn width_from_u32(v: u32) -> Width {
         match v {
             0 => Width::W8,
             1 => Width::W16,
