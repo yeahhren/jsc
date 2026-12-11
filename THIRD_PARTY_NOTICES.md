@@ -92,6 +92,43 @@ Overture itself is licensed under MIT OR Apache-2.0. Code derived from LGPL-lice
 | crates/backend/b3/src/validate.rs | Source/JavaScriptCore/b3/B3Validate.cpp, B3Validate.h | Apple Inc. | BSD-2-Clause |
 | crates/backend/b3/src/value.rs | Source/JavaScriptCore/b3/B3Value.h, B3Value.cpp, B3ValueInlines.h, B3*Value.h | Apple Inc. and Oven, Inc. | BSD-2-Clause |
 | crates/backend/b3/src/value_rep.rs | Source/JavaScriptCore/b3/B3ValueRep.h, B3ValueRep.cpp, Source/JavaScriptCore/jit/Reg.h, Source/JavaScriptCore/jit/RegisterSet.h | Apple Inc. | BSD-2-Clause |
+| crates/backend/air/src/allocate_registers_and_stack_and_generate_code.rs | Source/JavaScriptCore/b3/air/AirAllocateRegistersAndStackAndGenerateCode.cpp | Apple Inc. | BSD-2-Clause |
+| crates/backend/air/src/allocate_registers_by_greedy.rs | Source/JavaScriptCore/b3/air/AirAllocateRegistersByGreedy.cpp, Source/JavaScriptCore/b3/air/AirAllocateRegistersByGreedy.h | Apple Inc. | BSD-2-Clause |
+| crates/backend/air/src/bit_matrix_liveness.rs | Source/JavaScriptCore/b3/air/AirBitMatrixLiveness.h | Oven, Inc. | BSD-2-Clause |
+| crates/backend/air/src/block_entry_clobber_special.rs | Source/JavaScriptCore/b3/air/AirBlockEntryClobberSpecial.h, Source/JavaScriptCore/b3/air/AirBlockEntryClobberSpecial.cpp | Oven, Inc. | BSD-2-Clause |
+| crates/backend/air/src/break_critical_edges.rs | Source/JavaScriptCore/b3/air/AirBreakCriticalEdges.cpp | Apple Inc. | BSD-2-Clause |
+| crates/backend/air/src/ccalling_convention.rs | Source/JavaScriptCore/b3/air/AirCCallingConvention.h, Source/JavaScriptCore/b3/air/AirCCallingConvention.cpp | Apple Inc. | BSD-2-Clause |
+| crates/backend/air/src/cfg.rs | Source/JavaScriptCore/b3/air/AirCFG.h, Source/JavaScriptCore/b3/air/AirBlockWorklist.h, Source/JavaScriptCore/b3/B3Procedure.cpp (appendBlocksInOrder) | Apple Inc. | BSD-2-Clause |
+| crates/backend/air/src/check_spill_slots.rs | Source/JavaScriptCore/b3/air/AirCheckSpillSlots.h, Source/JavaScriptCore/b3/air/AirCheckSpillSlots.cpp | Oven, Inc. | BSD-2-Clause |
+| crates/backend/air/src/dominators.rs | Source/JavaScriptCore/b3/air/AirDominators.h, Source/WTF/wtf/Dominators.h | Apple Inc. | BSD-2-Clause |
+| crates/backend/air/src/duplicate_returns.rs | Source/JavaScriptCore/b3/air/AirDuplicateReturns.cpp | Oven, Inc. | BSD-2-Clause |
+| crates/backend/air/src/emit_shuffle.rs | Source/JavaScriptCore/b3/air/AirEmitShuffle.h, Source/JavaScriptCore/b3/air/AirEmitShuffle.cpp | Apple Inc. | BSD-2-Clause |
+| crates/backend/air/src/ensure_dedicated_loop_entry_exit_blocks.rs | Source/JavaScriptCore/b3/air/AirEnsureDedicatedLoopEntryExitBlocks.cpp | Apple Inc. | BSD-2-Clause |
+| crates/backend/air/src/fix_spills_after_terminals.rs | Source/JavaScriptCore/b3/air/AirFixSpillsAfterTerminals.cpp | Apple Inc. | BSD-2-Clause |
+| crates/backend/air/src/fold_traps_into_accesses.rs | Source/JavaScriptCore/b3/air/AirFoldTrapsIntoAccesses.cpp | Oven, Inc. | BSD-2-Clause |
+| crates/backend/air/src/form_traits.rs | Source/JavaScriptCore/b3/air/AirFormTraits.h, Source/JavaScriptCore/b3/air/AirExtendedForms.h | Oven, Inc. | BSD-2-Clause |
+| crates/backend/air/src/forward_register_copies.rs | Source/JavaScriptCore/b3/air/AirForwardRegisterCopies.cpp | Oven, Inc. | BSD-2-Clause |
+| crates/backend/air/src/frame_emission.rs | Source/JavaScriptCore/b3/air/AirFrameEmission.h, Source/JavaScriptCore/b3/air/AirFrameEmission.cpp | Oven, Inc. | BSD-2-Clause |
+| crates/backend/air/src/frame_layout.rs | Source/JavaScriptCore/b3/air/AirFrameLayout.h, Source/JavaScriptCore/b3/air/AirFrameLayout.cpp | Oven, Inc. | BSD-2-Clause |
+| crates/backend/air/src/frame_states.rs | Source/JavaScriptCore/b3/air/AirFrameStates.h, Source/JavaScriptCore/b3/air/AirFrameStates.cpp | Oven, Inc. | BSD-2-Clause |
+| crates/backend/air/src/handle_callee_saves.rs | Source/JavaScriptCore/b3/air/AirHandleCalleeSaves.cpp | Apple Inc. | BSD-2-Clause |
+| crates/backend/air/src/hoist_common_moves.rs | Source/JavaScriptCore/b3/air/AirHoistCommonMoves.cpp | Oven, Inc. | BSD-2-Clause |
+| crates/backend/air/src/limits.rs | Source/JavaScriptCore/b3/air/AirLimits.h | Oven, Inc. | BSD-2-Clause |
+| crates/backend/air/src/lower_after_reg_alloc.rs | Source/JavaScriptCore/b3/air/AirLowerAfterRegAlloc.cpp | Apple Inc. | BSD-2-Clause |
+| crates/backend/air/src/merge_identical_blocks.rs | Source/JavaScriptCore/b3/air/AirMergeIdenticalBlocks.cpp | Oven, Inc. | BSD-2-Clause |
+| crates/backend/air/src/natural_loops.rs | Source/JavaScriptCore/b3/air/AirNaturalLoops.h, Source/WTF/wtf/NaturalLoops.h | Apple Inc. | BSD-2-Clause |
+| crates/backend/air/src/phase_insertion_set.rs | Source/JavaScriptCore/b3/air/AirPhaseInsertionSet.h, Source/JavaScriptCore/b3/air/AirPhaseInsertionSet.cpp | Apple Inc. | BSD-2-Clause |
+| crates/backend/air/src/policy.rs | Source/JavaScriptCore/b3/air/AirPolicy.h, Source/JavaScriptCore/b3/air/AirPolicy.cpp | Oven, Inc. | BSD-2-Clause |
+| crates/backend/air/src/procedure.rs | Source/JavaScriptCore/b3/B3Policy.h | Oven, Inc. | BSD-2-Clause |
+| crates/backend/air/src/register_allocator_stats.rs | Source/JavaScriptCore/b3/air/AirRegisterAllocatorStats.h, Source/JavaScriptCore/b3/air/AirPhaseStats.h | Apple Inc. | BSD-2-Clause |
+| crates/backend/air/src/resequence_moves_before_patches.rs | Source/JavaScriptCore/b3/air/AirResequenceMovesBeforePatches.cpp | Oven, Inc. | BSD-2-Clause |
+| crates/backend/air/src/stack_allocator_stats.rs | Source/JavaScriptCore/b3/air/AirStackAllocatorStats.h | Apple Inc. | BSD-2-Clause |
+| crates/backend/air/src/stack_coloring.rs | Source/JavaScriptCore/b3/air/AirStackColoring.h | Oven, Inc. | BSD-2-Clause |
+| crates/backend/air/src/tmp_boundary_rows.rs | Source/JavaScriptCore/b3/air/AirTmpBoundaryRows.h | Oven, Inc. | BSD-2-Clause |
+| crates/backend/air/src/tmp_map.rs | Source/JavaScriptCore/b3/air/AirTmpMap.h | Apple Inc. | BSD-2-Clause |
+| crates/backend/air/src/tmp_set.rs | Source/JavaScriptCore/b3/air/AirTmpSet.h | Apple Inc. | BSD-2-Clause |
+| crates/backend/air/src/tmp_width.rs | Source/JavaScriptCore/b3/air/AirTmpWidth.h, Source/JavaScriptCore/b3/air/AirTmpWidthInlines.h, Source/JavaScriptCore/b3/air/AirTmpWidth.cpp | Apple Inc. | BSD-2-Clause |
+| crates/backend/air/src/use_counts.rs | Source/JavaScriptCore/b3/air/AirUseCounts.h, Source/JavaScriptCore/b3/air/AirInstAnalyzer.h | Apple Inc. | BSD-2-Clause |
 
 ## BSD-2-Clause
 
