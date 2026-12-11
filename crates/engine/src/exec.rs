@@ -380,6 +380,7 @@ pub fn step_slow(vm: &mut Vm, f: &mut Frame, code: &crate::bytecode::FuncCode) -
             require_object_coercible(vm, &o)?;
             let key = vm.to_property_key(&k)?;
             let v = vm.get_v(&o, &key)?;
+            crate::strip::check_elem(vm, &key, &v)?;
             f.push(v);
         }
         Op::SetElem => {

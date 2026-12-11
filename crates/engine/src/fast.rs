@@ -367,7 +367,9 @@ pub unsafe extern "C" fn ov_f_getelem(vm: *mut Vm, base: *mut Value, exc: *mut V
     let r = (|| {
         crate::exec::require_object_coercible(vm, &o)?;
         let key = vm.to_property_key(&k)?;
-        vm.get_v(&o, &key)
+        let v = vm.get_v(&o, &key)?;
+        crate::strip::check_elem(vm, &key, &v)?;
+        Ok(v)
     })();
     done(r, base, exc)
 }

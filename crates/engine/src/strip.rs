@@ -96,3 +96,21 @@ pub fn removed_message(name: &str) -> Option<String> {
     let fam = removed_owner(name)?;
     Some(format!("{fam}.{name} was removed from this executable. Rebuild with --no-strip"))
 }
+
+#[inline]
+pub fn check_elem(vm: &mut Vm, key: &crate::property::PropKey, v: &crate::value::Value) -> crate::value::JsResult<()> {
+    if !v.is_undefined() || REMOVED_LEN.load(Ordering::Relaxed) == 0 {
+        return Ok(());
+    }
+    removed_elem(vm, key)
+}
+
+#[cold]
+fn removed_elem(vm: &mut Vm, key: &crate::property::PropKey) -> crate::value::JsResult<()> {
+    if let crate::property::PropKey::Str(s) = key {
+        if let Some(m) = removed_message(&s.to_rust()) {
+            return vm.type_error(&m);
+        }
+    }
+    Ok(())
+}
