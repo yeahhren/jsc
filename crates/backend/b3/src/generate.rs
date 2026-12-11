@@ -7,12 +7,16 @@ use overture_air::code::Code;
 use overture_air::generate::PipelineOptions;
 use overture_air::masm::MacroAssembler;
 
+thread_local! {
+    pub static DUMP_THIS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 pub fn generate_to_air(proc: &mut Procedure, code: &mut Code) -> bool {
     if !crate::phases::optimize(proc) {
         return false;
     }
     static DUMP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if *DUMP.get_or_init(|| std::env::var_os("OV_B3_DUMP").is_some()) {
+    if *DUMP.get_or_init(|| std::env::var_os("OV_B3_DUMP").is_some()) || DUMP_THIS.with(|d| d.get()) {
         eprintln!("{proc}");
     }
     let _scope = CurrentCodeScope::new(code);

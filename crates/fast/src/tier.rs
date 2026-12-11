@@ -266,8 +266,19 @@ fn build_b3(fc: &FuncCode, sites: &SiteAddrs, m: crate::b3emit::define::Mode, ow
     use crate::b3emit::define as b3;
     let osr = matches!(m, b3::Mode::Osr { .. });
     let wrapped = b3::Sites::Addrs(sites);
+    let mem0 = overture_engine::gc::malloc_peak_reset();
     let built = b3::define(Target::Jit, fc, Some(&wrapped), &[], m)?.ok_or_else(|| anyhow!("not definable"))?;
-    let code = b3::compile_jit(built)?;
+    let dump = std::env::var_os("OV_DUMP_FN").is_some_and(|w| w.to_string_lossy() == fc.name.to_string() || w.to_string_lossy() == format!("@{}", fc.span.0));
+    if dump {
+        let _ = std::fs::write(format!("ovops_{}.txt", fc.span.0), fc.ops.iter().enumerate().map(|(i, o)| format!("{i} {o:?}\n")).collect::<String>());
+    }
+    overture_b3::generate::DUMP_THIS.with(|d| d.set(dump));
+    let code = b3::compile_jit(built);
+    overture_b3::generate::DUMP_THIS.with(|d| d.set(false));
+    let code = code?;
+    if overture_air::timing::enabled() {
+        eprintln!("b3mem {} span={:?} ops={} osr={} code={} peak={}KB", fc.name.to_string(), fc.span, fc.ops.len(), osr, code.size, (overture_engine::gc::malloc_peak() - mem0) / 1024);
+    }
     if crate::pcmap::enabled() {
         let rows = code.rows.iter().map(|(off, pc)| overture_engine::stackmap::Row { off: *off, pc: *pc }).collect();
         overture_engine::stackmap::register_at(code.start, code.size, owner as *const FuncCode, fc as *const FuncCode, osr, overture_engine::stackmap::Table::Owned(rows));

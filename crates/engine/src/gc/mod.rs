@@ -27,7 +27,31 @@ pub fn on_engine() -> bool {
 
 #[inline(always)]
 fn count(d: isize) {
-    let _ = MALLOC.try_with(|m| m.set(m.get() + d));
+    let _ = MALLOC.try_with(|m| {
+        let v = m.get() + d;
+        m.set(v);
+        if d > 0 {
+            let _ = MALLOC_PEAK.try_with(|p| {
+                if v > p.get() {
+                    p.set(v)
+                }
+            });
+        }
+    });
+}
+
+thread_local! {
+    static MALLOC_PEAK: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
+}
+
+pub fn malloc_peak_reset() -> isize {
+    let cur = MALLOC.try_with(|m| m.get()).unwrap_or(0);
+    let _ = MALLOC_PEAK.try_with(|p| p.set(cur));
+    cur
+}
+
+pub fn malloc_peak() -> isize {
+    MALLOC_PEAK.try_with(|p| p.get()).unwrap_or(0)
 }
 
 extern "C" {

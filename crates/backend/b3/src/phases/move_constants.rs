@@ -39,6 +39,14 @@ pub fn is_valid_imm_form(value: i64) -> bool {
     (0..4096).contains(&value) || (value & 0xfff == 0 && (0..(4096 << 12)).contains(&value))
 }
 
+fn splits(value: &Value) -> bool {
+    match value.opcode() {
+        ConstDouble | ConstFloat | Const128 => true,
+        Const64 => !is_valid_imm_form(value.as_int()),
+        _ => false,
+    }
+}
+
 fn goes_in_table(value: &Value) -> bool {
     match value.opcode() {
         ConstDouble => value.as_double().to_bits() != 0,
@@ -85,9 +93,58 @@ impl<'a> MoveConstants<'a> {
             }
         }
 
+        let loops = proc.natural_loops();
+        let root = proc.block_ids().first().copied();
+        let hoist_target = |b: BlockId| -> BlockId {
+            let mut cur = b;
+            while loops.loop_depth(cur) > 0 {
+                match dominators.idom(cur) {
+                    Some(d) => cur = d,
+                    None => return root.unwrap_or(b),
+                }
+            }
+            cur
+        };
+        let mut split_owner: HashMap<(ValueKey, BlockId), ValueId> = HashMap::default();
+        let mut split_order: Vec<(ValueId, BlockId)> = Vec::new();
+
         for u in &ordered_uses {
             let child = proc.value(u.user).child(u.child_index);
             let key = proc.value(child).key().expect("constant has a key");
+            if splits(proc.value(child)) {
+                let target = hoist_target(u.block);
+                match split_owner.get(&(key, target)) {
+                    Some(&existing) => {
+                        proc.value_mut(u.user).set_child(u.child_index, existing);
+                        if loops.loop_depth(u.block) == 0 {
+                            loop {
+                                let owner = proc.value(existing).owner.unwrap();
+                                if dominators.dominates(owner, u.block) {
+                                    break;
+                                }
+                                proc.value_mut(existing).owner = dominators.idom(owner);
+                            }
+                        } else {
+                            proc.value_mut(existing).owner = Some(target);
+                        }
+                    }
+                    None => {
+                        let v = if value_for_constant.contains_key(&key) {
+                            let origin = proc.value(child).origin;
+                            let fresh = proc.materialize_key(&key, origin).expect("materializable constant");
+                            proc.value_mut(u.user).set_child(u.child_index, fresh);
+                            fresh
+                        } else {
+                            value_for_constant.insert(key, child);
+                            child
+                        };
+                        proc.value_mut(v).owner = Some(if loops.loop_depth(u.block) == 0 { u.block } else { target });
+                        split_owner.insert((key, target), v);
+                        split_order.push((v, target));
+                    }
+                }
+                continue;
+            }
             match value_for_constant.get(&key) {
                 None => {
                     value_for_constant.insert(key, child);
@@ -107,8 +164,9 @@ impl<'a> MoveConstants<'a> {
             }
         }
 
-        for key in &key_order {
-            let value = value_for_constant[key];
+        let mut hoisted: Vec<ValueId> = key_order.iter().map(|k| value_for_constant[k]).collect();
+        hoisted.extend(split_order.iter().map(|&(v, _)| v));
+        for value in hoisted {
             let mut block = proc.value(value).owner;
             while let Some(b) = block {
                 let owner = proc.value(value).owner.unwrap();

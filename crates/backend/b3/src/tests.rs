@@ -768,3 +768,76 @@ fn egraph_leaves_effectful_values_alone() {
     assert!(egraph(&mut proc));
     assert_eq!(proc.opcode(returned(&proc)), Load);
 }
+
+fn owners_of(proc: &Procedure, k: i64) -> Vec<BlockId> {
+    let mut out: Vec<BlockId> = proc.block_ids().into_iter().filter(|&b| proc.block(b).values.iter().any(|&v| proc.value(v).is_int64(k))).collect();
+    out.sort_by_key(|b| b.index());
+    out
+}
+
+#[test]
+fn wide_constants_are_materialized_per_branch() {
+    const K: i64 = 0x1234_5678_9abc;
+    let mut proc = Procedure::new();
+    let root = proc.add_block(1.0);
+    let left = proc.add_block(1.0);
+    let right = proc.add_block(1.0);
+    let arg = proc.append_argument_reg(root, O, Reg::gpr(0));
+    let k = proc.append_const64(root, O, K);
+    proc.append_branch(root, O, arg, left, right);
+    let a = proc.append_new(left, Add, O, &[arg, k]);
+    proc.append_return(left, O, Some(a));
+    let b = proc.append_new(right, Sub, O, &[arg, k]);
+    proc.append_return(right, O, Some(b));
+    proc.reset_reachability();
+    validate_result(&proc).unwrap();
+    crate::phases::move_constants::move_constants(&mut proc);
+    validate_result(&proc).unwrap();
+    assert_eq!(owners_of(&proc, K), vec![left, right]);
+}
+
+#[test]
+fn wide_constants_used_in_loops_are_hoisted_out_of_the_loop() {
+    const K: i64 = 0x7777_0000_1111;
+    let mut proc = Procedure::new();
+    let root = proc.add_block(1.0);
+    let header = proc.add_block(1.0);
+    let body = proc.add_block(1.0);
+    let exit = proc.add_block(1.0);
+    let arg = proc.append_argument_reg(root, O, Reg::gpr(0));
+    proc.append_jump(root, O, header);
+    let k = proc.append_const64(header, O, K);
+    let x = proc.append_new(header, Add, O, &[arg, k]);
+    proc.append_branch(header, O, x, body, exit);
+    let k2 = proc.append_const64(body, O, K);
+    let y = proc.append_new(body, BitXor, O, &[arg, k2]);
+    proc.append_store(body, Store, O, y, arg, 0);
+    proc.append_jump(body, O, header);
+    let k3 = proc.append_const64(exit, O, K);
+    proc.append_return(exit, O, Some(k3));
+    proc.reset_reachability();
+    validate_result(&proc).unwrap();
+    crate::phases::move_constants::move_constants(&mut proc);
+    validate_result(&proc).unwrap();
+    assert_eq!(owners_of(&proc, K), vec![root, exit]);
+}
+
+#[test]
+fn small_constants_keep_dominator_placement() {
+    let mut proc = Procedure::new();
+    let root = proc.add_block(1.0);
+    let left = proc.add_block(1.0);
+    let right = proc.add_block(1.0);
+    let arg = proc.append_argument_reg(root, O, Reg::gpr(0));
+    proc.append_branch(root, O, arg, left, right);
+    let k = proc.append_const64(left, O, 77);
+    let a = proc.append_new(left, Add, O, &[arg, k]);
+    proc.append_return(left, O, Some(a));
+    let k2 = proc.append_const64(right, O, 77);
+    let b = proc.append_new(right, Sub, O, &[arg, k2]);
+    proc.append_return(right, O, Some(b));
+    proc.reset_reachability();
+    crate::phases::move_constants::move_constants(&mut proc);
+    validate_result(&proc).unwrap();
+    assert_eq!(owners_of(&proc, 77), vec![root]);
+}

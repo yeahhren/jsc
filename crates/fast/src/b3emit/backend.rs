@@ -295,8 +295,7 @@ fn arm64_add_lo12(word: u32, target: u64) -> u32 {
 }
 
 fn opaque(proc: &mut Procedure, ins: &mut InsertionSet, index: usize, origin: overture_b3::Origin, addr: i64) -> ValueId {
-    let k = ins.insert_int_constant(proc, index, origin, BType::Int64, addr);
-    ins.insert(proc, index, Opcode::Opaque, origin, &[k])
+    ins.insert_int_constant(proc, index, origin, BType::Int64, addr)
 }
 
 pub struct Session {
@@ -387,7 +386,22 @@ impl Session {
     pub fn generate<M: AirMasm>(&mut self, masm: &mut M) -> Result<Option<FrameLabels>> {
         let n = self.proc.num_value_slots();
         let (mut code, marks) = self.prepare()?;
+        let rec = overture_b3::generate::DUMP_THIS.with(|d| d.get());
+        if rec {
+            overture_air::generate::ORIGIN_BYTES.with(|r| *r.borrow_mut() = Some(Vec::new()));
+        }
         overture_b3::generate::generate(&mut code, masm);
+        if rec {
+            let rows = overture_air::generate::ORIGIN_BYTES.with(|r| r.borrow_mut().take()).unwrap_or_default();
+            let mut by: std::collections::BTreeMap<u64, u64> = Default::default();
+            for (o, b) in rows {
+                let pc = if o == 0 { 0 } else { self.proc.value(overture_b3::ValueId((o - 1) as u32)).origin.0 };
+                *by.entry(pc).or_default() += b as u64;
+            }
+            for (pc, b) in by {
+                eprintln!("pcbytes {} {}", pc as i64 - 1, b);
+            }
+        }
         overture_air::timing::flush(if self.target == Target::Jit { "jit" } else { "obj" }, n);
         let fm = code.frame_marks();
         let pops: Vec<(Label, Option<Label>)> = fm.epilogues.clone();

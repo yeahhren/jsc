@@ -205,6 +205,10 @@ pub fn prepare_for_generation(code: &mut Code, options: &PipelineOptions) {
     }
 }
 
+thread_local! {
+    pub static ORIGIN_BYTES: std::cell::RefCell<Option<Vec<(usize, u32)>>> = const { std::cell::RefCell::new(None) };
+}
+
 pub fn generate_with_already_allocated_registers(code: &mut Code, jit: &mut dyn MacroAssembler) {
     code.set_last_phase_name("generate");
     let mut context = GenerationContext::new(code);
@@ -264,7 +268,14 @@ pub fn generate_with_already_allocated_registers(code: &mut Code, jit: &mut dyn 
         let size = block.size();
         for i in 0..size.saturating_sub(1) {
             context.index_in_block = i;
+            let rec = ORIGIN_BYTES.with(|r| r.borrow().is_some());
+            let before = if rec { jit.label_ignoring_watchpoints().offset } else { 0 };
             let jump = block.at(i).generate(jit, &mut context);
+            if rec {
+                let after = jit.label_ignoring_watchpoints().offset;
+                let o = block.at(i).origin.0;
+                ORIGIN_BYTES.with(|r| r.borrow_mut().as_mut().unwrap().push((o, after.saturating_sub(before))));
+            }
             debug_assert!(!jump.is_set());
             note_new_late_paths(&mut context);
         }

@@ -2132,7 +2132,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
             return;
         }
         let frame_slot = self.frame_slot(base);
-        self.call("ov_f_unwind", &[base, tot, exc, out]);
+        let _ = tot;
+        self.copy_val(out, exc);
+        self.store_tag(exc, 0);
         self.release_env();
         if self.num_arity.is_some() {
             let fl = self.b.ins().iconst(types::I8, 1);
