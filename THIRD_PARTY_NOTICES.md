@@ -11,6 +11,35 @@ Overture itself is licensed under MIT OR Apache-2.0. Code derived from LGPL-lice
 | crates/engine/src/shape.rs | Source/JavaScriptCore/runtime/Structure.cpp, Structure.h, StructureTransitionTable.h | Apple Inc. | BSD-2-Clause |
 | crates/fast/src/ssa/exit_profile.rs | Source/JavaScriptCore/bytecode/ExitKind.h, ExitKind.cpp, DFGExitProfile.h, DFGExitProfile.cpp | Apple Inc. | BSD-2-Clause |
 | crates/fast/src/ssa/reopt.rs | Source/JavaScriptCore/bytecode/CodeBlock.cpp, ExecutionCounter.cpp, dfg/DFGOSRExitCompilerCommon.cpp, dfg/DFGOperations.cpp | Apple Inc. | BSD-2-Clause |
+| crates/backend/air/build.rs, crates/backend/air/AirOpcode.opcodes | Source/JavaScriptCore/b3/air/opcode_generator.rb, Source/JavaScriptCore/b3/air/AirOpcode.opcodes | Apple Inc. | BSD-2-Clause |
+| crates/backend/air/src/masm.rs | Source/JavaScriptCore/assembler/MacroAssembler.h, Source/JavaScriptCore/assembler/AbstractMacroAssembler.h | Apple Inc. | BSD-2-Clause |
+| crates/backend/air/src/width.rs | Source/JavaScriptCore/b3/B3Bank.h, Source/JavaScriptCore/b3/B3Width.h | Apple Inc. | BSD-2-Clause |
+| crates/backend/air/src/reg.rs | Source/JavaScriptCore/jit/Reg.h, Source/JavaScriptCore/jit/RegisterSet.h, Source/JavaScriptCore/jit/GPRInfo.h, Source/JavaScriptCore/jit/FPRInfo.h, Source/JavaScriptCore/jit/RegisterAtOffsetList.h | Apple Inc. | BSD-2-Clause |
+| crates/backend/air/src/arg.rs | Source/JavaScriptCore/b3/air/AirArg.h, Source/JavaScriptCore/b3/air/AirArg.cpp, Source/JavaScriptCore/b3/air/AirArgInlines.h | Apple Inc. | BSD-2-Clause |
+| crates/backend/air/src/tmp.rs | Source/JavaScriptCore/b3/air/AirTmp.h, Source/JavaScriptCore/b3/air/AirTmpInlines.h | Apple Inc. | BSD-2-Clause |
+| crates/backend/air/src/inst.rs, crates/backend/air/src/opcode.rs | Source/JavaScriptCore/b3/air/AirInst.h, Source/JavaScriptCore/b3/air/AirInst.cpp, Source/JavaScriptCore/b3/air/AirInstInlines.h, Source/JavaScriptCore/b3/air/AirKind.h, Source/JavaScriptCore/b3/air/AirFormTable.h | Apple Inc. | BSD-2-Clause |
+| crates/backend/air/src/basic_block.rs | Source/JavaScriptCore/b3/air/AirBasicBlock.h | Apple Inc. | BSD-2-Clause |
+| crates/backend/air/src/code.rs | Source/JavaScriptCore/b3/air/AirCode.h, Source/JavaScriptCore/b3/air/AirCode.cpp | Apple Inc. | BSD-2-Clause |
+| crates/backend/air/src/stack_slot.rs | Source/JavaScriptCore/b3/air/AirStackSlot.h | Apple Inc. | BSD-2-Clause |
+| crates/backend/air/src/special.rs | Source/JavaScriptCore/b3/air/AirSpecial.h, Source/JavaScriptCore/b3/air/AirSpecial.cpp | Apple Inc. | BSD-2-Clause |
+| crates/backend/air/src/ccall_special.rs | Source/JavaScriptCore/b3/air/AirCCallSpecial.h, Source/JavaScriptCore/b3/air/AirCCallSpecial.cpp | Apple Inc. | BSD-2-Clause |
+| crates/backend/air/src/custom.rs | Source/JavaScriptCore/b3/air/AirCustom.h, Source/JavaScriptCore/b3/air/AirCustom.cpp | Apple Inc. | BSD-2-Clause |
+| crates/backend/air/src/generation_context.rs | Source/JavaScriptCore/b3/air/AirGenerationContext.h | Apple Inc. | BSD-2-Clause |
+| crates/backend/air/src/insertion_set.rs | Source/JavaScriptCore/b3/air/AirInsertionSet.h, Source/JavaScriptCore/b3/air/AirInsertionSet.cpp, Source/JavaScriptCore/b3/air/AirBlockInsertionSet.cpp | Apple Inc. | BSD-2-Clause |
+| crates/backend/air/src/liveness.rs | Source/JavaScriptCore/b3/air/AirLivenessAdapter.h, Source/JavaScriptCore/b3/air/AirLiveness.h | Apple Inc. | BSD-2-Clause |
+| crates/backend/air/src/reg_liveness.rs | Source/JavaScriptCore/b3/air/AirRegLiveness.h, Source/JavaScriptCore/b3/air/AirRegLiveness.cpp | Apple Inc. | BSD-2-Clause |
+| crates/backend/air/src/validate.rs | Source/JavaScriptCore/b3/air/AirValidate.cpp | Apple Inc. | BSD-2-Clause |
+| crates/backend/air/src/simplify_cfg.rs | Source/JavaScriptCore/b3/air/AirSimplifyCFG.cpp | Apple Inc. | BSD-2-Clause |
+| crates/backend/air/src/eliminate_dead_code.rs | Source/JavaScriptCore/b3/air/AirEliminateDeadCode.cpp | Apple Inc. | BSD-2-Clause |
+| crates/backend/air/src/fix_partial_register_stalls.rs | Source/JavaScriptCore/b3/air/AirFixPartialRegisterStalls.cpp | Apple Inc. | BSD-2-Clause |
+| crates/backend/air/src/pad_interference.rs | Source/JavaScriptCore/b3/air/AirPadInterference.cpp | Apple Inc. | BSD-2-Clause |
+| crates/backend/air/src/report_used_registers.rs | Source/JavaScriptCore/b3/air/AirReportUsedRegisters.cpp | Apple Inc. | BSD-2-Clause |
+| crates/backend/air/src/lower_entry_switch.rs | Source/JavaScriptCore/b3/air/AirLowerEntrySwitch.cpp | Apple Inc. | BSD-2-Clause |
+| crates/backend/air/src/stack_allocation.rs | Source/JavaScriptCore/b3/air/AirStackAllocation.cpp | Apple Inc. | BSD-2-Clause |
+| crates/backend/air/src/allocate_stack_by_graph_coloring.rs | Source/JavaScriptCore/b3/air/AirAllocateStackByGraphColoring.cpp | Apple Inc. | BSD-2-Clause |
+| crates/backend/air/src/lower_stack_args.rs | Source/JavaScriptCore/b3/air/AirLowerStackArgs.cpp | Apple Inc. | BSD-2-Clause |
+| crates/backend/air/src/optimize_block_order.rs | Source/JavaScriptCore/b3/air/AirOptimizeBlockOrder.cpp | Apple Inc. | BSD-2-Clause |
+| crates/backend/air/src/generate.rs | Source/JavaScriptCore/b3/air/AirGenerate.cpp | Apple Inc. | BSD-2-Clause |
 
 ## BSD-2-Clause
 
