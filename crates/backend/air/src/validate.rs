@@ -86,7 +86,7 @@ impl Validater<'_> {
                         validate!(self, inst.args[2].is_imm(), "At {inst:?}");
                         validate!(self, inst.args[2].as_trusted_imm32().0 < 32, "At {inst:?}");
                     }
-                    Opcode::EnterFrame | Opcode::LeaveFrame => validate!(self, code.policy().emits_frame, "At {inst:?}"),
+                    Opcode::EnterFrame | Opcode::LeaveFrame => validate!(self, code.policy().frame.emits_frame, "At {inst:?}"),
                     _ => {}
                 }
             }
