@@ -74,6 +74,7 @@ pub fn literal_width(code: &FuncCode, plan: &Plan, pc: usize) -> usize {
 
 pub const REACHED: u32 = 1 << 31;
 pub const INT_DENY: u32 = 1 << 30;
+pub const POLY_MISS: u32 = 1 << 29;
 
 fn live_in(code: &FuncCode, plan: &Plan) -> Vec<Vec<u64>> {
     let n = code.ops.len();
@@ -542,10 +543,13 @@ impl<'a> Builder<'a> {
             if site != 0 {
                 let c = self.sites.fb.prop(site as usize);
                 eprintln!(
-                    "snap pc={pc} site={site:#x} shape={:#x} kind={} idx={} inline={}",
-                    c.shape, c.kind, c.idx, self.inline_props
+                    "snap pc={pc} site={site:#x} shape={:#x} kind={} idx={} inline={} poly={:#x} ents={:?}",
+                    c.shape, c.kind, c.idx, self.inline_props, c.poly, self.sites.fb.poly(site as usize)
                 );
             }
+        }
+        if self.polymorphic(site) {
+            return false;
         }
         let Some(s) = snap(&self.sites.fb, site) else { return false };
         if s.kind != overture_engine::fast_ic::KIND_OWN_READ && s.kind != overture_engine::fast_ic::KIND_PROTO_READ {
@@ -575,6 +579,9 @@ impl<'a> Builder<'a> {
         if !self.inline_props || self.g.length_idx == Some(idx) {
             return false;
         }
+        if self.polymorphic(site) {
+            return false;
+        }
         let Some(s) = snap(&self.sites.fb, site) else { return false };
         if s.kind != overture_engine::fast_ic::KIND_OWN_WRITE {
             return false;
@@ -598,6 +605,37 @@ impl<'a> Builder<'a> {
         self.stack.pop();
         self.stack.push(v);
         true
+    }
+
+    fn math_intrinsic(&self, argc: u32) -> Option<(i64, u64)> {
+        if !overture_base::options().opt_tni || !(argc == 1 || argc == 2) {
+            return None;
+        }
+        let f = self.peek(argc as usize + 1).node();
+        let fpc = self.g.nodes[f.idx()].pc as usize;
+        let ops = &self.code.ops;
+        let (Some(Op::GetProp(s)), Some(Op::Dup)) = (ops.get(fpc), fpc.checked_sub(1).and_then(|q| ops.get(q))) else { return None };
+        let Some(Op::GetGlobal(g)) = fpc.checked_sub(2).and_then(|q| ops.get(q)) else { return None };
+        if self.code.strs.get(*g as usize)?.units().as_ref() != "Math".encode_utf16().collect::<Vec<u16>>().as_slice() {
+            return None;
+        }
+        let name = self.code.strs.get(*s as usize)?.units().to_vec();
+        let mut found = None;
+        for id in overture_engine::tni::candidates(&name, argc) {
+            if overture_engine::tni::decl(id).holder != overture_engine::tni::Holder::Math {
+                continue;
+            }
+            if let Some((k, w)) = overture_engine::tni::intrinsic(id) {
+                found = Some((k as i64, w));
+            }
+        }
+        let (id, w) = found?;
+        let ok = if argc == 1 { matches!(id, 1..=5 | 8..=12 | 16 | 17 | 40..=55) } else { matches!(id, 6 | 7 | 13..=15 | 60) };
+        (ok && w != 0).then_some((id, w))
+    }
+
+    fn polymorphic(&self, site: u64) -> bool {
+        site != 0 && crate::ssa::lower::poly::shape_count(self.sites.fb.peek_prop(site as usize), self.sites.fb.poly(site as usize)) > 1
     }
 
     fn unreached(&self, pc: usize, site: u64) -> bool {
@@ -1131,9 +1169,12 @@ impl<'a> Builder<'a> {
                     }
                 }
                 if self.inline_props {
-                    if let Some(id) = crate::ssa::lower::intr_known(&self.sites.fb, *argc, site) {
-                        let nobj = self.sites.fb.call(site as usize).nobj as u64;
-                        if nobj != 0 {
+                    let known = crate::ssa::lower::intr_known(&self.sites.fb, *argc, site)
+                        .map(|id| (id, self.sites.fb.call(site as usize).nobj as u64))
+                        .filter(|(_, n)| *n != 0)
+                        .or_else(|| self.math_intrinsic(*argc));
+                    if let Some((id, nobj)) = known {
+                        {
                             let f = self.peek(*argc as usize + 1);
                             self.emit(pc, Kind::CheckCallee(nobj), vec![f]);
                             let mut xs = Vec::new();

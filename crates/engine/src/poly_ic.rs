@@ -576,6 +576,16 @@ pub unsafe fn forget_saved(c: &PropCache, id: usize) {
     }
 }
 
+pub unsafe fn site_ents(poly: usize) -> Option<(bool, Vec<(usize, Ent)>)> {
+    if poly == 0 {
+        return None;
+    }
+    let t = &*(poly as *const Site);
+    let base = poly + SITE_ENTS as usize;
+    let ents = (0..t.n.min(POLY)).map(|i| (base + i * ENT_SIZE as usize, t.ents[i])).collect();
+    Some((t.mega, ents))
+}
+
 pub unsafe fn mono_view(c: &PropCache) -> PropCache {
     if c.kind == 0 && c.poly != 0 {
         let t = &*(c.poly as *const Site);

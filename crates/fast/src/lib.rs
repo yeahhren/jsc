@@ -411,6 +411,39 @@ pub struct IcSnap {
     pub poly: usize,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct PolyEnt {
+    pub addr: usize,
+    pub shape: usize,
+    pub to: usize,
+    pub idx: u32,
+    pub kind: u8,
+    pub depth: u8,
+    pub p1: usize,
+    pub holder: usize,
+    pub armed: bool,
+}
+
+#[derive(Clone, Default, PartialEq, Eq, Debug)]
+pub struct PolySnap {
+    pub mega: bool,
+    pub ents: Vec<PolyEnt>,
+}
+
+impl PolySnap {
+    pub unsafe fn read(poly: usize) -> Option<Self> {
+        let (mega, ents) = overture_engine::poly_ic::site_ents(poly)?;
+        let ents = ents
+            .into_iter()
+            .map(|(addr, e)| PolyEnt { addr, shape: e.shape, to: e.to, idx: e.idx, kind: e.kind, depth: e.depth, p1: e.p1, holder: e.holder, armed: e.set != 0 })
+            .collect::<Vec<_>>();
+        if ents.is_empty() {
+            return None;
+        }
+        Some(PolySnap { mega, ents })
+    }
+}
+
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub struct CallSnap {
     pub obj: usize,
@@ -471,14 +504,18 @@ pub struct Feedback {
     pub props: HashMap<usize, IcSnap>,
     pub calls: HashMap<usize, CallSnap>,
     pub globals: HashMap<usize, GlobalSnap>,
+    pub polys: HashMap<usize, PolySnap>,
     pub prof: Vec<u8>,
     used: std::sync::Mutex<Vec<(u8, usize)>>,
 }
 
 impl Feedback {
     pub unsafe fn capture(calls: &[usize], globals: &[usize], props: &[usize], prof: Vec<u8>) -> Self {
+        let props: HashMap<usize, IcSnap> = props.iter().map(|a| (*a, IcSnap::read(*a))).collect();
+        let polys = props.iter().filter_map(|(a, s)| PolySnap::read(s.poly).map(|p| (*a, p))).collect();
         Feedback {
-            props: props.iter().map(|a| (*a, IcSnap::read(*a))).collect(),
+            props,
+            polys,
             calls: calls.iter().map(|a| (*a, CallSnap::read(*a))).collect(),
             globals: globals.iter().map(|a| (*a, GlobalSnap::read(*a))).collect(),
             prof,
@@ -501,6 +538,10 @@ impl Feedback {
 
     pub fn peek_prop(&self, a: usize) -> Option<IcSnap> {
         self.props.get(&a).copied()
+    }
+
+    pub fn poly(&self, a: usize) -> Option<&PolySnap> {
+        self.polys.get(&a)
     }
 
     pub fn peek_call(&self, a: usize) -> Option<CallSnap> {

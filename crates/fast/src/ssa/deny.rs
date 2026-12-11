@@ -25,7 +25,8 @@ pub extern "C" fn ov_ssa_deny(owner: u64, pc: u32, osr: u32) {
     {
         let mut g = DENY.lock().unwrap_or_else(|e| e.into_inner());
         let e = g.get_or_insert_with(HashMap::new).entry(owner as usize).or_default();
-        if !e.pcs.insert(pc) {
+        let poly = pc & crate::ssa::build::POLY_MISS != 0;
+        if !e.pcs.insert(pc) && !poly {
             return;
         }
         if pc & crate::ssa::build::REACHED == 0 {

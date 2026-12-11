@@ -19,6 +19,8 @@ use overture_engine::value::{
 };
 use std::collections::HashMap;
 
+pub mod poly;
+
 const T: MemFlagsData = MemFlagsData::trusted();
 
 pub fn intr_known(fb: &crate::Feedback, argc: u32, site: u64) -> Option<i64> {
@@ -496,6 +498,29 @@ impl<'a, 'b> Lower<'a, 'b> {
         let l = self.layout.unwrap();
         if self.g.length_idx == Some(idx) {
             return self.inline_length(n, idx, site, a);
+        }
+        if self.poly_site(site) {
+            let arms = self.poly_get_arms(site);
+            let join = self.b.create_block();
+            self.b.append_block_param(join, types::I64);
+            let slow = self.b.create_block();
+            self.b.set_cold_block(slow);
+            self.poly_read(&l, a, &arms, slow, join, site);
+            self.b.switch_to_block(slow);
+            self.poly_miss(n);
+            let d = self.w(0);
+            self.st(a, d, 0);
+            let e = self.exc_addr();
+            let ic = self.i32c(idx as i64);
+            let (vm, ctx) = (self.vm, self.ctx);
+            let cache = self.i64c(site as i64);
+            let st = self.call("ov_f_getprop_ic", &[vm, ctx, ic, d, e, cache]).unwrap();
+            self.check(st, n, Some((0, 1)));
+            let d = self.w(0);
+            let r = self.ld(d, 0);
+            self.b.ins().jump(join, &[r.into()]);
+            self.b.switch_to_block(join);
+            return self.b.block_params(join)[0];
         }
         if let Some(c) = self.snap(site).filter(|c| c.kind == KIND_OWN_READ || c.kind == KIND_PROTO_READ) {
             let join = self.b.create_block();
@@ -1106,7 +1131,11 @@ impl<'a, 'b> Lower<'a, 'b> {
         let slow = self.b.create_block();
         self.b.set_cold_block(slow);
         let cache = self.i64c(site as i64);
-        let (o, slot) = match self.snap(site).filter(|c| c.kind == KIND_OWN_WRITE) {
+        let poly = self.poly_site(site);
+        let arms = if poly { self.poly_set_arms(site) } else { Vec::new() };
+        let mono = self.snap(site).filter(|c| c.kind == KIND_OWN_WRITE);
+        let (o, slot) = match mono {
+            _ if poly => self.poly_set_slot(&l, a, &arms, slow, site),
             Some(c) => {
                 let o = self.snap_guard(&l, a, c.shape, slow, false);
                 (o, self.snap_slot(&l, o, c.idx))
@@ -1120,13 +1149,15 @@ impl<'a, 'b> Lower<'a, 'b> {
             }
         };
         let old = self.b.ins().load(types::I64, self.heap, slot, 0);
-        let isacc = self.tag_is(old, T_ACC);
-        let data = self.b.create_block();
-        self.b.ins().brif(isacc, slow, &[], data, &[]);
-        self.b.switch_to_block(data);
-        let fl = self.b.ins().load(types::I8, self.heap, slot, l.prop_flags as i32);
-        let wr = self.b.ins().band_imm(fl, WRITABLE as i64);
-        self.brto(wr, slow);
+        if !poly {
+            let isacc = self.tag_is(old, T_ACC);
+            let data = self.b.create_block();
+            self.b.ins().brif(isacc, slow, &[], data, &[]);
+            self.b.switch_to_block(data);
+            let fl = self.b.ins().load(types::I8, self.heap, slot, l.prop_flags as i32);
+            let wr = self.b.ins().band_imm(fl, WRITABLE as i64);
+            self.brto(wr, slow);
+        }
         self.release(old);
         let plain = SpecType(SpecType::NUMBER.0 | SpecType::BOOL.0 | SpecType::OTHER.0);
         if !(vty.within(plain) && !vty.is_none()) {
@@ -1145,6 +1176,9 @@ impl<'a, 'b> Lower<'a, 'b> {
         self.retain(v);
         self.b.ins().jump(join, &[v.into()]);
         self.b.switch_to_block(slow);
+        if poly {
+            self.poly_miss(n);
+        }
         let (d0, d1) = (self.w(0), self.w(1));
         self.st(a, d0, 0);
         self.st(v, d1, 0);
@@ -2209,6 +2243,10 @@ impl<'a, 'b> Lower<'a, 'b> {
                 let (a, v) = (self.val(node.kids[0]), self.val(node.kids[1]));
                 let vty = self.g.ty(node.kids[1].node());
                 Some(self.inline_setprop(n, *idx, *site, a, v, vty))
+            }
+            Kind::HasProp { idx, site } if self.layout.is_some() && *site != 0 => {
+                let a = self.val(node.kids[0]);
+                Some(self.inline_hasprop(n, *idx, *site, a))
             }
             Kind::HasProp { idx, site } => {
                 self.put(&node.kids, 0);
