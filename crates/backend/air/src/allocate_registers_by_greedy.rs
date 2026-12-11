@@ -1948,6 +1948,7 @@ mod greedy {
                 gp_indices_end: 0,
                 number_of_linear_indices: 0,
                 small_constant_defs: Vec::new(),
+                remat_defs: HashMap::new(),
                 block_ends: Vec::new(),
                 exposed_uses: Vec::new(),
                 defs_in_blocks: Vec::new(),
@@ -2115,6 +2116,11 @@ mod greedy {
                                 }
                             }
                         }
+                        Opcode::Lea32 | Opcode::Lea64 | Opcode::Patch => {
+                            if let Some(tmp) = self.rematerializable_def(&inst) {
+                                all_mention_traits = self.record_rematerializable_def(&inst, tmp);
+                            }
+                        }
                         Opcode::MoveConditionally32
                         | Opcode::MoveConditionally64
                         | Opcode::MoveConditionallyTest32
@@ -2220,7 +2226,11 @@ mod greedy {
             if is_gp_move != tmp.is_gp() {
                 return traits;
             }
+            let has_rematerializable_def = self.remat_defs.contains_key(&index);
             let def_kinds = &mut self.use_counts.def_kinds[index as usize];
+            if has_rematerializable_def {
+                *def_kinds |= TmpCounts::HAS_OTHER_DEF;
+            }
             if *def_kinds & TmpCounts::HAS_CONST_DEF != 0 {
                 *def_kinds |= TmpCounts::HAS_OTHER_DEF;
                 return traits | Mentions::IS_DEF_BY_CONSTANT;
@@ -2869,7 +2879,76 @@ mod greedy {
         }
 
         fn is_const_def(&self, tmp: Tmp) -> bool {
-            self.use_counts.is_const_def(tmp.bank(), tmp.absolute_index())
+            self.use_counts.is_const_def(tmp.bank(), tmp.absolute_index()) || self.remat_def(tmp).is_some()
+        }
+
+        fn remat_def(&self, tmp: Tmp) -> Option<&Inst> {
+            if self.remat_defs.is_empty() || tmp.is_reg() || tmp.absolute_index() >= self.use_counts.absolute_index_ends[tmp.bank() as usize] {
+                return None;
+            }
+            let index = self.linear_index(tmp);
+            if self.use_counts.def_kinds[index as usize] != 0 {
+                return None;
+            }
+            self.remat_defs.get(&index)
+        }
+
+        fn may_rematerialize_frame_addresses(&self) -> bool {
+            let frame = &self.code.policy().frame;
+            !(frame.emits_frame && frame.shrink_wraps)
+        }
+
+        fn rematerializable_def(&self, inst: &Inst) -> Option<Tmp> {
+            if inst.args.len() != 2 || !inst.args[1].is_tmp() || inst.args[1].is_reg() {
+                return None;
+            }
+            let address = &inst.args[0];
+            let is_cheap = match inst.kind.opcode {
+                Opcode::Lea32 | Opcode::Lea64 => {
+                    if address.is_stack() {
+                        !address.stack_slot_is_spill() && self.may_rematerialize_frame_addresses()
+                    } else if address.is_addr() && address.base().is_reg() {
+                        let base = address.base().reg();
+                        let is_frame_register = base == Reg::from(crate::reg::FRAME_POINTER_REGISTER) || base == Reg::from(crate::reg::STACK_POINTER_REGISTER);
+                        self.code.is_pinned(base) && (!is_frame_register || self.may_rematerialize_frame_addresses())
+                    } else {
+                        false
+                    }
+                }
+                Opcode::Patch => {
+                    inst.origin.is_set()
+                        && !inst.kind.effects
+                        && self.code.proc().is_rematerializable_patch(inst.origin)
+                        && inst.extra_clobbered_regs().is_empty()
+                        && inst.extra_early_clobbered_regs().is_empty()
+                }
+                _ => false,
+            };
+            if is_cheap {
+                Some(inst.args[1].tmp())
+            } else {
+                None
+            }
+        }
+
+        fn record_rematerializable_def(&mut self, inst: &Inst, tmp: Tmp) -> u32 {
+            let index = self.linear_index(tmp);
+            let def_kinds = &mut self.use_counts.def_kinds[index as usize];
+            if *def_kinds != 0 || self.remat_defs.contains_key(&index) {
+                *def_kinds |= TmpCounts::HAS_OTHER_DEF;
+                return Mentions::IS_DEF_BY_CONSTANT;
+            }
+            self.remat_defs.insert(index, inst.clone());
+            Mentions::IS_DEF_BY_CONSTANT
+        }
+
+        fn rematerialize_at(&self, tmp: Tmp, into: Tmp, origin: crate::inst::Origin) -> Option<Inst> {
+            let mut inst = self.remat_def(tmp)?.clone();
+            inst.args[1] = Arg::tmp_arg(into);
+            if inst.kind.opcode != Opcode::Patch {
+                inst.origin = origin;
+            }
+            Some(inst)
         }
 
         fn assigned_reg(&self, tmp: Tmp) -> Reg {
@@ -4532,7 +4611,7 @@ mod greedy {
             for tmp in self.for_each_tmp_of_bank(bank) {
                 let index = tmp.absolute_index();
                 let mut use_def_cost = UseDefCost::new(self.use_counts.num_warm_uses_and_defs(bank, index));
-                if self.use_counts.is_const_def(bank, index) {
+                if self.is_const_def(tmp) {
                     use_def_cost *= 0.1;
                 }
                 self.map[tmp].use_def_cost = use_def_cost;
@@ -7485,8 +7564,8 @@ mod greedy {
                     }
                     let tmp_index = arg.tmp().absolute_index();
                     debug_assert!(!is_cold_use(role) || self.map[arg.tmp()].has_cold_use);
-                    if !is_cold_use(role) && self.use_counts.is_const_def(bank, tmp_index) {
-                        if bank == GP {
+                    if !is_cold_use(role) && self.is_const_def(arg.tmp()) {
+                        if bank == GP && self.use_counts.is_const_def(bank, tmp_index) {
                             let value = self.use_counts.gp_constant(tmp_index);
                             let old_arg = inst.args[arg_index];
                             inst.args[arg_index] = if Arg::is_valid_imm_form(value) { Arg::imm(value) } else { Arg::big_imm(value) };
@@ -7567,6 +7646,8 @@ mod greedy {
                         let mv = self.move_opcode(original_tmp);
                         let tmp_index = original_tmp.absolute_index();
                         let can_rematerialize_constant = self.use_counts.is_const_def(bank, tmp_index);
+                        let can_rematerialize_inst = !can_rematerialize_constant && self.remat_def(original_tmp).is_some();
+                        let can_rematerialize_constant = can_rematerialize_constant || can_rematerialize_inst;
                         let can_kill_def = can_rematerialize_constant && !self.map[original_tmp].has_cold_use;
                         let mut tmp = original_tmp;
                         if is_any_use(role) || (!can_kill_def && is_any_def(role)) {
@@ -7584,7 +7665,12 @@ mod greedy {
                         let origin = inst.origin;
                         if is_any_use(role) {
                             let rematerialized = can_rematerialize_constant && {
-                                if bank == GP {
+                                if can_rematerialize_inst {
+                                    let remat = self.rematerialize_at(original_tmp, tmp, origin).unwrap();
+                                    self.insert_inst(block, inst_index, InsertionPhase::SpillMoveFrom as u32, remat);
+                                    self.stats[bank as usize].counters.num_rematerialize_inst += 1;
+                                    true
+                                } else if bank == GP {
                                     let value = self.use_counts.gp_constant(tmp_index);
                                     let imm = if Arg::is_valid_imm_form(value) && is_valid_form_static(features, Opcode::Move, &[ArgKind::Imm, ArgKind::Tmp]) {
                                         Arg::imm(value)
@@ -8025,6 +8111,7 @@ mod greedy {
         gp_indices_end: u32,
         number_of_linear_indices: u32,
         small_constant_defs: Vec<SmallConstantDef>,
+        remat_defs: HashMap<u32, Inst>,
         block_ends: Vec<BlockEnds>,
         exposed_uses: Vec<u32>,
         defs_in_blocks: Vec<u32>,

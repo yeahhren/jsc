@@ -1,4 +1,4 @@
-// Ported from JavaScriptCore jit/Reg.h, jit/RegisterSet.h, jit/GPRInfo.h, jit/FPRInfo.h and jit/RegisterAtOffsetList.h, BSD-2-Clause, Copyright Apple Inc.
+// Ported from JavaScriptCore jit/Reg.h, jit/RegisterSet.h, jit/GPRInfo.h, jit/FPRInfo.h and jit/RegisterAtOffsetList.h, BSD-2-Clause, Copyright Apple Inc. ARM64 register table from assembler/ARM64Registers.h, BSD-2-Clause, Copyright Metrological Group B.V. and Igalia S.L.
 
 use crate::width::{conservative_width, Bank, Width, FP, GP};
 

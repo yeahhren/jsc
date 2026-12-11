@@ -6,7 +6,7 @@ use crate::cfg::blocks_in_post_order;
 use crate::code::Code;
 use crate::inst::Inst;
 use crate::opcode::{is_valid_form_static, Opcode};
-use crate::reg::Reg;
+use crate::reg::{Reg, FRAME_POINTER_REGISTER, STACK_POINTER_REGISTER};
 use crate::tmp::Tmp;
 use crate::width::{Bank, Width};
 use std::cmp::Ordering;
@@ -44,11 +44,31 @@ impl SlotConst {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct FrameAddress {
+    opcode: Opcode,
+    address: Arg,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct SlotAddr {
+    slot: u32,
+    address: FrameAddress,
+}
+
+impl SlotAddr {
+    fn less(&self, other: &SlotAddr) -> bool {
+        self.slot < other.slot
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 enum Alias {
     RegConst(Reg, i64),
     RegSlot(RegSlot),
     SlotConst(SlotConst),
+    RegAddr(Reg, FrameAddress),
+    SlotAddr(SlotAddr),
 }
 
 fn reg_bit(reg: Reg) -> u64 {
@@ -59,11 +79,12 @@ fn reg_bit(reg: Reg) -> u64 {
 struct AliasLists {
     slot_const: Vec<SlotConst>,
     reg_slot: Vec<RegSlot>,
+    slot_addr: Vec<SlotAddr>,
 }
 
 impl AliasLists {
     fn is_empty(&self) -> bool {
-        self.slot_const.is_empty() && self.reg_slot.is_empty()
+        self.slot_const.is_empty() && self.reg_slot.is_empty() && self.slot_addr.is_empty()
     }
 
     fn regs(&self) -> u64 {
@@ -72,6 +93,7 @@ impl AliasLists {
 
     fn clobber_slot(&mut self, slot: u32) -> bool {
         self.slot_const.retain(|alias| alias.slot != slot);
+        self.slot_addr.retain(|alias| alias.slot != slot);
         let before = self.reg_slot.len();
         self.reg_slot.retain(|alias| alias.slot != slot);
         before != self.reg_slot.len()
@@ -84,6 +106,7 @@ impl AliasLists {
     fn sort(&mut self) {
         self.slot_const.sort_by(|a, b| if a.less(b) { Ordering::Less } else if b.less(a) { Ordering::Greater } else { Ordering::Equal });
         self.reg_slot.sort_by(|a, b| if a.less(b) { Ordering::Less } else if b.less(a) { Ordering::Greater } else { Ordering::Equal });
+        self.slot_addr.sort_by_key(|alias| alias.slot);
     }
 
     fn filter_vector_against<T: Copy>(own: &mut Vec<T>, other: &[T], less: impl Fn(&T, &T) -> bool, mut f: impl FnMut(&mut T, &T) -> bool) -> bool {
@@ -104,6 +127,7 @@ impl AliasLists {
     fn merge(&mut self, other: &AliasLists) -> bool {
         let mut changed = false;
         changed |= Self::filter_vector_against(&mut self.slot_const, &other.slot_const, |a, b| a.less(b), |a, b| *a == *b);
+        changed |= Self::filter_vector_against(&mut self.slot_addr, &other.slot_addr, |a, b| a.less(b), |a, b| *a == *b);
         let mut mode_changed = false;
         changed |= Self::filter_vector_against(&mut self.reg_slot, &other.reg_slot, |a, b| a.less(b), |alias, other_alias| {
             if alias.reg != other_alias.reg || alias.slot != other_alias.slot {
@@ -380,6 +404,21 @@ impl SlotAliases {
         self.is_empty = false;
     }
 
+    fn add_slot_addr(&mut self, alias: SlotAddr) {
+        let lists = self.own_lists_of(alias.slot, None);
+        lists.slot_addr.retain(|other| other.slot != alias.slot);
+        lists.slot_addr.push(alias);
+        self.is_empty = false;
+    }
+
+    fn contains_slot_addr(&self, alias: &SlotAddr) -> bool {
+        self.lists_of(alias.slot).is_some_and(|lists| lists.slot_addr.contains(alias))
+    }
+
+    fn get_slot_addr(&self, slot: u32) -> Option<SlotAddr> {
+        self.lists_of(slot).and_then(|lists| lists.slot_addr.iter().find(|alias| alias.slot == slot).copied())
+    }
+
     fn contains_reg_slot(&self, alias: &RegSlot) -> bool {
         if !self.has_alias_of(alias.reg) {
             return false;
@@ -426,7 +465,7 @@ impl SlotAliases {
         let Some(lists) = self.lists_of(slot) else {
             return;
         };
-        if !lists.reg_slot.iter().any(|alias| alias.slot == slot) && !lists.slot_const.iter().any(|alias| alias.slot == slot) {
+        if !lists.reg_slot.iter().any(|alias| alias.slot == slot) && !lists.slot_const.iter().any(|alias| alias.slot == slot) && !lists.slot_addr.iter().any(|alias| alias.slot == slot) {
             return;
         }
         clobber_slot_in(&mut self.root, self.levels, slot);
@@ -512,12 +551,14 @@ impl SlotAliases {
 struct State {
     const_regs: u64,
     constants: [i64; 64],
+    addr_regs: u64,
+    addresses: [Option<FrameAddress>; 64],
     slot_aliases: SlotAliases,
 }
 
 impl State {
     fn new(levels: u32) -> Self {
-        State { const_regs: 0, constants: [0; 64], slot_aliases: SlotAliases::new(levels) }
+        State { const_regs: 0, constants: [0; 64], addr_regs: 0, addresses: [None; 64], slot_aliases: SlotAliases::new(levels) }
     }
 
     fn clone_state(&self) -> Self {
@@ -542,10 +583,14 @@ impl State {
         if other.const_regs != 0 {
             self.constants = other.constants;
         }
+        self.addr_regs = other.addr_regs;
+        if other.addr_regs != 0 {
+            self.addresses = other.addresses;
+        }
     }
 
     fn is_empty(&self) -> bool {
-        self.const_regs == 0 && self.slot_aliases.is_empty()
+        self.const_regs == 0 && self.addr_regs == 0 && self.slot_aliases.is_empty()
     }
 
     fn has_no_slot_alias(&self) -> bool {
@@ -553,7 +598,7 @@ impl State {
     }
 
     fn has_no_reg_alias(&self) -> bool {
-        self.const_regs == 0 && !self.slot_aliases.has_alias_of_any_reg()
+        self.const_regs == 0 && self.addr_regs == 0 && !self.slot_aliases.has_alias_of_any_reg()
     }
 
     fn add_alias(&mut self, alias: Alias) {
@@ -564,6 +609,11 @@ impl State {
             }
             Alias::RegSlot(alias) => self.slot_aliases.add_reg_slot(alias),
             Alias::SlotConst(alias) => self.slot_aliases.add_slot_const(alias),
+            Alias::RegAddr(reg, address) => {
+                self.addr_regs |= reg_bit(reg);
+                self.addresses[reg.index() as usize] = Some(address);
+            }
+            Alias::SlotAddr(alias) => self.slot_aliases.add_slot_addr(alias),
         }
     }
 
@@ -572,7 +622,26 @@ impl State {
             Alias::RegConst(reg, constant) => self.constant_for_reg(*reg) == Some(*constant),
             Alias::RegSlot(alias) => self.slot_aliases.contains_reg_slot(alias),
             Alias::SlotConst(alias) => self.slot_aliases.contains_slot_const(alias),
+            Alias::RegAddr(reg, address) => self.address_for_reg(*reg) == Some(*address),
+            Alias::SlotAddr(alias) => self.slot_aliases.contains_slot_addr(alias),
         }
+    }
+
+    fn address_for_reg(&self, reg: Reg) -> Option<FrameAddress> {
+        if self.addr_regs & reg_bit(reg) == 0 {
+            return None;
+        }
+        self.addresses[reg.index() as usize]
+    }
+
+    fn address_for(&self, arg: &Arg) -> Option<FrameAddress> {
+        if arg.is_reg() {
+            return self.address_for_reg(arg.reg());
+        }
+        if arg.is_stack() {
+            return self.slot_aliases.get_slot_addr(arg.stack_slot().0).map(|alias| alias.address);
+        }
+        None
     }
 
     fn constant_for_reg(&self, reg: Reg) -> Option<i64> {
@@ -594,6 +663,7 @@ impl State {
 
     fn clobber_reg(&mut self, reg: Reg) {
         self.const_regs &= !reg_bit(reg);
+        self.addr_regs &= !reg_bit(reg);
         self.slot_aliases.clobber_reg(reg);
     }
 
@@ -621,6 +691,19 @@ impl State {
             self.const_regs = surviving_const_regs;
             changed = true;
         }
+        let mut surviving_addr_regs = 0u64;
+        let mut regs = self.addr_regs;
+        while regs != 0 {
+            let index = regs.trailing_zeros();
+            regs &= regs - 1;
+            if other.address_for_reg(Reg::from_index(index)) == self.addresses[index as usize] {
+                surviving_addr_regs |= 1u64 << index;
+            }
+        }
+        if surviving_addr_regs != self.addr_regs {
+            self.addr_regs = surviving_addr_regs;
+            changed = true;
+        }
         changed |= self.slot_aliases.merge(&other.slot_aliases);
         changed
     }
@@ -628,6 +711,21 @@ impl State {
 
 fn is_spill_slot(code: &Code, arg: &Arg) -> bool {
     arg.is_stack() && code.stack_slot(arg.stack_slot()).is_spill()
+}
+
+fn may_rematerialize_frame_addresses(code: &Code) -> bool {
+    let frame = &code.policy().frame;
+    !(frame.emits_frame && frame.shrink_wraps)
+}
+
+fn is_rematerializable_address(code: &Code, arg: &Arg) -> bool {
+    if !may_rematerialize_frame_addresses(code) {
+        return false;
+    }
+    if arg.is_stack() {
+        return !code.stack_slot(arg.stack_slot()).is_spill();
+    }
+    arg.is_addr() && (arg.base() == Tmp::from(FRAME_POINTER_REGISTER) || arg.base() == Tmp::from(STACK_POINTER_REGISTER))
 }
 
 fn for_all_aliases(code: &Code, state: &State, inst: &Inst) -> Vec<Alias> {
@@ -638,7 +736,23 @@ fn for_all_aliases(code: &Code, state: &State, inst: &Inst) -> Vec<Alias> {
     let a0 = &inst.args[0];
     let a1 = &inst.args[1];
     match inst.kind.opcode {
+        Opcode::Lea64 => {
+            if inst.args.len() == 2 && a1.is_reg() && *a1 != Arg::from(Tmp::from(FRAME_POINTER_REGISTER)) && is_rematerializable_address(code, a0) {
+                result.push(Alias::RegAddr(a1.reg(), FrameAddress { opcode: Opcode::Lea64, address: *a0 }));
+            }
+        }
         Opcode::Move => {
+            if inst.args.len() == 2 {
+                if is_spill_slot(code, a0) && a1.is_reg() {
+                    if let Some(address) = state.address_for(a0) {
+                        result.push(Alias::RegAddr(a1.reg(), address));
+                    }
+                } else if a0.is_reg() && is_spill_slot(code, a1) {
+                    if let Some(address) = state.address_for(a0) {
+                        result.push(Alias::SlotAddr(SlotAddr { slot: a1.stack_slot().0, address }));
+                    }
+                }
+            }
             if a0.is_some_imm() {
                 if a1.is_reg() {
                     result.push(Alias::RegConst(a1.reg(), a0.value()));
@@ -825,6 +939,18 @@ fn fix_inst(code: &Code, state: &State, inst: &mut Inst) {
 
     if state.has_no_slot_alias() {
         return;
+    }
+    if inst.kind.opcode == Opcode::Move && inst.args.len() == 2 && is_spill_slot(code, &inst.args[0]) && inst.args[1].is_reg() {
+        let slot = inst.args[0].stack_slot().0;
+        if state.slot_aliases.get_reg_slot(slot).is_none() && state.slot_aliases.get_slot_const(slot).is_none() {
+            if let Some(address) = state.slot_aliases.get_slot_addr(slot).map(|alias| alias.address) {
+                let rematerialized = Inst::new(address.opcode, inst.origin, &[address.address, inst.args[1]]);
+                if rematerialized.is_valid_form(features) {
+                    *inst = rematerialized;
+                    return;
+                }
+            }
+        }
     }
     if !inst.args.iter().any(|arg| is_spill_slot(code, arg)) {
         return;

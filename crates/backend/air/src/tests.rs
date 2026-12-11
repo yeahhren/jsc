@@ -1,4 +1,6 @@
+use crate::allocate_registers_by_greedy::allocate_registers_by_greedy;
 use crate::arg::{Arg, Role};
+use crate::stack_slot::StackSlotKind;
 use crate::basic_block::FrequentedBlock;
 use crate::code::Code;
 use crate::eliminate_dead_code::eliminate_dead_code;
@@ -185,4 +187,60 @@ fn form_table_roles_for_add32() {
     let mut roles = Vec::new();
     i.for_each_arg_index(&mut |_, role, _, _| roles.push(role));
     assert_eq!(roles, vec![Role::Use, Role::UseZDef]);
+}
+
+fn count_spill_slot_args(code: &Code) -> usize {
+    let mut count = 0;
+    for b in code.blocks() {
+        for inst in &code.block(b).insts {
+            count += inst.args.iter().filter(|arg| arg.is_stack() && code.stack_slot(arg.stack_slot()).is_spill()).count();
+        }
+    }
+    count
+}
+
+fn count_opcode(code: &Code, opcode: Opcode) -> usize {
+    code.blocks().iter().map(|&b| code.block(b).insts.iter().filter(|inst| inst.kind.opcode == opcode).count()).sum()
+}
+
+fn build_pressure(code: &mut Code, define: impl Fn(&mut Code, usize, Tmp) -> Inst) -> usize {
+    let root = code.add_block(1.0);
+    let n = code.regs_in_priority_order(GP).len() + 4;
+    let tmps: Vec<Tmp> = (0..n).map(|_| code.new_tmp(GP)).collect();
+    let acc = code.new_tmp(GP);
+    for (i, &t) in tmps.iter().enumerate() {
+        let def = define(code, i, t);
+        code.block_mut(root).append(def);
+    }
+    let b = code.block_mut(root);
+    b.append(inst(Opcode::Move, &[Arg::imm(0), acc.into()]));
+    for &t in &tmps {
+        b.append(inst(Opcode::Add64, &[t.into(), acc.into()]));
+    }
+    b.append(inst(Opcode::Move, &[acc.into(), ret_reg()]));
+    b.append(inst(Opcode::Ret64, &[ret_reg()]));
+    code.reset_reachability();
+    n
+}
+
+#[test]
+fn greedy_rematerializes_constants_instead_of_spilling() {
+    let mut code = Code::new(2);
+    build_pressure(&mut code, |_, i, t| inst(Opcode::Move, &[Arg::imm(1000 + i as i64), t.into()]));
+    allocate_registers_by_greedy(&mut code);
+    assert!(validate_result(&code).is_ok());
+    assert_eq!(count_spill_slot_args(&code), 0);
+}
+
+#[test]
+fn greedy_rematerializes_frame_addresses_instead_of_spilling() {
+    let mut code = Code::new(2);
+    let n = build_pressure(&mut code, |code, _, t| {
+        let slot = code.add_stack_slot(8, StackSlotKind::Locked);
+        inst(Opcode::Lea64, &[Arg::stack_id(slot, false, 0), t.into()])
+    });
+    allocate_registers_by_greedy(&mut code);
+    assert!(validate_result(&code).is_ok());
+    assert_eq!(count_spill_slot_args(&code), 0);
+    assert!(count_opcode(&code, Opcode::Lea64) >= n);
 }

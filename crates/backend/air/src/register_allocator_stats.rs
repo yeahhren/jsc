@@ -52,6 +52,7 @@ phase_stats!(AirAllocateRegistersStatsCounters {
     num_in_place_spill_give_up_spill_width,
     num_move_spill_spill_insts,
     num_rematerialize_const,
+    num_rematerialize_inst,
     max_live_range_size,
     max_live_range_intervals,
     did_spill,

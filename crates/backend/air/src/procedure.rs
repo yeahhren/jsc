@@ -152,6 +152,9 @@ pub trait Procedure {
         0
     }
     fn set_number_of_frame_words_to_clear_at_first_suspension(&mut self, _stackmap: Origin, _number: u32) {}
+    fn is_rematerializable_patch(&self, _patch: Origin) -> bool {
+        false
+    }
     fn needs_frame_record(&self, _stackmap: Origin) -> bool {
         false
     }
