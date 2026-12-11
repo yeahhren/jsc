@@ -1,5 +1,8 @@
 use crate::value::View;
-use super::{create_iterator, pin_table, this_collection, with_table, with_table_ref, IterKind, SetData};
+use super::{
+    copy_source, create_iterator, is_intrinsic, pin_table, register_intrinsic, this_collection, with_table, with_table_ref, IterKind, SetData,
+    SET_ADD, SET_ITER,
+};
 use crate::builtins::link_constructor;
 use crate::native::arg;
 use crate::object::{Class, Obj};
@@ -28,8 +31,19 @@ fn construct(vm: &mut Vm, args: &[Value], nt: Option<&Obj>) -> JsResult<Value> {
     if !adder.is_callable() {
         return vm.type_error("'add' returned for property 'add' of object '#<Set>' is not a function");
     }
+    let direct = is_intrinsic(SET_ADD, &adder);
+    if direct {
+        if let Some(t) = copy_source(vm, &iterable, false) {
+            with_table(&set, false, |s| *s = t);
+            return Ok(Value::Obj(set));
+        }
+    }
     let rec = vm.get_iterator(&iterable)?;
     while let Some(item) = vm.iterator_step(&rec)? {
+        if direct {
+            with_table(&set, false, |t| t.set(item, Value::Undefined));
+            continue;
+        }
         if let Err(e) = vm.call(&adder, &Value::Obj(set.clone()), &[item]) {
             vm.iterator_close_silent(&rec.iter);
             return Err(e);
@@ -341,7 +355,9 @@ pub fn init(vm: &mut Vm) {
     proto.set_raw("values", Value::Obj(values.clone()), HIDDEN);
     proto.set_raw("keys", Value::Obj(values.clone()), HIDDEN);
     let iter_key = PropKey::Sym(vm.sym.iterator.clone());
-    proto.borrow_mut().props.insert(iter_key, Prop::data(Value::Obj(values), HIDDEN));
+    proto.borrow_mut().props.insert(iter_key.clone(), Prop::data(Value::Obj(values), HIDDEN));
+    register_intrinsic(SET_ITER, &proto, &iter_key);
+    register_intrinsic(SET_ADD, &proto, &PropKey::name("add"));
     let tag = PropKey::Sym(vm.sym.to_string_tag.clone());
     proto.borrow_mut().props.insert(tag, Prop::data(Value::str("Set"), CONFIGURABLE));
     vm.def_fn(&proto, "union", 1, |vm, this, args, _| union(vm, this, args));

@@ -5,7 +5,7 @@ mod table;
 mod weak;
 pub use weak::host_weak_kind;
 
-pub use table::{Pin, Table};
+pub use table::{probe_layout, Pin, ProbeLayout, Table};
 
 use crate::value::View;
 use crate::builtins::iterator::{define_iterator_proto, host_state};
@@ -47,6 +47,70 @@ pub fn with_table_ref<R>(o: &Obj, is_map: bool, f: impl FnOnce(&Table) -> R) -> 
     match &d.class {
         Class::Host(h) if is_map => h.downcast_ref::<MapData>().map(|m| f(&m.0)),
         Class::Host(h) => h.downcast_ref::<SetData>().map(|s| f(&s.0)),
+        _ => None,
+    }
+}
+
+pub(super) const MAP_SET: usize = 0;
+pub(super) const SET_ADD: usize = 1;
+pub(super) const MAP_ITER: usize = 2;
+pub(super) const SET_ITER: usize = 3;
+
+thread_local! {
+    static INTR: std::cell::Cell<[Option<Obj>; 4]> = const { std::cell::Cell::new([None; 4]) };
+}
+
+fn own_fn(o: &Obj, key: &crate::property::PropKey) -> Option<Obj> {
+    match o.borrow().props.get(key) {
+        Some(crate::property::PropRef::Stored(p)) => p.val().and_then(|v| v.as_object().copied()),
+        _ => None,
+    }
+}
+
+pub(super) fn register_intrinsic(i: usize, holder: &Obj, key: &crate::property::PropKey) {
+    let f = own_fn(holder, key);
+    INTR.with(|c| {
+        let mut a = c.get();
+        a[i] = f;
+        c.set(a);
+    });
+}
+
+#[inline]
+pub(super) fn is_intrinsic(i: usize, v: &Value) -> bool {
+    matches!(v.view(), View::Obj(f) if INTR.with(|c| c.get()[i]).is_some_and(|g| g.ptr_eq(f)))
+}
+
+#[inline]
+pub(super) fn dense_pair(item: &Value) -> Option<(Value, Value)> {
+    let View::Obj(a) = item.view() else { return None };
+    let d = a.borrow();
+    if !matches!(d.class, Class::Array) || d.props.is_sparse() {
+        return None;
+    }
+    let e = d.props.elems();
+    Some((e.get(0)?, e.get(1)?))
+}
+
+pub(super) fn copy_source(vm: &Vm, iterable: &Value, is_map: bool) -> Option<Table> {
+    let View::Obj(src) = iterable.view() else { return None };
+    let iter_key = crate::property::PropKey::Sym(vm.sym.iterator.clone());
+    let (proto_name, ip_name, iter_i) =
+        if is_map { ("Map.prototype", "MapIterator.prototype", MAP_ITER) } else { ("Set.prototype", "SetIterator.prototype", SET_ITER) };
+    let proto = vm.intr.protos.get(proto_name)?;
+    let ip = vm.intr.protos.get(ip_name)?;
+    let next = vm.intr.collection_next.get(if is_map { 0 } else { 1 })?;
+    let iter_fn = own_fn(proto, &iter_key)?;
+    if !is_intrinsic(iter_i, &Value::Obj(iter_fn)) || !own_fn(ip, &crate::property::PropKey::name("next")).is_some_and(|f| f.ptr_eq(next)) {
+        return None;
+    }
+    let b = src.borrow();
+    if !b.proto.as_ref().is_some_and(|p| p.ptr_eq(proto)) || b.props.get(&iter_key).is_some() {
+        return None;
+    }
+    match &b.class {
+        Class::Host(h) if is_map => h.downcast_ref::<MapData>().map(|m| m.0.copy_live()),
+        Class::Host(h) => h.downcast_ref::<SetData>().map(|s| s.0.copy_live()),
         _ => None,
     }
 }
@@ -169,25 +233,33 @@ pub fn init(vm: &mut Vm) {
     weak::init(vm);
 }
 
-impl Trace for MapData {
-    fn trace(&self, t: &mut dyn Tracer) {
-        self.0.trace(t);
-    }
-}
-
-impl Trace for SetData {
-    fn trace(&self, t: &mut dyn Tracer) {
-        self.0.trace(t);
-    }
-}
-
 impl Trace for CollectionIter {
     fn trace(&self, t: &mut dyn Tracer) {
         self.target.trace(t);
     }
 }
 
-crate::host_traced!(MapData);
+macro_rules! table_host {
+    ($t:ty) => {
+        impl crate::gc::trace::HostData for $t {
+            fn trace(&self, t: &mut dyn Tracer) {
+                self.0.trace(t)
+            }
+            fn trace_minor(&self, t: &mut dyn Tracer) {
+                self.0.trace_minor(t)
+            }
+            fn as_any(&self) -> &dyn std::any::Any {
+                self
+            }
+            fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+                self
+            }
+        }
+    };
+}
+
+table_host!(MapData);
+table_host!(SetData);
 
 pub fn host_iter_kind(h: &dyn crate::gc::trace::HostData) -> u8 {
     match h.downcast_ref::<CollectionIter>() {
@@ -196,5 +268,4 @@ pub fn host_iter_kind(h: &dyn crate::gc::trace::HostData) -> u8 {
         None => 0,
     }
 }
-crate::host_traced!(SetData);
 crate::host_traced!(CollectionIter);

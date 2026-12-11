@@ -1,5 +1,6 @@
 use crate::gc::trace::{Trace, Tracer};
 use crate::value::{Value, View, CANON_NAN, EMPTY_BITS, T_BIG, T_STR, TAG_SHIFT};
+use std::cell::{Cell, OnceCell};
 use std::rc::Rc;
 
 const NONE: u32 = u32::MAX;
@@ -14,16 +15,43 @@ pub struct Table {
     ents: Vec<Ent>,
     buckets: Vec<u32>,
     live: usize,
-    pins: Rc<()>,
+    pins: OnceCell<Rc<()>>,
+    lo: Cell<u32>,
 }
 
 impl Default for Table {
     fn default() -> Self {
-        Table { ents: Vec::new(), buckets: Vec::new(), live: 0, pins: Rc::new(()) }
+        Table { ents: Vec::new(), buckets: Vec::new(), live: 0, pins: OnceCell::new(), lo: Cell::new(0) }
     }
 }
 
 pub type Pin = Rc<()>;
+
+#[derive(Clone, Copy, Debug)]
+pub struct ProbeLayout {
+    pub ents: usize,
+    pub buckets: usize,
+    pub live: usize,
+    pub lo: usize,
+    pub ent_size: usize,
+    pub ent_key: usize,
+    pub ent_val: usize,
+    pub ent_next: usize,
+}
+
+pub fn probe_layout() -> ProbeLayout {
+    use std::mem::{offset_of, size_of};
+    ProbeLayout {
+        ents: offset_of!(Table, ents),
+        buckets: offset_of!(Table, buckets),
+        live: offset_of!(Table, live),
+        lo: offset_of!(Table, lo),
+        ent_size: size_of::<Ent>(),
+        ent_key: offset_of!(Ent, key),
+        ent_val: offset_of!(Ent, val),
+        ent_next: offset_of!(Ent, next),
+    }
+}
 
 #[inline(always)]
 fn mix(x: u64) -> u32 {
@@ -112,7 +140,19 @@ impl Table {
     }
 
     pub fn pin(&self) -> Pin {
-        self.pins.clone()
+        self.pins.get_or_init(|| Rc::new(())).clone()
+    }
+
+    #[inline(always)]
+    fn unpinned(&self) -> bool {
+        self.pins.get().is_none_or(|p| Rc::strong_count(p) == 1)
+    }
+
+    #[inline(always)]
+    fn touch(&self, i: usize) {
+        if (i as u64) < self.lo.get() as u64 {
+            self.lo.set(i as u32);
+        }
     }
 
     #[inline]
@@ -121,8 +161,12 @@ impl Table {
             return None;
         }
         let bits = norm_bits(k);
-        let h = hash_key(k, bits);
-        let mut i = self.buckets[h as usize & (self.buckets.len() - 1)];
+        self.find_at(k, bits, hash_key(k, bits))
+    }
+
+    #[inline(always)]
+    fn find_at(&self, k: &Value, bits: u64, h: u32) -> Option<usize> {
+        let mut i = *unsafe { self.buckets.get_unchecked(h as usize & (self.buckets.len() - 1)) };
         while i != NONE {
             let e = unsafe { self.ents.get_unchecked(i as usize) };
             if same(&e.key, k, bits) {
@@ -143,26 +187,49 @@ impl Table {
         self.find(k).is_some()
     }
 
+    #[inline]
     pub fn set(&mut self, k: Value, v: Value) {
-        if let Some(i) = self.find(&k) {
-            self.ents[i].val = v;
-            return;
+        let bits = norm_bits(&k);
+        let h = hash_key(&k, bits);
+        if self.live != 0 {
+            if let Some(i) = self.find_at(&k, bits, h) {
+                self.touch(i);
+                unsafe { self.ents.get_unchecked_mut(i) }.val = v;
+                return;
+            }
         }
         if self.ents.len() >= self.buckets.len() {
             self.grow();
         }
-        let key = normalize_key(&k);
-        let h = hash_key(&key, key.to_bits());
+        let key = if bits == k.to_bits() { k } else { unsafe { Value::from_bits(bits) } };
         let b = h as usize & (self.buckets.len() - 1);
-        let idx = self.ents.len() as u32;
-        self.ents.push(Ent { key, val: v, next: self.buckets[b] });
-        self.buckets[b] = idx;
+        let idx = self.ents.len();
+        self.touch(idx);
+        let slot = unsafe { self.buckets.get_unchecked_mut(b) };
+        self.ents.push(Ent { key, val: v, next: *slot });
+        *slot = idx as u32;
         self.live += 1;
+    }
+
+    pub fn copy_live(&self) -> Table {
+        let mut t = Table::default();
+        if self.live == 0 {
+            return t;
+        }
+        t.ents.reserve_exact(self.live);
+        for e in self.ents.iter() {
+            if e.key.to_bits() != EMPTY_BITS {
+                t.ents.push(Ent { key: e.key.clone(), val: e.val.clone(), next: NONE });
+            }
+        }
+        t.live = t.ents.len();
+        t.rehash(t.live.next_power_of_two().max(8));
+        t
     }
 
     fn grow(&mut self) {
         let dead = self.ents.len() - self.live;
-        if Rc::strong_count(&self.pins) == 1 && dead * 2 >= self.ents.len() && !self.ents.is_empty() {
+        if self.unpinned() && dead * 2 >= self.ents.len() && !self.ents.is_empty() {
             self.compact();
             if self.ents.len() < self.buckets.len() {
                 return;
@@ -189,6 +256,7 @@ impl Table {
 
     fn compact(&mut self) {
         self.ents.retain(|e| e.key.to_bits() != EMPTY_BITS);
+        self.lo.set(0);
         let mut n = self.buckets.len().max(8);
         while n > 8 && self.ents.len() * 4 < n {
             n /= 2;
@@ -222,14 +290,14 @@ impl Table {
         e.val = Value::Undefined;
         e.next = NONE;
         self.live -= 1;
-        if Rc::strong_count(&self.pins) == 1 && self.ents.len() >= 16 && self.live * 4 < self.ents.len() {
+        if self.unpinned() && self.ents.len() >= 16 && self.live * 4 < self.ents.len() {
             self.compact();
         }
         true
     }
 
     pub fn clear(&mut self) {
-        if Rc::strong_count(&self.pins) == 1 {
+        if self.unpinned() {
             self.ents.clear();
             self.buckets.clear();
             self.live = 0;
@@ -267,13 +335,25 @@ impl Table {
     }
 }
 
-impl Trace for Table {
-    fn trace(&self, t: &mut dyn Tracer) {
-        for e in self.ents.iter() {
+impl Table {
+    fn trace_from(&self, from: usize, t: &mut dyn Tracer) {
+        for e in self.ents.get(from..).unwrap_or(&[]) {
             if e.key.to_bits() != EMPTY_BITS {
                 e.key.trace(t);
                 e.val.trace(t);
             }
         }
+    }
+
+    pub fn trace_minor(&self, t: &mut dyn Tracer) {
+        let lo = self.lo.get() as usize;
+        self.lo.set(u32::MAX);
+        self.trace_from(lo, t);
+    }
+}
+
+impl Trace for Table {
+    fn trace(&self, t: &mut dyn Tracer) {
+        self.trace_from(0, t);
     }
 }

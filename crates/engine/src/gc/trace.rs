@@ -16,6 +16,9 @@ pub trait Trace {
 
 pub trait HostData: Any {
     fn trace(&self, _t: &mut dyn Tracer) {}
+    fn trace_minor(&self, t: &mut dyn Tracer) {
+        self.trace(t)
+    }
     fn as_any(&self) -> &dyn Any;
     fn as_any_mut(&mut self) -> &mut dyn Any;
 }
@@ -147,6 +150,7 @@ impl ObjData {
         self.props.for_each_obj_minor(&mut |o| t.obj(o));
         match &self.class {
             Class::Promise(p) => p.trace_minor(t),
+            Class::Host(h) => HostData::trace_minor(&**h, t),
             c => c.trace(t),
         }
     }

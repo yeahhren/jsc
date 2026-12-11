@@ -1,4 +1,7 @@
-use super::{create_iterator, pin_table, this_collection, with_table, with_table_ref, IterKind, MapData};
+use super::{
+    copy_source, create_iterator, dense_pair, is_intrinsic, pin_table, register_intrinsic, this_collection, with_table, with_table_ref, IterKind,
+    MapData, MAP_ITER, MAP_SET,
+};
 use crate::builtins::link_constructor;
 use crate::native::arg;
 use crate::object::{Class, Obj};
@@ -21,8 +24,21 @@ fn construct(vm: &mut Vm, args: &[Value], nt: Option<&Obj>) -> JsResult<Value> {
     if !adder.is_callable() {
         return vm.type_error("'set' returned for property 'set' of object '#<Map>' is not a function");
     }
+    let direct = is_intrinsic(MAP_SET, &adder);
+    if direct {
+        if let Some(t) = copy_source(vm, &iterable, true) {
+            with_table(&map, true, |m| *m = t);
+            return Ok(Value::Obj(map));
+        }
+    }
     let rec = vm.get_iterator(&iterable)?;
     while let Some(item) = vm.iterator_step(&rec)? {
+        if direct {
+            if let Some((k, v)) = dense_pair(&item) {
+                with_table(&map, true, |t| t.set(k, v));
+                continue;
+            }
+        }
         let added = (|| -> JsResult<()> {
             if !item.is_object() {
                 return vm.type_error("Iterator value is not an entry object");
@@ -169,7 +185,9 @@ pub fn init(vm: &mut Vm) {
     });
     proto.set_raw("entries", Value::Obj(entries.clone()), HIDDEN);
     let iter_key = PropKey::Sym(vm.sym.iterator.clone());
-    proto.borrow_mut().props.insert(iter_key, Prop::data(Value::Obj(entries), HIDDEN));
+    proto.borrow_mut().props.insert(iter_key.clone(), Prop::data(Value::Obj(entries), HIDDEN));
+    register_intrinsic(MAP_ITER, &proto, &iter_key);
+    register_intrinsic(MAP_SET, &proto, &PropKey::name("set"));
     let tag = PropKey::Sym(vm.sym.to_string_tag.clone());
     proto.borrow_mut().props.insert(tag, Prop::data(Value::str("Map"), CONFIGURABLE));
 }
