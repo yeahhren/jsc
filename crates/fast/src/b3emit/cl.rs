@@ -1221,6 +1221,61 @@ pub mod frontend {
             true
         }
 
+        pub fn func_sym(&self, f: FuncRef) -> u32 {
+            self.funcs[f.0 as usize].sym
+        }
+
+        pub fn syms_handle(&self) -> Arc<Mutex<Syms>> {
+            self.syms.clone()
+        }
+
+        pub fn ic_patchpoint(
+            &mut self,
+            result: bool,
+            inputs: &[(Value, overture_b3::value_rep::ValueRepKind)],
+            gp_scratch: u8,
+            succs: &[Block],
+            clobbers: &[(usize, overture_b3::value_rep::RegisterSet)],
+            gen: overture_b3::stackmap::StackmapGenerator,
+        ) -> Option<Value> {
+            use overture_b3::stackmap::ConstrainedValue;
+            use overture_b3::value_rep::{ValueRep, ValueRepKind};
+            let o = self.origin;
+            let pp = self.proc.add_patchpoint(if result { BType::Int64 } else { BType::Void }, o);
+            self.proc.value_mut(pp).set_kind_unsafely(overture_b3::opcode::cloning_forbidden(Opcode::Patchpoint));
+            {
+                let sm = self.proc.value_mut(pp).stackmap_mut().unwrap();
+                sm.generator = Some(gen);
+                sm.clobber(&overture_b3::value_rep::RegisterSet::from_air(&overture_air::reg::RegisterSet::macro_clobbered_gprs()));
+                let p = sm.patchpoint.as_mut().unwrap();
+                let mut e = Effects::for_call();
+                e.terminal = true;
+                p.effects = e;
+                if result {
+                    p.result_constraints = vec![ValueRep::new(ValueRepKind::SomeRegister)];
+                }
+                p.num_gp_scratch_registers = gp_scratch;
+                for (i, set) in clobbers {
+                    p.clobber_late_on_successor(*i, set);
+                }
+            }
+            for &(v, k) in inputs {
+                let id = self.id(v);
+                self.proc.append_stackmap_child(pp, ConstrainedValue::new(id, ValueRep::new(k)));
+            }
+            let b = self.blk();
+            self.proc.append(b, pp);
+            let targets: Vec<FrequentedBlock> = succs.iter().map(|s| self.target(*s)).collect();
+            self.proc.set_successors(b, &targets);
+            self.proc.set_needs_used_registers(true);
+            if result {
+                Some(self.out(pp, Type::I64, InstructionData::Other))
+            } else {
+                self.push_inst(InstructionData::Other, Vec::new());
+                None
+            }
+        }
+
         pub fn fcvt_to_sint_sat(&mut self, ty: Type, x: Value) -> Value {
             if cfg!(target_arch = "x86_64") {
                 return self.fcvt_to_sint_sat_late(ty, x);

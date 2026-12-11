@@ -4,6 +4,7 @@ use crate::b3emit::cl::ir::{self, types, InstBuilder, Value};
 use overture_engine::fast_ic::{PC_H2, PC_H2SHAPE, PC_HOLDER, PC_HSHAPE, PC_IDX, PC_KIND, PC_SHAPE, PC_TO};
 use overture_engine::bytecode::Op;
 use overture_engine::layout::Layout;
+use crate::ssa::exit_profile::ExitKind;
 
 #[derive(Clone, Copy)]
 pub(super) enum Key {
@@ -12,14 +13,14 @@ pub(super) enum Key {
     I(Value),
 }
 
-const KIND_OWN_READ: i64 = 1;
-const KIND_PROTO_READ: i64 = 2;
-const KIND_OWN_WRITE: i64 = 3;
+pub(super) const KIND_OWN_READ: i64 = 1;
+pub(super) const KIND_PROTO_READ: i64 = 2;
+pub(super) const KIND_OWN_WRITE: i64 = 3;
 const KIND_ADD_PLAIN: i64 = 6;
-const KIND_ADD_CHECKED: i64 = 4;
-const KIND_STR_PROTO: i64 = 7;
-const KIND_ABSENT: i64 = 9;
-const KIND_PROTO_DEEP: i64 = overture_engine::fast_ic::KIND_PROTO_DEEP as i64;
+pub(super) const KIND_ADD_CHECKED: i64 = 4;
+pub(super) const KIND_STR_PROTO: i64 = 7;
+pub(super) const KIND_ABSENT: i64 = 9;
+pub(super) const KIND_PROTO_DEEP: i64 = overture_engine::fast_ic::KIND_PROTO_DEEP as i64;
 const KIND_HAS_OWN: i64 = overture_engine::fast_ic::KIND_HAS_OWN as i64;
 const KIND_HAS_PROTO: i64 = overture_engine::fast_ic::KIND_HAS_PROTO as i64;
 const KIND_HAS_ABSENT: i64 = overture_engine::fast_ic::KIND_HAS_ABSENT as i64;
@@ -155,7 +156,26 @@ impl<'a, 'b> Emitter<'a, 'b> {
         x
     }
 
-    fn t2_known_vp(&mut self, rl: usize, shape: u64, a: Value, dst: Value, l: &Layout) -> Value {
+    fn t2_require(&mut self, ok: Value, di: usize, src: Value, kind: ExitKind, bb: &mut Option<ir::Block>) {
+        let resume = self.cur_pc;
+        if self.exit_guard_clone(ok, resume, kind, di, src) {
+            return;
+        }
+        let fail = match *bb {
+            Some(b) => b,
+            None => {
+                let dst = self.pos(di);
+                let b = self.t2_bail_block(dst, src);
+                *bb = Some(b);
+                b
+            }
+        };
+        let cont = self.blk();
+        self.br(ok, cont, fail);
+        self.b.switch_to_block(cont);
+    }
+
+    fn t2_known_vp(&mut self, rl: usize, shape: u64, a: Value, di: usize, l: &Layout) -> Value {
         if let Some((k, vp)) = self.known.get(&rl).copied() {
             if k == shape {
                 return vp;
@@ -178,29 +198,15 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.b.ins().jump(mjoin, &[mvp.into()]);
             self.b.switch_to_block(full);
         }
-        self.cold_on();
-        let bb = self.blk();
-        self.cold_off();
-        let c1 = self.blk();
+        let mut bb = None;
         let isobj = self.is_obj_tag(a);
-        self.br(isobj, c1, bb);
-        self.b.switch_to_block(c1);
+        self.t2_require(isobj, di, a, ExitKind::BadType, &mut bb);
         let o = self.load_obj(a);
         let sh = self.load_shape(o, &l);
         let eq = self.shape_eq(sh, shape);
-        let c2 = self.blk();
-        self.br(eq, c2, bb);
-        self.b.switch_to_block(c2);
+        self.t2_require(eq, di, a, ExitKind::BadCache, &mut bb);
         let plain = self.b.ins().load(types::I8, TRUSTED, o, l.plain as i32);
-        let c3 = self.blk();
-        self.br(plain, c3, bb);
-        self.b.switch_to_block(bb);
-        self.cold_on();
-        self.copy_or_clone(dst, a);
-        let resume = self.cur_pc;
-        self.emit_bail_ex(resume, false);
-        self.cold_off();
-        self.b.switch_to_block(c3);
+        self.t2_require(plain, di, a, ExitKind::BadCache, &mut bb);
         let vp = self.b.ins().load(types::I64, TRUSTED, o, l.vals_ptr as i32);
         if ready {
             let m = self.obj_memo(rl);
@@ -305,7 +311,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let Some((shape, ix)) = self.fb_own(KIND_OWN_READ as u32) else { return false };
         self.cur_ref = None;
         let dst = self.pos(i);
-        let vp = self.t2_known_vp(rl, shape, a, dst, &l);
+        let vp = self.t2_known_vp(rl, shape, a, i, &l);
         let off = (ix as i64 * l.prop_size as i64) as i32;
         if want_num {
             if let Some(f) = self.fwd.get(&(rl, ix)).copied() {
@@ -324,10 +330,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         } else {
             let tag = self.load_tag(sa);
             let okv = self.value_ok(tag, sa);
-            let ok = self.blk();
-            let bb = self.t2_bail_block(dst, a);
-            self.br(okv, ok, bb);
-            self.b.switch_to_block(ok);
+            self.t2_require(okv, i, a, ExitKind::BadType, &mut None);
             let w = self.b.ins().load(types::I64, TRUSTED, sa, 0);
             self.inc_if_heap(tag, w);
             self.b.ins().store(TRUSTED, w, dst, 0);
@@ -346,16 +349,13 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.kill_if_math_shape(shape);
         self.cur_ref = None;
         let a = self.pos(n - 2);
-        let vp = self.t2_known_vp(rl, shape, ab, a, &l);
+        let vp = self.t2_known_vp(rl, shape, ab, n - 2, &l);
         let off = (ix as i64 * l.prop_size as i64) as i32;
         let sa = self.b.ins().iadd_imm_s(vp, off as i64);
         let prior = self.fwd.get(&(rl, ix)).copied().filter(|f| f.shape == shape);
-        let bb = self.t2_bail_block(a, ab);
         if prior.is_none() {
             let isn = self.tag_eq(sa, 3);
-            let c1 = self.blk();
-            self.br(isn, c1, bb);
-            self.b.switch_to_block(c1);
+            self.t2_require(isn, n - 2, ab, ExitKind::BadType, &mut None);
         }
         self.wchk.insert(rl);
         let slot = sa;
@@ -548,6 +548,10 @@ impl<'a, 'b> Emitter<'a, 'b> {
             if want_num {
                 self.stack[i] = Opd::Num(self.b.block_params(join)[0]);
             }
+            return;
+        }
+        if memo_l.is_none() && !is_len && self.ic_pp_on() {
+            self.pp_getprop(idx, i, dst, a, borrowed, cache, &l, fb, want_num, str_ok, poly_ok, join);
             return;
         }
         let hit = self.blk();
@@ -788,7 +792,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.switch_to_block(objb);
     }
 
-    fn emit_getprop_slow(&mut self, idx: u32, dst: Value, a: Value, borrowed: Option<Value>, cache: Value, slow: ir::Block, join: ir::Block, want_num: bool, poly_ok: bool) {
+    pub(super) fn emit_getprop_slow(&mut self, idx: u32, dst: Value, a: Value, borrowed: Option<Value>, cache: Value, slow: ir::Block, join: ir::Block, want_num: bool, poly_ok: bool) {
         self.b.switch_to_block(slow);
         let poly = self.poly_on() && poly_ok;
         self.cold_on();
@@ -896,6 +900,10 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.kill_memos();
             self.b.ins().jump(slow, &[]);
             self.emit_setprop_slow(idx, n, stmt, borrowed, a, ab, cache, slow, join, false);
+            return;
+        }
+        if memo_l.is_none() && matches!(self.stack[n - 1], Opd::Num(_) | Opd::Bool(_) | Opd::Mem) && self.ic_pp_on() {
+            self.pp_setprop(idx, n, stmt, borrowed, a, ab, v, cache, &l, fb, add_ok, poly_ok, join);
             return;
         }
         if let (Some(fm), Opd::Num(x)) = (memo_l.and_then(|rl| self.fc_key(rl, idx)), self.stack[n - 1]) {
@@ -1069,7 +1077,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.emit_setprop_slow(idx, n, stmt, borrowed, a, ab, cache, slow, join, poly_ok);
     }
 
-    fn emit_setprop_slow(&mut self, idx: u32, n: usize, stmt: bool, borrowed: Option<Value>, a: Value, ab: Value, cache: Value, slow: ir::Block, join: ir::Block, poly_ok: bool) {
+    pub(super) fn emit_setprop_slow(&mut self, idx: u32, n: usize, stmt: bool, borrowed: Option<Value>, a: Value, ab: Value, cache: Value, slow: ir::Block, join: ir::Block, poly_ok: bool) {
         self.b.switch_to_block(slow);
         if self.poly_on() && poly_ok {
             self.spill_key(n - 1);

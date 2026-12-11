@@ -52,8 +52,11 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.total * super::VSZ as usize
     }
 
-    fn exit_state(&mut self, resume: usize) -> Option<(Vec<Value>, Vec<(ExitDest, ExitValue)>, Option<ExitArgument>)> {
-        if self.stack.iter().any(|o| matches!(o, Opd::Ref(..))) {
+    fn exit_state(&mut self, resume: usize, clone: Option<(usize, Value)>) -> Option<(Vec<Value>, Vec<(ExitDest, ExitValue)>, Option<ExitArgument>)> {
+        if self.stack.iter().enumerate().any(|(k, o)| matches!(o, Opd::Ref(..)) && clone.is_none_or(|c| c.0 != k)) {
+            return None;
+        }
+        if clone.is_some_and(|c| c.0 >= self.stack.len()) {
             return None;
         }
         let mut live = Vec::new();
@@ -75,6 +78,11 @@ impl<'a, 'b> Emitter<'a, 'b> {
         };
         for i in 0..self.stack.len() {
             let dest = ExitDest::Frame((self.stack_base + i) as u32);
+            if let Some((_, src)) = clone.filter(|c| c.0 == i) {
+                live.push(src);
+                values.push((dest, ExitValue::Clone(ExitArgument::new(DataFormat::JS, (live.len() - 1) as u32))));
+                continue;
+            }
             match self.stack[i] {
                 Opd::Mem | Opd::Ref(..) => {}
                 Opd::Num(x) => values.push((dest, arg(&mut live, x, DataFormat::Double))),
@@ -142,10 +150,18 @@ impl<'a, 'b> Emitter<'a, 'b> {
     }
 
     pub(super) fn exit_guard(&mut self, ok: Value, resume: usize, kind: ExitKind, set_flag: bool) -> bool {
+        self.exit_guard_with(ok, resume, kind, set_flag, None)
+    }
+
+    pub(super) fn exit_guard_clone(&mut self, ok: Value, resume: usize, kind: ExitKind, dst: usize, src: Value) -> bool {
+        self.exit_guard_with(ok, resume, kind, false, Some((dst, src)))
+    }
+
+    fn exit_guard_with(&mut self, ok: Value, resume: usize, kind: ExitKind, set_flag: bool, clone: Option<(usize, Value)>) -> bool {
         if !self.exit_allowed(resume, kind) {
             return false;
         }
-        let Some((live, values, gen)) = self.exit_state(resume) else { return false };
+        let Some((live, values, gen)) = self.exit_state(resume, clone) else { return false };
         let desc = self.exit_descriptor(resume, kind, set_flag, values, gen);
         let fail = self.b.ins().icmp_imm(IntCC::Equal, ok, 0);
         self.b.check_exit(fail, &live, desc.generator());
@@ -166,7 +182,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         if !self.exits.arith || !self.known_i32(a) || !self.known_i32(b) || !self.exit_allowed(resume, ExitKind::Overflow) {
             return None;
         }
-        let (live, values, gen) = self.exit_state(resume)?;
+        let (live, values, gen) = self.exit_state(resume, None)?;
         let desc = self.exit_descriptor(resume, ExitKind::Overflow, false, values, gen);
         let x = self.b.ins().ireduce(types::I32, a);
         let y = self.b.ins().ireduce(types::I32, b);

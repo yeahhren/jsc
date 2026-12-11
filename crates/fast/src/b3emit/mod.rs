@@ -22,6 +22,7 @@ mod int;
 mod tni;
 mod hoist;
 mod exits;
+mod ic_patch;
 pub mod osr_exit;
 pub mod cl;
 pub mod define;

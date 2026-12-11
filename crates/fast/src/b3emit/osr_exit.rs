@@ -42,6 +42,7 @@ pub enum ExitValue {
     Dead,
     Argument(ExitArgument),
     Constant(u64, DataFormat),
+    Clone(ExitArgument),
 }
 
 impl ExitValue {
@@ -68,6 +69,7 @@ impl ExitValue {
             ExitValue::Dead => DataFormat::JS,
             ExitValue::Argument(a) => a.format(),
             ExitValue::Constant(_, f) => *f,
+            ExitValue::Clone(_) => DataFormat::JS,
         }
     }
 }
@@ -217,6 +219,12 @@ pub unsafe extern "C" fn ov_b3_osr_exit(exit: *const OsrExit, saved: *const u64,
     for (dest, value) in &d.values {
         let (bits, format) = match *value {
             ExitValue::Dead => continue,
+            ExitValue::Clone(a) => {
+                if let ExitDest::Frame(i) = *dest {
+                    overture_engine::fast::ov_f_clone(frame.add(i as usize) as *mut _, arg(a) as *const _);
+                }
+                continue;
+            }
             ExitValue::Argument(a) => (arg(a), a.format()),
             ExitValue::Constant(b, f) => (b, f),
         };
