@@ -18,7 +18,7 @@ pub struct CoRec {
     pub val: Value,
     pub env: usize,
     pub tries: Vec<usize>,
-    pub slots: Vec<Value>,
+    slots: Slots,
     pub code: Rc<FuncCode>,
     pub cenv: Option<Env>,
     pub this: Value,
@@ -28,6 +28,53 @@ pub struct CoRec {
 }
 
 static mut DIRTY: Vec<*const CoRec> = Vec::new();
+
+const INLINE_SLOTS: usize = 8;
+
+pub struct Slots {
+    len: usize,
+    inl: [std::mem::MaybeUninit<Value>; INLINE_SLOTS],
+    heap: Vec<Value>,
+}
+
+impl Slots {
+    fn new() -> Slots {
+        Slots { len: 0, inl: [const { std::mem::MaybeUninit::uninit() }; INLINE_SLOTS], heap: Vec::new() }
+    }
+
+    fn buf(&mut self, n: usize) -> *mut Value {
+        if n <= INLINE_SLOTS {
+            self.inl.as_mut_ptr() as *mut Value
+        } else {
+            self.heap.reserve(n);
+            self.heap.as_mut_ptr()
+        }
+    }
+
+    fn ptr(&self) -> *const Value {
+        if self.len <= INLINE_SLOTS {
+            self.inl.as_ptr() as *const Value
+        } else {
+            self.heap.as_ptr()
+        }
+    }
+
+    fn as_slice(&self) -> &[Value] {
+        unsafe { std::slice::from_raw_parts(self.ptr(), self.len) }
+    }
+
+    fn clear(&mut self) {
+        let n = std::mem::replace(&mut self.len, 0);
+        let p = if n <= INLINE_SLOTS { self.inl.as_mut_ptr() as *mut Value } else { self.heap.as_mut_ptr() };
+        unsafe { std::ptr::drop_in_place(std::ptr::slice_from_raw_parts_mut(p, n)) };
+    }
+}
+
+impl Drop for Slots {
+    fn drop(&mut self) {
+        self.clear();
+    }
+}
 
 unsafe fn mark_dirty(r: &mut CoRec) {
     if !r.dirty {
@@ -65,7 +112,7 @@ impl CoRec {
     }
 
     pub fn make(code: Rc<FuncCode>, cenv: Option<Env>, this: Value, func: Obj, ff: FastFn) -> CoRec {
-        CoRec { state: 0, mode: MODE_NEXT, val: Value::Undefined, env: 0, tries: Vec::new(), slots: Vec::new(), code, cenv, this, func, ff, dirty: false }
+        CoRec { state: 0, mode: MODE_NEXT, val: Value::Undefined, env: 0, tries: Vec::new(), slots: Slots::new(), code, cenv, this, func, ff, dirty: false }
     }
 
     pub fn unlist(&mut self) {
@@ -107,7 +154,7 @@ impl Drop for CoRec {
 impl Trace for CoRec {
     fn trace(&self, t: &mut dyn Tracer) {
         self.val.trace(t);
-        self.slots.trace(t);
+        self.slots.as_slice().trace(t);
         self.cenv.trace(t);
         self.this.trace(t);
         self.func.trace(t);
@@ -185,14 +232,14 @@ pub unsafe extern "C" fn ov_r_restore(rec: *mut CoRec, base: *mut Value, ret: *m
     if r.state == 0 {
         return 0;
     }
-    let n = r.slots.len();
-    let src = r.slots.as_ptr();
+    let n = r.slots.len;
+    let src = r.slots.ptr();
     if n > 0 {
         std::ptr::copy_nonoverlapping(src, base, n - 1);
         std::ptr::drop_in_place(ret);
         std::ptr::write(ret, std::ptr::read(src.add(n - 1)));
     }
-    r.slots.set_len(0);
+    r.slots.len = 0;
     std::ptr::write(envp, std::mem::replace(&mut r.env, 0));
     r.state | (r.mode << 24)
 }
@@ -219,18 +266,17 @@ pub unsafe extern "C" fn ov_r_save(rec: *mut CoRec, base: *mut Value, live: u32,
     let r = &mut *rec;
     let live = live as usize;
     r.slots.clear();
-    r.slots.reserve(live + 1);
-    let dst = r.slots.as_mut_ptr();
+    let dst = r.slots.buf(live + 1);
     std::ptr::copy_nonoverlapping(base, dst, live);
     std::ptr::write(dst.add(live), std::mem::replace(&mut *ret, Value::Undefined));
-    r.slots.set_len(live + 1);
+    r.slots.len = live + 1;
     if r.env != 0 {
         drop(std::mem::transmute::<usize, Env>(r.env));
     }
     r.env = env;
     r.state = state;
     if crate::gc::collect::marking() {
-        for v in r.slots.iter() {
+        for v in r.slots.as_slice().iter() {
             crate::gc::collect::shade_value(v);
         }
         if env != 0 {
