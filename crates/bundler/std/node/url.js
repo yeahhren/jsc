@@ -2,14 +2,12 @@
 const N = __host.fn;
 const nParse = N("url.parse");
 const nCanParse = N("url.canParse");
-const nUpdate = N("url.update");
+const nPart = N("url.part");
 const spParse = N("url.spParse");
 const spSerialize = N("url.spSerialize");
 const spRecord = N("url.spRecord");
 const nDomainToASCII = N("url.domainToASCII");
 const nDomainToUnicode = N("url.domainToUnicode");
-const special = { "http:": "80", "https:": "443", "ftp:": "21", "ws:": "80", "wss:": "443", "file:": "" };
-const INTERNAL = Symbol("internal");
 
 function invalidUrl(input, base) {
   const e = new TypeError("Invalid URL");
@@ -48,10 +46,6 @@ function missingArgs(a, b) {
   return e;
 }
 
-const cProtocol = (c) => c[0].slice(0, c[1] + 1);
-const cHostname = (c) => c[0].slice(c[6], c[7]);
-const cPath = (c) => c[0].slice(c[10], c[11]);
-const cSearch = (c) => (c[12] - c[11] > 1 ? c[0].slice(c[11], c[12]) : "");
 
 let attachParams;
 let resetParams;
@@ -269,114 +263,98 @@ class URLSearchParams {
   }
 }
 
-class URL {
-  #c;
-  #sp = null;
-  #dirty = false;
-  constructor(input, base = undefined) {
-    if (input === INTERNAL) {
-      this.#c = base;
-      return;
-    }
-    if (arguments.length === 0) throw missingArgs("url");
-    const c = nParse(input, base);
-    if (c === null) throw invalidUrl(`${input}`, base === undefined ? undefined : `${base}`);
-    this.#c = c;
-  }
-  static {
-    markDirty = (u) => { u.#dirty = true; };
-  }
-  #flush() {
-    this.#dirty = false;
-    const c = nUpdate(this.#c[0], 8, spSerialize(paramsList(this.#sp)));
-    if (c !== null) this.#c = c;
-  }
-  static canParse(input, base = undefined) {
-    if (arguments.length === 0) throw missingArgs("url");
-    return nCanParse(input, base);
-  }
-  static parse(input, base = undefined) {
-    if (arguments.length === 0) throw missingArgs("url");
-    const c = nParse(input, base);
-    return c === null ? null : new URL(INTERNAL, c);
-  }
-  static createObjectURL() { throw new Error("URL.createObjectURL is not supported"); }
-  static revokeObjectURL() {}
-  #set(kind, v) {
-    if (this.#dirty) this.#flush();
-    const c = nUpdate(this.#c[0], kind, v);
-    if (c === null) return;
-    const old = cSearch(this.#c);
-    this.#c = c;
-    if (this.#sp !== null) {
-      const s = cSearch(c);
-      if (s !== old) resetParams(this.#sp, s);
-    }
-  }
-  get href() {
-    if (this.#dirty) this.#flush();
-    return this.#c[0];
-  }
+const URL = N("url.URL");
+const nWrap = N("url.wrap");
+const nNew = N("url.new");
+const nGet = N("url.get");
+const nSet = N("url.set");
+const nState = N("url.state");
+markDirty = (u) => { nState(u, 1); };
+
+function flush(u) {
+  nSet(u, 8, spSerialize(paramsList(nState(u, 2))));
+}
+function hrefOf(u) {
+  const h = nGet(u, 0);
+  if (h !== null) return h;
+  flush(u);
+  return nGet(u, 0);
+}
+function setPart(u, k, v) {
+  if (nState(u, 0)) flush(u);
+  if (nSet(u, k, `${v}`) === 2) resetParams(nState(u, 2), nGet(u, 8));
+}
+
+class URLProto {
+  toString() { return hrefOf(this); }
+  get href() { return hrefOf(this); }
   set href(v) {
+    nState(this, 0);
     v = `${v}`;
-    const c = nParse(v);
-    if (c === null) throw invalidUrl(v);
-    this.#dirty = false;
-    this.#c = c;
-    if (this.#sp !== null) resetParams(this.#sp, cSearch(c));
+    const r = nSet(this, 0, v);
+    if (r === null) throw invalidUrl(v);
+    if (r === 2) resetParams(nState(this, 2), nGet(this, 8));
   }
-  get origin() {
-    const c = this.#c;
-    const p = cProtocol(c);
-    const d = special[p];
-    if (d !== undefined && p !== "file:") return p + "//" + c[0].slice(c[6], c[9]);
-    if (p === "blob:" && c[11] > c[10]) {
-      const out = URL.parse(cPath(c));
-      if (out !== null && (out.protocol === "http:" || out.protocol === "https:")) return out.protocol + "//" + out.host;
-    }
-    return "null";
-  }
-  get protocol() { return cProtocol(this.#c); }
-  set protocol(v) { this.#set(1, `${v}`); }
-  get username() { const c = this.#c; return c[0].slice(c[2], c[3]); }
-  set username(v) { this.#set(2, `${v}`); }
-  get password() { const c = this.#c; return c[0].slice(c[4], c[5]); }
-  set password(v) { this.#set(3, `${v}`); }
-  get host() { const c = this.#c; return c[0].slice(c[6], c[9]); }
-  set host(v) { this.#set(4, `${v}`); }
-  get hostname() { return cHostname(this.#c); }
-  set hostname(v) { this.#set(5, `${v}`); }
-  get port() { const c = this.#c; return c[0].slice(c[8], c[9]); }
-  set port(v) { this.#set(6, `${v}`); }
-  get pathname() { return cPath(this.#c); }
-  set pathname(v) { this.#set(7, `${v}`); }
+  get origin() { return nGet(this, 10); }
+  get protocol() { return nGet(this, 1); }
+  set protocol(v) { setPart(this, 1, v); }
+  get username() { return nGet(this, 2); }
+  set username(v) { setPart(this, 2, v); }
+  get password() { return nGet(this, 3); }
+  set password(v) { setPart(this, 3, v); }
+  get host() { return nGet(this, 4); }
+  set host(v) { setPart(this, 4, v); }
+  get hostname() { return nGet(this, 5); }
+  set hostname(v) { setPart(this, 5, v); }
+  get port() { return nGet(this, 6); }
+  set port(v) { setPart(this, 6, v); }
+  get pathname() { return nGet(this, 7); }
+  set pathname(v) { setPart(this, 7, v); }
   get search() {
-    if (this.#dirty) this.#flush();
-    return cSearch(this.#c);
+    const s = nGet(this, 8);
+    if (s !== null) return s;
+    flush(this);
+    return nGet(this, 8);
   }
-  set search(v) { this.#set(8, `${v}`); }
+  set search(v) { setPart(this, 8, v); }
   get searchParams() {
-    if (this.#sp === null) {
-      this.#sp = new URLSearchParams(cSearch(this.#c));
-      attachParams(this.#sp, this);
+    let sp = nState(this, 2);
+    if (sp === undefined) {
+      sp = new URLSearchParams(nGet(this, 8));
+      attachParams(sp, this);
+      nState(this, 3, sp);
     }
-    return this.#sp;
+    return sp;
   }
-  get hash() { const c = this.#c; return c[0].length - c[12] > 1 ? c[0].slice(c[12]) : ""; }
-  set hash(v) { this.#set(9, `${v}`); }
-  toString() {
-    if (this.#dirty) this.#flush();
-    return this.#c[0];
-  }
-  toJSON() {
-    if (this.#dirty) this.#flush();
-    return this.#c[0];
-  }
+  get hash() { return nGet(this, 9); }
+  set hash(v) { setPart(this, 9, v); }
+  toJSON() { return hrefOf(this); }
   [Symbol.for("nodejs.util.inspect.custom")]() {
     const o = { href: this.href, origin: this.origin, protocol: this.protocol, username: this.username, password: this.password, host: this.host, hostname: this.hostname, port: this.port, pathname: this.pathname, search: this.search, searchParams: this.searchParams, hash: this.hash };
     return "URL " + __host.inspect(o);
   }
 }
+const urlProto = URLProto.prototype;
+for (const k of ["origin", "protocol", "username", "password", "host", "hostname", "port", "pathname", "hash"]) {
+  const d = Object.getOwnPropertyDescriptor(urlProto, k);
+  Object.defineProperty(urlProto, k, { get: N("url.get:" + k), set: d.set, enumerable: false, configurable: true });
+}
+Object.defineProperty(URL, "prototype", { value: urlProto, writable: false, enumerable: false, configurable: false });
+Object.defineProperty(urlProto, "constructor", { value: URL, writable: true, enumerable: false, configurable: true });
+const urlStatics = {
+  parse(input, base = undefined) {
+    if (arguments.length === 0) throw missingArgs("url");
+    return nNew(input, base);
+  },
+  canParse(input, base = undefined) {
+    if (arguments.length === 0) throw missingArgs("url");
+    return nCanParse(input, base);
+  },
+  createObjectURL() { throw new Error("URL.createObjectURL is not supported"); },
+  revokeObjectURL() {},
+};
+for (const k of Object.keys(urlStatics)) Object.defineProperty(URL, k, { value: urlStatics[k], writable: true, enumerable: true, configurable: true });
+N("url.init")(URL, urlProto, URLSearchParams.prototype);
 
 function enumerable(proto, names) {
   for (let i = 0; i < names.length; i++) Object.defineProperty(proto, names[i], { enumerable: true });
@@ -384,7 +362,6 @@ function enumerable(proto, names) {
 enumerable(URL.prototype, ["toString", "href", "origin", "protocol", "username", "password", "host", "hostname", "port", "pathname", "search", "searchParams", "hash", "toJSON"]);
 Object.defineProperty(URL, "length", { value: 1 });
 Object.defineProperty(URLSearchParams, "length", { value: 0 });
-enumerable(URL, ["canParse", "parse", "createObjectURL", "revokeObjectURL"]);
 Object.defineProperty(URL.prototype, Symbol.toStringTag, { value: "URL", configurable: true });
 enumerable(URLSearchParams.prototype, ["append", "delete", "get", "getAll", "has", "set", "size", "sort", "entries", "forEach", "keys", "values", "toString"]);
 Object.defineProperty(URLSearchParams.prototype, Symbol.iterator, { value: URLSearchParams.prototype.entries, writable: true, configurable: true });
@@ -403,10 +380,10 @@ function schemeError() {
 function fileURLToPath(u, opts) {
   const win = opts != null && opts.windows != null ? opts.windows : isWin;
   if (typeof u === "string") {
-    const c = nParse(u);
-    if (c === null) throw invalidUrl(u);
-    if (cProtocol(c) !== "file:") throw schemeError();
-    return nFilePath(cPath(c), cHostname(c), win);
+    const h = nParse(u);
+    if (h === null) throw invalidUrl(u);
+    if (nPart(h, 1) !== "file:") throw schemeError();
+    return nFilePath(nPart(h, 7), nPart(h, 5), win);
   }
   if (!(u != null && u.href && u.protocol)) {
     const e = new TypeError('The "path" argument must be of type string or an instance of URL. Received ' + received(u));
@@ -441,9 +418,9 @@ function pathToFileURL(p, opts) {
     }
     href = "file://" + resolved.slice(at, end) + resolved.slice(end).replaceAll("\\", "/");
   } else href = win ? "file:///" + resolved.replaceAll("\\", "/") : "file://" + resolved;
-  const c = nParse(href);
-  if (c === null) throw invalidUrl(href);
-  return new URL(INTERNAL, c);
+  const h = nParse(href);
+  if (h === null) throw invalidUrl(href);
+  return nWrap(h);
 }
 
 function urlToHttpOptions(u) {
@@ -486,9 +463,9 @@ function legacyParse(str, parseQuery, slashesDenoteHost) {
   out.href = legacyFormat(out);
   return out;
 }
-function legacyFormat(o) {
+function legacyFormat(o, options) {
   if (typeof o === "string") o = legacyParse(o);
-  if (o instanceof URL) return o.href;
+  if (o instanceof URL) return formatURL(o, options);
   let out = "";
   const protocol = o.protocol ? (o.protocol.endsWith(":") ? o.protocol : o.protocol + ":") : "";
   let host = "";
@@ -506,5 +483,35 @@ function legacyFormat(o) {
   return out + pathname + search + hash;
 }
 function legacyResolve(from, to) { return new URL(to, new URL(from, "resolve://")).href.replace(/^resolve:\/\//, ""); }
+
+function formatURL(u, options) {
+  let fragment = true, unicode = false, search = true, auth = true;
+  if (options) {
+    if (typeof options !== "object") {
+      const e = new TypeError('The "options" argument must be of type object. Received ' + received(options));
+      e.code = "ERR_INVALID_ARG_TYPE";
+      throw e;
+    }
+    if (options.fragment != null) fragment = Boolean(options.fragment);
+    if (options.unicode != null) unicode = Boolean(options.unicode);
+    if (options.search != null) search = Boolean(options.search);
+    if (options.auth != null) auth = Boolean(options.auth);
+  }
+  const href = u.href;
+  if (fragment && search && auth && !unicode) return href;
+  const protocol = u.protocol;
+  let out = protocol;
+  if (href.startsWith(protocol + "//")) {
+    out += "//";
+    const user = u.username, pass = u.password;
+    if (auth && (user || pass)) out += user + (pass ? ":" + pass : "") + "@";
+    const hn = u.hostname;
+    out += unicode && hn[0] !== "[" ? nDomainToUnicode(hn) + (u.port ? ":" + u.port : "") : u.host;
+  }
+  out += u.pathname;
+  if (search) out += u.search;
+  if (fragment) out += u.hash;
+  return out;
+}
 
 module.exports = { URL, URLSearchParams, fileURLToPath, pathToFileURL, urlToHttpOptions, parse: legacyParse, format: legacyFormat, resolve: legacyResolve, Url, domainToASCII: (d) => nDomainToASCII(`${d}`), domainToUnicode: (d) => nDomainToUnicode(`${d}`) };

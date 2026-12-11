@@ -44,6 +44,9 @@ fn clone_obj(vm: &mut Vm, cx: &mut Cx, o: &Obj) -> Option<Value> {
         Class::Host(_) => 2,
         _ => return None,
     };
+    if kind != 1 && !o.borrow().proto.as_ref().is_some_and(|p| p.ptr_eq(&vm.intr.object_proto)) && super::url::kind_of(vm, o) != 0 {
+        return None;
+    }
     cx.depth += 1;
     let r = match kind {
         0 => clone_plain(vm, cx, o),

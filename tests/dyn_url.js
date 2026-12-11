@@ -197,3 +197,272 @@ show("url sp lazy then search", () => { const u = new URL("http://x/?a=1"); cons
 show("url sp lazy then href", () => { const u = new URL("http://x/?a=1"); const s = u.searchParams; s.append("b", "2"); u.href = "http://y/?d=4"; s.append("e", "5"); return u.href + " " + s; });
 show("url sp many", () => { const u = new URL("https://user:pw@example.com:8080/a/b/c?x=1&y=2#frag"); const sp = u.searchParams; for (let j = 0; j < 20; j++) sp.append("k" + j, "v"); sp.delete("k3"); sp.set("k5", "z"); return u.href; });
 show("url sp origin unaffected", () => { const u = new URL("https://a.com:8/p?x"); u.searchParams.append("y", "1"); return [u.origin, u.host, u.pathname, u.hash, JSON.stringify(u.toJSON())].join(" "); });
+
+const parseCases = [
+  ["http://a/^`{}|[]\\x"],
+  ["foo://a/^`{}|[]\\x"],
+  ["mailto:a b ?x"],
+  ["mailto:a b #x"],
+  ["mailto:a b "],
+  ["mailto:a b"],
+  ["mailto:a  b  c   "],
+  ["sc:a b?x y"],
+  ["http://xn--a.com/"],
+  ["http://xn--/"],
+  ["http://xn--a-/"],
+  ["http://XN--ZCA.com/"],
+  ["http://xn--zca.com/"],
+  ["http://a.xn--zca.com/"],
+  ["http://xn--zca.ü/"],
+  ["http://ü.com/"],
+  ["http://xn--ls8h.la/"],
+  ["http://xn--a.xn--b/"],
+  ["http://xn--abc-/"],
+  ["http://-a-.com/"],
+  ["http://a..b/"],
+  ["http://%41.com/"],
+  ["http://%zz.com/"],
+  ["http://%25/"],
+  ["http://a%2Eb/"],
+  ["http://1.2.3/"],
+  ["http://0x7f.1/"],
+  ["http://0x/"],
+  ["http://1.2.3.4.5/"],
+  ["http://1.2.3.0x/"],
+  ["http://foo.1/"],
+  ["http://foo.09/"],
+  ["http://256.256.256.256/"],
+  ["http://4294967295/"],
+  ["http://4294967296/"],
+  ["http://1.2.3.4./"],
+  ["http://1..2/"],
+  ["http://[::1]/"],
+  ["http://[1:0:0:0:0:0:0:1]/"],
+  ["http://[::ffff:1.2.3.4]/"],
+  ["http://[0:0::0:0:8]/"],
+  ["http://[1::2::3]/"],
+  ["http://a:b@c@d/"],
+  ["http://@h/"],
+  ["http://:@h/"],
+  ["http://u@/"],
+  ["http://h:0080/"],
+  ["http://h:80/"],
+  ["http://h:65536/"],
+  ["http://h:/"],
+  ["http://h:8a/"],
+  ["file:///C|/x"],
+  ["file://C:/x"],
+  ["file:/C:/../.."],
+  ["file://localhost/x"],
+  ["file://LOCALHOST/x"],
+  ["..", "file:///C:/a/b"],
+  ["/x", "file:///C:/a/b"],
+  ["//h/x", "file:///C:/a/b"],
+  ["D:", "file:///C:/a/b"],
+  ["?q", "file:///C:/a/b?z#f"],
+  ["#f2", "file:///C:/a/b?z#f"],
+  ["", "file:///C:/a/b?z#f"],
+  ["x", "web+x:/.//a/b"],
+  ["web+x://h/../..//x"],
+  ["web+x:/..//x"],
+  ["web+x:/a/..//x"],
+  ["#x", "mailto:a"],
+  ["x", "mailto:a"],
+  ["http:x", "http://h/a/b"],
+  ["https:x", "http://h/a/b"],
+  ["http:\\\\h\\a", undefined],
+  ["  http://h/ \t\n "],
+  ["http://h/a\tb\nc"],
+  ["http://h/%2e/%2E%2e/x/.%2E"],
+  ["http://h/\ud800x"],
+  ["http://h/?a'b\"c"],
+  ["foo://h/?a'b"],
+  ["http://h/#a b`c<"],
+  ["non-spec:/.//p"],
+  ["non-spec:/..//p"],
+  ["sc://ñ/"],
+  ["sc://h%20/"],
+  ["sc://h x/"],
+  ["sc:// /"],
+  ["sc:///x"],
+  ["sc://@/x"],
+  ["sc://u:p@/x"],
+  ["http://h\u00ad/"],
+  ["http://\u00ad/"],
+  ["http://a.b./"],
+  ["http://A.B/"],
+  ["http://h/a?b#c?d#e"],
+  ["javascript:alert(1)"],
+  ["data:text/plain,a b"],
+  ["blob:https://a.com/x"],
+  ["http://[::1]:80/"],
+  ["ws://h:80/"],
+  ["wss://h:443/"],
+  ["ftp://h:21/"],
+  ["HTTP://H/"],
+  ["h", "http://h/"],
+  ["", ""],
+  ["a:", undefined],
+  ["a:/", undefined],
+  ["a://", undefined],
+  ["http://h/\u0000"],
+  ["http://h:65535/"],
+  ["http://h:00000000000000000000080/"],
+];
+for (const [s, b] of parseCases) show("wp " + JSON.stringify([s, b]), () => parts(b === undefined ? new URL(s) : new URL(s, b)));
+const setCases = [
+  ["http://a.com:8/p", "host", "h:x"],
+  ["http://a.com:8/p", "host", "h:99x"],
+  ["http://a.com:8/p", "host", "h:"],
+  ["http://a.com:8/p", "host", ":9"],
+  ["http://a.com:8/p", "host", "h/x?y#z"],
+  ["http://a.com:8/p", "host", "h\\x"],
+  ["http://a.com:8/p", "host", "[::1]:7"],
+  ["http://a.com:8/p", "host", "h:80"],
+  ["http://a.com:8/p", "host", "\th\n"],
+  ["http://a.com:8/p", "host", " h"],
+  ["http://a.com:8/p", "hostname", "h:9"],
+  ["http://a.com:8/p", "hostname", "h/x"],
+  ["http://a.com:8/p", "hostname", "[::1]"],
+  ["foo://a.com:8/p", "host", ""],
+  ["foo://u@a.com/p", "host", ""],
+  ["foo://a.com/p", "host", ""],
+  ["foo://a.com/p", "hostname", ""],
+  ["foo:/p", "host", "h"],
+  ["foo:p", "host", "h"],
+  ["foo://a/p", "host", "h x"],
+  ["foo://a/p", "host", "ü"],
+  ["file:///p", "host", "h"],
+  ["file://h/p", "host", ""],
+  ["file://h/p", "host", "localhost"],
+  ["file://h/p", "host", "h:8"],
+  ["file://h/p", "host", "C:"],
+  ["file://h/p", "hostname", "x"],
+  ["http://a/p", "port", "8080abc"],
+  ["http://a/p", "port", "abc"],
+  ["http://a:9/p", "port", ""],
+  ["http://a:9/p", "port", "65536"],
+  ["http://a:9/p", "port", "080"],
+  ["http://a:9/p", "port", "80"],
+  ["http://a:9/p", "port", "\t81"],
+  ["http://a:9/p", "port", "8\t2"],
+  ["file:///p", "port", "8"],
+  ["foo:p", "port", "8"],
+  ["foo:///p", "port", "8"],
+  ["foo://h/p", "port", "8"],
+  ["http://a/p", "protocol", "https:x"],
+  ["http://a/p", "protocol", "foo"],
+  ["foo://a/p", "protocol", "http"],
+  ["http://u@a/p", "protocol", "file"],
+  ["http://a:9/p", "protocol", "file"],
+  ["http://a/p", "protocol", "file"],
+  ["file:///p", "protocol", "http"],
+  ["file://h/p", "protocol", "http"],
+  ["http://a:443/p", "protocol", "https"],
+  ["http://a:443/p", "protocol", "ws"],
+  ["https://a:80/p", "protocol", "http"],
+  ["http://a/p", "protocol", "1http"],
+  ["http://a/p", "protocol", "ht\ttp"],
+  ["http://a/p", "protocol", "h:ttp"],
+  ["foo://a/p", "protocol", "bar"],
+  ["foo:p", "protocol", "bar"],
+  ["http://a/p", "username", "a:b@c"],
+  ["http://a/p", "password", "a:b@c"],
+  ["http://u:p@a/p", "username", ""],
+  ["http://u:p@a/p", "password", ""],
+  ["http://:p@a/p", "password", ""],
+  ["file:///p", "username", "x"],
+  ["foo:p", "username", "x"],
+  ["foo:///p", "username", "x"],
+  ["foo://h/p", "username", "x"],
+  ["http://a/p", "pathname", "a?b#c"],
+  ["http://a/p", "pathname", "\\x\\y"],
+  ["foo://a/p", "pathname", "\\x\\y"],
+  ["foo://a/p", "pathname", "x"],
+  ["foo:/p", "pathname", "//x"],
+  ["foo:/p", "pathname", ""],
+  ["foo://a/p", "pathname", ""],
+  ["foo:p", "pathname", "x"],
+  ["file:///p", "pathname", "C|/x"],
+  ["file:///p", "pathname", "/C|/x/../.."],
+  ["file://h/p", "pathname", "C:"],
+  ["http://a/p", "pathname", "/../x/./y/.."],
+  ["http://a/p", "search", "#x?y"],
+  ["http://a/p", "search", "??x"],
+  ["foo://a/p", "search", "a'b"],
+  ["http://a/p", "search", "a'b"],
+  ["http://a/p?q", "search", ""],
+  ["http://a/p#h", "hash", "##x"],
+  ["http://a/p#h", "hash", ""],
+  ["http://a/p#h", "hash", "a#b c"],
+  ["mailto:a b %20?q#h", "hash", ""],
+  ["mailto:a b ?q#h", "search", ""],
+  ["mailto:a b ?q", "search", ""],
+  ["mailto:a b #h", "hash", ""],
+  ["mailto:a b #h", "search", "x"],
+  ["mailto:a b ?q#h", "hash", ""],
+  ["mailto:a  ?q", "search", ""],
+  ["http://a/p", "href", " http://b/ "],
+  ["http://a/p", "search", "\u0000x"],
+  ["http://a/p", "hash", "\u0000x"],
+  ["http://a/p", "pathname", "\u0000x "],
+  ["http://a/p", "host", "a\u0000b"],
+  ["sc://a/p", "host", "%zz"],
+  ["sc://a/p", "host", "a%20b"],
+  ["http://a/p", "host", "%41"],
+  ["http://a/p", "host", "1.2.3"],
+  ["http://a/p", "host", "xn--a.com"],
+  ["http://a/p", "hostname", "XN--A.com"],
+  ["web+x:/.//a", "pathname", "/b"],
+  ["web+x:/.//a", "host", "h"],
+  ["web+x://h//a", "host", ""],
+];
+for (const [b, k, v] of setCases) show("ws " + JSON.stringify([b, k, v]), () => { const u = new URL(b); u[k] = v; return parts(u); });
+
+const J = (f) => () => JSON.stringify(f());
+for (const k of ["href", "origin", "protocol", "username", "host", "port", "pathname", "search", "hash", "searchParams"]) {
+  const d = Object.getOwnPropertyDescriptor(URL.prototype, k);
+  show("recv get " + k + " {}", () => d.get.call({}));
+  show("recv get " + k + " undefined", () => d.get.call(undefined));
+  show("desc " + k, J(() => [typeof d.get, typeof d.set, d.enumerable, d.configurable, d.get.name, d.set && d.set.name]));
+}
+show("recv set href", () => Object.getOwnPropertyDescriptor(URL.prototype, "href").set.call({}, "x"));
+show("recv set pathname", () => Object.getOwnPropertyDescriptor(URL.prototype, "pathname").set.call({}, "x"));
+show("recv toString", () => URL.prototype.toString.call({}));
+show("recv toJSON", () => URL.prototype.toJSON.call(1));
+show("call without new", () => URL("http://a"));
+show("own keys", J(() => Reflect.ownKeys(new URL("http://a"))));
+show("proto names", J(() => Object.getOwnPropertyNames(URL.prototype)));
+show("proto keys", J(() => Object.keys(URL.prototype)));
+show("static keys", J(() => Object.keys(URL)));
+show("lengths", J(() => [URL.length, URL.name, URL.canParse.length, URL.parse.length]));
+show("ctor link", () => URL.prototype.constructor === URL && Object.getPrototypeOf(new URL("http://a")) === URL.prototype);
+show("subclass", J(() => { class M extends URL { constructor(s) { super(s); this.x = 1; } get y() { return this.pathname + "!"; } } const m = new M("http://a/b"); return [m instanceof M, m instanceof URL, m.y, m.x, m.href, Object.keys(m)]; }));
+show("subclass statics", J(() => { class M extends URL {} return [M.canParse("http://a"), M.parse("http://a/c") instanceof M, M.parse("http://a/c") instanceof URL]; }));
+show("toStringTag", () => Object.prototype.toString.call(new URL("http://a")));
+show("error base", J(() => { try { new URL("nope", "bad"); } catch (e) { return [e.name, e.code, e.message, e.input, e.base, Object.keys(e)]; } }));
+show("error no base", J(() => { try { new URL("nope"); } catch (e) { return [Object.keys(e), "base" in e]; } }));
+show("missing arg", () => new URL());
+show("undefined input", () => new URL(undefined));
+show("object input", () => new URL({ toString() { return "http://x/y"; } }).href);
+show("url base", () => new URL("z", new URL("http://a/b/c")).href);
+show("json", () => JSON.stringify({ u: new URL("http://a/") }));
+show("spread", J(() => ({ ...new URL("http://a/") })));
+show("in", J(() => ["href" in new URL("http://a"), "x" in new URL("http://a")]));
+show("params follow href", J(() => { const u = new URL("http://a/?x=1"); const s = u.searchParams; u.href = "http://b/?y=2"; return [s.get("y"), s.get("x"), u.search]; }));
+show("params same object", () => { const u = new URL("http://a/?x=1"); return u.searchParams === u.searchParams; });
+show("params edit", J(() => { const u = new URL("http://a/?x=1"); u.searchParams.append("y", "a b"); const h1 = u.href; u.searchParams.delete("x"); u.searchParams.delete("y"); return [h1, u.href, u.search]; }));
+show("params noop flush", J(() => { const u = new URL("http://a/?x=1"); u.searchParams.sort(); return [u.href, u.search, u.toString()]; }));
+show("params then setter", J(() => { const u = new URL("http://a/?x=1"); u.searchParams.set("x", "2"); u.hash = "h"; return [u.href, u.searchParams.get("x")]; }));
+show("search setter resets params", J(() => { const u = new URL("http://a/?x=1"); const s = u.searchParams; u.search = "?z=3"; return [s.get("z"), s.has("x"), u.href]; }));
+show("parse invalid", () => URL.parse("nope"));
+show("parse base", () => URL.parse("c", "http://a/b").href);
+show("canParse", J(() => [URL.canParse("http://a"), URL.canParse("x", "bad"), URL.canParse("x", "http://a/")]));
+show("inspect", () => require("node:util").inspect(new URL("http://u:p@a:81/b?c=d#e")));
+show("structuredClone URL", () => structuredClone(new URL("http://a")));
+show("structuredClone params", () => structuredClone(new URLSearchParams("a=1")));
+show("structuredClone nested URL", () => structuredClone({ x: [new URL("http://a")] }));
+show("structuredClone params subclass", () => { class P extends URLSearchParams {} return structuredClone(new P("a=1")); });
+show("deep equal URL", J(() => { const u = require("node:util"); return [u.isDeepStrictEqual(new URL("http://a/"), new URL("http://a/")), u.isDeepStrictEqual(new URL("http://a/"), new URL("http://b/")), u.isDeepStrictEqual({ u: new URL("http://a/x") }, { u: new URL("http://a/y") })]; }));
+show("format URL options", J(() => { const u = new URL("http://u:p@xn--n3h.example:81/b?c#d"); return [url.format(u), url.format(u, { auth: false }), url.format(u, { search: false, fragment: false }), url.format(u, { unicode: true }), url.format(new URL("file:///x?y#z"), { search: false }), url.format(new URL("mailto:a@b?c#d"), { fragment: false })]; }));
+show("format URL bad options", () => url.format(new URL("http://a"), "x"));

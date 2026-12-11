@@ -11,6 +11,7 @@ pub mod qs;
 pub mod text;
 pub mod types;
 pub mod url;
+pub mod whatwg;
 
 use crate::builtins::arraybuffer::{BufferData, ViewData};
 use crate::builtins::typedarray::{make_typed, Kind};
@@ -26,7 +27,7 @@ pub fn make(vm: &mut Vm, name: &str) -> Option<Obj> {
     if let Some((f, len, short)) = plain(name) {
         return Some(vm.native_fn(short, len, f));
     }
-    buffer::make(vm, name).or_else(|| text::make(vm, name)).or_else(|| events::make(vm, name))
+    buffer::make(vm, name).or_else(|| url::make(vm, name)).or_else(|| text::make(vm, name)).or_else(|| events::make(vm, name))
 }
 
 fn plain(name: &str) -> Option<(Native, u32, &'static str)> {

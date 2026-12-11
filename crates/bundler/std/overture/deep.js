@@ -1,6 +1,7 @@
 "use strict";
 const toStr = (v) => Object.prototype.toString.call(v);
 const nStrict = __host.fn("deep.strict");
+const urlKind = __host.fn("url.kind");
 
 function isDeepEqual(a, b, strict, memo) {
   if (strict && memo === undefined) {
@@ -37,6 +38,8 @@ function deepSlow(a, b, strict, memo) {
       if (a.byteLength !== b.byteLength) return false;
       const x = new Uint8Array(a), y = new Uint8Array(b);
       for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return false;
+    } else if (urlKind(a) === 1) {
+      if (urlKind(b) !== 1 || a.href !== b.href) return false;
     } else if (a instanceof Map) {
       if (a.size !== b.size) return false;
       outer: for (const [k, v] of a) {

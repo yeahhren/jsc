@@ -171,6 +171,7 @@ function structuredClone(value, options) {
   }
   return cloneWith(value, null);
 }
+const urlKind = __host.fn("url.kind");
 function cloneWith(value, moved) {
   const seen = new Map();
   if (moved) for (const [k, v] of moved) seen.set(k, v);
@@ -190,6 +191,7 @@ function cloneWith(value, moved) {
     else if (v instanceof Error) { out = new (globalThis[v.name] || Error)(v.message); seen.set(v, out); if (v.stack) out.stack = v.stack; if ("cause" in v) out.cause = clone(v.cause); return out; }
     else if (v instanceof Boolean || v instanceof Number || v instanceof String) out = Object(v.valueOf());
     else if (Array.isArray(v)) { out = new Array(v.length); seen.set(v, out); for (const k of Object.keys(v)) out[k] = clone(v[k]); return out; }
+    else if (urlKind(v) !== 0) throw new DOMException("Cannot clone object of unsupported type.", "DataCloneError");
     else { out = {}; seen.set(v, out); for (const k of Object.keys(v)) out[k] = clone(v[k]); return out; }
     seen.set(v, out);
     return out;
