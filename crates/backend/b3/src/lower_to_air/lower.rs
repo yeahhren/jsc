@@ -7,7 +7,6 @@ use crate::types::Type;
 use crate::value::ValueId;
 use crate::value_rep::ValueRepKind;
 use overture_air::arg::{Arg, ArgKind};
-use overture_air::ccall_special::{CCallShape, CCallSpecial};
 use overture_air::inst::Inst;
 use overture_air::masm::ResultCondition;
 use overture_air::opcode::{Kind as AirKind, Opcode as A};
@@ -556,10 +555,7 @@ impl<'a> LowerToAir<'a> {
             args.push(a);
             arguments.push((air_bank(t), type_width(t)));
         }
-        let special = unsafe { &**special_ptr };
-        if let Some(ccall) = special.as_any().downcast_ref::<CCallSpecial>() {
-            ccall.set_shape(air_origin(me), CCallShape { results, arguments });
-        }
+        let _ = (special_ptr, results, arguments);
         let effects = self.proc.value(me).effects();
         let mut kind = AirKind::new(A::Patch);
         kind.effects = effects.terminal || effects.exits_sideways || effects.writes.is_set() || effects.fence;

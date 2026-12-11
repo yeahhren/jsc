@@ -18,7 +18,7 @@ pub fn generate_to_air(proc: &mut Procedure, code: &mut Code) -> bool {
 }
 
 pub fn prepare_for_generation(proc: &mut Procedure, options: &PipelineOptions) -> Option<Code> {
-    let mut code = Code::new(options.opt_level);
+    let mut code = Code::with_procedure(options.opt_level, Default::default(), Default::default(), Box::new(crate::air_procedure::B3AirProcedure::new(proc)));
     if !generate_to_air(proc, &mut code) {
         return None;
     }

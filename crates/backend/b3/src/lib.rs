@@ -21,6 +21,7 @@ pub mod value_rep;
 pub mod lower_to_air;
 #[cfg(feature = "air")]
 pub mod generate;
+pub mod air_procedure;
 
 #[cfg(test)]
 mod tests;
