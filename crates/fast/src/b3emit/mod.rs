@@ -2151,7 +2151,10 @@ impl<'a, 'b> Emitter<'a, 'b> {
         if !overture_base::options().b3_frame_regs || self.resumable {
             return;
         }
-        regs::promote(self.b.proc, slot, &self.regs);
+        let ok = regs::promote(self.b.proc, slot, &self.regs);
+        if overture_base::log::enabled(overture_base::log::Level::Debug, "regs") {
+            overture_base::log::debug("regs", format_args!("{} frame-regs {}", self.code.name.to_string(), if ok { "promoted" } else { "kept" }));
+        }
     }
 
     fn try_typed_jump(&mut self, pc: usize, t: usize) -> bool {
