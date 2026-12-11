@@ -2,14 +2,14 @@
 
 use crate::arg::Arg;
 use crate::basic_block::BlockId;
-use crate::code::{Code, StackCheckSite};
+use crate::code::{Code, FrameSave, FrameSetupMarks, StackCheckSite};
 use crate::frame_layout::{CalleeSaveForm, SlotArea};
 use crate::generation_context::GenerationContext;
 use crate::inst::Inst;
 use crate::limits::MAX_FRAME_SIZE_WITH_PUSHED_REGISTERS;
 use crate::masm::{Address, MacroAssembler, TrustedImm32};
 use crate::opcode::{is_return, Opcode};
-use crate::reg::{x86, GPRInfo, GPRReg, RegisterAtOffsetList, IGNORE_VECTORS, STACK_POINTER_REGISTER};
+use crate::reg::{x86, GPRInfo, GPRReg, RegisterAtOffsetList, FRAME_POINTER_REGISTER, IGNORE_VECTORS, STACK_POINTER_REGISTER};
 
 const CPU_REGISTER_BYTES: u32 = 8;
 
@@ -42,6 +42,14 @@ fn push_callee_saves(jit: &mut dyn MacroAssembler, list: &RegisterAtOffsetList) 
     let entries: Vec<_> = list.iter().copied().collect();
     for entry in entries.iter().rev() {
         jit.push_reg(entry.reg().gpr());
+    }
+}
+
+fn push_callee_saves_marked(jit: &mut dyn MacroAssembler, list: &RegisterAtOffsetList, marks: &mut FrameSetupMarks) {
+    let entries: Vec<_> = list.iter().copied().collect();
+    for entry in entries.iter().rev() {
+        jit.push_reg(entry.reg().gpr());
+        marks.saves.push(FrameSave { save: *entry, pushed: true, end: jit.label_ignoring_watchpoints() });
     }
 }
 
@@ -295,11 +303,13 @@ pub fn emit_frame_setup(jit: &mut dyn MacroAssembler, context: &mut GenerationCo
     let saves = code.callee_save_register_at_offset_list();
     let pushed_spills = &enter_frame.args[1 + number_of_scratch_registers(enter_frame) + saves.register_count()..];
     if !pushed_spills.is_empty() {
+        code.note_frame_setup(None);
         emit_frame_setup_with_pushes(jit, context, pushed_spills);
         return;
     }
 
     if !layout.has_frame_record {
+        code.note_frame_setup(None);
         emit_frame_setup_without_record(jit, context);
         return;
     }
@@ -311,18 +321,25 @@ pub fn emit_frame_setup(jit: &mut dyn MacroAssembler, context: &mut GenerationCo
     }
 
     assert!(layout.slot_area == SlotArea::BelowFrameRecord);
-    jit.emit_function_prologue();
+    let begin = jit.label_ignoring_watchpoints();
+    jit.push_frame_record();
+    let push = jit.label_ignoring_watchpoints();
+    jit.move_reg(STACK_POINTER_REGISTER, FRAME_POINTER_REGISTER);
+    let set = jit.label_ignoring_watchpoints();
+    let mut marks = FrameSetupMarks { begin, push, set, alloc: set, saves: Vec::new() };
 
     let mut pushed_bytes = 0u32;
     let bytes_of_saves = saves.register_count() as u32 * CPU_REGISTER_BYTES;
     if layout.callee_save_form == CalleeSaveForm::PushedAtFrameBottom {
         allocate_on_stack(jit, frame_size - bytes_of_saves);
-        push_callee_saves(jit, &saves);
+        marks.alloc = jit.label_ignoring_watchpoints();
+        push_callee_saves_marked(jit, &saves, &mut marks);
+        code.note_frame_setup(Some(marks));
         emit_stack_check(jit, context, frame_size, frame_size);
         return;
     }
     if layout.callee_save_form == CalleeSaveForm::PushedBelowFrameRecord {
-        push_callee_saves(jit, &saves);
+        push_callee_saves_marked(jit, &saves, &mut marks);
         pushed_bytes = bytes_of_saves;
     }
 
@@ -333,17 +350,25 @@ pub fn emit_frame_setup(jit: &mut dyn MacroAssembler, context: &mut GenerationCo
     };
     if frame_size <= code.policy().frame.max_bytes_allocated_before_stack_check {
         allocate(jit);
+        marks.alloc = jit.label_ignoring_watchpoints();
         emit_stack_check(jit, context, frame_size, frame_size);
     } else {
         emit_stack_check(jit, context, pushed_bytes, frame_size);
         allocate(jit);
+        marks.alloc = jit.label_ignoring_watchpoints();
     }
 
     if layout.callee_save_form == CalleeSaveForm::Stored {
-        jit.emit_save(&saves);
+        for entry in saves.iter() {
+            let mut one = RegisterAtOffsetList::new();
+            one.append(*entry);
+            jit.emit_save(&one);
+            marks.saves.push(FrameSave { save: *entry, pushed: false, end: jit.label_ignoring_watchpoints() });
+        }
     } else {
         assert!(cfg!(target_arch = "x86_64") && layout.callee_save_form == CalleeSaveForm::PushedBelowFrameRecord);
     }
+    code.note_frame_setup(Some(marks));
 }
 
 pub fn emit_callee_save_restore(jit: &mut dyn MacroAssembler, code: &Code) {
@@ -376,6 +401,13 @@ pub fn number_of_words_allocated_at_frame_setup(code: &Code) -> u32 {
 }
 
 pub fn emit_frame_teardown(jit: &mut dyn MacroAssembler, code: &Code, dead_register: Option<GPRReg>, popped_reloads: &[Arg]) {
+    emit_frame_teardown_body(jit, code, dead_register, popped_reloads);
+    if code.frame_layout().has_frame_record {
+        code.note_epilogue(jit.label_ignoring_watchpoints(), None);
+    }
+}
+
+fn emit_frame_teardown_body(jit: &mut dyn MacroAssembler, code: &Code, dead_register: Option<GPRReg>, popped_reloads: &[Arg]) {
     let layout = code.frame_layout();
     debug_assert!(layout.is_planned && layout.has_frame);
 

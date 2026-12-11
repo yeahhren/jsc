@@ -407,6 +407,7 @@ pub trait MacroAssembler: MacroAssemblerOps {
     fn link_jump_to(&mut self, jump: Jump, label: Label);
     fn ret(&mut self);
     fn emit_function_prologue(&mut self);
+    fn push_frame_record(&mut self);
     fn emit_function_epilogue(&mut self);
     fn emit_function_epilogue_with_empty_frame(&mut self);
     fn add_ptr_imm(&mut self, imm: TrustedImm32, dest: RegisterID);
@@ -432,6 +433,7 @@ pub trait MacroAssembler: MacroAssemblerOps {
     fn breakpoint(&mut self);
     fn move_with_patch_ptr(&mut self, initial: TrustedImmPtr, dest: RegisterID) -> DataLabelPtr;
     fn move_pc_relative_address(&mut self, dest: RegisterID) -> Label;
+    fn move_pc_relative_address_far(&mut self, dest: RegisterID) -> Label;
     fn near_call(&mut self) -> Call;
     fn near_tail_call(&mut self) -> Call;
     fn far_jump_reg(&mut self, target: RegisterID);

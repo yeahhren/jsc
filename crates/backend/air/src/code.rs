@@ -88,6 +88,28 @@ pub struct FrameRange {
     pub end: Label,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct FrameSave {
+    pub save: crate::reg::RegisterAtOffset,
+    pub pushed: bool,
+    pub end: Label,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct FrameSetupMarks {
+    pub begin: Label,
+    pub push: Label,
+    pub set: Label,
+    pub alloc: Label,
+    pub saves: Vec<FrameSave>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct FrameMarks {
+    pub setups: Vec<Option<FrameSetupMarks>>,
+    pub epilogues: Vec<(Label, Option<Label>)>,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct FormsOfPatch {
     pub special: Option<*const Box<dyn Special>>,
@@ -134,6 +156,7 @@ pub struct Code {
     proc: Box<dyn Procedure>,
     frame_layout: FrameLayout,
     frame_ranges: Vec<FrameRange>,
+    frame_marks: std::cell::RefCell<FrameMarks>,
     stack_check_generator: Option<StackCheckGenerator>,
     forms_of_patches: HashMap<Origin, FormsOfPatch>,
     origins_of_accesses_that_took_traps: HashMap<Origin, Origin>,
@@ -199,6 +222,7 @@ impl Code {
             proc,
             frame_layout: FrameLayout::default(),
             frame_ranges: Vec::new(),
+            frame_marks: std::cell::RefCell::new(FrameMarks::default()),
             stack_check_generator: None,
             forms_of_patches: HashMap::new(),
             origins_of_accesses_that_took_traps: HashMap::new(),
@@ -729,6 +753,18 @@ impl Code {
         self.frame_ranges = ranges;
     }
 
+    pub fn frame_marks(&self) -> FrameMarks {
+        self.frame_marks.borrow().clone()
+    }
+
+    pub fn note_frame_setup(&self, marks: Option<FrameSetupMarks>) {
+        self.frame_marks.borrow_mut().setups.push(marks);
+    }
+
+    pub fn note_epilogue(&self, popped: Label, end: Option<Label>) {
+        self.frame_marks.borrow_mut().epilogues.push((popped, end));
+    }
+
     pub fn set_stack_check_generator(&mut self, generator: Option<StackCheckGenerator>) {
         self.stack_check_generator = generator;
     }
@@ -788,7 +824,9 @@ impl Code {
         } else {
             jit.emit_function_epilogue_with_empty_frame();
         }
+        let popped = jit.label_ignoring_watchpoints();
         jit.ret();
+        self.note_epilogue(popped, Some(jit.label_ignoring_watchpoints()));
     }
 
     pub fn js_hash(&self) -> u32 {

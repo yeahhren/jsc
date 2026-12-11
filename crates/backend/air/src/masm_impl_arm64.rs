@@ -180,6 +180,11 @@ impl MacroAssembler for M {
         self.move_rr(G::Sp, G::Fp);
     }
 
+    fn push_frame_record(&mut self) {
+        self.tag_return_address();
+        self.push_pair_rr(G::Fp, G::Lr);
+    }
+
     fn emit_function_epilogue(&mut self) {
         self.move_rr(G::Fp, G::Sp);
         self.pop_pair_rr(G::Fp, G::Lr);
@@ -330,6 +335,10 @@ impl MacroAssembler for M {
 
     fn move_pc_relative_address(&mut self, dest: RegisterID) -> Label {
         label_to_air(M::move_pc_relative_address(self, g(dest), PCRelativeReach::Near))
+    }
+
+    fn move_pc_relative_address_far(&mut self, dest: RegisterID) -> Label {
+        label_to_air(M::move_pc_relative_address(self, g(dest), PCRelativeReach::Far))
     }
 
     fn near_call(&mut self) -> Call {

@@ -82,6 +82,12 @@ pub trait LinkableMacroAssembler {
 
     fn prepare_jump_for_symbol(_code: &mut [u8], _jump: Jump) {}
 
+    fn prepare_call_for_symbol(_code: &mut [u8], _call: Call) {}
+
+    fn prepare_pointer_for_symbol(_code: &mut [u8], _label: AssemblerLabel) {}
+
+    fn prepare_relocation_for_symbol(_kind: RelocationKind, _code: &mut [u8], _site: usize) {}
+
     fn relocation_size_of(kind: RelocationKind) -> u32;
 
     fn apply_relocation_in(kind: RelocationKind, code: &mut [u8], site: usize, target: usize) -> bool;
@@ -274,18 +280,17 @@ impl<M: LinkableMacroAssembler> LinkBuffer<M> {
     pub fn link_call_to_local(&mut self, call: Call, label: Label) {
         let call = self.apply_call(call);
         let target = self.apply_offset(label.label).offset() as usize;
-        if call.is_flag_set(Call::NEAR) {
-            unsafe { M::link_call_raw(self.code, call, self.code.add(target)) }
-        } else {
-            self.record_local_pointers(call.label, target as u32);
-            unsafe { M::link_call_raw(self.code, call, self.code.add(target)) }
+        unsafe { M::link_call_raw(self.code, call, self.code.add(target)) }
+        if !call.is_flag_set(Call::NEAR) && self.is_object() {
+            M::prepare_call_for_symbol(self.code_bytes_mut(), call);
+            let mut sites = Vec::new();
+            M::call_object_relocations(call, &mut sites);
+            self.record_local_fixups(sites, target as u32);
         }
     }
 
-    fn record_local_pointers(&mut self, label: AssemblerLabel, target_offset: u32) {
+    fn record_local_fixups(&mut self, sites: Vec<(u32, ObjectRelocationKind)>, target_offset: u32) {
         if let Mode::Object { records, .. } = &mut self.mode {
-            let mut sites = Vec::new();
-            M::pointer_object_relocations(label, &mut sites);
             for (offset, kind) in sites {
                 records.local_fixups.push(LocalFixup { offset, kind, target_offset });
             }
@@ -301,13 +306,19 @@ impl<M: LinkableMacroAssembler> LinkBuffer<M> {
     pub fn patch_with_label(&mut self, label: DataLabelPtr, value: Label) {
         let target = self.apply_offset(label.label);
         let to = self.apply_offset(value.label).offset();
-        self.record_local_pointers(target, to);
         let address = self.code as usize + to as usize;
         unsafe { M::link_pointer_raw(self.code, target, address) }
+        if self.is_object() {
+            M::prepare_pointer_for_symbol(self.code_bytes_mut(), target);
+            let mut sites = Vec::new();
+            M::pointer_object_relocations(target, &mut sites);
+            self.record_local_fixups(sites, to);
+        }
     }
 
     pub fn link_call_to_symbol(&mut self, call: Call, symbol: Symbol, addend: i64) {
         let call = self.apply_call(call);
+        M::prepare_call_for_symbol(self.code_bytes_mut(), call);
         let mut sites = Vec::new();
         M::call_object_relocations(call, &mut sites);
         let records = self.records();
@@ -329,6 +340,7 @@ impl<M: LinkableMacroAssembler> LinkBuffer<M> {
 
     pub fn patch_with_symbol(&mut self, label: DataLabelPtr, symbol: Symbol, addend: i64) {
         let target = self.apply_offset(label.label);
+        M::prepare_pointer_for_symbol(self.code_bytes_mut(), target);
         let mut sites = Vec::new();
         M::pointer_object_relocations(target, &mut sites);
         let records = self.records();
@@ -339,6 +351,7 @@ impl<M: LinkableMacroAssembler> LinkBuffer<M> {
 
     pub fn link_relocation_to_symbol(&mut self, site: Label, kind: RelocationKind, symbol: Symbol, addend: i64) {
         let site = self.apply_offset(site.label).offset();
+        M::prepare_relocation_for_symbol(kind, self.code_bytes_mut(), site as usize);
         let mut sites = Vec::new();
         M::relocation_object_kinds(kind, site, &mut sites);
         let records = self.records();

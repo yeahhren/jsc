@@ -66,6 +66,10 @@ impl MacroAssembler for X {
         self.move_rr(g(STACK_POINTER_REGISTER), g(FRAME_POINTER_REGISTER));
     }
 
+    fn push_frame_record(&mut self) {
+        self.push_r(g(FRAME_POINTER_REGISTER));
+    }
+
     fn emit_function_epilogue(&mut self) {
         self.move_rr(g(FRAME_POINTER_REGISTER), g(STACK_POINTER_REGISTER));
         self.pop_r(g(FRAME_POINTER_REGISTER));
@@ -222,6 +226,10 @@ impl MacroAssembler for X {
 
     fn move_pc_relative_address(&mut self, dest: RegisterID) -> Label {
         label_to_air(X::move_pc_relative_address(self, g(dest), PCRelativeReach::Near))
+    }
+
+    fn move_pc_relative_address_far(&mut self, dest: RegisterID) -> Label {
+        label_to_air(X::move_pc_relative_address(self, g(dest), PCRelativeReach::Far))
     }
 
     fn near_call(&mut self) -> Call {

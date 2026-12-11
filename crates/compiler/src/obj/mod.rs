@@ -6,7 +6,7 @@ pub mod macho;
 mod tests;
 
 use anyhow::{bail, Result};
-use overture_fast::b3emit::backend::{Frame, ObjCode, RelocTarget as B3Target};
+use overture_fast::b3emit::backend::{Frame, ObjCode, ObjectRelocationKind as Ork, RelocTarget as B3Target};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Arch {
@@ -113,6 +113,21 @@ fn x64_branch_at(code: &[u8], at: usize) -> bool {
     }
 }
 
+fn reloc_kind(kind: Ork, code: &[u8], offset: u32) -> RelocKind {
+    match kind {
+        Ork::X86Rel32 | Ork::X86RipRelative32 if x64_branch_at(code, offset as usize) => RelocKind::Branch32,
+        Ork::X86Rel32 | Ork::X86RipRelative32 => RelocKind::Rel32,
+        Ork::X86Abs64 | Ork::Abs64 => RelocKind::Abs64,
+        Ork::Abs32 => RelocKind::Abs32,
+        Ork::Arm64Branch26 => RelocKind::Arm64Branch26,
+        Ork::Arm64CondBranch19 => RelocKind::Arm64CondBranch19,
+        Ork::Arm64AdrpPage21 => RelocKind::Arm64Page21,
+        Ork::Arm64AddLo12 => RelocKind::Arm64AddLo12,
+        Ork::Arm64LdrLo12 { scale_log2 } => RelocKind::Arm64LdstLo12 { scale_log2 },
+        Ork::Arm64MovWide { shift } => RelocKind::Arm64MovWide { shift },
+    }
+}
+
 impl Object {
     pub fn new(arch: Arch) -> Self {
         Object { arch, funcs: Vec::new(), rdata: Vec::new(), data: Vec::new() }
@@ -126,7 +141,7 @@ impl Object {
                 self.rdata.len() - 1
             });
         }
-        let mut relocs = Vec::with_capacity(code.relocs.len() + code.local_abs.len());
+        let mut relocs = Vec::with_capacity(code.relocs.len() + code.locals.len());
         for r in &code.relocs {
             let target = match r.target {
                 B3Target::Name(k) => Target::Symbol(code.names[k as usize].clone()),
@@ -135,16 +150,15 @@ impl Object {
                     None => continue,
                 },
             };
-            let kind = match (self.arch, r.pc_relative) {
-                (_, false) => RelocKind::Abs64,
-                (Arch::X64, true) if x64_branch_at(&code.bytes, r.offset as usize) => RelocKind::Branch32,
-                (Arch::X64, true) => RelocKind::Rel32,
-                (Arch::Arm64, true) => bail!("b3 output for {name} has an untyped pc-relative relocation on arm64"),
-            };
+            let kind = reloc_kind(r.kind, &code.bytes, r.offset);
             relocs.push(Reloc { offset: r.offset, kind, target, addend: r.addend });
         }
-        for (at, to) in &code.local_abs {
-            relocs.push(Reloc { offset: *at, kind: RelocKind::Abs64, target: Target::Text(*to), addend: 0 });
+        for l in &code.locals {
+            let kind = reloc_kind(l.kind, &code.bytes, l.offset);
+            relocs.push(Reloc { offset: l.offset, kind, target: Target::Text(l.target), addend: 0 });
+        }
+        if let Some(r) = relocs.iter().find(|r| r.kind.arch().is_some_and(|a| a != self.arch)) {
+            bail!("b3 output for {name} has a {:?} relocation on {:?}", r.kind, self.arch);
         }
         self.funcs.push(Func { name: name.to_string(), global: true, code: code.bytes, relocs, frame: code.frame });
         Ok(())

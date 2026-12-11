@@ -1,5 +1,5 @@
 // Ported from JavaScriptCore assembler/MacroAssemblerARM64.h, MacroAssemblerARM64.cpp and LinkBuffer.cpp, BSD-2-Clause, Copyright Apple Inc.
-use super::assembler::{ARM64Assembler, ARM64BranchIslands, Condition, JumpType, DATASIZE_32, DATASIZE_64};
+use super::assembler::{ARM64Assembler, ARM64BranchIslands, Condition, JumpType, ADD_OP_ADD, DATASIZE_32, DATASIZE_64};
 use super::macro_assembler::{Address, MacroAssemblerARM64, REPATCH_OFFSET_CALL_TO_POINTER};
 use super::registers::RegisterID;
 use crate::abstract_masm::{Call, Jump};
@@ -504,11 +504,42 @@ fn collect_host_features(features: &mut CpuFeatures) {
 #[cfg(not(all(target_arch = "aarch64", any(target_os = "linux", target_vendor = "apple", windows))))]
 fn collect_host_features(_features: &mut CpuFeatures) {}
 
-fn push_move_wide_pointer(site: u32, out: &mut Vec<(u32, ObjectRelocationKind)>) {
-    for index in 0..ARM64Assembler::NUMBER_OF_ADDRESS_ENCODING_INSTRUCTIONS as u32 {
-        out.push((site + index * INSN as u32, ObjectRelocationKind::Arm64MovWide { shift: (16 * index) as u8 }));
+fn push_address(site: u32, out: &mut Vec<(u32, ObjectRelocationKind)>) {
+    out.push((site, ObjectRelocationKind::Arm64AdrpPage21));
+    out.push((site + INSN as u32, ObjectRelocationKind::Arm64AddLo12));
+}
+
+fn read_word(code: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes(code[at..at + INSN].try_into().unwrap())
+}
+
+fn write_word(code: &mut [u8], at: usize, word: u32) {
+    code[at..at + INSN].copy_from_slice(&word.to_le_bytes());
+}
+
+fn materialize_address(code: &mut [u8], site: usize, words: usize) {
+    let rd = R::from_index((read_word(code, site) & 0x1f) as u8);
+    write_word(code, site, ARM64Assembler::pc_relative(true, 0, rd) as u32);
+    write_word(code, site + INSN, ARM64Assembler::add_subtract_immediate(DATASIZE_64, ADD_OP_ADD, false, 0, 0, rd, rd) as u32);
+    for i in 2..words {
+        write_word(code, site + i * INSN, ARM64Assembler::nop_pseudo() as u32);
     }
 }
+
+fn branch_around(word: u32) -> u32 {
+    let skip = 2u32 << 5;
+    if word & 0xff00_0010 == 0x5400_0000 {
+        (word & !0x00ff_ffe0) ^ 1 | skip
+    } else if word & 0x7e00_0000 == 0x3400_0000 {
+        (word & !0x00ff_ffe0) ^ (1 << 24) | skip
+    } else if word & 0x7e00_0000 == 0x3600_0000 {
+        (word & !0x0007_ffe0) ^ (1 << 24) | skip
+    } else {
+        panic!("no conditional branch to invert at a symbol site")
+    }
+}
+
+const POINTER_WORDS: usize = ARM64Assembler::NUMBER_OF_ADDRESS_ENCODING_INSTRUCTIONS as usize;
 
 impl LinkableMacroAssembler for MacroAssemblerARM64 {
     fn take_linked_code(&mut self) -> LinkedCode {
@@ -533,7 +564,7 @@ impl LinkableMacroAssembler for MacroAssemblerARM64 {
 
     fn call_object_relocations(call: Call, out: &mut Vec<(u32, ObjectRelocationKind)>) {
         if !call.is_flag_set(Call::NEAR) {
-            push_move_wide_pointer(Self::far_call_pointer_label(call).offset(), out);
+            push_address(Self::far_call_pointer_label(call).offset(), out);
         } else if call.is_flag_set(Call::TAIL) {
             out.push((call.label.offset(), ObjectRelocationKind::Arm64Branch26));
         } else {
@@ -546,11 +577,33 @@ impl LinkableMacroAssembler for MacroAssemblerARM64 {
     }
 
     fn pointer_object_relocations(label: AssemblerLabel, out: &mut Vec<(u32, ObjectRelocationKind)>) {
-        push_move_wide_pointer(label.offset(), out);
+        push_address(label.offset(), out);
     }
 
     fn prepare_jump_for_symbol(code: &mut [u8], jump: Jump) {
         unsafe { Self::prepare_jump_for_symbol(code, jump) }
+    }
+
+    fn prepare_call_for_symbol(code: &mut [u8], call: Call) {
+        if !call.is_flag_set(Call::NEAR) {
+            materialize_address(code, Self::far_call_pointer_label(call).offset() as usize, POINTER_WORDS);
+        }
+    }
+
+    fn prepare_pointer_for_symbol(code: &mut [u8], label: AssemblerLabel) {
+        materialize_address(code, label.offset() as usize, POINTER_WORDS);
+    }
+
+    fn prepare_relocation_for_symbol(kind: RelocationKind, code: &mut [u8], site: usize) {
+        match kind {
+            RelocationKind::Number32 => materialize_address(code, site, 2),
+            RelocationKind::ConditionalJumpThenNop | RelocationKind::TestBitJumpThenNop => {
+                let first = branch_around(read_word(code, site));
+                write_word(code, site, first);
+                write_word(code, site + INSN, ARM64Assembler::unconditional_branch_immediate(false, 0) as u32);
+            }
+            _ => {}
+        }
     }
 
     fn relocation_size_of(kind: RelocationKind) -> u32 {
@@ -565,18 +618,11 @@ impl LinkableMacroAssembler for MacroAssemblerARM64 {
         let word = INSN as u32;
         match kind {
             RelocationKind::Call | RelocationKind::Jump => out.push((site, ObjectRelocationKind::Arm64Branch26)),
-            RelocationKind::ConditionalJump | RelocationKind::ConditionalJumpThenNop => {
-                out.push((site, ObjectRelocationKind::Arm64CondBranch19))
-            }
-            RelocationKind::InvertedJumpThenJump => out.push((site + word, ObjectRelocationKind::Arm64Branch26)),
-            RelocationKind::AddressFar => {
-                out.push((site, ObjectRelocationKind::Arm64AdrpPage21));
-                out.push((site + word, ObjectRelocationKind::Arm64AddLo12));
-            }
-            RelocationKind::Number32 => {
-                out.push((site, ObjectRelocationKind::Arm64MovWide { shift: 0 }));
-                out.push((site + word, ObjectRelocationKind::Arm64MovWide { shift: 16 }));
-            }
+            RelocationKind::ConditionalJump => out.push((site, ObjectRelocationKind::Arm64CondBranch19)),
+            RelocationKind::ConditionalJumpThenNop
+            | RelocationKind::TestBitJumpThenNop
+            | RelocationKind::InvertedJumpThenJump => out.push((site + word, ObjectRelocationKind::Arm64Branch26)),
+            RelocationKind::AddressFar | RelocationKind::Number32 => push_address(site, out),
             RelocationKind::NumberWord => out.push((site, ObjectRelocationKind::Abs32)),
             _ => panic!("relocation kind cannot reference a symbol on ARM64"),
         }

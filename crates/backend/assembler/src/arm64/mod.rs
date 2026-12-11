@@ -15,3 +15,5 @@ pub mod macro_assembler_mem;
 pub mod macro_assembler_misc;
 pub mod macro_assembler_simd;
 pub mod registers;
+#[cfg(test)]
+mod tests;

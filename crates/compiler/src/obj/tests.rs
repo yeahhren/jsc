@@ -1,5 +1,5 @@
 use super::*;
-use overture_fast::b3emit::backend::Save;
+use overture_fast::b3emit::backend::{Epilogue, Save};
 
 fn u16_at(b: &[u8], o: usize) -> u16 {
     u16::from_le_bytes(b[o..o + 2].try_into().unwrap())
@@ -21,7 +21,25 @@ fn cstr(b: &[u8], o: usize) -> &str {
 fn frame(arm: bool) -> Frame {
     let s = if arm { 4 } else { 1 };
     let ends = if arm { [1, 2, 3, 4] } else { [1, 4, 8, 12] };
-    Frame { push_end: s * ends[0], set_end: s * ends[1], alloc_end: s * ends[2], size: 16, saves: vec![Save { gpr: true, reg: 3, fp_offset: -8, wide: false, end: s * ends[3] }] }
+    let save = Save { gpr: true, reg: 3, fp_offset: -8, wide: false, pushed: false, end: s * ends[3] };
+    let epilogue = Epilogue { begin: s * ends[3] + s * 4, end: Some(s * ends[3] + s * 5) };
+    Frame { push_end: s * ends[0], set_end: s * ends[1], alloc_end: s * ends[2], size: 16, saves: vec![save], epilogues: vec![epilogue] }
+}
+
+#[test]
+fn eh_frame_brackets_epilogues_with_remembered_state() {
+    for (arch, fp) in [(Arch::X64, 6u8), (Arch::Arm64, 29u8)] {
+        let mut o = Object::new(arch);
+        o.funcs.push(Func { name: "f".into(), global: true, code: vec![0; 64], relocs: Vec::new(), frame: Some(frame(arch == Arch::Arm64)) });
+        let eh = cfi::build(&o);
+        let fde = &eh.bytes[eh.fdes[0].pc_field as usize + 9..];
+        let remember = fde.iter().position(|b| *b == 0x0a).unwrap();
+        assert_eq!(fde[remember + 1], 0x0c);
+        assert_eq!(fde[remember + 4], 0xc0 | fp);
+        let restore = fde.iter().position(|b| *b == 0x0b).unwrap();
+        assert!(restore > remember + 4);
+        assert_eq!(fde[restore - 1] & 0xc0, 0x40);
+    }
 }
 
 fn x64_object() -> Object {

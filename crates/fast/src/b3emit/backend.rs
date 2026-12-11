@@ -8,7 +8,7 @@ use overture_air::masm_impl::label_from_air;
 use overture_air::reg::{RegisterAtOffsetList, FRAME_POINTER_REGISTER, STACK_POINTER_REGISTER};
 use overture_assembler::executable::ExecutableMemory;
 use overture_assembler::link_buffer::{LinkBuffer, LinkableMacroAssembler};
-use overture_assembler::relocation::ObjectRelocationKind;
+pub use overture_assembler::relocation::ObjectRelocationKind;
 use overture_b3::insertion_set::InsertionSet;
 use overture_b3::procedure::Policy;
 use overture_b3::relocatable::{RelocationLowering, RuntimeFunction, RUNTIME_FUNCTION_SPACE};
@@ -37,7 +37,14 @@ pub struct Save {
     pub reg: u8,
     pub fp_offset: i32,
     pub wide: bool,
+    pub pushed: bool,
     pub end: u32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Epilogue {
+    pub begin: u32,
+    pub end: Option<u32>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -47,6 +54,7 @@ pub struct Frame {
     pub alloc_end: u32,
     pub size: u32,
     pub saves: Vec<Save>,
+    pub epilogues: Vec<Epilogue>,
 }
 
 struct Marks {
@@ -54,7 +62,13 @@ struct Marks {
     set: Label,
     alloc: Label,
     size: u32,
-    saves: Vec<(bool, u8, i32, bool, Label)>,
+    saves: Vec<(bool, u8, i32, bool, bool, Label)>,
+}
+
+fn save_of(r: &overture_air::reg::RegisterAtOffset) -> (bool, u8, i32, bool) {
+    let reg = r.reg();
+    let (gpr, idx) = if reg.is_gpr() { (true, reg.gpr().0) } else { (false, reg.fpr().0) };
+    (gpr, idx, r.offset() as i32, overture_air::width::bytes_for_width(r.width()) >= 16)
 }
 
 #[derive(Default)]
@@ -67,13 +81,19 @@ pub struct ObjReloc {
     pub offset: u32,
     pub target: RelocTarget,
     pub addend: i64,
-    pub pc_relative: bool,
+    pub kind: ObjectRelocationKind,
+}
+
+pub struct ObjLocal {
+    pub offset: u32,
+    pub target: u32,
+    pub kind: ObjectRelocationKind,
 }
 
 pub struct ObjCode {
     pub bytes: Vec<u8>,
     pub relocs: Vec<ObjReloc>,
-    pub local_abs: Vec<(u32, u32)>,
+    pub locals: Vec<ObjLocal>,
     pub data: Vec<(u32, Vec<u8>)>,
     pub names: Vec<String>,
     pub frame: Option<Frame>,
@@ -154,9 +174,9 @@ impl RelocationLowering for Lowering {
         let symbol = encode_symbol(target);
         let g: StackmapGenerator = Arc::new(move |jit: &mut dyn AirMasm, params: &mut StackmapGenerationParams<'_>| {
             let r = params.get(0).get_reg().to_air().gpr();
-            let site = label_to_asm(jit.move_pc_relative_address(r));
+            let site = label_to_asm(jit.move_pc_relative_address_far(r));
             jit.add_link_task(Arc::new(move |linker: &mut dyn Linker| {
-                linker.link_relocation_to_symbol(site, RelocationKind::AddressNear, symbol, addend);
+                linker.link_relocation_to_symbol(site, RelocationKind::AddressFar, symbol, addend);
             }));
         });
         address_patchpoint(proc, ins, index, origin, g)
@@ -174,9 +194,9 @@ pub(crate) fn symbol_address_into(jit: &mut dyn AirMasm, syms: &Arc<Mutex<Syms>>
         return true;
     }
     let symbol = encode_symbol(RelocTarget::Name(sym));
-    let site = label_to_asm(jit.move_pc_relative_address(dest));
+    let site = label_to_asm(jit.move_pc_relative_address_far(dest));
     jit.add_link_task(Arc::new(move |linker: &mut dyn Linker| {
-        linker.link_relocation_to_symbol(site, RelocationKind::AddressNear, symbol, 0);
+        linker.link_relocation_to_symbol(site, RelocationKind::AddressFar, symbol, 0);
     }));
     true
 }
@@ -310,7 +330,7 @@ impl Session {
                 if code.policy().frame.emits_frame {
                     return;
                 }
-                jit.push_reg(FRAME_POINTER_REGISTER);
+                jit.push_frame_record();
                 let push = jit.label();
                 jit.move_reg(STACK_POINTER_REGISTER, FRAME_POINTER_REGISTER);
                 let set = jit.label();
@@ -324,10 +344,8 @@ impl Session {
                     let mut one = RegisterAtOffsetList::new();
                     one.append(*r);
                     jit.emit_save(&one);
-                    let reg = r.reg();
-                    let (gpr, idx) = if reg.is_gpr() { (true, reg.gpr().0) } else { (false, reg.fpr().0) };
-                    let wide = overture_air::width::bytes_for_width(r.width()) >= 16;
-                    saves.push((gpr, idx, r.offset() as i32, wide, jit.label()));
+                    let (gpr, idx, off, wide) = save_of(r);
+                    saves.push((gpr, idx, off, wide, false, jit.label()));
                 }
                 *m.borrow_mut() = Some(Marks { push, set, alloc, size, saves });
             }),
@@ -338,8 +356,26 @@ impl Session {
     pub fn generate<M: AirMasm>(&mut self, masm: &mut M) -> Result<Option<FrameLabels>> {
         let (mut code, marks) = self.prepare()?;
         overture_b3::generate::generate(&mut code, masm);
-        let m = marks.borrow_mut().take();
-        Ok(m.map(FrameLabels))
+        let fm = code.frame_marks();
+        let pops: Vec<(Label, Option<Label>)> = fm.epilogues.clone();
+        if let Some(m) = marks.borrow_mut().take() {
+            return Ok(Some(FrameLabels { marks: m, pops, ranges: None }));
+        }
+        if !code.policy().frame.emits_frame {
+            return Ok(None);
+        }
+        let Some(Some(setup)) = fm.setups.first().cloned() else { return Ok(None) };
+        let saves = setup
+            .saves
+            .iter()
+            .map(|s| {
+                let (gpr, idx, off, wide) = save_of(&s.save);
+                (gpr, idx, off, wide, s.pushed, s.end)
+            })
+            .collect();
+        let m = Marks { push: setup.push, set: setup.set, alloc: setup.alloc, size: code.frame_size(), saves };
+        let ranges = code.frame_ranges().iter().map(|r| (r.begin, r.end)).collect();
+        Ok(Some(FrameLabels { marks: m, pops, ranges: Some(ranges) }))
     }
 
     pub fn finish_object<M: AirMasm + LinkableMacroAssembler>(self, masm: &mut M, frame: Option<FrameLabels>) -> Result<ObjCode> {
@@ -347,19 +383,13 @@ impl Session {
         let shared = std::mem::take(&mut *self.shared.lock().map_err(|_| anyhow!("poisoned"))?);
         let off = |l: Label| lb.offset_of(label_from_air(l));
         let tables: Vec<(u32, u32)> = shared.tables.iter().map(|(l, t)| (off(*l), *t)).collect();
-        let frame = frame.map(|f| f.resolve(&off));
+        let code_end = lb.size() as u32;
+        let frame = frame.map(|f| f.resolve(&off, code_end));
         let pcs = self.syms.lock().map(|s| s.pcs.clone()).unwrap_or_default();
         let rows: Vec<(u32, u32)> = pcs.iter().map(|(l, pc)| (off(*l), *pc)).collect();
         let rc = lb.finalize_object();
-        let mut relocs = Vec::with_capacity(rc.relocations.len());
-        for r in &rc.relocations {
-            let pc_relative = match r.kind {
-                ObjectRelocationKind::X86RipRelative32 | ObjectRelocationKind::X86Rel32 => true,
-                ObjectRelocationKind::X86Abs64 | ObjectRelocationKind::Abs64 => false,
-                k => return Err(anyhow!("unsupported relocation {k:?} in b3 output")),
-            };
-            relocs.push(ObjReloc { offset: r.offset, target: decode_symbol(r.symbol), addend: r.addend, pc_relative });
-        }
+        let relocs: Vec<ObjReloc> =
+            rc.relocations.iter().map(|r| ObjReloc { offset: r.offset, target: decode_symbol(r.symbol), addend: r.addend, kind: r.kind }).collect();
         let mut bytes = rc.bytes;
         let code_size = bytes.len();
         place_jump_tables(&self.proc, &tables, code_size, |at, data| {
@@ -368,15 +398,9 @@ impl Session {
             }
             bytes[at..at + data.len()].copy_from_slice(data);
         });
-        let mut local_abs = Vec::with_capacity(rc.local_fixups.len());
-        for f in &rc.local_fixups {
-            match f.kind {
-                ObjectRelocationKind::X86Abs64 | ObjectRelocationKind::Abs64 => local_abs.push((f.offset, f.target_offset)),
-                k => return Err(anyhow!("unsupported local fixup {k:?} in b3 output")),
-            }
-        }
+        let locals = rc.local_fixups.iter().map(|f| ObjLocal { offset: f.offset, target: f.target_offset, kind: f.kind }).collect();
         let names = self.syms.lock().map(|s| s.names.clone()).unwrap_or_default();
-        Ok(ObjCode { bytes, relocs, local_abs, data: shared.data, names, frame, rows })
+        Ok(ObjCode { bytes, relocs, locals, data: shared.data, names, frame, rows })
     }
 
     pub fn finish_jit<M: AirMasm + LinkableMacroAssembler>(self, masm: &mut M, frame: Option<FrameLabels>) -> Result<JitCode> {
@@ -390,7 +414,7 @@ impl Session {
         let tables: Vec<(u32, u32)> = shared.tables.iter().map(|(l, t)| (off(*l), *t)).collect();
         let pcs = self.syms.lock().map(|s| s.pcs.clone()).unwrap_or_default();
         let rows: Vec<(u32, u32)> = pcs.iter().map(|(l, pc)| (off(*l), *pc)).collect();
-        let frame = frame.map(|f| f.resolve(&off));
+        let frame = frame.map(|f| f.resolve(&off, lb.size() as u32));
         let size = lb.size();
         let start = lb.code() as usize;
         let _ = lb.finalize_code();
@@ -419,17 +443,48 @@ impl Session {
     }
 }
 
-pub struct FrameLabels(Marks);
+pub struct FrameLabels {
+    marks: Marks,
+    pops: Vec<(Label, Option<Label>)>,
+    ranges: Option<Vec<(Label, Label)>>,
+}
 
 impl FrameLabels {
-    fn resolve(self, off: &dyn Fn(Label) -> u32) -> Frame {
-        let m = self.0;
+    fn resolve(self, off: &dyn Fn(Label) -> u32, code_end: u32) -> Frame {
+        let m = self.marks;
+        let mut epilogues: Vec<Epilogue> = match &self.ranges {
+            None => self.pops.iter().map(|(p, e)| Epilogue { begin: off(*p), end: e.map(off) }).collect(),
+            Some(ranges) => {
+                let mut rs: Vec<(u32, u32)> = ranges.iter().map(|(b, e)| (off(*b), off(*e))).collect();
+                rs.sort();
+                let pops: Vec<u32> = self.pops.iter().map(|(p, _)| off(*p)).collect();
+                let mut out = Vec::new();
+                for (i, &(_, gap)) in rs.iter().enumerate() {
+                    let next = rs[i + 1..].iter().map(|r| r.0).find(|&b| b >= gap);
+                    let stop = next.unwrap_or(code_end);
+                    if gap >= stop {
+                        continue;
+                    }
+                    let begin = pops.iter().copied().filter(|&p| p >= gap && p < stop).min().unwrap_or(gap);
+                    out.push(Epilogue { begin, end: next });
+                }
+                out
+            }
+        };
+        epilogues.retain(|e| e.begin < code_end && e.end.is_none_or(|x| x > e.begin));
+        epilogues.sort_by_key(|e| e.begin);
+        epilogues.dedup_by_key(|e| e.begin);
         Frame {
             push_end: off(m.push),
             set_end: off(m.set),
             alloc_end: off(m.alloc),
             size: m.size,
-            saves: m.saves.into_iter().map(|(gpr, reg, fp_offset, wide, l)| Save { gpr, reg, fp_offset, wide, end: off(l) }).collect(),
+            saves: m
+                .saves
+                .into_iter()
+                .map(|(gpr, reg, fp_offset, wide, pushed, l)| Save { gpr, reg, fp_offset, wide, pushed, end: off(l) })
+                .collect(),
+            epilogues,
         }
     }
 }

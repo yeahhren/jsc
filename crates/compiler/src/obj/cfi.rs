@@ -10,6 +10,10 @@ const OFFSET_EXTENDED_SF: u8 = 0x11;
 const DEF_CFA: u8 = 0x0c;
 const DEF_CFA_REGISTER: u8 = 0x0d;
 const DEF_CFA_OFFSET: u8 = 0x0e;
+const REMEMBER_STATE: u8 = 0x0a;
+const RESTORE_STATE: u8 = 0x0b;
+const RESTORE: u8 = 0xc0;
+const RESTORE_EXTENDED: u8 = 0x06;
 const PE_PCREL_SDATA4: u8 = 0x1b;
 
 pub(crate) struct Fde {
@@ -100,6 +104,15 @@ fn saved(out: &mut Vec<u8>, reg: u8, cfa_off: i64) {
     }
 }
 
+fn restore(out: &mut Vec<u8>, reg: u8) {
+    if reg < 64 {
+        out.push(RESTORE | reg);
+    } else {
+        out.push(RESTORE_EXTENDED);
+        uleb(out, reg as u64);
+    }
+}
+
 fn program(arch: Arch, frame: &Frame) -> Vec<u8> {
     let r = regs(arch);
     let ca = code_align(arch);
@@ -117,6 +130,7 @@ fn program(arch: Arch, frame: &Frame) -> Vec<u8> {
     uleb(&mut out, r.fp as u64);
     let mut saves: Vec<_> = frame.saves.iter().collect();
     saves.sort_by_key(|s| s.end);
+    let mut described = Vec::new();
     for s in saves {
         let Some(reg) = dwarf_reg(arch, s.gpr, s.reg) else { continue };
         let off = s.fp_offset as i64 - 16;
@@ -125,6 +139,35 @@ fn program(arch: Arch, frame: &Frame) -> Vec<u8> {
         }
         advance(&mut out, &mut pc, s.end, ca);
         saved(&mut out, reg, off);
+        described.push(reg);
+    }
+    let entry_cfa = if arch == Arch::X64 { 8 } else { 0 };
+    let mut epilogues = frame.epilogues.clone();
+    epilogues.sort_by_key(|e| e.begin);
+    for e in epilogues {
+        if e.begin < pc {
+            continue;
+        }
+        advance(&mut out, &mut pc, e.begin, ca);
+        out.push(REMEMBER_STATE);
+        out.push(DEF_CFA);
+        uleb(&mut out, r.sp as u64);
+        uleb(&mut out, entry_cfa);
+        restore(&mut out, r.fp);
+        if arch == Arch::Arm64 {
+            restore(&mut out, r.ra);
+        }
+        for reg in &described {
+            restore(&mut out, *reg);
+        }
+        match e.end {
+            Some(end) if end > pc => {
+                advance(&mut out, &mut pc, end, ca);
+                out.push(RESTORE_STATE);
+            }
+            Some(_) => out.push(RESTORE_STATE),
+            None => {}
+        }
     }
     out
 }
