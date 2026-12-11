@@ -34,6 +34,7 @@ Overture itself is licensed under MIT OR Apache-2.0. Code derived from LGPL-lice
 | crates/engine/src/shape.rs | Source/JavaScriptCore/runtime/Structure.cpp, Structure.h, StructureTransitionTable.h | Apple Inc. | BSD-2-Clause |
 | crates/fast/src/ssa/exit_profile.rs | Source/JavaScriptCore/bytecode/ExitKind.h, ExitKind.cpp, DFGExitProfile.h, DFGExitProfile.cpp | Apple Inc. | BSD-2-Clause |
 | crates/fast/src/ssa/reopt.rs | Source/JavaScriptCore/bytecode/CodeBlock.cpp, ExecutionCounter.cpp, dfg/DFGOSRExitCompilerCommon.cpp, dfg/DFGOperations.cpp | Apple Inc. | BSD-2-Clause |
+| crates/fast/src/b3emit/osr_exit.rs | Source/JavaScriptCore/ftl/FTLExitValue.h, FTLExitArgument.h, FTLOSRExit.cpp, FTLOSRExitHandle.cpp, FTLOSRExitCompiler.cpp, dfg/DFGOSRExitBase.cpp, dfg/DFGOSRExitCompilerCommon.cpp | Apple Inc. | BSD-2-Clause |
 | crates/backend/air/build.rs, crates/backend/air/AirOpcode.opcodes | Source/JavaScriptCore/b3/air/opcode_generator.rb, Source/JavaScriptCore/b3/air/AirOpcode.opcodes | Apple Inc. | BSD-2-Clause |
 | crates/backend/air/src/masm.rs | Source/JavaScriptCore/assembler/MacroAssembler.h, Source/JavaScriptCore/assembler/AbstractMacroAssembler.h | Apple Inc. | BSD-2-Clause |
 | crates/backend/air/src/width.rs | Source/JavaScriptCore/b3/B3Bank.h, Source/JavaScriptCore/b3/B3Width.h | Apple Inc. | BSD-2-Clause |

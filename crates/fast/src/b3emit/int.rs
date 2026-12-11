@@ -1,6 +1,7 @@
 use super::{Emitter, Opd};
 use crate::b3emit::cl::ir::condcodes::{FloatCC, IntCC};
 use crate::b3emit::cl::ir::{self, types, InstBuilder, MemFlagsData, Value};
+use crate::ssa::exit_profile::ExitKind;
 use overture_engine::bytecode::Op;
 
 const LIMIT: i64 = 1 << 53;
@@ -102,7 +103,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         }
         if let Opd::Num(x) = self.stack[i] {
             let (r, ok) = self.exact_int_of(x);
-            self.int_guard(ok, pc);
+            self.int_guard_kind(ok, pc, ExitKind::BadType);
             return r;
         }
         let a = self.operand_addr(i);
@@ -119,7 +120,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.b.switch_to_block(db);
         let f = self.guard_num_operand(i, pc);
         let (r, ok) = self.exact_int_of(f);
-        self.int_guard(ok, pc);
+        self.int_guard_kind(ok, pc, ExitKind::BadType);
         self.b.ins().jump(join, &[r.into()]);
         self.b.switch_to_block(join);
         self.b.block_params(join)[0]
@@ -160,6 +161,13 @@ impl<'a, 'b> Emitter<'a, 'b> {
     }
 
     fn int_guard(&mut self, ok: Value, resume: usize) {
+        self.int_guard_kind(ok, resume, ExitKind::Overflow);
+    }
+
+    fn int_guard_kind(&mut self, ok: Value, resume: usize, kind: ExitKind) {
+        if self.exit_guard(ok, resume, kind, false) {
+            return;
+        }
         let cont = self.blk();
         self.cold_on();
         let bail = self.blk();
@@ -212,6 +220,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         match op {
             Op::Num(x) if int_literal(*x) => {
                 let c = self.b.ins().iconst(types::I64, *x as i64);
+                self.note_i32(c);
                 self.stack.push(Opd::Int(c));
                 return true;
             }
@@ -245,6 +254,11 @@ impl<'a, 'b> Emitter<'a, 'b> {
         match op {
             Op::Add | Op::Sub => {
                 let Some((a, b)) = self.both_int() else { return false };
+                let cop = if matches!(op, Op::Add) { overture_b3::Opcode::CheckAdd } else { overture_b3::Opcode::CheckSub };
+                if let Some(r) = self.check_arith_i32(cop, a, b, pc) {
+                    self.finish_int(r);
+                    return true;
+                }
                 let r = if matches!(op, Op::Add) { self.b.ins().iadd(a, b) } else { self.b.ins().isub(a, b) };
                 let ok = self.range_ok(r);
                 self.int_guard(ok, pc);
@@ -262,6 +276,15 @@ impl<'a, 'b> Emitter<'a, 'b> {
                     let r = self.b.ins().imul_imm(x, c);
                     let ok = self.range_ok(r);
                     self.int_guard(ok, pc);
+                    self.finish_int(r);
+                    return true;
+                }
+                if let Some(r) = self.check_arith_i32(overture_b3::Opcode::CheckMul, a, b, pc) {
+                    let or = self.b.ins().bor(a, b);
+                    let nonneg = self.b.ins().icmp_imm(IntCC::SignedGreaterThanOrEqual, or, 0);
+                    let nonzero = self.b.ins().icmp_imm(IntCC::NotEqual, r, 0);
+                    let ok = self.b.ins().bor(nonneg, nonzero);
+                    self.int_guard_kind(ok, pc, ExitKind::NegativeZero);
                     self.finish_int(r);
                     return true;
                 }
@@ -296,6 +319,14 @@ impl<'a, 'b> Emitter<'a, 'b> {
             Op::Inc | Op::Dec => {
                 let i = self.stack.len() - 1;
                 let Opd::Int(a) = self.stack[i] else { return false };
+                if self.known_i32(a) {
+                    let one = self.b.ins().iconst(types::I64, if matches!(op, Op::Inc) { 1 } else { -1 });
+                    self.note_i32(one);
+                    if let Some(r) = self.check_arith_i32(overture_b3::Opcode::CheckAdd, a, one, pc) {
+                        self.stack[i] = Opd::Int(r);
+                        return true;
+                    }
+                }
                 let r = self.b.ins().iadd_imm_s(a, if matches!(op, Op::Inc) { 1 } else { -1 });
                 let ok = self.range_ok(r);
                 self.int_guard(ok, pc);
@@ -331,6 +362,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
                     _ => (self.b.ins().ushr(x, y), true),
                 };
                 let r64 = if unsigned { self.b.ins().uextend(types::I64, r) } else { self.b.ins().sextend(types::I64, r) };
+                if !unsigned {
+                    self.note_i32(r64);
+                }
                 self.finish_int(r64);
                 true
             }

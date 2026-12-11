@@ -21,6 +21,8 @@ mod poly;
 mod int;
 mod tni;
 mod hoist;
+mod exits;
+pub mod osr_exit;
 pub mod cl;
 pub mod define;
 pub mod backend;
@@ -257,6 +259,7 @@ pub struct Emitter<'a, 'b> {
     dloop: HashMap<usize, ir::Block>,
     forin_vars: HashMap<usize, Variable>,
     co_spill: Vec<(usize, usize)>,
+    exits: exits::ExitState,
 }
 
 #[derive(Clone, Copy)]
@@ -330,7 +333,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let ret_idx = has_stash.then_some(nmem + plan.max_depth + 1);
         let total = nmem + plan.max_depth + 1 + has_stash as usize;
         let mut b = b;
-        let ss = b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, (total as u32) * VSZ as u32, 3));
+        let nxfer = plan.num_class.iter().filter(|c| **c).count();
+        let ss = b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, ((total + nxfer) as u32) * VSZ as u32, 3));
         let ctx_ss = b.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 48, 3));
         let unwind = b.create_block();
         b.set_cold_block(unwind);
@@ -474,6 +478,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             dloop: HashMap::new(),
             forin_vars: HashMap::new(),
             co_spill,
+            exits: exits::ExitState::default(),
         }
     }
 
@@ -2093,6 +2098,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let gp = std::mem::take(&mut self.gpads);
         self.pads.extend(gp);
         self.emit_body();
+        self.finish_osr_exits();
         let dead: Vec<(usize, ir::Block)> = self.blocks.iter().filter(|(_, b)| !self.b.func.layout.is_block_inserted(**b)).map(|(p, b)| (*p, *b)).collect();
         for (dpc, blk) in dead {
             if overture_base::log::enabled(overture_base::log::Level::Debug, "emit") {
@@ -3630,6 +3636,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
     }
 
     fn spec_guard(&mut self, ok: Value, resume: usize) {
+        if self.exit_guard(ok, resume, crate::ssa::exit_profile::ExitKind::BadType, true) {
+            return;
+        }
         if self.pure_self.is_some() {
             self.b.trap_unless(ok, TrapCode::unwrap_user(6));
             return;

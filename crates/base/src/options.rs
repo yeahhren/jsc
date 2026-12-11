@@ -141,6 +141,11 @@ define_options! {
     ssa_preheader: bool = true, "ssa.preheader", "Give every ssa loop a single preheader block so invariant phis, checks and loads can leave the loop";
     ssa_licm: bool = true, "ssa.licm", "Hoist loop-invariant checks and loads in the ssa tier";
     ssa_osr: bool = true, "ssa.osr", "Enter the ssa tier at hot loop headers";
+    b3_osr_exits: bool = false, "b3.osr-exits", "Turn b3 tier guards into B3 checks that leave through an OSR exit to the generic landing";
+    b3_check_arith: bool = false, "b3.check-arith", "Use B3 CheckAdd, CheckSub and CheckMul for int32 arithmetic in the b3 tier (needs b3.osr-exits)";
+    b3_exit_count_for_flag: usize = 16, "b3.exit-flag", "Exits through one b3 OSR exit before the function is sent to its generic path on entry";
+    ssa_dfg_int_range: bool = false, "ssa.dfg-int-range", "Run the ported DFG integer range optimization on the ssa graph";
+    ssa_dfg_constant_folding: bool = true, "ssa.dfg-fold", "Run the ported DFG abstract-interpreter constant folding on the ssa graph";
     ssa_int: bool = true, "ssa.int", "Speculate integral add, sub and mul in the ssa tier and keep integral values in integer registers";
     ssa_live: bool = true, "ssa.live", "Drop locals that are dead in bytecode from ssa phis and exit states";
     ssa_unreached: bool = true, "ssa.unreached", "Exit and reprofile at call sites that never ran when entering the ssa tier via osr";

@@ -95,6 +95,15 @@ pub fn signature(mode: &Mode, cc: CallConv) -> Signature {
     }
 }
 
+fn same_layout(a: &plan::Plan, b: &plan::Plan) -> bool {
+    a.locals.len() == b.locals.len()
+        && a.max_depth == b.max_depth
+        && a.num_class == b.num_class
+        && a.env_mode == b.env_mode
+        && (0..a.locals.len()).all(|l| a.in_mem(l) == b.in_mem(l))
+        && a.depth == b.depth
+}
+
 pub struct Built {
     pub session: Session,
     pub ok: bool,
@@ -185,6 +194,9 @@ pub fn define(target: Target, code: &FuncCode, sites: Option<&Sites>, targets: &
                     em.set_ctx_code(p);
                 }
                 em.tier2 = true;
+                if matches!(mode, Mode::Fast) && target == Target::Jit && plan::build_with(code, &sa.hints).is_some_and(|p| same_layout(&p, &plan)) {
+                    em.enable_osr_exits(sa);
+                }
             }
             None => {}
         }

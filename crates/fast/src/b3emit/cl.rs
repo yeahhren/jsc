@@ -1375,6 +1375,36 @@ pub mod frontend {
             (rv, ov)
         }
 
+        fn stackmap_live(&mut self, check: ValueId, live: &[Value], gen: overture_b3::stackmap::StackmapGenerator) {
+            use overture_b3::stackmap::ConstrainedValue;
+            use overture_b3::value_rep::{ValueRep, ValueRepKind};
+            for &v in live {
+                let id = self.id(v);
+                self.proc.append_stackmap_child(check, ConstrainedValue::new(id, ValueRep::new(ValueRepKind::ColdAny)));
+            }
+            self.proc.value_mut(check).stackmap_mut().unwrap().generator = Some(gen);
+        }
+
+        pub fn check_exit(&mut self, fail: Value, live: &[Value], gen: overture_b3::stackmap::StackmapGenerator) {
+            let c = self.id(fail);
+            let o = self.origin;
+            let check = self.proc.add_check(Opcode::Check, o, &[c]);
+            self.stackmap_live(check, live, gen);
+            let b = self.blk();
+            self.proc.append(b, check);
+        }
+
+        pub fn check_arith(&mut self, op: Opcode, a: Value, b: Value, live: &[Value], gen: overture_b3::stackmap::StackmapGenerator) -> Value {
+            let ty = self.ty(a);
+            let (x, y) = (self.id(a), self.id(b));
+            let o = self.origin;
+            let check = self.proc.add_check(op, o, &[x, y]);
+            self.stackmap_live(check, live, gen);
+            let blk = self.blk();
+            self.proc.append(blk, check);
+            self.out(check, ty, InstructionData::Other)
+        }
+
         pub fn load(&mut self, ty: Type, mem: Type, flags: MemFlagsData, p: Value, off: i32) -> Value {
             let ptr = self.id(p);
             let b = self.blk();
