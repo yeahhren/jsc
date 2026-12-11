@@ -760,7 +760,9 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 self.spill_operand(i);
             }
             self.b.ins().jump(slow, &[]);
-            self.b.switch_to_block(cur);
+            if linked {
+                self.b.switch_to_block(cur);
+            }
         }
         if !linked {
             self.b.switch_to_block(pass);
