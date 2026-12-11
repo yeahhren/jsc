@@ -5,6 +5,7 @@ pub mod duplicate_tails;
 pub mod fix_ssa;
 pub mod hoist_loop_invariant_values;
 pub mod infer_switches;
+pub mod eliminate_common_subexpressions;
 pub mod eliminate_dead_code;
 pub mod lower_macros;
 pub mod lower_macros_after_optimizations;
@@ -16,6 +17,7 @@ pub mod reduce_strength;
 
 pub use break_critical_edges::{break_critical_edges, estimate_static_execution_counts};
 pub use duplicate_tails::duplicate_tails;
+pub use eliminate_common_subexpressions::eliminate_common_subexpressions;
 pub use eliminate_dead_code::eliminate_dead_code;
 pub use fix_ssa::{demote_values, fix_ssa};
 pub use hoist_loop_invariant_values::{ensure_loop_pre_headers, hoist_loop_invariant_values};

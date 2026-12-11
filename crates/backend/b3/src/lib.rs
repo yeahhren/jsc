@@ -12,6 +12,7 @@ pub mod origin;
 pub mod phases;
 pub mod procedure;
 pub mod relocatable;
+pub mod ssa_calculator;
 pub mod stackmap;
 pub mod types;
 pub mod validate;
