@@ -161,22 +161,12 @@ impl<'a, 'b> Emitter<'a, 'b> {
         })
     }
 
-    fn tni_char_code_at(&mut self, s: Value, x: Value, done: ir::Block) {
+    fn tni_char_code_at(&mut self, s: Value, x: Value, done: ir::Block, slow: ir::Block) {
         let hp = self.mask_ptr(s);
-        let len32 = self.b.ins().load(types::I32, TRUSTED, hp, 8);
-        let len = self.b.ins().uextend(types::I64, len32);
-        let ptr = self.b.ins().load(types::I64, TRUSTED, hp, 16);
         let xi = self.b.ins().fcvt_to_sint_sat(types::I64, x);
-        let inside = self.b.ins().icmp(IntCC::UnsignedLessThan, xi, len);
-        let read = self.blk();
         let outside = self.blk();
-        self.b.ins().brif(inside, read, &[], outside, &[]);
-        self.b.switch_to_block(read);
-        let off = self.b.ins().ishl_imm_u(xi, 1);
-        let addr = self.b.ins().iadd(ptr, off);
-        let unit = self.b.ins().load(types::I16, TRUSTED, addr, 16);
-        let wide = self.b.ins().uextend(types::I64, unit);
-        let r = self.b.ins().fcvt_from_uint(types::F64, wide);
+        let unit = self.str_unit(hp, xi, outside, slow);
+        let r = self.b.ins().fcvt_from_uint(types::F64, unit);
         self.b.ins().jump(done, &[r.into()]);
         self.b.switch_to_block(outside);
         let nan = self.b.ins().f64const(f64::NAN);
@@ -226,11 +216,12 @@ impl<'a, 'b> Emitter<'a, 'b> {
             if d.lower == lower::CHAR_CODE_AT && d.recv == Ty::Str {
                 let done = self.blk();
                 self.b.append_block_param(done, types::F64);
-                self.tni_char_code_at(args[1], fs[0], done);
+                let slow = self.blk();
+                self.tni_char_code_at(args[1], fs[0], done, slow);
                 self.b.switch_to_block(done);
                 let r = self.b.block_params(done)[0];
                 self.tni_num_out(num, a, r, base, &nh, join);
-                return;
+                self.b.switch_to_block(slow);
             }
         }
         if let (lower::ARRAY_PUSH, Some(l), 1) = (d.lower, self.layout, d.params.len()) {
