@@ -40,11 +40,24 @@ pub struct AddressingPolicy {
 pub struct Policy {
     pub opt_level: u32,
     pub addressing: AddressingPolicy,
+    pub max_tail_duplication_block_size: usize,
+    pub max_tail_duplication_block_successors: usize,
+    pub duplicates_tails: bool,
+    pub canonicalizes_increments: bool,
+    pub validates_after_each_phase: bool,
 }
 
 impl Default for Policy {
     fn default() -> Policy {
-        Policy { opt_level: 2, addressing: AddressingPolicy { data_section_space: 1, jump_table_space: 2, ..AddressingPolicy::default() } }
+        Policy {
+            opt_level: 2,
+            addressing: AddressingPolicy { data_section_space: 1, jump_table_space: 2, ..AddressingPolicy::default() },
+            max_tail_duplication_block_size: 3,
+            max_tail_duplication_block_successors: 3,
+            duplicates_tails: true,
+            canonicalizes_increments: true,
+            validates_after_each_phase: cfg!(debug_assertions),
+        }
     }
 }
 
