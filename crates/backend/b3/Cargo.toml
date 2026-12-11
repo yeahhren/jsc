@@ -10,3 +10,6 @@ name = "overture_b3"
 [dependencies]
 overture-assembler = { path = "../assembler" }
 overture-air = { path = "../air" }
+
+[features]
+air = []
