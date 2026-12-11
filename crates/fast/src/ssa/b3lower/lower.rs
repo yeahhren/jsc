@@ -11,6 +11,9 @@ use overture_engine::value::{CANON_NAN, EMPTY_BITS, INT_BASE, NULL_BITS, NUM_LIM
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+#[path = "heap_ops.rs"]
+mod heap_ops;
+
 pub const INT52_SHIFT_AMOUNT: i32 = 10;
 
 #[derive(Debug, Clone)]
@@ -66,6 +69,27 @@ pub fn supports(kind: &Kind) -> bool {
             | Kind::ForcePoint
             | Kind::Reprofile
             | Kind::Tick
+            | Kind::GuardCode(..)
+            | Kind::GuardProp(_)
+            | Kind::CheckGuard(..)
+            | Kind::GetGlobal { .. }
+            | Kind::SetGlobal(_)
+            | Kind::LoadGlobal { .. }
+            | Kind::GetProp { .. }
+            | Kind::SetProp { .. }
+            | Kind::InitProp { .. }
+            | Kind::HasProp { .. }
+            | Kind::InOp { .. }
+            | Kind::InstOf
+            | Kind::CheckShape { .. }
+            | Kind::GetByOffset { .. }
+            | Kind::PutByOffset { .. }
+            | Kind::GetOuter(..)
+            | Kind::SetOuter(..)
+            | Kind::EnvCell(_)
+            | Kind::EnvSlot(..)
+            | Kind::GetEnvVar(..)
+            | Kind::SetEnvVar(..)
     )
 }
 
@@ -418,6 +442,27 @@ impl<'a, 'g> LowerDfgToB3<'a, 'g> {
             Kind::ForcePoint => self.compile_force_osr_exit(n)?,
             Kind::Reprofile => self.compile_reprofile(n),
             Kind::Tick => self.compile_check_traps(n)?,
+            Kind::GuardCode(want, site) => self.compile_check_is_code(n, &node, *want, *site)?,
+            Kind::GuardProp(idx) => self.compile_check_has_property(n, &node, *idx)?,
+            Kind::CheckGuard(want, site) => self.compile_check_guard(n, &node, *want, *site)?,
+            Kind::GetGlobal { idx, site } => self.compile_get_global_var(n, *idx, *site)?,
+            Kind::SetGlobal(idx) => self.compile_put_global_var(n, &node, *idx)?,
+            Kind::LoadGlobal { site, .. } => self.compile_load_global_var(n, *site)?,
+            Kind::GetProp { idx, site } => self.compile_get_by_id(n, &node, *idx, *site)?,
+            Kind::SetProp { idx, site } => self.compile_put_by_id(n, &node, *idx, *site)?,
+            Kind::InitProp { idx, site } => self.compile_put_by_id_direct(n, &node, *idx, *site)?,
+            Kind::HasProp { idx, site } => self.compile_in_by_id(n, &node, *idx, *site)?,
+            Kind::InOp { site } => self.compile_in_by_val(n, &node, *site)?,
+            Kind::InstOf => self.compile_instance_of(n, &node)?,
+            Kind::CheckShape { shape, named } => self.compile_check_structure(n, &node, *shape, *named)?,
+            Kind::GetByOffset { idx, holder, hshape, num } => self.compile_get_by_offset(n, &node, *idx, *holder, *hshape, *num)?,
+            Kind::PutByOffset { idx, boxed, old_num } => self.compile_put_by_offset(n, &node, *idx, *boxed, *old_num)?,
+            Kind::GetOuter(h, s) => self.compile_get_closure_var_by_scope(n, *h, *s)?,
+            Kind::SetOuter(h, s) => self.compile_put_closure_var_by_scope(n, &node, *h, *s)?,
+            Kind::EnvCell(site) => self.compile_get_scope(n, &node, *site)?,
+            Kind::EnvSlot(h, s) => self.compile_get_closure_var_slot(n, &node, *h, *s)?,
+            Kind::GetEnvVar(_, _, num) => self.compile_get_closure_var(n, &node, *num)?,
+            Kind::SetEnvVar(h, s, old_num) => self.compile_put_closure_var(n, &node, *h, *s, *old_num)?,
             k => return Err(Unsupported(format!("unsupported node kind {}", k.name()))),
         }
         Ok(())

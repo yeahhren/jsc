@@ -22,7 +22,7 @@ enum CArg {
     Imm(i64),
 }
 
-fn volatile_set() -> ASet {
+pub(crate) fn volatile_set() -> ASet {
     let mut s = ASet::registers_to_save_for_c_call(ASet::all_scalar_registers());
     s.exclude(&ASet::stack_registers());
     s.exclude(&ASet::reserved_hardware_registers());
@@ -202,27 +202,27 @@ fn link_successor(labels: &[std::rc::Rc<std::cell::Cell<Label>>], k: usize, j: J
 }
 
 #[derive(Clone, Copy)]
-struct GetIc {
-    l: Layout,
-    idx: u32,
-    fb_idx: Option<u32>,
-    want_num: bool,
-    str_read: bool,
-    dst: usize,
-    cache: usize,
-    vm: usize,
-    ctx: usize,
-    exc: usize,
-    shape: Option<usize>,
-    aw: usize,
-    cache_hot: bool,
-    succ_exc: usize,
-    succ_slow: usize,
-    succ_poly: Option<usize>,
-    sym_get: u32,
+pub(crate) struct GetIc {
+    pub(crate) l: Layout,
+    pub(crate) idx: u32,
+    pub(crate) fb_idx: Option<u32>,
+    pub(crate) want_num: bool,
+    pub(crate) str_read: bool,
+    pub(crate) dst: usize,
+    pub(crate) cache: usize,
+    pub(crate) vm: usize,
+    pub(crate) ctx: usize,
+    pub(crate) exc: usize,
+    pub(crate) shape: Option<usize>,
+    pub(crate) aw: usize,
+    pub(crate) cache_hot: bool,
+    pub(crate) succ_exc: usize,
+    pub(crate) succ_slow: usize,
+    pub(crate) succ_poly: Option<usize>,
+    pub(crate) sym_get: u32,
 }
 
-fn gen_get(ic: GetIc, syms: Arc<Mutex<Syms>>) -> StackmapGenerator {
+pub(crate) fn gen_get(ic: GetIc, syms: Arc<Mutex<Syms>>) -> StackmapGenerator {
     Arc::new(move |jit: &mut dyn MacroAssembler, params: &mut StackmapGenerationParams<'_>| {
         let l = ic.l;
         let res = gpr(params.get(0));
@@ -339,29 +339,29 @@ fn gen_get(ic: GetIc, syms: Arc<Mutex<Syms>>) -> StackmapGenerator {
 }
 
 #[derive(Clone, Copy)]
-struct PutIc {
-    l: Layout,
-    idx: u32,
-    fb_idx: Option<u32>,
-    stmt: bool,
-    add: bool,
-    word: Option<usize>,
-    clone_base: bool,
-    a: usize,
-    ab: usize,
-    v: usize,
-    cache: usize,
-    vm: usize,
-    ctx: usize,
-    exc: usize,
-    shape: Option<usize>,
-    cache_hot: bool,
-    succ_added: Option<usize>,
-    succ_exc: usize,
-    succ_slow: usize,
-    succ_poly: Option<usize>,
-    sym_set: u32,
-    sym_barrier: u32,
+pub(crate) struct PutIc {
+    pub(crate) l: Layout,
+    pub(crate) idx: u32,
+    pub(crate) fb_idx: Option<u32>,
+    pub(crate) stmt: bool,
+    pub(crate) add: bool,
+    pub(crate) word: Option<usize>,
+    pub(crate) clone_base: bool,
+    pub(crate) a: usize,
+    pub(crate) ab: usize,
+    pub(crate) v: usize,
+    pub(crate) cache: usize,
+    pub(crate) vm: usize,
+    pub(crate) ctx: usize,
+    pub(crate) exc: usize,
+    pub(crate) shape: Option<usize>,
+    pub(crate) cache_hot: bool,
+    pub(crate) succ_added: Option<usize>,
+    pub(crate) succ_exc: usize,
+    pub(crate) succ_slow: usize,
+    pub(crate) succ_poly: Option<usize>,
+    pub(crate) sym_set: u32,
+    pub(crate) sym_barrier: u32,
 }
 
 struct PutCtx {
@@ -419,7 +419,7 @@ fn put_store(jit: &mut dyn MacroAssembler, params: &mut StackmapGenerationParams
     }
 }
 
-fn gen_put(ic: PutIc, syms: Arc<Mutex<Syms>>) -> StackmapGenerator {
+pub(crate) fn gen_put(ic: PutIc, syms: Arc<Mutex<Syms>>) -> StackmapGenerator {
     Arc::new(move |jit: &mut dyn MacroAssembler, params: &mut StackmapGenerationParams<'_>| {
         let l = ic.l;
         let ab = gpr(params.get(ic.ab));

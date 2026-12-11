@@ -38,6 +38,7 @@ Overture itself is licensed under MIT OR Apache-2.0. Code derived from LGPL-lice
 | crates/fast/src/b3emit/ic_patch.rs | Source/JavaScriptCore/ftl/FTLLowerDFGToB3.cpp, ftl/FTLLazySlowPath.cpp, ftl/FTLPatchpointExceptionHandle.cpp, jit/JITInlineCacheGenerator.cpp | Apple Inc. | BSD-2-Clause |
 | crates/fast/src/ssa/b3lower/mod.rs | Source/JavaScriptCore/ftl/FTLLowerDFGToB3.cpp, ftl/FTLCompile.cpp, ftl/FTLState.cpp | Apple Inc. | BSD-2-Clause |
 | crates/fast/src/ssa/b3lower/lower.rs | Source/JavaScriptCore/ftl/FTLLowerDFGToB3.cpp, ftl/FTLLoweredNodeValue.h, ftl/FTLCommonValues.cpp | Apple Inc. | BSD-2-Clause |
+| crates/fast/src/ssa/b3lower/heap_ops.rs | Source/JavaScriptCore/ftl/FTLLowerDFGToB3.cpp, ftl/FTLPatchpointExceptionHandle.cpp, ftl/FTLLazySlowPath.cpp | Apple Inc. | BSD-2-Clause |
 | crates/fast/src/ssa/b3lower/output.rs | Source/JavaScriptCore/ftl/FTLOutput.h, ftl/FTLOutput.cpp, ftl/FTLWeight.h, ftl/FTLWeightedTarget.h | Apple Inc. | BSD-2-Clause |
 | crates/fast/src/ssa/b3lower/abstract_heap.rs | Source/JavaScriptCore/b3/B3AbstractHeap.h, b3/B3AbstractHeap.cpp, b3/B3AbstractHeapRepository.h, b3/B3AbstractHeapRepository.cpp, b3/B3TypedPointer.h | Apple Inc. | BSD-2-Clause |
 | crates/fast/src/ssa/b3lower/exit.rs | Source/JavaScriptCore/ftl/FTLOSRExit.h, ftl/FTLOSRExit.cpp, ftl/FTLExitTimeObjectMaterialization.h, ftl/FTLExitTimeObjectMaterialization.cpp, ftl/FTLOSRExitCompiler.cpp, ftl/FTLOperations.cpp | Apple Inc. | BSD-2-Clause |
