@@ -20,6 +20,7 @@ pub struct PatchpointData {
     pub num_gp_scratch_registers: u8,
     pub num_fp_scratch_registers: u8,
     pub late_clobbered_on_successor: Vec<RegisterSet>,
+    pub rematerializable: bool,
 }
 
 impl PatchpointData {
@@ -45,6 +46,7 @@ impl Default for PatchpointData {
             num_gp_scratch_registers: 0,
             num_fp_scratch_registers: 0,
             late_clobbered_on_successor: Vec::new(),
+            rematerializable: false,
         }
     }
 }

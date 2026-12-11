@@ -206,6 +206,7 @@ fn address_patchpoint(proc: &mut Procedure, ins: &mut InsertionSet, index: usize
         let p = sm.patchpoint.as_mut()?;
         p.effects = Effects::none();
         p.result_constraints = vec![ValueRep::new(ValueRepKind::SomeRegister)];
+        p.rematerializable = true;
         sm.generator = Some(g);
     }
     Some(ins.insert_value(index, pp))
