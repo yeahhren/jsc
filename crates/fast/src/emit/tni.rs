@@ -239,7 +239,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.inline_push(&l, base, a, payload, join, ent);
             self.b.switch_to_block(ent);
         }
-        if let (lower::MAP_GET | lower::MAP_HAS | lower::SET_HAS, Some(l), 1) = (d.lower, self.layout, d.params.len()) {
+        if let (lower::MAP_GET | lower::MAP_HAS | lower::SET_HAS | lower::MAP_SET, Some(l)) = (d.lower, self.layout) {
             if l.host_vt != 0 && l.ent_size != 0 {
                 self.cold_on();
                 let slow = self.blk();
@@ -370,14 +370,29 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let miss = self.blk();
         let isint = self.is_int_word(kw);
         let ib = self.blk();
+        let db = self.blk();
         let nb = self.blk();
-        self.br(isint, ib, nb);
+        let numb = self.blk();
+        self.b.append_block_param(numb, types::F64);
+        self.br(isint, ib, db);
         self.b.switch_to_block(ib);
         let i = self.b.ins().ireduce(types::I32, kw);
-        let f = self.b.ins().fcvt_from_sint(types::F64, i);
+        let fi = self.b.ins().fcvt_from_sint(types::F64, i);
+        self.b.ins().jump(numb, &[fi.into()]);
+        self.b.switch_to_block(db);
+        let isdbl = self.b.ins().icmp_imm(IntCC::UnsignedLessThan, kw, overture_engine::value::INT_BASE as i64);
+        let fd = self.b.ins().bitcast(types::F64, ir::MemFlagsData::new(), kw);
+        self.b.ins().brif(isdbl, numb, &[fd.into()], nb, &[]);
+        self.b.switch_to_block(numb);
+        let f = self.b.block_params(numb)[0];
+        let nan = self.b.ins().fcmp(FloatCC::Unordered, f, f);
+        let nb2 = self.blk();
+        self.br(nan, slow, nb2);
+        self.b.switch_to_block(nb2);
         let fb = self.b.ins().bitcast(types::I64, ir::MemFlagsData::new(), f);
         let zero = self.b.ins().iconst(types::I64, 0);
-        let iz = self.b.ins().icmp_imm(IntCC::Equal, i, 0);
+        let fz = self.b.ins().f64const(0.0);
+        let iz = self.b.ins().fcmp(FloatCC::Equal, f, fz);
         let bits = self.b.ins().select(iz, zero, fb);
         let h = self.tni_mix(bits);
         self.tni_table_walk(l, dp, bits, h, None, hit, miss, slow);
@@ -398,6 +413,31 @@ impl<'a, 'b> Emitter<'a, 'b> {
         self.tni_table_walk(l, dp, kw, h, Some((plen, pmeta)), hit, miss, slow);
         self.b.switch_to_block(hit);
         let e = self.b.block_params(hit)[0];
+        if lw == lower::MAP_SET {
+            let va = self.b.ins().iadd_imm_s(e, l.ent_val as i64);
+            let src = self.pos(base + 3);
+            self.gc_barrier(op);
+            if l.tbl_lo != u32::MAX {
+                let ep = self.b.ins().load(types::I64, TRUSTED, dp, l.tbl_ents as i32);
+                let rel = self.b.ins().isub(e, ep);
+                let sz = self.b.ins().iconst(types::I64, l.ent_size as i64);
+                let ix = self.b.ins().udiv(rel, sz);
+                let ix = self.b.ins().ireduce(types::I32, ix);
+                let lo = self.b.ins().load(types::I32, TRUSTED, dp, l.tbl_lo as i32);
+                let lower_lo = self.b.ins().icmp(IntCC::UnsignedLessThan, ix, lo);
+                let nl = self.b.ins().select(lower_lo, ix, lo);
+                self.b.ins().store(TRUSTED, nl, dp, l.tbl_lo as i32);
+            }
+            self.drop_at(va);
+            self.copy_or_clone(va, src);
+            let this = self.pos(base + 1);
+            self.copy_or_clone(a, this);
+            self.drop_call_args(base, nh);
+            self.b.ins().jump(join, &[]);
+            self.b.switch_to_block(miss);
+            self.b.ins().jump(slow, &[]);
+            return;
+        }
         if lw == lower::MAP_GET {
             let va = self.b.ins().iadd_imm_s(e, l.ent_val as i64);
             self.copy_or_clone(a, va);
