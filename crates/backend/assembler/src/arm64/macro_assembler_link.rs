@@ -218,6 +218,10 @@ impl MacroAssemblerARM64 {
         unreachable!("not supported on ARM64")
     }
 
+    pub fn add_link_task(&mut self, task: crate::link_buffer::LinkTask) {
+        self.link_tasks.0.push(task);
+    }
+
     pub fn emit_nops(&mut self, bytes: usize) {
         assert!(bytes % INSN == 0);
         for _ in 0..bytes / INSN {
@@ -509,6 +513,10 @@ fn push_move_wide_pointer(site: u32, out: &mut Vec<(u32, ObjectRelocationKind)>)
 impl LinkableMacroAssembler for MacroAssemblerARM64 {
     fn take_linked_code(&mut self) -> LinkedCode {
         self.copy_compact_and_link_code()
+    }
+
+    fn take_link_tasks(&mut self) -> Vec<crate::link_buffer::LinkTask> {
+        std::mem::take(&mut self.link_tasks.0)
     }
 
     unsafe fn link_jump_raw(code: *mut u8, jump: Jump, target: *const u8) {

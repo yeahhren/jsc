@@ -22,12 +22,14 @@ Overture itself is licensed under MIT OR Apache-2.0. Code derived from LGPL-lice
 | crates/backend/assembler/src/relocation.rs | Source/JavaScriptCore/assembler/RelocationKind.h, aot/image/AOTRelocation.h | Oven, Inc. | BSD-2-Clause |
 | crates/backend/assembler/src/x86/macro_assembler_forms.rs | Source/JavaScriptCore/assembler/MacroAssemblerX86_64.h, MacroAssembler.h | Apple Inc. | BSD-2-Clause |
 | crates/backend/assembler/src/arm64/macro_assembler.rs, macro_assembler_int.rs, macro_assembler_mem.rs, macro_assembler_fp.rs, macro_assembler_branch.rs, macro_assembler_misc.rs, macro_assembler_simd.rs | Source/JavaScriptCore/assembler/MacroAssemblerARM64.h, MacroAssemblerARM64.cpp, AbstractMacroAssembler.h, AssemblerCommon.h | Apple Inc. | BSD-2-Clause |
+| crates/backend/assembler/src/arm64/macro_assembler_forms.rs | Source/JavaScriptCore/assembler/MacroAssembler.h, MacroAssemblerARM64.h | Apple Inc. | BSD-2-Clause |
 | crates/backend/assembler/src/arm64/macro_assembler_link.rs | Source/JavaScriptCore/assembler/MacroAssemblerARM64.h, MacroAssemblerARM64.cpp, LinkBuffer.cpp | Apple Inc. | BSD-2-Clause |
 | crates/backend/assembler/src/x86/jump_shortening.rs | Source/JavaScriptCore/assembler/X86JumpShortening.h | Oven, Inc. | BSD-2-Clause |
 | crates/backend/assembler/src/simd.rs | Source/JavaScriptCore/jit/SIMDInfo.h | Apple Inc. | BSD-2-Clause |
 | crates/backend/assembler/src/arm64/registers.rs | Source/JavaScriptCore/assembler/ARM64Registers.h | Apple Inc. | BSD-2-Clause |
 | crates/backend/assembler/src/arm64/mod.rs, crates/backend/assembler/src/arm64/assembler.rs, crates/backend/assembler/src/arm64/insn_int.rs, crates/backend/assembler/src/arm64/insn_fp.rs, crates/backend/assembler/src/arm64/insn_simd.rs, crates/backend/assembler/src/arm64/link.rs | Source/JavaScriptCore/assembler/ARM64Assembler.h | Apple Inc. | BSD-2-Clause |
 | crates/backend/air/src/masm_impl.rs | Source/JavaScriptCore/assembler/MacroAssembler.h | Apple Inc. | BSD-2-Clause |
+| crates/backend/air/src/masm_impl_arm64.rs | Source/JavaScriptCore/assembler/MacroAssemblerARM64.h, Source/JavaScriptCore/assembler/MacroAssembler.h, Source/JavaScriptCore/jit/AssemblyHelpers.cpp | Apple Inc. | BSD-2-Clause |
 | crates/backend/air/src/masm_impl_base.rs | Source/JavaScriptCore/assembler/MacroAssemblerX86_64.h, Source/JavaScriptCore/assembler/MacroAssemblerX86Common.h, Source/JavaScriptCore/jit/AssemblyHelpers.cpp | Apple Inc. | BSD-2-Clause |
 | crates/engine/src/shape.rs | Source/JavaScriptCore/runtime/Structure.cpp, Structure.h, StructureTransitionTable.h | Apple Inc. | BSD-2-Clause |
 | crates/fast/src/ssa/exit_profile.rs | Source/JavaScriptCore/bytecode/ExitKind.h, ExitKind.cpp, DFGExitProfile.h, DFGExitProfile.cpp | Apple Inc. | BSD-2-Clause |

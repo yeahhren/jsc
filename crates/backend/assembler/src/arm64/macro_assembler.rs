@@ -107,6 +107,8 @@ pub struct MacroAssemblerARM64 {
     pub records_process_addresses: bool,
     pub traps_with_illegal_instruction: bool,
     pub return_address_signing: bool,
+    pub link_tasks: crate::link_buffer::LinkTasks,
+    pub jump_table: Vec<Jump>,
 }
 
 impl Default for MacroAssemblerARM64 {
@@ -162,6 +164,8 @@ impl MacroAssemblerARM64 {
             records_process_addresses: false,
             traps_with_illegal_instruction: false,
             return_address_signing: false,
+            link_tasks: Default::default(),
+            jump_table: Vec::new(),
         }
     }
 

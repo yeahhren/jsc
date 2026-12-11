@@ -7,6 +7,7 @@ pub mod insn_simd;
 pub mod link;
 pub mod macro_assembler;
 pub mod macro_assembler_branch;
+pub mod macro_assembler_forms;
 pub mod macro_assembler_fp;
 pub mod macro_assembler_int;
 pub mod macro_assembler_link;

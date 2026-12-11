@@ -41,6 +41,8 @@ pub mod lower_stack_args;
 pub mod masm;
 pub mod masm_impl;
 pub mod masm_impl_base;
+#[cfg(target_arch = "aarch64")]
+pub mod masm_impl_arm64;
 pub mod merge_identical_blocks;
 pub mod natural_loops;
 pub mod opcode;
