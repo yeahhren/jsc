@@ -39,6 +39,7 @@ static HOOK: AtomicUsize = AtomicUsize::new(0);
 static DRAIN: AtomicUsize = AtomicUsize::new(0);
 static HEAT: AtomicUsize = AtomicUsize::new(0);
 static SHUTDOWN: AtomicUsize = AtomicUsize::new(0);
+static THREAD_HOOK: AtomicUsize = AtomicUsize::new(0);
 static READY: AtomicBool = AtomicBool::new(false);
 static LIMIT: AtomicUsize = AtomicUsize::new(0);
 
@@ -52,6 +53,18 @@ pub fn set_heat(f: Heat) {
 
 pub fn set_shutdown(f: Shutdown) {
     SHUTDOWN.store(f as usize, Ordering::Release);
+}
+
+pub fn set_thread_hook(f: fn()) {
+    THREAD_HOOK.store(f as usize, Ordering::Release);
+}
+
+pub fn worker_started() {
+    let f = THREAD_HOOK.load(Ordering::Acquire);
+    if f != 0 {
+        let f: fn() = unsafe { std::mem::transmute::<usize, fn()>(f) };
+        f();
+    }
 }
 
 pub fn shutdown() {

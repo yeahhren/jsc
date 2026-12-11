@@ -29,6 +29,19 @@ extern "system" {
 struct Handle(*mut c_void);
 unsafe impl Send for Handle {}
 
+static THREADS: std::sync::Mutex<Vec<Handle>> = std::sync::Mutex::new(Vec::new());
+
+fn register_current() {
+    let mut h: *mut c_void = std::ptr::null_mut();
+    unsafe {
+        let me = GetCurrentProcess();
+        if DuplicateHandle(me, GetCurrentThread(), me, &mut h, 0, 0, 2) == 0 {
+            return;
+        }
+    }
+    THREADS.lock().unwrap_or_else(|e| e.into_inner()).push(Handle(h));
+}
+
 pub struct Sampler {
     stop: Arc<AtomicBool>,
     join: Option<std::thread::JoinHandle<(HashMap<u64, u32>, HashMap<u64, u32>, HashMap<[u64; 40], u32>)>>,
@@ -38,18 +51,15 @@ pub fn start() -> Option<Sampler> {
     if !overture_base::options().debug_profile {
         return None;
     }
-    let mut target: *mut c_void = std::ptr::null_mut();
-    unsafe {
-        let me = GetCurrentProcess();
-        if DuplicateHandle(me, GetCurrentThread(), me, &mut target, 0, 0, 2) == 0 {
-            return None;
-        }
+    let tier = overture_base::options().debug_profile_tier;
+    if tier {
+        overture_engine::tier::set_thread_hook(register_current);
+    } else {
+        register_current();
     }
-    let target = Handle(target);
     let stop = Arc::new(AtomicBool::new(false));
     let flag = stop.clone();
     let join = std::thread::spawn(move || {
-        let target = target;
         let mut counts: HashMap<u64, u32> = HashMap::new();
         let mut callers: HashMap<u64, u32> = HashMap::new();
         let mut chains: HashMap<[u64; 40], u32> = HashMap::new();
@@ -58,8 +68,17 @@ pub fn start() -> Option<Sampler> {
             SymInitialize(GetCurrentProcess(), std::ptr::null(), 1);
         }
         let mut ctx = Context([0; 1232]);
+        let mut turn = 0usize;
         while !flag.load(Ordering::Relaxed) {
             std::thread::sleep(std::time::Duration::from_micros(500));
+            let target = {
+                let g = THREADS.lock().unwrap_or_else(|e| e.into_inner());
+                if g.is_empty() {
+                    continue;
+                }
+                turn = turn.wrapping_add(1);
+                Handle(g[turn % g.len()].0)
+            };
             let mut rip = 0u64;
             let mut caller = 0u64;
             let mut chain = [0u64; 40];
@@ -148,6 +167,7 @@ impl Sampler {
             dump_jit(&counts, &path);
         }
         let mut by_name: HashMap<String, u32> = HashMap::new();
+        let mut sym_rows: Vec<String> = Vec::new();
         unsafe {
             let p = GetCurrentProcess();
             SymSetOptions(0x2 | 0x10);
@@ -167,8 +187,14 @@ impl Sampler {
                 } else {
                     format!("<jit {:#x}>", addr >> 12 << 12)
                 };
+                if overture_base::options().debug_profile_dump.is_some() && *n > 2 {
+                    sym_rows.push(format!("{:x} {} {}+{:#x}", addr, n, name, disp));
+                }
                 *by_name.entry(name).or_insert(0) += n;
             }
+        }
+        if let Some(path) = overture_base::options().debug_profile_dump.clone() {
+            let _ = std::fs::write(format!("{path}.sym"), sym_rows.join("\n"));
         }
         let mut crow: HashMap<String, u32> = HashMap::new();
         unsafe {

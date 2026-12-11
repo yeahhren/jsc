@@ -150,6 +150,8 @@ fn install_prelude() {
 
 fn run() -> i32 {
     init_options();
+    #[cfg(windows)]
+    let sampler = prof::start();
     activate_features();
     install_builtins();
     overture_engine::gc::init_engine_thread();
@@ -174,8 +176,6 @@ fn run() -> i32 {
     }
     register_stackmap(&code);
     install_prelude();
-    #[cfg(windows)]
-    let sampler = prof::start();
     let mut vm = Vm::new();
     vm.set_stack_budget(64 << 20);
     unsafe {
@@ -198,7 +198,9 @@ fn run() -> i32 {
         }
     };
     overture_engine::tier::shutdown();
-    rc
+    overture_engine::host::ops::flush_stdio();
+    std::mem::forget(vm);
+    std::process::exit(rc)
 }
 
 #[no_mangle]

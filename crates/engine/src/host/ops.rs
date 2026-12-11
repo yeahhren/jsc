@@ -406,9 +406,14 @@ fn io_stderr(a: &[Data]) -> OpResult {
     write_std(2, &arg(a, 0).bytes()?)
 }
 
-fn io_flush(_: &[Data]) -> OpResult {
+pub fn flush_stdio() {
     let _ = std::io::stdout().flush();
     overture_rt::flush_out();
+    let _ = std::io::stderr().flush();
+}
+
+fn io_flush(_: &[Data]) -> OpResult {
+    flush_stdio();
     Ok(Data::Undef)
 }
 

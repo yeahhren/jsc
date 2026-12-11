@@ -9,7 +9,7 @@ use cranelift_module::{default_libcall_names, FuncId, Linkage, Module};
 use overture_engine::bytecode::{FuncCode, Op};
 use overture_engine::fast::{CallCache, FastFn};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use overture_air::fx::HashMap;
 use std::panic::AssertUnwindSafe;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -362,6 +362,7 @@ fn build_b3(fc: &FuncCode, sites: &SiteAddrs, mode: crate::Mode, owner: usize) -
 }
 
 fn worker_loop(q: Arc<Queue>, tx: Sender<Done>) {
+    overture_engine::tier::worker_started();
     let mut w = Worker::new().ok();
     while let Some(job) = q.pop() {
         let t0 = Instant::now();
@@ -405,7 +406,7 @@ impl Main {
             hints: self.hints_of(i),
             fb,
             flag: overture_engine::gc::pin(Box::new(0u64)) as usize,
-            accs: HashMap::new(),
+            accs: HashMap::default(),
         }
     }
 
@@ -550,10 +551,10 @@ impl Main {
         }
         let ex = crate::inline::expand_fb(&self.pending.codes, i, &chosen, &accs, &self.pending.targets[i])?;
         let code = Rc::new(ex.code);
-        let mut pre: HashMap<usize, (Vec<usize>, Vec<usize>, Vec<usize>)> = HashMap::new();
+        let mut pre: HashMap<usize, (Vec<usize>, Vec<usize>, Vec<usize>)> = HashMap::default();
         let (mut calls, mut globals, mut props) = (Vec::new(), Vec::new(), Vec::new());
         let (mut kc, mut kg, mut kp) = (Vec::new(), Vec::new(), Vec::new());
-        let mut prop_at: HashMap<usize, usize> = HashMap::new();
+        let mut prop_at: HashMap<usize, usize> = HashMap::default();
         for (n, op) in code.ops.iter().enumerate() {
             let kind = match op {
                 Op::Call(_) => 0,
@@ -589,7 +590,7 @@ impl Main {
             [&mut calls, &mut globals, &mut props][kind].push(a);
         }
         let fb = self.snapshot(&kc, &kg, &kp, i);
-        let mut acc_map = HashMap::new();
+        let mut acc_map = HashMap::default();
         for (n, op) in code.ops.iter().enumerate() {
             let Op::GuardAcc(t, s) = op else { continue };
             let set = matches!(code.ops.get(*s as usize), Some(Op::SetProp(_)));
@@ -851,9 +852,7 @@ fn shutdown() {
         Ok(mut g) => g.as_mut().map(|main| main.shutdown()).unwrap_or_default(),
         Err(_) => Vec::new(),
     });
-    for h in handles {
-        let _ = h.join();
-    }
+    drop(handles);
 }
 
 pub fn invalidate(code: *const FuncCode) {
@@ -1013,7 +1012,7 @@ pub unsafe fn init(root: &Rc<FuncCode>, site_table: *const usize, targets: &[u8]
         }
         tg.push(v);
     }
-    let mut index = HashMap::new();
+    let mut index = HashMap::default();
     for (i, c) in codes.iter().enumerate() {
         index.insert(&**c as *const FuncCode as usize, i);
     }
@@ -1024,7 +1023,7 @@ pub unsafe fn init(root: &Rc<FuncCode>, site_table: *const usize, targets: &[u8]
     overture_engine::watch::set_invalidate(invalidate);
     overture_engine::tier::attach_hot(root, &hots);
     MAIN.with(|m| {
-        let mut main = Main { pending: Pending { codes, rows, targets: tg }, index, keep: Vec::new(), queue: None, rx: None, workers: Vec::new(), flights: HashMap::new(), next_id: 0, closed: false, retries: HashMap::new() };
+        let mut main = Main { pending: Pending { codes, rows, targets: tg }, index, keep: Vec::new(), queue: None, rx: None, workers: Vec::new(), flights: HashMap::default(), next_id: 0, closed: false, retries: HashMap::default() };
         if overture_engine::tier::enabled() {
             main.spawn();
         }

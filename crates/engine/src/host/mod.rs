@@ -17,7 +17,7 @@ pub use net::{try_read_native, try_write_native};
 mod reactor;
 #[cfg(feature = "sqlite")]
 mod sqlite;
-mod ops;
+pub mod ops;
 
 use crate::builtins::arraybuffer::{byte_length, read_bytes, write_bytes};
 use crate::builtins::install_global;

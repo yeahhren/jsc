@@ -220,6 +220,7 @@ define_options! {
     debug_leak_check: bool = false, "debug.leak-check", "Report objects still alive at exit";
     debug_profile: bool = false, "debug.profile", "Sample the program and print a profile at exit";
     debug_profile_callers: bool = false, "debug.profile-callers", "Attribute profile samples to callers";
+    debug_profile_tier: bool = false, "debug.profile-tier", "Sample the background compiler threads instead of the main thread";
     debug_profile_dump: Option<String> = None, "debug.profile-dump", "Write raw profile data with this path prefix";
     debug_link: bool = false, "debug.link-symbols", "Keep debug symbols in the linked executable";
 
