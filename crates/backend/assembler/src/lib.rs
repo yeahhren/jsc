@@ -1,4 +1,5 @@
 pub mod abstract_masm;
+pub mod arm64;
 pub mod buffer;
 pub mod code_location;
 pub mod common;
