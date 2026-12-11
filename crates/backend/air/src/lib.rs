@@ -26,5 +26,7 @@ pub mod simplify_cfg;
 pub mod special;
 pub mod stack_slot;
 pub mod tmp;
+#[cfg(test)]
+mod tests;
 pub mod validate;
 pub mod width;
