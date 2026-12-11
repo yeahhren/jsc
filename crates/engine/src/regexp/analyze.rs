@@ -245,6 +245,8 @@ pub fn run(insts: &mut [Inst], sets: &[CharSet], unicode: bool) -> Info {
     info.anchored = f.bol && !f.empty && f.units.is_empty();
     if !f.empty && !f.units.is_full() {
         info.first_small = f.units.units(3);
+        info.ranges8 = super::scan::ranges8(&f.units);
+        info.ranges16 = super::scan::ranges16(&f.units);
         info.first = Some(f.units);
     }
     let pre = prefix(insts);

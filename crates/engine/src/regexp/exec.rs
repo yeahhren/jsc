@@ -13,20 +13,24 @@ enum Bt {
     Reg { reg: usize, old: usize },
 }
 
-type Scratch = (Vec<Bt>, Vec<usize>, Vec<usize>);
-
 thread_local! {
-    static SCRATCH: RefCell<Option<Scratch>> = const { RefCell::new(None) };
+    static SCRATCH: RefCell<Vec<Bt>> = const { RefCell::new(Vec::new()) };
 }
 
-struct Matcher<'a, T: Text> {
+const JBUF: usize = 256;
+const RBUF: usize = 8;
+
+struct Matcher<'a, 'c, T: Text> {
     prog: &'a Program,
     input: &'a [T],
-    caps: Vec<usize>,
-    regs: Vec<usize>,
+    caps: &'c mut [usize],
+    regs: &'c mut [usize],
     stack: Vec<Bt>,
-    jstack: Vec<usize>,
+    jptr: *mut usize,
+    jcap: usize,
+    jheap: Vec<usize>,
     jit: Option<super::JitFn>,
+    steps: usize,
 }
 
 #[inline(always)]
@@ -39,7 +43,7 @@ fn is_trail(u: u16) -> bool {
     (0xDC00..0xE000).contains(&u)
 }
 
-impl<'a, T: Text> Matcher<'a, T> {
+impl<'a, 'c, T: Text> Matcher<'a, 'c, T> {
     #[inline(always)]
     fn read(&self, pos: usize, back: bool) -> Option<(u32, usize)> {
         let u = self.input;
@@ -216,6 +220,7 @@ impl<'a, T: Text> Matcher<'a, T> {
         let prog = self.prog;
         let input = self.input;
         loop {
+            self.steps += 1;
             let ok = match &prog.insts[pc] {
                 Inst::Unit { u, back } => {
                     if *back {
@@ -271,6 +276,7 @@ impl<'a, T: Text> Matcher<'a, T> {
                 },
                 Inst::Repeat { min, max, possessive, cont } => {
                     let (count, floor, end) = self.scan(&prog.insts[pc + 1], pos, *min, *max);
+                    self.steps += count as usize;
                     if count < *min {
                         false
                     } else {
@@ -437,40 +443,64 @@ impl<'a, T: Text> Matcher<'a, T> {
         })
     }
 
+    #[inline]
+    fn run_jit(&mut self, f: super::JitFn, pos: usize, last: usize) -> bool {
+        loop {
+            self.caps.fill(UNSET);
+            let r = unsafe {
+                f(
+                    self.input.as_ptr() as *const u8,
+                    self.input.len(),
+                    pos,
+                    self.caps.as_mut_ptr(),
+                    self.regs.as_mut_ptr(),
+                    self.jptr,
+                    self.jcap,
+                    last,
+                )
+            };
+            if r == 2 {
+                let n = (self.jcap * 4).max(4096);
+                self.jheap = vec![0; n];
+                self.jptr = self.jheap.as_mut_ptr();
+                self.jcap = n;
+                continue;
+            }
+            return r == 1;
+        }
+    }
+
+    #[inline]
     fn attempt(&mut self, pos: usize) -> bool {
         if let Some(f) = self.jit {
-            loop {
-                self.caps.fill(UNSET);
-                let r = unsafe {
-                    f(
-                        self.input.as_ptr() as *const u8,
-                        self.input.len(),
-                        pos,
-                        self.caps.as_mut_ptr(),
-                        self.regs.as_mut_ptr(),
-                        self.jstack.as_mut_ptr(),
-                        self.jstack.len(),
-                    )
-                };
-                if r == 2 {
-                    let n = (self.jstack.len() * 4).max(768);
-                    self.jstack.resize(n, 0);
-                    continue;
-                }
-                return r == 1;
-            }
+            return self.run_jit(f, pos, pos);
         }
         self.caps.fill(UNSET);
+        if self.stack.capacity() == 0 {
+            self.stack = SCRATCH.with(|s| std::mem::take(&mut *s.borrow_mut()));
+        }
         self.stack.clear();
         self.run(0, pos, 0).is_some()
+    }
+
+    fn finish(&mut self) {
+        if self.stack.capacity() != 0 {
+            let st = std::mem::take(&mut self.stack);
+            SCRATCH.with(|s| {
+                let mut s = s.borrow_mut();
+                if s.capacity() < st.capacity() {
+                    *s = st;
+                }
+            });
+        }
     }
 }
 
 pub trait Text: Unit {
+    const WIDE: bool;
     fn find_prefix(p: &Program, input: &[Self], from: usize) -> Option<usize>;
     fn find_required(p: &Program, input: &[Self], from: usize) -> Option<usize>;
-    fn find_set(set: &UnitSet, small: Option<&[u16]>, input: &[Self], from: usize) -> Option<usize>;
-    fn jit(p: &Program) -> Option<super::JitFn>;
+    fn find_first(p: &Program, set: &UnitSet, input: &[Self], from: usize) -> Option<usize>;
 }
 
 fn bytes(input: &[u16]) -> &[u8] {
@@ -504,6 +534,8 @@ fn find_bytes(input: &[u16], from: usize, find: impl Fn(&[u8]) -> Option<usize>,
 }
 
 impl Text for u16 {
+    const WIDE: bool = true;
+
     fn find_prefix(p: &Program, input: &[u16], from: usize) -> Option<usize> {
         find_lit(p.prefix_finder.as_ref()?, input, from)
     }
@@ -518,16 +550,20 @@ impl Text for u16 {
         }
     }
 
-    fn find_set(set: &UnitSet, small: Option<&[u16]>, input: &[u16], from: usize) -> Option<usize> {
+    fn find_first(p: &Program, set: &UnitSet, input: &[u16], from: usize) -> Option<usize> {
+        let small = p.info.first_small.as_deref();
+        if from < input.len() && !small.is_some_and(|s| s.len() <= 3 && s.iter().all(|u| *u as u8 != 0)) {
+            if let Some(r) = &p.info.ranges16 {
+                return super::scan::find16(r, &input[from..]).map(|i| from + i);
+            }
+        }
         find_units(set, small, input, from)
-    }
-
-    fn jit(p: &Program) -> Option<super::JitFn> {
-        p.jit_fn(true)
     }
 }
 
 impl Text for u8 {
+    const WIDE: bool = false;
+
     fn find_prefix(p: &Program, input: &[u8], from: usize) -> Option<usize> {
         let f = p.prefix_finder8.as_ref()?;
         f.find(input.get(from..)?).map(|i| from + i)
@@ -547,10 +583,11 @@ impl Text for u8 {
         }
     }
 
-    fn find_set(set: &UnitSet, small: Option<&[u16]>, input: &[u8], from: usize) -> Option<usize> {
+    fn find_first(p: &Program, set: &UnitSet, input: &[u8], from: usize) -> Option<usize> {
         if from >= input.len() {
             return None;
         }
+        let small = p.info.first_small.as_deref();
         let hay = &input[from..];
         let mut few = [0u8; 3];
         let mut n = 0usize;
@@ -572,13 +609,13 @@ impl Text for u8 {
             (true, 1) => memchr::memchr(few[0], hay),
             (true, 2) => memchr::memchr2(few[0], few[1], hay),
             (true, 3) => memchr::memchr3(few[0], few[1], few[2], hay),
-            _ => hay.iter().position(|&u| set.contains(u as u16)),
+            _ => match &p.info.ranges8 {
+                Some(r) => super::scan::find8(r, hay),
+                None if set.lo.iter().all(|w| *w == 0) => None,
+                None => hay.iter().position(|&u| set.contains(u as u16)),
+            },
         };
         hit.map(|i| from + i)
-    }
-
-    fn jit(p: &Program) -> Option<super::JitFn> {
-        p.jit_fn(false)
     }
 }
 
@@ -623,6 +660,7 @@ impl Program {
         !info.required.is_empty() && T::find_required(self, input, 0).is_none()
     }
 
+    #[inline(always)]
     fn candidate<T: Text>(&self, input: &[T], p: usize) -> Option<usize> {
         let info = &self.info;
         if self.prefix_finder.is_some() {
@@ -634,70 +672,127 @@ impl Program {
                 if info.bol && p == 0 {
                     return Some(0);
                 }
-                Some(T::find_set(set, info.first_small.as_deref(), input, p).unwrap_or(input.len()))
+                Some(T::find_first(self, set, input, p).unwrap_or(input.len()))
             }
         }
     }
 
     pub fn exec_repr(&self, input: Repr<'_>, from: usize, sticky: bool, caps: &mut Vec<usize>) -> bool {
+        caps.clear();
+        caps.resize(self.group_count * 2, UNSET);
+        self.exec_repr_in(input, from, sticky, caps)
+    }
+
+    #[inline]
+    pub fn exec_repr_in(&self, input: Repr<'_>, from: usize, sticky: bool, caps: &mut [usize]) -> bool {
         match input {
-            Repr::L(s) => self.exec(s, from, sticky, caps),
-            Repr::W(s) => self.exec(s, from, sticky, caps),
+            Repr::L(s) => self.exec_in(s, from, sticky, caps),
+            Repr::W(s) => self.exec_in(s, from, sticky, caps),
         }
     }
 
     pub fn exec<T: Text>(&self, input: &[T], from: usize, sticky: bool, caps: &mut Vec<usize>) -> bool {
+        caps.clear();
+        caps.resize(self.group_count * 2, UNSET);
+        self.exec_in(input, from, sticky, caps)
+    }
+
+    pub fn exec_in<T: Text>(&self, input: &[T], from: usize, sticky: bool, caps: &mut [usize]) -> bool {
+        let mut hit = false;
+        self.exec_each(input, from, sticky, caps, |_| {
+            hit = true;
+            None
+        });
+        hit
+    }
+
+    #[inline]
+    pub fn exec_each_repr(&self, input: Repr<'_>, from: usize, sticky: bool, caps: &mut [usize], each: impl FnMut(&[usize]) -> Option<usize>) {
+        match input {
+            Repr::L(s) => self.exec_each(s, from, sticky, caps, each),
+            Repr::W(s) => self.exec_each(s, from, sticky, caps, each),
+        }
+    }
+
+    pub fn exec_each<T: Text>(&self, input: &[T], mut from: usize, sticky: bool, caps: &mut [usize], mut each: impl FnMut(&[usize]) -> Option<usize>) {
         let len = input.len();
         if from > len {
-            return false;
+            return;
         }
         let info = &self.info;
         if info.anchored && (from != 0 || !head_matches(input, &info.head)) {
-            return false;
+            return;
         }
-        caps.clear();
-        caps.resize(self.group_count * 2, UNSET);
         if info.pure {
             let pat = &info.prefix;
-            let at = if sticky {
-                (len - from >= pat.len() && input[from..from + pat.len()].iter().zip(pat).all(|(a, b)| a.w() == *b)).then_some(from)
-            } else if self.prefix_finder.is_some() {
-                T::find_prefix(self, input, from)
-            } else {
-                input[from..].iter().position(|&u| u.w() == pat[0]).map(|i| from + i)
-            };
-            return match at {
-                Some(p) => {
-                    caps[0] = p;
-                    caps[1] = p + pat.len();
-                    true
+            while from <= len {
+                let at = if sticky {
+                    (len - from >= pat.len() && input[from..from + pat.len()].iter().zip(pat).all(|(a, b)| a.w() == *b)).then_some(from)
+                } else if self.prefix_finder.is_some() {
+                    T::find_prefix(self, input, from)
+                } else {
+                    input[from..].iter().position(|&u| u.w() == pat[0]).map(|i| from + i)
+                };
+                let Some(p) = at else { return };
+                caps[0] = p;
+                caps[1] = p + pat.len();
+                match each(caps) {
+                    Some(n) => from = n,
+                    None => return,
                 }
-                None => false,
-            };
+            }
+            return;
         }
-        let (stack, regs, jstack) = SCRATCH.with(|s| s.borrow_mut().take()).unwrap_or_default();
-        let jit = T::jit(self);
-        let mut m = Matcher { prog: self, input, caps: std::mem::take(caps), regs, stack, jstack, jit };
-        if m.regs.len() < self.registers.max(1) {
-            m.regs.resize(self.registers.max(1), 0);
-        }
-        if jit.is_some() && m.jstack.len() < 768 {
-            m.jstack.resize(768, 0);
-        }
-        let found = if sticky {
-            m.attempt(from)
-        } else if info.anchored {
-            from == 0 && m.attempt(0)
+        let mut jbuf = std::mem::MaybeUninit::<[usize; JBUF]>::uninit();
+        let mut rbuf = [0usize; RBUF];
+        let mut rheap = Vec::new();
+        let regs: &mut [usize] = if self.registers <= RBUF {
+            &mut rbuf[..]
         } else {
-            self.search_loop(&mut m, from)
+            rheap.resize(self.registers, 0);
+            &mut rheap[..]
         };
-        *caps = std::mem::take(&mut m.caps);
-        let Matcher { stack, regs, jstack, .. } = m;
-        SCRATCH.with(|s| *s.borrow_mut() = Some((stack, regs, jstack)));
-        found
+        let jit = self.jit_ready(T::WIDE);
+        let mut m = Matcher {
+            prog: self,
+            input,
+            caps,
+            regs,
+            stack: Vec::new(),
+            jptr: jbuf.as_mut_ptr() as *mut usize,
+            jcap: JBUF,
+            jheap: Vec::new(),
+            jit,
+            steps: 0,
+        };
+        let mut rounds = 0u32;
+        while from <= len {
+            let found = if sticky {
+                m.attempt(from)
+            } else if info.anchored {
+                from == 0 && m.attempt(0)
+            } else {
+                self.search_loop(&mut m, from)
+            };
+            if !found {
+                break;
+            }
+            match each(m.caps) {
+                Some(n) => from = n,
+                None => break,
+            }
+            rounds += 1;
+            if rounds & 63 == 0 && m.jit.is_none() {
+                m.jit = self.charge(T::WIDE, std::mem::take(&mut m.steps));
+            }
+        }
+        if m.jit.is_none() {
+            self.charge(T::WIDE, m.steps);
+        }
+        m.finish();
     }
 
-    fn search_loop<T: Text>(&self, m: &mut Matcher<'_, T>, from: usize) -> bool {
+    fn search_loop<T: Text>(&self, m: &mut Matcher<'_, '_, T>, from: usize) -> bool {
         let input = m.input;
         let len = input.len();
         let info = &self.info;
@@ -711,10 +806,28 @@ impl Program {
         }
         let mut p = from;
         let mut tries = 0u32;
+        let jit_scan = !self.unicode && self.prefix_finder.is_none() && !info.first_small.as_ref().is_some_and(|s| s.len() <= 3);
         while p <= len {
             let Some(q) = self.candidate(input, p) else { return false };
             if q > len {
                 return false;
+            }
+            if let (Some(f), true) = (m.jit, jit_scan) {
+                if need && q > req_at {
+                    match T::find_required(self, input, q) {
+                        Some(r) => req_at = r,
+                        None => return false,
+                    }
+                }
+                let last = if need { req_at } else { len };
+                if m.run_jit(f, q, last) {
+                    return true;
+                }
+                if !need || last >= len {
+                    return false;
+                }
+                p = last + 1;
+                continue;
             }
             if self.unicode && q > p && q < len && is_trail(input[q].w()) && is_lead(input[q - 1].w()) {
                 p = q + 1;
@@ -731,10 +844,7 @@ impl Program {
             }
             tries += 1;
             if tries & 255 == 0 && m.jit.is_none() {
-                m.jit = T::jit(self);
-                if m.jit.is_some() && m.jstack.len() < 768 {
-                    m.jstack.resize(768, 0);
-                }
+                m.jit = self.charge(T::WIDE, std::mem::take(&mut m.steps));
             }
             if q == len {
                 return false;

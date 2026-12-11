@@ -92,6 +92,7 @@ pub fn compile(pattern: &str, flags: &Flags) -> Result<Program, String> {
         required_finder8,
         jit: Default::default(),
         jit_hits: Default::default(),
+        jit_work: Default::default(),
     })
 }
 

@@ -125,6 +125,7 @@ define_options! {
     tier_regalloc: String = "backtracking".to_string(), "tier.regalloc", "Register allocator of the hot-code compiler (backtracking, single_pass)";
     regex_jit: bool = true, "regex.jit", "Compile hot regular expressions to native code";
     regex_jit_hot: usize = 8, "regex.jit-hot", "Executions of a regular expression before it is compiled to native code";
+    regex_jit_work: usize = 2048, "regex.jit-work", "Interpreter steps per program instruction a regular expression must spend before it is compiled to native code";
     tier_fb_inline: bool = true, "tier.fallback-inline", "Inline calls to fallback functions in hot code";
     tier_max_insts: usize = 20000, "tier.max-insts", "Largest hot-code unit in IR instructions; bigger units are retried without fallback inlining, then left on quick code";
 

@@ -110,7 +110,7 @@ fn build(jit: &mut Jit, p: &Program, wide: bool) -> Result<JitFn> {
     jit.counter += 1;
     let cc = jit.module.isa().default_call_conv();
     let mut sig = Signature::new(cc);
-    for _ in 0..7 {
+    for _ in 0..8 {
         sig.params.push(AbiParam::new(types::I64));
     }
     sig.returns.push(AbiParam::new(types::I64));
@@ -133,6 +133,8 @@ struct Gen<'a, 'p> {
     p: &'p Program,
     blocks: Vec<Option<Block>>,
     pos: Variable,
+    start: Variable,
+    last: Value,
     sp: Variable,
     ra: Variable,
     rb: Variable,
@@ -155,10 +157,12 @@ impl<'a, 'p> Gen<'a, 'p> {
         b.switch_to_block(entry);
         let params = b.block_params(entry).to_vec();
         let pos = b.declare_var(types::I64);
+        let start = b.declare_var(types::I64);
         let sp = b.declare_var(types::I64);
         let ra = b.declare_var(types::I64);
         let rb = b.declare_var(types::I64);
         b.def_var(pos, params[2]);
+        b.def_var(start, params[2]);
         let zero = b.ins().iconst(types::I64, 0);
         b.def_var(sp, zero);
         b.def_var(ra, zero);
@@ -182,6 +186,8 @@ impl<'a, 'p> Gen<'a, 'p> {
             p,
             blocks,
             pos,
+            start,
+            last: params[7],
             sp,
             ra,
             rb,
@@ -658,6 +664,93 @@ impl<'a, 'p> Gen<'a, 'p> {
         self.goto(pc + 2);
     }
 
+    fn emit_advance(&mut self) {
+        let p = self.p;
+        let start = self.b.use_var(self.start);
+        let stop = self.b.create_block();
+        let adv = self.b.create_block();
+        let done = self.b.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, start, self.last);
+        self.b.ins().brif(done, stop, &[], adv, &[]);
+        self.b.switch_to_block(stop);
+        let z = self.b.ins().iconst(types::I64, 0);
+        self.b.ins().return_(&[z]);
+        self.b.switch_to_block(adv);
+        let lead = p.info.lead_run.and_then(|rp| match &p.insts[rp] {
+            Inst::Repeat { max: None, .. } if unit_safe(p, &p.insts[rp + 1]) => Some(p.insts[rp + 1].clone()),
+            _ => None,
+        });
+        let next = match lead {
+            Some(atom) => {
+                let head = self.b.create_block();
+                self.b.append_block_param(head, types::I64);
+                let body = self.b.create_block();
+                let out = self.b.create_block();
+                self.b.append_block_param(out, types::I64);
+                self.b.ins().jump(head, &[start.into()]);
+                self.b.switch_to_block(head);
+                let i = self.b.block_params(head)[0];
+                let inb = self.b.ins().icmp(IntCC::UnsignedLessThan, i, self.len);
+                self.b.ins().brif(inb, body, &[], out, &[i.into()]);
+                self.b.switch_to_block(body);
+                let c = self.load_unit(i);
+                let hit = self.atom_test(&atom, c);
+                let i1 = self.b.ins().iadd_imm_s(i, 1);
+                self.b.ins().brif(hit, head, &[i1.into()], out, &[i.into()]);
+                self.b.switch_to_block(out);
+                let e = self.b.block_params(out)[0];
+                self.b.ins().iadd_imm_s(e, 1)
+            }
+            None => self.b.ins().iadd_imm_s(start, 1),
+        };
+        let filter = match (&p.info.first, p.info.bol) {
+            (Some(set), false) if set.hi.len() <= 12 => Some(set),
+            _ => None,
+        };
+        let go = self.b.create_block();
+        self.b.append_block_param(go, types::I64);
+        match filter {
+            Some(set) => {
+                let head = self.b.create_block();
+                self.b.append_block_param(head, types::I64);
+                let check = self.b.create_block();
+                let body = self.b.create_block();
+                self.b.ins().jump(head, &[next.into()]);
+                self.b.switch_to_block(head);
+                let i = self.b.block_params(head)[0];
+                let at_end = self.b.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, i, self.len);
+                let past = self.b.ins().icmp(IntCC::UnsignedGreaterThan, i, self.last);
+                let out = self.b.ins().bor(at_end, past);
+                self.b.ins().brif(out, go, &[i.into()], check, &[]);
+                self.b.switch_to_block(check);
+                let c = self.load_unit(i);
+                let hit = self.unitset_test(set, c).expect("small unit set");
+                let i1 = self.b.ins().iadd_imm_s(i, 1);
+                self.b.ins().brif(hit, go, &[i.into()], body, &[]);
+                self.b.switch_to_block(body);
+                self.b.ins().jump(head, &[i1.into()]);
+            }
+            None => {
+                self.b.ins().jump(go, &[next.into()]);
+            }
+        }
+        self.b.switch_to_block(go);
+        let n = self.b.block_params(go)[0];
+        let past = self.b.ins().icmp(IntCC::UnsignedGreaterThan, n, self.last);
+        let enter = self.b.create_block();
+        let stop2 = self.b.create_block();
+        self.b.ins().brif(past, stop2, &[], enter, &[]);
+        self.b.switch_to_block(stop2);
+        let z = self.b.ins().iconst(types::I64, 0);
+        self.b.ins().return_(&[z]);
+        self.b.switch_to_block(enter);
+        self.b.def_var(self.start, n);
+        self.b.def_var(self.pos, n);
+        let zero = self.b.ins().iconst(types::I64, 0);
+        self.b.def_var(self.sp, zero);
+        let first = self.block(0);
+        self.b.ins().jump(first, &[]);
+    }
+
     fn emit_fail(&mut self) {
         let fail = self.fail;
         self.b.switch_to_block(fail);
@@ -667,8 +760,7 @@ impl<'a, 'p> Gen<'a, 'p> {
         let pop = self.b.create_block();
         self.b.ins().brif(empty, give_up, &[], pop, &[]);
         self.b.switch_to_block(give_up);
-        let z = self.b.ins().iconst(types::I64, 0);
-        self.b.ins().return_(&[z]);
+        self.emit_advance();
         self.b.switch_to_block(pop);
         let nsp = self.b.ins().iadd_imm_s(sp, -3);
         self.b.def_var(self.sp, nsp);

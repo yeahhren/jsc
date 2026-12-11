@@ -5,6 +5,7 @@ mod classset;
 mod compile;
 mod exec;
 mod props;
+mod scan;
 pub mod program;
 
 pub use compile::compile;
@@ -27,10 +28,10 @@ pub struct RegExpData {
 }
 
 thread_local! {
-    static CACHE: RefCell<FxHashMap<(Box<[u16]>, u8), Rc<Program>>> = RefCell::new(FxHashMap::default());
+    static CACHE: RefCell<FxHashMap<u64, Vec<(Box<[u16]>, u8, Rc<Program>)>>> = RefCell::new(FxHashMap::default());
 }
 
-pub type JitFn = unsafe extern "C" fn(*const u8, usize, usize, *mut usize, *mut usize, *mut usize, usize) -> usize;
+pub type JitFn = unsafe extern "C" fn(*const u8, usize, usize, *mut usize, *mut usize, *mut usize, usize, usize) -> usize;
 pub type JitHook = fn(&Program, bool) -> Option<JitFn>;
 
 static JIT_HOOK: AtomicUsize = AtomicUsize::new(0);
@@ -59,21 +60,37 @@ fn flag_bits(f: &Flags) -> u8 {
         .fold(0, |acc, (i, on)| acc | (u8::from(*on) << i))
 }
 
-const CACHE_LIMIT: usize = 512;
+const CACHE_LIMIT: usize = 4096;
+
+fn cache_key(r: crate::string::Repr<'_>, bits: u8) -> u64 {
+    use std::hash::Hasher;
+    let mut h = rustc_hash::FxHasher::default();
+    h.write_usize(r.len());
+    for u in r.iter() {
+        h.write_u16(u);
+    }
+    h.write_u8(bits);
+    h.finish()
+}
 
 pub fn compile_cached(source: &JsStr, flags: &Flags) -> Result<Rc<Program>, String> {
-    let key = (Box::<[u16]>::from(source.units()), flag_bits(flags));
-    if let Some(p) = CACHE.with(|c| c.borrow().get(&key).cloned()) {
+    let r = source.repr();
+    let bits = flag_bits(flags);
+    let key = cache_key(r, bits);
+    let hit = CACHE.with(|c| {
+        c.borrow().get(&key).and_then(|e| e.iter().find(|(s, b, _)| *b == bits && r.eq_units(s)).map(|e| e.2.clone()))
+    });
+    if let Some(p) = hit {
         return Ok(p);
     }
-    let text = String::from_utf16_lossy(&source.units());
+    let text = r.to_rust();
     let program = Rc::new(compile(&text, flags)?);
     CACHE.with(|c| {
         let mut c = c.borrow_mut();
         if c.len() >= CACHE_LIMIT {
             c.clear();
         }
-        c.insert(key, program.clone());
+        c.entry(key).or_default().push((r.to_vec().into_boxed_slice(), bits, program.clone()));
     });
     Ok(program)
 }

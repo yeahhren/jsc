@@ -79,6 +79,8 @@ pub enum Inst {
 pub struct Info {
     pub first: Option<UnitSet>,
     pub first_small: Option<Vec<u16>>,
+    pub ranges8: Option<Vec<(u8, u8)>>,
+    pub ranges16: Option<Vec<(u16, u16)>>,
     pub bol: bool,
     pub anchored: bool,
     pub prefix: Vec<u16>,
@@ -105,15 +107,24 @@ pub struct Program {
     pub required_finder8: Option<memchr::memmem::Finder<'static>>,
     pub jit: [std::cell::Cell<Option<super::JitFn>>; 2],
     pub jit_hits: [std::cell::Cell<u32>; 2],
+    pub jit_work: [std::cell::Cell<u64>; 2],
 }
 
-fn jit_hot() -> u32 {
-    static HOT: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-    *HOT.get_or_init(|| overture_base::options().regex_jit_hot.min(u32::MAX as usize - 1) as u32)
+fn jit_policy() -> (u32, u64) {
+    static P: std::sync::OnceLock<(u32, u64)> = std::sync::OnceLock::new();
+    *P.get_or_init(|| {
+        let o = overture_base::options();
+        (o.regex_jit_hot.min(u32::MAX as usize - 1) as u32, o.regex_jit_work as u64)
+    })
 }
 
 impl Program {
-    pub fn jit_fn(&self, wide: bool) -> Option<super::JitFn> {
+    #[inline(always)]
+    pub fn jit_ready(&self, wide: bool) -> Option<super::JitFn> {
+        self.jit[wide as usize].get()
+    }
+
+    pub fn charge(&self, wide: bool, steps: usize) -> Option<super::JitFn> {
         let k = wide as usize;
         if let Some(f) = self.jit[k].get() {
             return Some(f);
@@ -122,8 +133,11 @@ impl Program {
         if n == u32::MAX {
             return None;
         }
-        if n < jit_hot() {
-            self.jit_hits[k].set(n + 1);
+        let (hot, per) = jit_policy();
+        let w = self.jit_work[k].get().saturating_add(steps as u64);
+        self.jit_work[k].set(w);
+        if n < hot || w < per.saturating_mul(self.insts.len() as u64) {
+            self.jit_hits[k].set(n.saturating_add(1).min(u32::MAX - 1));
             return None;
         }
         self.jit_hits[k].set(u32::MAX);
