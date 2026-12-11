@@ -162,6 +162,7 @@ mod imp {
     extern "C" {
         fn mmap(addr: *mut c_void, len: usize, prot: i32, flags: i32, fd: i32, off: i64) -> *mut c_void;
         fn mprotect(addr: *mut c_void, len: usize, prot: i32) -> i32;
+        fn getpagesize() -> i32;
         fn pthread_self() -> usize;
     }
 
@@ -208,7 +209,10 @@ mod imp {
     }
 
     pub unsafe fn commit(ptr: *mut u8, size: usize) -> bool {
-        mprotect(ptr as *mut c_void, size, PROT_READ | PROT_WRITE) == 0
+        let pg = getpagesize() as usize;
+        let a = ptr as usize & !(pg - 1);
+        let e = (ptr as usize + size + pg - 1) & !(pg - 1);
+        mprotect(a as *mut c_void, e - a, PROT_READ | PROT_WRITE) == 0
     }
 
     pub unsafe fn decommit(ptr: *mut u8, size: usize) -> bool {
