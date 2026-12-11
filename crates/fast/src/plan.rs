@@ -1133,6 +1133,19 @@ fn outer_refs(code: &FuncCode, out: &mut Vec<(u32, u32, bool)>) -> bool {
                     }
                 }
             }
+            o if class_op(o) => {
+                for f in &code.funcs {
+                    let mut inner = Vec::new();
+                    if !outer_refs(f, &mut inner) {
+                        return false;
+                    }
+                    for (r, s, w) in inner {
+                        if let Err(r2) = resolve(&p.scopes[pc], r) {
+                            out.push((r2, s, w));
+                        }
+                    }
+                }
+            }
             Op::BindThis(..) | Op::DirectEval(..) | Op::TailDirectEval(..) | Op::CheckEvalVar(_) | Op::DeclareEvalVar(_) | Op::SetEvalVar(_) | Op::GetVarEnv(..) | Op::SetVarEnv(..) => return false,
             _ => {}
         }
@@ -1144,7 +1157,7 @@ fn snap_plan(code: &FuncCode, depth: &[i32], scopes: &[Vec<usize>], base: &HashM
     if !matches!(code.kind, ClosureKind::Normal | ClosureKind::Arrow | ClosureKind::Method) || resumable(code) || code.args_slot.is_some() || code.has_fields {
         return None;
     }
-    if code.ops.iter().any(|o| matches!(o, Op::BindThis(..) | Op::DirectEval(..) | Op::TailDirectEval(..) | Op::CheckEvalVar(_) | Op::DeclareEvalVar(_) | Op::SetEvalVar(_) | Op::GetVarEnv(..) | Op::SetVarEnv(..))) {
+    if code.ops.iter().any(|o| class_op(o) || matches!(o, Op::BindThis(..) | Op::DirectEval(..) | Op::TailDirectEval(..) | Op::CheckEvalVar(_) | Op::DeclareEvalVar(_) | Op::SetEvalVar(_) | Op::GetVarEnv(..) | Op::SetVarEnv(..))) {
         return None;
     }
     let n = code.ops.len();
