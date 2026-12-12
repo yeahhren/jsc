@@ -763,7 +763,7 @@ impl Main {
             (Err(_), Some(_)) => {}
             (Err(e), None) if d.ssa => {
                 if verbose() {
-                    overture_base::log::debug("tier", format_args!("ssa: {:#x} stays on quick code: {e}", d.code));
+                    overture_base::log::debug("tier", format_args!("ssa: {} stays on quick code: {e}", unsafe { (*code).name.to_string() }));
                 }
                 crate::ssa::reopt::set_optimization_threshold_based_on_compilation_result(d.code, None, false);
                 if let Some(quick) = crate::ssa::reopt::rewarming(d.code) {
