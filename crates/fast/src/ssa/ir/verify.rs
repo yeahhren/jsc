@@ -109,7 +109,7 @@ pub fn verify(g: &Graph) -> Result<(), String> {
                 }
             }
             if let Kind::Proj(_) = node.kind {
-                if !matches!(g.node(node.kids[0].node()).kind, Kind::Generic { .. } | Kind::VecLoop(_) | Kind::HofElem) {
+                if !matches!(g.node(node.kids[0].node()).kind, Kind::Generic { .. } | Kind::VecLoop(_) | Kind::HofElem | Kind::ForInNext) {
                     return Err(format!("v{} projects a non-generic node", n.0));
                 }
             }

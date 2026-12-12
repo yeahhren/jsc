@@ -39,6 +39,8 @@ pub fn supports(kind: &Kind) -> bool {
             | Kind::VecLoop(_)
             | Kind::HofGuard(_)
             | Kind::HofElem
+            | Kind::ForInStart
+            | Kind::ForInNext
             | Kind::CharCodeAt
             | Kind::FromCharCode
             | Kind::Intrinsic(_)
@@ -850,7 +852,7 @@ impl<'a, 'g> LowerDfgToB3<'a, 'g> {
     pub(super) fn compile_proj(&mut self, n: NodeId, node: &Node, i: u8) -> LowerResult<()> {
         let parent = node.kids[0].node();
         let values = self.calls.projections.get(&parent).ok_or_else(|| Unsupported(format!("v{} projects an unlowered tuple", n.0)))?;
-        let index = if matches!(self.graph.kind(parent), Kind::HofElem) { 0 } else { i as usize };
+        let index = if matches!(self.graph.kind(parent), Kind::HofElem | Kind::ForInNext) { 0 } else { i as usize };
         let v = *values.get(index).ok_or_else(|| Unsupported(format!("v{} projects past the tuple", n.0)))?;
         self.set_js_value(n, v);
         Ok(())
@@ -882,6 +884,31 @@ impl<'a, 'g> LowerDfgToB3<'a, 'g> {
         self.calls.projections.insert(n, outs);
         let ok = self.out.is_zero32(st);
         self.set_boolean(n, ok);
+        Ok(())
+    }
+
+    pub(super) fn compile_forin_start(&mut self, n: NodeId, node: &Node) -> LowerResult<()> {
+        let v = self.low_js_value(node.kids[0])?;
+        self.store_window(&[v], 0);
+        let st = self.call_helper("ov_f_forin_start", &[self.vm, self.win, self.exc])?.unwrap();
+        let failed = self.out.not_zero32(st);
+        self.check_status(failed, n, Some((0, 1)))?;
+        let r = self.load_window(0);
+        self.set_js_value(n, r);
+        Ok(())
+    }
+
+    pub(super) fn compile_forin_next(&mut self, n: NodeId, node: &Node) -> LowerResult<()> {
+        let v = self.low_js_value(node.kids[0])?;
+        self.store_window(&[v], 0);
+        let dst = self.out.add_imm(self.win, 8);
+        let st = self.call_helper("ov_f_forin_next", &[self.vm, self.win, dst, self.exc])?.unwrap();
+        let failed = self.out.equal_imm(st, 1);
+        self.check_status(failed, n, Some((0, 1)))?;
+        let key = self.load_window(1);
+        let ok = self.out.is_zero32(st);
+        self.set_boolean(n, ok);
+        self.calls.projections.insert(n, vec![key]);
         Ok(())
     }
 

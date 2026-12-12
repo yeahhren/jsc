@@ -477,6 +477,8 @@ impl<'a, 'g> LowerDfgToB3<'a, 'g> {
             Kind::VecLoop(k) => self.compile_vec_loop(n, &node, *k)?,
             Kind::HofGuard(id) => self.compile_hof_guard(n, &node, *id)?,
             Kind::HofElem => self.compile_hof_elem(n, &node)?,
+            Kind::ForInStart => self.compile_forin_start(n, &node)?,
+            Kind::ForInNext => self.compile_forin_next(n, &node)?,
             Kind::CharCodeAt => self.compile_string_char_code_at(n, &node)?,
             Kind::FromCharCode => self.compile_string_from_char_code(n, &node)?,
             Kind::Intrinsic(id) => self.compile_arith_intrinsic(n, &node, *id)?,

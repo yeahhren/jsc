@@ -1283,6 +1283,23 @@ impl<'a> Builder<'a> {
                 self.finish(Term::Branch { cond: Edge::of(c), t: tt, f: ft });
                 return Ok(true);
             }
+            Op::ForInStart => {
+                let kids = self.popn(1)?;
+                let it = self.emit(pc, Kind::ForInStart, kids);
+                self.push(it);
+            }
+            Op::ForInNext(t) => {
+                let kids = self.popn(1)?;
+                let it = kids[0];
+                let st = self.emit(pc, Kind::ForInNext, kids);
+                let ft = self.target(*t as usize)?;
+                self.push(it.node());
+                let key = self.g.add_node(self.cur, Kind::Proj(0), vec![Edge::of(st)], pc as u32);
+                self.push(key);
+                let tt = self.target(pc + 1)?;
+                self.finish(Term::Branch { cond: Edge::of(st), t: tt, f: ft });
+                return Ok(true);
+            }
             Op::HofElem(t) => {
                 let kids = self.popn(2)?;
                 let st = self.emit(pc, Kind::HofElem, kids);

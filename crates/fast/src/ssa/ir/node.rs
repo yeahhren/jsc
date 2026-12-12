@@ -142,6 +142,8 @@ pub enum Kind {
     VecLoop(u32),
     HofGuard(u32),
     HofElem,
+    ForInStart,
+    ForInNext,
     PushNum,
     CharCodeAt,
     FromCharCode,
@@ -172,7 +174,7 @@ pub enum Kind {
 impl Kind {
     pub fn repr(&self) -> Repr {
         match self {
-            Kind::Truthy | Kind::IsNullish | Kind::IsUndef | Kind::GuardCode(..) | Kind::GuardProp(_) | Kind::VecLoop(_) | Kind::HofGuard(_) | Kind::HofElem => Repr::Bool,
+            Kind::Truthy | Kind::IsNullish | Kind::IsUndef | Kind::GuardCode(..) | Kind::GuardProp(_) | Kind::VecLoop(_) | Kind::HofGuard(_) | Kind::HofElem | Kind::ForInNext => Repr::Bool,
             Kind::SetGlobal(_)
             | Kind::InitProp { .. }
             | Kind::ArrayPush
@@ -228,6 +230,8 @@ impl Kind {
                 | Kind::GetOuter(..)
                 | Kind::SetOuter(..)
                 | Kind::Generic { .. }
+                | Kind::ForInStart
+                | Kind::ForInNext
                 | Kind::Tick
         )
     }
@@ -261,7 +265,7 @@ impl Kind {
             return e.writes() || e.calls_js() || e.side() || e.allocs();
         }
         self.may_throw() && !matches!(self, Kind::Binop(_) | Kind::Cmp(_) | Kind::Unop(_))
-            || matches!(self, Kind::ArrayPush | Kind::NewObject(_) | Kind::NewArray | Kind::Closure(_) | Kind::MaterializeObject { .. } | Kind::MaterializeArray | Kind::VecLoop(_) | Kind::HofElem | Kind::PushNum | Kind::SetEnvVar(..))
+            || matches!(self, Kind::ArrayPush | Kind::NewObject(_) | Kind::NewArray | Kind::Closure(_) | Kind::MaterializeObject { .. } | Kind::MaterializeArray | Kind::VecLoop(_) | Kind::HofElem | Kind::ForInStart | Kind::ForInNext | Kind::PushNum | Kind::SetEnvVar(..))
     }
 
     pub fn pure(&self) -> bool {
