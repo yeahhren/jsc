@@ -184,7 +184,8 @@ impl Worker {
 
     fn run_ssa(&mut self, attempts: Vec<Attempt>, owner: usize, cancel: &AtomicBool) -> (std::result::Result<Output, String>, Option<Arc<Feedback>>) {
         let mut last = String::from("no attempt");
-        for a in attempts {
+        let total = attempts.len();
+        for (k, a) in attempts.into_iter().enumerate() {
             if cancel.load(Ordering::Acquire) {
                 return (Err("cancelled".to_string()), None);
             }
@@ -193,7 +194,14 @@ impl Worker {
                 crate::ssa::compile_jit(fc, &a.sites, owner, None, None, 0)
             }));
             match r {
-                Ok(Ok(f)) => return (Ok(Output::Ssa(f)), Some(a.sites.fb.clone())),
+                Ok(Ok(f)) => {
+                    if k + 1 < total || total == 1 {
+                        overture_base::log::debug("tier", format_args!("ssa: compiled {} {}", fc.name.to_string(), if total > 1 && k == 0 { "with inlining" } else { "without inlining" }));
+                    } else {
+                        overture_base::log::debug("tier", format_args!("ssa: compiled {} without inlining after: {last}", fc.name.to_string()));
+                    }
+                    return (Ok(Output::Ssa(f)), Some(a.sites.fb.clone()));
+                }
                 Ok(Err(e)) => last = e.to_string(),
                 Err(_) => last = "ssa codegen panicked".to_string(),
             }
