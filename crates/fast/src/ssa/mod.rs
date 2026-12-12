@@ -110,6 +110,7 @@ pub fn place_landing(fc: &FuncCode, sites: &SiteAddrs, owner: usize, pcs: Vec<us
     let wrapped = b3::Sites::Addrs(sites);
     let built = b3::define(Target::Jit, fc, Some(&wrapped), &[], b3::Mode::Landing { pcs, cell })?.ok_or_else(|| anyhow!("landing not definable"))?;
     let code = b3::compile_jit(built)?;
+    overture_engine::stackmap::name_code(code.start, code.size, format!("landing {}", fc.name.to_string()));
     if crate::pcmap::enabled() {
         let rows = code.rows.iter().map(|(off, pc)| overture_engine::stackmap::Row { off: *off, pc: *pc }).collect();
         overture_engine::stackmap::register_at(code.start, code.size, owner as *const FuncCode, fc as *const FuncCode, true, overture_engine::stackmap::Table::Owned(rows));
