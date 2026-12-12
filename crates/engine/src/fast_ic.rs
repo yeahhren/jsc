@@ -597,8 +597,11 @@ pub unsafe extern "C" fn ov_f_instanceof(vm: *mut Vm, base: *mut Value, exc: *mu
 #[no_mangle]
 pub unsafe extern "C" fn ov_f_getprop_ic(vm: *mut Vm, ctx: *const FastCtx, idx: u32, slot: *mut Value, exc: *mut Value, cache: *mut PropCache) -> u32 {
     let c = &mut *cache;
-    if icstat_on() { icstat(&code(ctx).strs[idx as usize].to_string(), if matches!((&*slot).view(), View::Obj(_)) { "get" } else { "get-prim" }); }
+    let st = icstat_on();
+    let tag = |path: &'static str| { if st { icstat(&format!("{} k={} poly={} in {}", code(ctx).strs[idx as usize], (*cache).kind, (*cache).poly != 0, code(ctx).name), path); } };
+    let prim = !matches!((&*slot).view(), View::Obj(_));
     if let Some(r) = inline_get(vm, c, &*slot) {
+        tag(if prim { "get-prim:rt-hit" } else { "get:rt-hit" });
         std::ptr::drop_in_place(slot);
         std::ptr::write(slot, r);
         return 0;
@@ -606,6 +609,7 @@ pub unsafe extern "C" fn ov_f_getprop_ic(vm: *mut Vm, ctx: *const FastCtx, idx: 
     if let View::Obj(o) = (&*slot).view() {
         if plain_dict(o) {
             if let Some(r) = dict_chain_get(o, &PropKey::from_jsstr(code(ctx).strs[idx as usize].clone())) {
+                tag("get:dict");
                 std::ptr::drop_in_place(slot);
                 std::ptr::write(slot, r);
                 return 0;
@@ -614,17 +618,20 @@ pub unsafe extern "C" fn ov_f_getprop_ic(vm: *mut Vm, ctx: *const FastCtx, idx: 
     }
     match crate::poly_ic::get(vm, c, || PropKey::from_jsstr(code(ctx).strs[idx as usize].clone()), &*slot) {
         crate::poly_ic::Out::Done(r) => {
+            tag(if prim { "get-prim:poly" } else { "get:poly" });
             std::ptr::drop_in_place(slot);
             std::ptr::write(slot, Value::Undefined);
             return done(r, slot, exc);
         }
         crate::poly_ic::Out::Generic => {
+            tag(if prim { "get-prim:generic" } else { "get:generic" });
             let key = PropKey::from_jsstr(code(ctx).strs[idx as usize].clone());
             let o = take(slot);
             return done((*vm).get_v(&o, &key), slot, exc);
         }
         crate::poly_ic::Out::Legacy => {}
     }
+    tag(if prim { "get-prim:fill" } else { "get:fill" });
     let key = PropKey::from_jsstr(code(ctx).strs[idx as usize].clone());
     let o = take(slot);
     if let View::Obj(ob) = (&o).view() {

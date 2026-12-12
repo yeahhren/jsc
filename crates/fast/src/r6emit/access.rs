@@ -203,7 +203,8 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let post = self.blk();
         let (o, sh, pk) = self.case_head(l, a, l.named, slow);
         let mut used = (false, false);
-        self.case_dispatch(sh, &cases, slow, |s, c, next| match *c {
+        let live = self.blk();
+        self.case_dispatch(sh, &cases, live, |s, c, next| match *c {
             Case::Own { idx, .. } => {
                 let slot = s.case_slot(l, o, idx);
                 s.b.ins().jump(hit, &[slot.into()]);
@@ -264,6 +265,24 @@ impl<'a, 'b> Emitter<'a, 'b> {
                 s.b.ins().jump(next, &[]);
             }
         });
+        self.b.switch_to_block(live);
+        let cs = self.b.ins().load(types::I64, TRUSTED, cache, PC_SHAPE);
+        let same = self.b.ins().icmp(IntCC::Equal, cs, sh);
+        let lk = self.blk();
+        self.br(same, lk, slow);
+        self.b.switch_to_block(lk);
+        let kind = self.b.ins().load(types::I32, TRUSTED, cache, PC_KIND);
+        let own = self.b.ins().icmp_imm(IntCC::Equal, kind, KIND_OWN_READ);
+        let lo = self.blk();
+        self.br(own, lo, slow);
+        self.b.switch_to_block(lo);
+        let vp = self.b.ins().load(types::I64, TRUSTED, o, l.vals_ptr as i32);
+        let ix = self.b.ins().load(types::I32, TRUSTED, cache, PC_IDX);
+        let ix = self.b.ins().uextend(types::I64, ix);
+        let off = self.b.ins().imul_imm(ix, l.prop_size as i64);
+        let lslot = self.b.ins().iadd(vp, off);
+        self.b.ins().jump(hit, &[lslot.into()]);
+        used.0 = true;
         if used.0 {
             self.b.switch_to_block(hit);
             let slot = self.b.block_params(hit)[0];
