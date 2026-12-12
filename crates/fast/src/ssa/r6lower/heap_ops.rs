@@ -291,7 +291,7 @@ impl<'a, 'g> LowerDfgToB3<'a, 'g> {
             idx,
             fb_idx: None,
             want_num: false,
-            str_read: false,
+            str_read: unsafe { *((site as usize + overture_engine::fast_ic::PC_KIND as usize) as *const u32) } == overture_engine::fast_ic::KIND_STR_PROTO,
             dst: 2,
             cache: 3,
             vm: 4,

@@ -136,3 +136,20 @@ for (var j = 0; j < 50000; j++) tz2 += tdzProbe(lateRead);
 var ns = 0;
 var NF = [nested]; for (var j = 0; j < 200000; j++) ns += NF[j & 0]({ p: { x: 1, y: 2 }, q: { y: 3 }, r: { w: 5, y: 1, v: 2 } });
 console.log(oc, tz, tz2, ns);
+function natives(s, arr, m, re) {
+  var t = 0;
+  for (var i = 0; i < s.length; i++) t += s.charCodeAt(i);
+  t += s.indexOf("c") + s.substring(1, 3).length + (Array.isArray(arr) ? 1 : 0);
+  arr.push(t & 7);
+  if (arr.length > 8) arr.length = 0;
+  t += Object.prototype.hasOwnProperty.call(m, "k") ? 1 : 0;
+  t += m.get("k") || 0;
+  var mm = re.exec(s);
+  t += mm ? mm.index : -1;
+  try { s.normalize("bogus"); } catch (e) { t += 100; }
+  return t;
+}
+var NN = [natives];
+var nt = 0, narr = [], nmap = new Map([["k", 5]]), nre = /c+/g;
+for (var j = 0; j < 60000; j++) nt = (nt + NN[j & 0]("abccd" + (j & 3), narr, nmap, nre)) % 1000003;
+console.log(nt);

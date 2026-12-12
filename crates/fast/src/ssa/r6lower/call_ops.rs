@@ -183,6 +183,12 @@ impl<'a, 'g> LowerDfgToB3<'a, 'g> {
         self.out.append_to(continuation);
     }
 
+    fn bail_if_not(&mut self, ok: ValueId, other: B3Block) {
+        let continuation = self.out.new_block();
+        self.out.branch(ok, usually(continuation), unsure(other));
+        self.out.append_to(continuation);
+    }
+
     fn bail_if(&mut self, bad: ValueId, slow_path: B3Block) {
         let continuation = self.out.new_block();
         self.out.branch(bad, rarely(slow_path), usually(continuation));
@@ -874,6 +880,45 @@ impl<'a, 'g> LowerDfgToB3<'a, 'g> {
             self.out.jump(slow_path);
         }
         self.out.append_to(slow_path);
+        if site != 0 {
+            use overture_engine::fast::{CC_NCTX, CC_NFAST, CC_NOBJ};
+            let ic = self.out.heaps.inline_caches;
+            let generic = self.out.new_block();
+            let is_object = self.tag_is(f, T_OBJ);
+            self.bail_if_not(is_object, generic);
+            let p = self.out.address(ic, cache, CC_NOBJ);
+            let native = self.out.load64(p);
+            let same = self.out.equal(f, native);
+            self.bail_if_not(same, generic);
+            let p = self.out.address(ic, cache, CC_NFAST);
+            let nf = self.out.load64(p);
+            let has = self.out.not_zero64(nf);
+            self.bail_if_not(has, generic);
+            let p = self.out.address(ic, cache, CC_NCTX);
+            let nctx = self.out.load64(p);
+            let this = self.window(1);
+            let args = self.window(2);
+            let st = self.out.call(Type::Int32, nf, &[self.vm, this, args, ac, self.win, nctx]);
+            let handled = self.out.new_block();
+            let nonzero = self.out.new_block();
+            let thrown = self.out.new_block();
+            self.out.branch(st, unsure(nonzero), usually(handled));
+            self.out.append_to(handled);
+            let zero = self.out.int32_zero();
+            self.feed(zero, status, continuation);
+            self.out.append_to(nonzero);
+            let is_throw = self.out.equal_imm(st, 1);
+            self.out.branch(is_throw, rarely(thrown), unsure(generic));
+            self.out.append_to(thrown);
+            let r = self.load_window(0);
+            let p = self.out.address(self.out.heaps.stack, self.exc, 0);
+            self.out.store64(r, p);
+            let w0 = self.window_pointer(0);
+            self.out.store64(f, w0);
+            let one = self.out.int32_one();
+            self.feed(one, status, continuation);
+            self.out.append_to(generic);
+        }
         let st = self.call_helper("ov_f_call_cached", &[self.vm, ac, self.win, self.exc, cache])?.unwrap();
         self.feed(st, status, continuation);
         self.out.append_to(continuation);
