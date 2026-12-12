@@ -26,7 +26,7 @@ pub mod csm;
 ///     `mmap` with `PROT_NONE`.
 /// -   **Mapped** means `Mmapper` has mapped the memory, and the memory can be read and written by
 ///     MMTk.
-pub trait Mmapper: Sync {
+pub trait Mmapper: Sync + Send {
     /// The logarithm of granularity of this `Mmapper`, in bytes.  Must be at least
     /// [`crate::util::constants::LOG_BYTES_IN_PAGE`].
     ///

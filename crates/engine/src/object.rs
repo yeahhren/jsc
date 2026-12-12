@@ -191,7 +191,20 @@ impl ObjData {
         self.props.plain = is_plain(&class);
         self.props.named = named_class(&class);
         self.props.array = matches!(class, Class::Array);
+        let owns = class_owns(&class);
         self.class = class;
+        if owns {
+            unsafe { crate::gc::mm::note_props(&self.props as *const crate::property::PropMap as usize) };
+        }
+    }
+}
+
+#[inline]
+pub fn class_owns(c: &Class) -> bool {
+    match c {
+        Class::Ordinary | Class::Array | Class::Boolean(_) | Class::Number(_) | Class::Date(_) | Class::Arguments | Class::String(_) | Class::Symbol(_) | Class::BigInt(_) => false,
+        Class::Error(t) => t.is_some(),
+        _ => true,
     }
 }
 

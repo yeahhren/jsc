@@ -251,8 +251,8 @@ impl Sampler {
                         *incl.entry(nm.clone()).or_insert(0) += n;
                     }
                 }
-                if names[0].contains("NtDeviceIoControl") {
-                    *agg.entry(names.iter().take(8).cloned().collect::<Vec<_>>().join(" < ")).or_insert(0) += n;
+                if overture_base::options().debug_profile_chain.as_deref().is_some_and(|c| names[0].contains(c)) {
+                    *agg.entry(names.iter().take(10).cloned().collect::<Vec<_>>().join(" < ")).or_insert(0) += n;
                 }
             }
             let mut iv: Vec<_> = incl.into_iter().collect();
@@ -263,7 +263,7 @@ impl Sampler {
             }
             let mut av: Vec<_> = agg.into_iter().collect();
             av.sort_by(|a, b| b.1.cmp(&a.1));
-            for (k, n) in av.iter().take(6) {
+            for (k, n) in av.iter().take(12) {
                 eprintln!("  chain {:5}  {}", n, k);
             }
         }

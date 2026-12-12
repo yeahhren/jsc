@@ -8,6 +8,7 @@ pub const K_ENV: u8 = 2;
 pub const K_SYM: u8 = 3;
 pub const K_BIG: u8 = 4;
 pub const K_STR: u8 = 5;
+pub const K_BUF: u8 = 6;
 
 pub const F_MARK: u8 = 1;
 pub const F_OLD: u8 = 2;

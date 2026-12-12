@@ -4,6 +4,7 @@ pub mod capture;
 pub mod collect;
 pub mod handle;
 pub mod leaf;
+pub mod mm;
 pub mod root;
 pub mod roots;
 pub mod space;
@@ -64,6 +65,14 @@ pub fn trim_malloc() {
 
 pub fn release_malloc() {
     unsafe { mi_collect(true) }
+}
+
+pub fn malloc_bytes_signed() -> isize {
+    MALLOC.try_with(|m| m.get()).unwrap_or(0)
+}
+
+pub fn malloc_adjust(d: isize) {
+    count(d)
 }
 
 pub fn malloc_bytes() -> usize {

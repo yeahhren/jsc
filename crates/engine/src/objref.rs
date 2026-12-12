@@ -27,11 +27,19 @@ pub struct ObjWeak {
 
 #[inline(always)]
 pub unsafe fn alloc_cell(kind: u8, total: usize) -> *mut u8 {
-    let total = (total + 15) & !15;
-    let p = crate::gc::space::alloc_young(total);
-    (p as *mut Header).write(Header::new(handle::next_serial(), kind, 0, total));
-    crate::gc::space::set_start(p as usize + handle::HEADER);
-    p.add(handle::HEADER)
+    crate::gc::mm::alloc(kind, (total + 15) & !15)
+}
+
+#[inline(always)]
+unsafe fn note_new(payload: usize) {
+    let d = (*(payload as *const ObjCell)).data.as_ptr();
+    if crate::gc::mm::DATA_OFF == 0 {
+        crate::gc::mm::DATA_OFF = d as usize - payload;
+    }
+    (*d).props.adopt();
+    if crate::object::class_owns(&(*d).class) || (*d).props.needs_final() {
+        crate::gc::mm::own(payload);
+    }
 }
 
 impl ObjRef {
@@ -50,6 +58,7 @@ impl ObjRef {
                 let d = (*p).cell.data.as_ptr();
                 (*d).props.attach_inline(buf, n);
             }
+            note_new(payload as usize);
             ObjRef::from_addr(payload as usize)
         }
     }
@@ -69,6 +78,7 @@ impl ObjRef {
                 let d = (*p).cell.data.as_ptr();
                 (*d).props.attach_inline(buf, n);
             }
+            note_new(payload as usize);
             (ObjRef::from_addr(payload as usize), (p as *mut u8).add(base))
         }
     }

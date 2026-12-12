@@ -13,5 +13,7 @@ pub use process::*;
 
 mod imp;
 pub use imp::OS;
+#[cfg(target_os = "windows")]
+pub use imp::prefault;
 
 trait OperatingSystem: OSMemory + OSProcess {}

@@ -111,8 +111,10 @@ macro_rules! define_options {
 
 define_options! {
     gc_enabled: bool = true, "gc.enabled", "Run the garbage collector";
-    gc_nursery_mb: usize = 8, "gc.nursery-mb", "Young generation size in MiB";
+    gc_nursery_mb: usize = 24, "gc.nursery-mb", "Young generation size in MiB";
     gc_min_mb: usize = 64, "gc.min-mb", "Heap size in MiB before the first full collection";
+    gc_prefault_mb: usize = 2, "gc.prefault-mb", "Heap MiB faulted in on a background thread ahead of allocation (0 disables)";
+    gc_threads: usize = 0, "gc.threads", "Garbage collector worker threads (0 picks from the CPU count, at most 8)";
     gc_verify: bool = false, "gc.verify", "Check heap invariants after every collection (slow)";
     gc_verify_tick: bool = false, "gc.verify-tick", "Check heap invariants on every allocation tick (very slow)";
 
@@ -222,6 +224,7 @@ define_options! {
     debug_profile: bool = false, "debug.profile", "Sample the program and print a profile at exit";
     debug_profile_callers: bool = false, "debug.profile-callers", "Attribute profile samples to callers";
     debug_profile_tier: bool = false, "debug.profile-tier", "Sample the background compiler threads instead of the main thread";
+    debug_profile_chain: Option<String> = None, "debug.profile-chain", "Print the call chains of samples whose leaf function name contains this text";
     debug_profile_dump: Option<String> = None, "debug.profile-dump", "Write raw profile data with this path prefix";
     debug_link: bool = false, "debug.link-symbols", "Keep debug symbols in the linked executable";
 

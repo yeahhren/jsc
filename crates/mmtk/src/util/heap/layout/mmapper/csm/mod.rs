@@ -139,6 +139,9 @@ impl ChunkStateMmapper {
             ));
         }
 
+        if cfg!(windows) {
+            return Ok(());
+        }
         self.storage
             .bulk_transition_state(range, |group_range, state| match state {
                 MapState::Unmapped => Ok(Some(MapState::Quarantined)),

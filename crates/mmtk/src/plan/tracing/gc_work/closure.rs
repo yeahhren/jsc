@@ -2,12 +2,12 @@ use std::marker::PhantomData;
 
 use crate::{
     plan::{
-        tracing::{gc_work::DefaultObjectTracerContext, SlotOfTrace, Trace},
+        tracing::{SlotOfTrace, Trace},
         VectorObjectQueue, VectorQueue,
     },
     scheduler::{GCWork, GCWorker, GCWorkerShared, WorkBucketStage},
     util::{ObjectReference, VMWorkerThread},
-    vm::{slot::Slot, ObjectTracerContext, Scanning, VMBinding},
+    vm::{slot::Slot, Scanning, VMBinding},
     MMTK,
 };
 
@@ -176,25 +176,41 @@ impl<T: Trace> ProcessNodes<T> {
         tls: VMWorkerThread,
         trace: T,
         scan_later: Vec<ObjectReference>,
-    ) {
+    ) -> Vec<ObjectReference> {
         if scan_later.is_empty() {
-            return;
+            return scan_later;
         }
 
-        let object_tracer_context = DefaultObjectTracerContext::<T>::new(self.bucket);
+        let mut tracer = LocalTracer {
+            worker,
+            trace: &trace,
+            queue: VectorObjectQueue::new(),
+            bucket: self.bucket,
+        };
+        for object in scan_later.iter().copied() {
+            trace!("Scan object (node) {}", object);
+            <T::VM as VMBinding>::VMScanning::scan_object_and_trace_edges(tls, object, &mut tracer);
+            trace.post_scan_object(object);
+        }
+        tracer.queue.take()
+    }
+}
 
-        object_tracer_context.with_tracer(worker, |object_tracer| {
-            // Scan objects and trace their outgoing edges at the same time.
-            for object in scan_later.iter().copied() {
-                trace!("Scan object (node) {}", object);
-                <T::VM as VMBinding>::VMScanning::scan_object_and_trace_edges(
-                    tls,
-                    object,
-                    object_tracer,
-                );
-                trace.post_scan_object(object);
-            }
-        });
+struct LocalTracer<'w, 't, T: Trace> {
+    worker: &'w mut GCWorker<T::VM>,
+    trace: &'t T,
+    queue: VectorObjectQueue,
+    bucket: WorkBucketStage,
+}
+
+impl<T: Trace> crate::vm::ObjectTracer for LocalTracer<'_, '_, T> {
+    fn trace_object(&mut self, object: ObjectReference) -> ObjectReference {
+        let result = self.trace.trace_object(self.worker, object, &mut self.queue);
+        if self.queue.is_full() {
+            let full = self.queue.take();
+            self.worker.add_work(self.bucket, ProcessNodes::<T>::new(full, self.bucket));
+        }
+        result
     }
 }
 
@@ -203,17 +219,21 @@ impl<T: Trace> GCWork<T::VM> for ProcessNodes<T> {
         trace!("ScanObjects");
 
         let tls = worker.tls;
-        let trace = T::from_mmtk(mmtk);
 
-        // Go through the object list and scan objects that supports slot-enququing.
-        let scan_later = self.try_enqueue_slots(worker, tls, &trace);
+        loop {
+            let trace = T::from_mmtk(mmtk);
+            let scan_later = self.try_enqueue_slots(worker, tls, &trace);
 
-        let total_objects = self.objects.len();
-        let scan_and_trace = scan_later.len();
-        probe!(mmtk, process_nodes, total_objects, scan_and_trace);
+            let total_objects = self.objects.len();
+            let scan_and_trace = scan_later.len();
+            probe!(mmtk, process_nodes, total_objects, scan_and_trace);
 
-        // If any objects do not support slot-enqueuing, we process them now.
-        self.do_node_enqueuing_tracing(worker, tls, trace, scan_later);
+            let next = self.do_node_enqueuing_tracing(worker, tls, trace, scan_later);
+            if next.is_empty() {
+                break;
+            }
+            self.objects = next;
+        }
 
         trace!("ScanObjects End");
     }

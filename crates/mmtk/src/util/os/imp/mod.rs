@@ -15,3 +15,5 @@ pub(crate) mod windows;
 
 #[cfg(target_os = "windows")]
 pub use windows::Windows as OS;
+#[cfg(target_os = "windows")]
+pub use windows::prefault;

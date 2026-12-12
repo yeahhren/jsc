@@ -3052,6 +3052,7 @@ dependencies = [
  "md-5",
  "memchr",
  "mimalloc",
+ "mmtk",
  "num-bigint 0.4.8",
  "num-integer",
  "num-traits",

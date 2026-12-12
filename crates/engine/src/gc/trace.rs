@@ -177,6 +177,7 @@ impl<A: Trace, B: Trace> Trace for (A, B) {
 
 impl Trace for PropMap {
     fn trace(&self, t: &mut dyn Tracer) {
+        self.gc_bufs(&mut |b| t.leaf(b));
         self.for_each_cell(&mut |w| trace_word(t, w));
     }
 }
@@ -184,6 +185,7 @@ impl Trace for PropMap {
 impl ObjData {
     pub fn trace_minor(&self, t: &mut dyn Tracer) {
         self.proto.trace(t);
+        self.props.gc_bufs(&mut |b| t.leaf(b));
         self.props.for_each_cell_minor(&mut |w| trace_word(t, w));
         match &self.class {
             Class::Promise(p) => p.trace_minor(t),
@@ -406,6 +408,9 @@ impl<T: Trace> Trace for std::cell::Cell<T> {
 
 impl Trace for crate::elems::Elems {
     fn trace(&self, t: &mut dyn Tracer) {
+        if let Some(b) = self.gc_buf() {
+            t.leaf(b);
+        }
         self.for_each_cell(&mut |w| trace_word(t, w));
     }
 }

@@ -61,22 +61,32 @@ fn regions(start: usize, end: usize, mut f: impl FnMut(usize, usize, u32) -> Res
 fn reserve_free(start: usize, end: usize) -> Result<()> {
     let lo = start & !(GRANULE - 1);
     let hi = (end + GRANULE - 1) & !(GRANULE - 1);
-    let mut run: Option<usize> = None;
-    let mut g = lo;
-    while g <= hi {
-        let free = g < hi && query(g).is_some_and(|r| r.state == MEM_FREE && r.end >= g + GRANULE);
-        match (free, run) {
-            (true, None) => run = Some(g),
-            (false, Some(s)) => {
-                let p = unsafe { VirtualAlloc(s as *const _, g - s, MEM_RESERVE, PAGE_NOACCESS) };
-                if p.is_null() {
-                    return Err(Error::last_os_error());
-                }
-                run = None;
-            }
-            _ => {}
+    regions(lo, hi, |a, b, state| {
+        if state != MEM_FREE {
+            return Ok(());
         }
-        g += GRANULE;
+        let a = (a + GRANULE - 1) & !(GRANULE - 1);
+        let b = b & !(GRANULE - 1);
+        if b > a {
+            let p = unsafe { VirtualAlloc(a as *const _, b - a, MEM_RESERVE, PAGE_NOACCESS) };
+            if p.is_null() {
+                return Err(Error::last_os_error());
+            }
+        }
+        Ok(())
+    })
+}
+
+pub fn prefault(start: usize, len: usize) -> Result<()> {
+    reserve_free(start, start + len)?;
+    let p = unsafe { VirtualAlloc(start as *const _, len, MEM_COMMIT, PAGE_READWRITE) };
+    if p.is_null() {
+        return Err(Error::last_os_error());
+    }
+    let mut a = start;
+    while a < start + len {
+        unsafe { std::ptr::read_volatile(a as *const u8) };
+        a += 4096;
     }
     Ok(())
 }
@@ -116,8 +126,6 @@ fn map_fixed(start: Address, size: usize, strategy: MmapStrategy, annotation: &M
         if taken {
             return Err(fail(Error::from(ErrorKind::AlreadyExists)));
         }
-    } else {
-        decommit(a, b).map_err(fail)?;
     }
     reserve_free(a, b).map_err(fail)?;
     if strategy.reserve {

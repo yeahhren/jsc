@@ -14,6 +14,9 @@ pub fn alloc<T>(kind: u8, data: T) -> usize {
         unsafe {
             let p = crate::objref::alloc_cell(kind, std::mem::size_of::<LeafCell<T>>() + HEADER) as *mut LeafCell<T>;
             p.write(cell);
+            if std::mem::needs_drop::<T>() {
+                super::mm::own(p as usize);
+            }
             p as usize
         }
     } else {

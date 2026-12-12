@@ -84,7 +84,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
         let base = self.b.ins().load(types::I64, RO, g, ia::IA_BASE);
         let starts = self.b.ins().load(types::I64, RO, g, ia::IA_STARTS);
         let rel = self.b.ins().isub(qf, base);
-        let o = self.b.ins().ushr_imm(rel, 4);
+        let o = self.b.ins().ushr_imm(rel, 3);
         let wi = self.b.ins().ushr_imm(o, 6);
         let wo = self.b.ins().ishl_imm(wi, 3);
         let wa = self.b.ins().iadd(starts, wo);

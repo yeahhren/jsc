@@ -44,6 +44,7 @@ overture-base = { path = "../base" }
 overture-bundler = { path = "../bundler", optional = true }
 overture-wasm = { path = "../wasm", optional = true }
 mimalloc = "0.1.52"
+mmtk = { path = "../mmtk", default-features = false, features = ["vo_bit", "vo_bit_access", "immix_non_moving", "sticky_immix_non_moving_nursery"] }
 indexmap = "2.14.2"
 rustc-hash = "2.1.4"
 overture-rt = { path = "../rt" }

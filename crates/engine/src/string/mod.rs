@@ -201,6 +201,9 @@ fn new_handle(len: usize, meta: u32, data: *const u8, owner: usize, inline: usiz
             p
         };
         std::ptr::write(p, Handle { len: len as u32, meta: Cell::new(meta), data: Cell::new(data), owner: Cell::new(owner), inline: [] });
+        if meta & (M_ROPE | M_INLINE) == 0 && crate::gc::on_engine() && !crate::gc::mm::in_heap(owner) {
+            crate::gc::mm::own(p as usize);
+        }
         NonNull::new_unchecked((p as u64 | (T_STR << TAG_SHIFT)) as *mut Handle)
     }
 }
@@ -212,48 +215,43 @@ fn cell_of(p: usize) -> u64 {
 
 pub(crate) unsafe fn trace_cell(p: usize, t: &mut dyn crate::gc::trace::Tracer) {
     let h = &*(p as *const Handle);
-    if h.meta.get() & M_ROPE != 0 {
+    let m = h.meta.get();
+    if m & M_ROPE != 0 {
         crate::gc::trace::trace_word(t, cell_of(h.data.get() as usize));
         crate::gc::trace::trace_word(t, cell_of(h.owner.get()));
+    } else if m & M_INLINE == 0 && crate::gc::mm::in_heap(h.owner.get()) {
+        t.leaf(h.owner.get());
     }
 }
 
-pub(crate) unsafe fn finalize_cell(p: usize) {
+pub(crate) unsafe fn cell_owns(p: usize) -> bool {
     let h = &*(p as *const Handle);
-    let m = h.meta.get();
-    if m & M_ATOM != 0 {
-        ATOMS.with(|t| (*t.get()).remove(p));
-    }
-    if m & (M_ROPE | M_INLINE) == 0 {
+    h.meta.get() & (M_ROPE | M_INLINE) == 0 && !crate::gc::mm::in_heap(h.owner.get())
+}
+
+pub(crate) unsafe fn release_cell(p: usize) {
+    let h = &*(p as *const Handle);
+    if h.meta.get() & (M_ROPE | M_INLINE) == 0 {
         release_buf(h.owner.get() as *const Header);
     }
 }
 
 pub(crate) unsafe fn purge_atoms(minor: bool) {
-    use crate::gc::handle::{header, F_MARK, F_OLD};
     let _ = ATOMS.try_with(|a| {
         let a = &mut *a.get();
         let young = YOUNG_ATOMS.with(|y| std::mem::take(&mut **y.get()));
         if minor {
             for p in young {
-                let h = header(p);
-                if !(*h).has(F_MARK | F_OLD) {
+                if !crate::gc::space::is_cell_start(p) {
                     a.remove(p);
-                    let hd = &*(p as *const Handle);
-                    hd.meta.set(hd.meta.get() & !M_ATOM);
                 }
             }
             return;
         }
         for i in 0..a.slots.len() {
             let p = a.slots[i];
-            if p > TOMB && crate::gc::space::contains(p) {
-                let h = header(p);
-                if (*h).has(F_OLD) && !(*h).has(F_MARK) {
-                    a.slots[i] = TOMB;
-                    let hd = &*(p as *const Handle);
-                    hd.meta.set(hd.meta.get() & !M_ATOM);
-                }
+            if p > TOMB && crate::gc::space::contains(p) && !crate::gc::space::is_cell_start(p) {
+                a.slots[i] = TOMB;
             }
         }
     });
@@ -283,7 +281,7 @@ fn alloc_buf(bytes: usize) -> NonNull<Header> {
     assert!(bytes <= u32::MAX as usize, "string too large");
     let layout = buf_layout(bytes);
     unsafe {
-        let p = alloc(layout) as *mut Header;
+        let p = if crate::gc::on_engine() { crate::gc::mm::alloc_buf(HEADER + bytes) as *mut Header } else { alloc(layout) as *mut Header };
         let Some(nn) = NonNull::new(p) else { handle_alloc_error(layout) };
         std::ptr::write(p, Header { shares: Cell::new(1), used: Cell::new(0), cap: bytes as u32 });
         nn
@@ -296,6 +294,9 @@ fn buf_data(b: *const Header) -> *mut u8 {
 }
 
 fn release_buf(b: *const Header) {
+    if crate::gc::mm::in_heap(b as usize) {
+        return;
+    }
     unsafe {
         let h = &*b;
         let n = h.shares.get() - 1;
@@ -485,6 +486,14 @@ impl JsStr {
         h.data.set(d);
         h.owner.set(buf.as_ptr() as usize);
         h.meta.set(h.meta.get() & !M_ROPE);
+        let hp = h as *const Handle as usize;
+        if crate::gc::space::contains(hp) {
+            if crate::gc::mm::in_heap(buf.as_ptr() as usize) {
+                crate::gc::collect::barrier(hp);
+            } else {
+                unsafe { crate::gc::mm::own(hp) };
+            }
+        }
     }
 
     pub fn units(&self) -> Cow<'_, [u16]> {
@@ -642,7 +651,7 @@ impl JsStr {
         let total = self.len() + other.len();
         let w = wide as usize;
         let sh = self.h();
-        if self.is_wide() == wide && sh.meta.get() & (M_ROPE | M_INLINE) == 0 {
+        if self.is_wide() == wide && sh.meta.get() & (M_ROPE | M_INLINE) == 0 && (crate::gc::on_engine() || !crate::gc::mm::in_heap(sh.owner.get())) {
             let buf = sh.owner.get() as *const Header;
             unsafe {
                 let b = &*buf;
@@ -676,7 +685,7 @@ impl JsStr {
         }
         let r = self.repr();
         let h = self.h();
-        if n < VIEW_MIN || h.meta.get() & M_INLINE != 0 {
+        if n < VIEW_MIN || h.meta.get() & M_INLINE != 0 || (!crate::gc::on_engine() && crate::gc::mm::in_heap(h.owner.get())) {
             return Self::from_repr(r.sub(start, end));
         }
         let w = r.is_wide() as usize;

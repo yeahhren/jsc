@@ -150,14 +150,14 @@ impl<VM: VMBinding> Immix<VM> {
                 if space_args.mixed_age {
                     plan_args.get_mixed_age_space_args(
                         "immix",
-                        true,
+                        false,
                         false,
                         VMRequest::discontiguous(),
                     )
                 } else {
                     plan_args.get_normal_space_args(
                         "immix",
-                        true,
+                        false,
                         false,
                         VMRequest::discontiguous(),
                     )

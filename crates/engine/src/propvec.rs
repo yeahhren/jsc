@@ -28,11 +28,13 @@ impl PVec {
 
     pub fn into_vec(mut self) -> Vec<PSlot> {
         unsafe {
-            if self.inl {
+            if self.inl || self.on_gc() {
                 let mut v = Vec::with_capacity(self.len);
                 std::ptr::copy_nonoverlapping(self.ptr, v.as_mut_ptr(), self.len);
                 v.set_len(self.len);
                 self.len = 0;
+                self.cap = 0;
+                self.inl = false;
                 v
             } else {
                 let v = Vec::from_raw_parts(self.ptr, self.len, self.cap);
@@ -56,9 +58,7 @@ impl PVec {
             return;
         }
         std::ptr::copy_nonoverlapping(self.ptr, buf, self.len);
-        if self.cap > 0 {
-            drop(Vec::from_raw_parts(self.ptr, 0, self.cap));
-        }
+        self.free_raw();
         self.ptr = buf;
         self.cap = cap;
         self.inl = true;
@@ -71,26 +71,77 @@ impl PVec {
         }
     }
 
+    #[inline(always)]
+    fn on_gc(&self) -> bool {
+        !self.inl && self.cap > 0 && crate::gc::mm::in_heap(self.ptr as usize)
+    }
+
+    #[inline]
+    pub fn on_malloc(&self) -> bool {
+        !self.inl && self.cap > 0 && !crate::gc::mm::in_heap(self.ptr as usize)
+    }
+
+    #[inline]
+    pub fn gc_buf(&self) -> Option<usize> {
+        self.on_gc().then_some(self.ptr as usize)
+    }
+
+    #[inline]
+    unsafe fn free_raw(&mut self) {
+        if self.on_malloc() {
+            drop(Vec::from_raw_parts(self.ptr, 0, self.cap));
+        }
+    }
+
+    #[inline]
+    fn owner(&self) -> Option<usize> {
+        unsafe { crate::gc::mm::props_owner(self as *const PVec as usize - crate::property::PropMap::VALS_OFF) }
+    }
+
+    unsafe fn install(&mut self, cap: usize) {
+        let owner = self.owner();
+        let p = match owner {
+            Some(_) => crate::gc::mm::alloc_buf(cap * std::mem::size_of::<PSlot>()) as *mut PSlot,
+            None => {
+                let mut v = std::mem::ManuallyDrop::new(Vec::<PSlot>::with_capacity(cap));
+                v.as_mut_ptr()
+            }
+        };
+        std::ptr::copy_nonoverlapping(self.ptr, p, self.len);
+        self.free_raw();
+        self.ptr = p;
+        self.cap = cap;
+        self.inl = false;
+        match owner {
+            Some(o) => crate::gc::collect::barrier(o),
+            None => crate::property::PropMap::note_vals(self as *const PVec as usize),
+        }
+    }
+
     #[cold]
+    #[inline(never)]
     fn grow(&mut self, min: usize) {
         let new_cap = min.max(self.cap * 2).max(4);
-        let mut v: Vec<PSlot> = Vec::with_capacity(new_cap);
-        unsafe {
-            std::ptr::copy_nonoverlapping(self.ptr, v.as_mut_ptr(), self.len);
-            if !self.inl && self.cap > 0 {
-                drop(Vec::from_raw_parts(self.ptr, 0, self.cap));
-            }
-            let mut v = std::mem::ManuallyDrop::new(v);
-            self.ptr = v.as_mut_ptr();
-            self.cap = v.capacity();
+        unsafe { self.install(new_cap) };
+    }
+
+    pub unsafe fn adopt(&mut self) {
+        if self.on_malloc() && self.owner().is_some() {
+            self.install(self.len.max(1));
         }
-        self.inl = false;
+    }
+
+    pub fn has_accessor(&self) -> bool {
+        self.iter().any(|p| p.is_accessor())
     }
 
     #[inline]
     pub fn push(&mut self, p: PSlot) {
         if self.len == self.cap {
             self.grow(self.len + 1);
+        }
+        if p.is_accessor() {
+            crate::property::PropMap::note_acc(self as *const PVec as usize);
         }
         unsafe { self.ptr.add(self.len).write(p) };
         self.len += 1;
@@ -146,7 +197,7 @@ pub fn word_needs_drop(w: u64) -> bool {
 impl PVec {
     #[inline]
     pub unsafe fn release(&mut self) {
-        if self.inl {
+        if self.inl || self.on_gc() {
             for i in 0..self.len {
                 let p = self.ptr.add(i);
                 if word_needs_drop(*(p as *const u64)) {
@@ -162,7 +213,7 @@ impl PVec {
 impl Drop for PVec {
     fn drop(&mut self) {
         unsafe {
-            if self.inl {
+            if self.inl || self.on_gc() {
                 for i in 0..self.len {
                     std::ptr::drop_in_place(self.ptr.add(i));
                 }

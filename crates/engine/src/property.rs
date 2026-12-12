@@ -699,6 +699,53 @@ impl PropMap {
         self.set_shape(Some(array_shape()));
         self.vals.push(PSlot::data(Value::Num(len)));
         self.elems = Elems::from_values(elems);
+        self.note_owner();
+    }
+
+    #[inline]
+    pub fn note_owner(&mut self) {
+        unsafe { self.adopt() };
+        if self.needs_final() {
+            unsafe { crate::gc::mm::note_props(self as *const PropMap as usize) };
+        }
+    }
+
+    pub unsafe fn adopt(&mut self) {
+        self.vals.adopt();
+        self.elems.adopt();
+    }
+
+    pub fn owns_heap(&self) -> bool {
+        self.dict.is_some() || self.vals.on_malloc() || self.elems.on_malloc()
+    }
+
+    pub fn needs_final(&self) -> bool {
+        self.owns_heap() || self.vals.has_accessor()
+    }
+
+    #[inline]
+    pub fn gc_bufs(&self, f: &mut dyn FnMut(usize)) {
+        if let Some(b) = self.vals.gc_buf() {
+            f(b);
+        }
+        if let Some(b) = self.elems.gc_buf() {
+            f(b);
+        }
+    }
+
+    pub const VALS_OFF: usize = std::mem::offset_of!(PropMap, vals);
+    pub const ELEMS_OFF: usize = std::mem::offset_of!(PropMap, elems);
+
+    pub(crate) fn note_acc(vals: usize) {
+        Self::note_vals(vals)
+    }
+
+    pub(crate) fn note_vals(vals: usize) {
+        unsafe { crate::gc::mm::note_props(vals - std::mem::offset_of!(PropMap, vals)) };
+    }
+
+    pub(crate) fn note_elems(elems: usize) {
+        unsafe { crate::gc::mm::note_props(elems - std::mem::offset_of!(PropMap, elems)) };
     }
 
     #[inline]
@@ -728,6 +775,7 @@ impl PropMap {
         let n = elems.len();
         self.init_match_keep(n, index, input, groups);
         self.elems = Elems::from_values(elems);
+        self.note_owner();
     }
 
     pub fn array_len(&self) -> Option<u32> {
@@ -835,6 +883,7 @@ impl PropMap {
             *n = len;
         }
         self.elems = e;
+        self.note_owner();
         Ok(())
     }
 
@@ -1328,7 +1377,11 @@ impl PropMap {
             if shape.attr(i) != attr {
                 self.set_shape(Some(shape.reattr(i, attr)));
             }
+            let acc = prop.slot.is_accessor();
             let old = std::mem::replace(&mut self.vals[i], prop.slot);
+            if acc {
+                Self::note_acc(&self.vals as *const crate::propvec::PVec as usize);
+            }
             return Some(Prop { slot: old, flags: old_flags });
         }
         match shape.add_attr(&key, attr) {
@@ -1450,6 +1503,7 @@ impl PropMap {
         }
         self.dict = Some(Box::new(d));
         self.gen = next_gen();
+        self.note_owner();
     }
 
     pub fn integrity(&mut self, freeze: bool) {

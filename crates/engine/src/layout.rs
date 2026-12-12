@@ -325,6 +325,11 @@ fn measure_cls(hdr: usize) -> Option<[u32; 3]> {
 }
 
 pub fn measure() -> Option<Layout> {
+    static L: std::sync::OnceLock<Option<Layout>> = std::sync::OnceLock::new();
+    *L.get_or_init(measure_now)
+}
+
+fn measure_now() -> Option<Layout> {
     let o = Obj::new(None, Class::Ordinary);
     {
         let mut d = o.borrow_mut();
