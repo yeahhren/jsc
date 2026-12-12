@@ -2930,6 +2930,57 @@ impl<'a, 'b> Emitter<'a, 'b> {
             self.stack[i] = Opd::Num(r);
             return;
         }
+        if code == 3 {
+            if let Opd::Num(x) = o {
+                let xi = self.b.ins().fcvt_to_sint_sat(types::I64, x);
+                let lim = self.b.ins().iconst(types::I64, 1i64 << 53);
+                let nlim = self.b.ins().iconst(types::I64, -(1i64 << 53));
+                let lo = self.b.ins().icmp(IntCC::SignedGreaterThan, xi, nlim);
+                let hi = self.b.ins().icmp(IntCC::SignedLessThan, xi, lim);
+                let inr = self.b.ins().band(lo, hi);
+                let (fb, sb, jb) = (self.blk(), self.blk(), self.blk());
+                self.b.append_block_param(jb, types::F64);
+                self.b.ins().brif(inr, fb, &[], sb, &[]);
+                self.b.switch_to_block(fb);
+                let r = self.bitnot_f(x);
+                self.b.ins().jump(jb, &[r.into()]);
+                self.b.switch_to_block(sb);
+                let op = self.iconst32(8);
+                let m1 = self.b.ins().f64const(-1.0);
+                let r = self.call("ov_f_numop", &[op, x, m1]).unwrap();
+                self.b.ins().jump(jb, &[r.into()]);
+                self.b.switch_to_block(jb);
+                let r = self.b.block_params(jb)[0];
+                self.stack[i] = Opd::Num(r);
+                return;
+            }
+            self.materialize(i);
+            let a = self.pos(i);
+            let isn = self.tag_eq(a, 3);
+            let fastb = self.blk();
+            let slow = self.blk();
+            let join = self.blk();
+            self.b.ins().brif(isn, fastb, &[], slow, &[]);
+            self.b.switch_to_block(fastb);
+            let x = self.unbox_num(a);
+            let xi = self.b.ins().fcvt_to_sint_sat(types::I64, x);
+            let lim = self.b.ins().iconst(types::I64, 1i64 << 53);
+            let nlim = self.b.ins().iconst(types::I64, -(1i64 << 53));
+            let lo = self.b.ins().icmp(IntCC::SignedGreaterThan, xi, nlim);
+            let hi = self.b.ins().icmp(IntCC::SignedLessThan, xi, lim);
+            let inr = self.b.ins().band(lo, hi);
+            let conv = self.blk();
+            self.b.ins().brif(inr, conv, &[], slow, &[]);
+            self.b.switch_to_block(conv);
+            let r = self.bitnot_f(x);
+            self.b.ins().store(TRUSTED, r, a, 0);
+            self.b.ins().jump(join, &[]);
+            self.b.switch_to_block(slow);
+            self.unop_helper(code, a);
+            self.b.ins().jump(join, &[]);
+            self.b.switch_to_block(join);
+            return;
+        }
         if let (true, Some(f), Opd::Mem | Opd::Ref(..)) = (self.spec, fast, o) {
             let pcc = self.cur_pc;
             let x = self.trust_num_operand(i, pcc);
@@ -2959,6 +3010,14 @@ impl<'a, 'b> Emitter<'a, 'b> {
         } else {
             self.unop_helper(code, a);
         }
+    }
+
+    fn bitnot_f(&mut self, x: Value) -> Value {
+        let xi = self.b.ins().fcvt_to_sint_sat(types::I64, x);
+        let x32 = self.b.ins().ireduce(types::I32, xi);
+        let r = self.b.ins().bnot(x32);
+        let r64 = self.b.ins().sextend(types::I64, r);
+        self.b.ins().fcvt_from_sint(types::F64, r64)
     }
 
     fn unop_helper(&mut self, code: i64, a: Value) {

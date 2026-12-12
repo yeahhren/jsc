@@ -153,3 +153,8 @@ var NN = [natives];
 var nt = 0, narr = [], nmap = new Map([["k", 5]]), nre = /c+/g;
 for (var j = 0; j < 60000; j++) nt = (nt + NN[j & 0]("abccd" + (j & 3), narr, nmap, nre)) % 1000003;
 console.log(nt);
+function bn(v) { return ~v; }
+var BN = [bn], bvals = [0, -0.5, 7.9, -7.9, 2147483648, 4294967301, 1e20, -1e20, NaN, Infinity, "7", null, undefined, true, 2 ** 53, -(2 ** 40) - 3];
+var bacc = 0;
+for (var j = 0; j < 160000; j++) bacc = (bacc + BN[0](bvals[j & 15])) | 0;
+console.log(bacc, bvals.map(bn).join(","), (1e20 | 0), (1e20 ^ 5), (-1e20 & 0xffff));

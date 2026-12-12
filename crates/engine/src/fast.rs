@@ -176,6 +176,7 @@ pub unsafe extern "C" fn ov_f_cmp(vm: *mut Vm, op: u32, a: *mut Value, b: *mut V
 #[no_mangle]
 pub unsafe extern "C" fn ov_f_unop(vm: *mut Vm, op: u32, a: *mut Value, exc: *mut Value) -> u32 {
     let vm = &mut *vm;
+    if crate::fast_ic::icstat_on() { crate::fast_ic::icstat(&format!("op{} {}", op, crate::fast_ic::kind_desc(&*a)), "unop"); }
     let v = take(a);
     let r = match op {
         0 => vm.op_neg(v),
