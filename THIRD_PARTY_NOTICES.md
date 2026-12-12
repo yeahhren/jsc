@@ -204,3 +204,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 ## LGPL-2.0-or-later
 
 Upstream files under the GNU Library General Public License version 2 or later are used only in build-time crates, as stated above. The full licence text is at https://www.gnu.org/licenses/old-licenses/lgpl-2.0.html.
+
+## MMTk
+
+`crates/mmtk` is mmtk-core 0.33.0 (https://github.com/mmtk/mmtk-core), vendored unchanged apart from a Windows memory backend (`src/util/os/imp/windows`), Windows shims in `src/util/malloc/library.rs` and `src/util/test_util/mod.rs`, and removal of the optional `mimalloc-sys` dependency. Copyright the MMTk contributors, licensed under MIT OR Apache-2.0; the licence texts and COPYRIGHT file are kept in `crates/mmtk`.
