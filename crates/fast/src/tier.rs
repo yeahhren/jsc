@@ -148,6 +148,7 @@ struct Main {
     next_id: u64,
     closed: bool,
     retries: HashMap<usize, u32>,
+    call_caches: std::cell::OnceCell<Vec<*mut CallCache>>,
 }
 
 struct Worker;
@@ -386,7 +387,11 @@ impl Main {
         v
     }
 
-    fn all_call_caches(&self) -> Vec<*mut CallCache> {
+    fn all_call_caches(&self) -> &[*mut CallCache] {
+        self.call_caches.get_or_init(|| self.collect_call_caches())
+    }
+
+    fn collect_call_caches(&self) -> Vec<*mut CallCache> {
         let mut v = Vec::new();
         for i in 0..self.pending.codes.len() {
             let row = &self.pending.rows[i];
@@ -743,7 +748,7 @@ impl Main {
             (Ok(Output::Quick(f)), None) => {
                 let calls = self.all_call_caches();
                 let llint = unsafe { (*code).fast.get().map(|p| p as usize).unwrap_or(0) };
-                unsafe { overture_engine::tier::install(code, std::mem::transmute::<usize, FastFn>(f), &calls) };
+                unsafe { overture_engine::tier::install(code, std::mem::transmute::<usize, FastFn>(f), calls) };
                 if crate::ssa::wanted(unsafe { &*code }) {
                     crate::ssa::reopt::did_install_baseline(d.code, llint, f);
                     self.submit_as(code, None, true);
@@ -751,7 +756,7 @@ impl Main {
             }
             (Ok(Output::Ssa(f)), None) => {
                 let calls = self.all_call_caches();
-                unsafe { overture_engine::tier::install(code, std::mem::transmute::<usize, FastFn>(f), &calls) };
+                unsafe { overture_engine::tier::install(code, std::mem::transmute::<usize, FastFn>(f), calls) };
                 crate::ssa::reopt::set_optimization_threshold_based_on_compilation_result(d.code, Some(f), false);
             }
             (Err(_), Some(_)) => {}
@@ -763,7 +768,7 @@ impl Main {
                 if let Some(quick) = crate::ssa::reopt::rewarming(d.code) {
                     crate::ssa::reopt::end_rewarming(d.code);
                     let calls = self.all_call_caches();
-                    unsafe { overture_engine::tier::install(code, std::mem::transmute::<usize, FastFn>(quick), &calls) };
+                    unsafe { overture_engine::tier::install(code, std::mem::transmute::<usize, FastFn>(quick), calls) };
                 }
             }
             (Err(_), None) => overture_engine::tier::mark_failed(code),
@@ -957,7 +962,7 @@ pub unsafe fn init(root: &Rc<FuncCode>, site_table: *const usize, targets: &[u8]
     overture_engine::watch::set_invalidate(invalidate);
     overture_engine::tier::attach_hot(root, &hots);
     MAIN.with(|m| {
-        let mut main = Main { pending: Pending { codes, rows, targets: tg }, index, keep: Vec::new(), queue: None, rx: None, workers: Vec::new(), flights: HashMap::default(), next_id: 0, closed: false, retries: HashMap::default() };
+        let mut main = Main { pending: Pending { codes, rows, targets: tg }, index, keep: Vec::new(), queue: None, rx: None, workers: Vec::new(), flights: HashMap::default(), next_id: 0, closed: false, retries: HashMap::default(), call_caches: std::cell::OnceCell::new() };
         if overture_engine::tier::enabled() {
             main.spawn();
         }
