@@ -296,6 +296,8 @@ fn build_b3(fc: &FuncCode, sites: &SiteAddrs, m: crate::r6emit::define::Mode, ow
     Ok(code.start)
 }
 
+static BIG: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn worker_loop(q: Arc<Queue>, tx: Sender<Done>) {
     overture_engine::tier::worker_started();
     let mut w = Worker::new().ok();
@@ -303,6 +305,8 @@ fn worker_loop(q: Arc<Queue>, tx: Sender<Done>) {
         let t0 = Instant::now();
         let Job { id, code, osr_pc, gen, cancel, born, name, work, .. } = job;
         let ssa = matches!(work, Work::Ssa(_));
+        let big = overture_base::options().tier_big_ops;
+        let _gate = (big != 0 && unsafe { (*(code as *const FuncCode)).ops.len() } >= big).then(|| BIG.lock().unwrap_or_else(|e| e.into_inner()));
         let (result, fb) = match (&mut w, work) {
             (Some(w), Work::Quick(attempts)) => w.run(attempts, code, &cancel),
             (Some(w), Work::Ssa(attempts)) => w.run_ssa(attempts, code, &cancel),
