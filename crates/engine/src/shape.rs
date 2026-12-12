@@ -8,7 +8,7 @@ const MAX_CHILDREN: u32 = 256;
 const MAX_ROOT_CHILDREN: u32 = 16384;
 const LIT_CACHE: usize = 512;
 
-pub const MAX_SHAPED: usize = 128;
+pub const MAX_SHAPED: usize = 512;
 
 pub const T_ADD: u8 = 1;
 pub const T_ATTR: u8 = 2;

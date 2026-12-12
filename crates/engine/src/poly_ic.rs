@@ -1041,6 +1041,14 @@ unsafe fn word_get(op: Op, sh: usize, k: &JsStr) -> Option<Ent> {
     None
 }
 
+pub unsafe fn word_desc(set: bool, recv: &Value, k: &JsStr) -> String {
+    let sh = recv_shape(recv);
+    match word_get(if set { Op::Set } else { Op::Get }, sh, k) {
+        Some(e) => format!("kind={} depth={} sh={}", e.kind, e.depth, sh > STR_RECV),
+        None => format!("none sh={}", sh > STR_RECV),
+    }
+}
+
 pub unsafe fn get_word(vm: *mut Vm, recv: &Value, k: &JsStr) -> Option<JsResult<Value>> {
     let sh = recv_shape(recv);
     if sh <= STR_RECV {

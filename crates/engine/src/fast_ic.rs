@@ -1009,6 +1009,14 @@ pub unsafe extern "C" fn ov_f_getelem_ic(vm: *mut Vm, base: *mut Value, exc: *mu
             return 0;
         }
     }
+    if icstat_on() {
+        if let (View::Obj(o), View::Str(k)) = ((&*base).view(), (&*base.add(1)).view()) {
+            let plain = o.borrow().props.has_dict();
+            icstat(&format!("{} dict={} {}", k, plain, crate::poly_ic::word_desc(false, &*base, k)), "getelem:str");
+        } else {
+            icstat(&format!("{}/{}", kind_desc(&*base), kind_desc(&*base.add(1))), "getelem:other");
+        }
+    }
     if let (View::Obj(_), View::Str(k)) = ((&*base).view(), (&*base.add(1)).view()) {
         if let Some(r) = crate::poly_ic::get_word(vm, &*base, k) {
             take(base.add(1));
@@ -1082,6 +1090,14 @@ pub unsafe extern "C" fn ov_f_setelem_ic(vm: *mut Vm, ctx: *const FastCtx, base:
             std::ptr::drop_in_place(base);
             std::ptr::write(base, v);
             return 0;
+        }
+    }
+    if icstat_on() {
+        if let (View::Obj(o), View::Str(k)) = ((&*base).view(), (&*base.add(1)).view()) {
+            let plain = o.borrow().props.has_dict();
+            icstat(&format!("{} dict={} {}", k, plain, crate::poly_ic::word_desc(true, &*base, k)), "setelem:str");
+        } else {
+            icstat(&format!("{}/{}", kind_desc(&*base), kind_desc(&*base.add(1))), "setelem:other");
         }
     }
     if let (View::Obj(_), View::Str(k)) = ((&*base).view(), (&*base.add(1)).view()) {
