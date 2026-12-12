@@ -215,6 +215,13 @@ unsafe fn trace_cell(p: usize, t: &mut dyn Tracer) {
 }
 
 unsafe fn finalize(p: usize) {
+    release_cell(p);
+    (*header(p)).set_flag(F_DEAD);
+    space::clear_start(p);
+}
+
+#[inline(always)]
+unsafe fn release_cell(p: usize) {
     let h = header(p);
     match (*h).kind() {
         K_OBJ => {
@@ -229,8 +236,6 @@ unsafe fn finalize(p: usize) {
         K_STR => crate::string::finalize_cell(p),
         _ => {}
     }
-    (*h).set_flag(F_DEAD);
-    space::clear_start(p);
     handle::LIVE -= 1;
 }
 
@@ -514,7 +519,7 @@ pub(crate) unsafe fn complete_lazy(ri: u32, rebuild: bool) {
             let size = (*h).size as usize;
             if (*h).has(F_DEAD) || !(*h).has(F_OLD) {
                 if !(*h).has(F_DEAD) {
-                    finalize(start + off + HEADER);
+                    release_cell(start + off + HEADER);
                 }
                 if run == usize::MAX {
                     run = off;
@@ -573,7 +578,7 @@ pub(crate) unsafe fn lazy_next(ri: u32, want: usize) -> Option<(usize, usize, bo
             let size = (*h).size as usize;
             if (*h).has(F_DEAD) || !(*h).has(F_OLD) {
                 if !(*h).has(F_DEAD) {
-                    finalize(start + off + HEADER);
+                    release_cell(start + off + HEADER);
                 }
                 if run == usize::MAX {
                     run = off;
