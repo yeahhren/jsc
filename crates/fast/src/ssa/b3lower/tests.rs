@@ -20,6 +20,7 @@ fn lower_and_validate(g: &mut Graph, nlocals: usize) {
     let lay = layout(nlocals);
     let mut proc = Procedure::new();
     lower_into(&mut proc, g, &lay, 0, None, 0).unwrap_or_else(|e| panic!("lowering failed: {}", e.0));
+    proc.reset_reachability();
     overture_b3::validate::validate_result(&proc).unwrap_or_else(|e| panic!("b3 validation failed: {e}"));
 }
 
@@ -120,12 +121,12 @@ fn generic_compare_and_phantom_exit() {
 }
 
 #[test]
-fn unsupported_kind_is_reported() {
+fn length_reads_are_supported() {
     let mut g = Graph::new();
     let e = g.entry;
     let a = g.add_node(e, Kind::Arg(0), vec![], 0);
     let l = g.add_node(e, Kind::GetLength, vec![Edge::of(a)], 0);
     g.blocks[e.idx()].term = Term::Return(Edge::of(l));
     g.compute_preds();
-    assert!(super::lower::can_compile(&g).is_err());
+    assert!(super::lower::can_compile(&g).is_ok());
 }

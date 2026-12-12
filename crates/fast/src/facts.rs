@@ -1194,6 +1194,20 @@ impl<'a> An<'a> {
                 self.merge(entry, work, *t as usize, s2, plan);
             }
             Op::CopyScope => {}
+            Op::DefineMethodElem(_) | Op::AddField(_) | Op::DefinePrivateMethod(_) | Op::DefineStaticField(_) => {
+                if st.stk.len() < 4 {
+                    return false;
+                }
+                for _ in 0..2 {
+                    let v = pop(st);
+                    self.consume(v);
+                }
+            }
+            Op::SetHome(d) => {
+                if st.stk.len() < *d as usize + 1 {
+                    return false;
+                }
+            }
             Op::Gosub(_) | Op::Ret | Op::StashRet | Op::UnstashRet | Op::Yield | Op::Await | Op::GeneratorStart | Op::YieldDelegate | Op::BindThis(..) => return false,
             _ => {
                 let Some((pops, pushes)) = effect(op) else { return false };
