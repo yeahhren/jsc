@@ -36,6 +36,7 @@ pub mod coro;
 pub mod delegate;
 pub mod direct_eval;
 pub mod dispose;
+pub mod datacell;
 pub mod elems;
 pub mod enumerator;
 pub mod env;
