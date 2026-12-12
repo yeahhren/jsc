@@ -569,9 +569,44 @@ impl<'a, 'g> LowerDfgToB3<'a, 'g> {
 
     pub(super) fn compile_get_closure_var_by_scope(&mut self, n: NodeId, hops: u32, slot: u32) -> LowerResult<()> {
         let (h, s) = (self.out.const_int32(hops as i32), self.out.const_int32(slot as i32));
+        if crate::layout().is_none() {
+            self.status_call(n, "ov_f_getouter", &[self.vm, self.ctx, h, s, self.win, self.exc], None)?;
+            let v = self.load_window(0);
+            self.set_js_value(n, v);
+            return Ok(());
+        }
+        let ic = self.out.heaps.inline_caches;
+        let p = self.out.address(ic, self.ctx, 8);
+        let ep = self.out.load64(p);
+        let p = self.out.address(ic, ep, 0);
+        let mut scope = self.out.load64(p);
+        for _ in 0..hops {
+            let o = self.mask_cell(scope);
+            scope = self.load_field64(|f| f.env_parent, o);
+        }
+        let o = self.mask_cell(scope);
+        let vars = self.load_field64(|f| f.env_vars_ptr, o);
+        let p = self.out.address(self.out.heaps.properties, vars, slot as i32 * 8);
+        let w = self.out.load64(p);
+        let empty = self.out.equal_imm(w, EMPTY_BITS as i64);
+        let accessor = self.is_cell_with_tag(w, T_ACC);
+        let bad = self.out.bit_or(empty, accessor);
+        let phi = self.out.detached_phi(Type::Int64);
+        let fast = self.out.new_block();
+        let slow_path = self.out.new_block();
+        let continuation = self.out.new_block();
+        self.out.branch(bad, rarely(slow_path), usually(fast));
+        self.out.append_to(fast);
+        self.out.upsilon(w, phi);
+        self.out.jump(continuation);
+        self.out.append_to(slow_path);
         self.status_call(n, "ov_f_getouter", &[self.vm, self.ctx, h, s, self.win, self.exc], None)?;
         let v = self.load_window(0);
-        self.set_js_value(n, v);
+        self.out.upsilon(v, phi);
+        self.out.jump(continuation);
+        self.out.append_to(continuation);
+        self.out.insert(phi);
+        self.set_js_value(n, phi);
         Ok(())
     }
 

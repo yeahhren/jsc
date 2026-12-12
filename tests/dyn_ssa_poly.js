@@ -108,3 +108,31 @@ var tv = [1, "x", "ab", true, Symbol("s"), 5n, null, undefined, {}, [], function
 var ts = 0;
 for (var j = 0; j < 30000; j++) for (var x = 0; x < tv.length; x++) ts = (ts * 33 + tof(tv[x])) % 1000003;
 console.log(ts);
+function makeCounter() {
+  var base = 3, sym = Symbol.for("k"), label = "c";
+  function step(i) {
+    var r = base + (~i & 7) + (~(i * 1.5) & 3) + (~"5") + (typeof sym === "symbol" ? 1 : 0) + label.length;
+    return r;
+  }
+  return step;
+}
+function tdzProbe(f) { try { return f(); } catch (e) { return e instanceof ReferenceError ? -1 : -2; } }
+function nested(o) {
+  var s = 0;
+  for (var a in o) {
+    for (var b in o[a]) s += o[a][b] + (b === "y" ? 1 : 0);
+    if (a === "q") o.extra = { z: 4 };
+  }
+  return s;
+}
+var stepper = makeCounter();
+var oc = 0;
+for (var j = 0; j < 200000; j++) oc = (oc + stepper(j)) % 1000003;
+var lateRead = function () { return later + 1; };
+var tz = tdzProbe(lateRead);
+let later = 5;
+var tz2 = 0;
+for (var j = 0; j < 50000; j++) tz2 += tdzProbe(lateRead);
+var ns = 0;
+var NF = [nested]; for (var j = 0; j < 200000; j++) ns += NF[j & 0]({ p: { x: 1, y: 2 }, q: { y: 3 }, r: { w: 5, y: 1, v: 2 } });
+console.log(oc, tz, tz2, ns);

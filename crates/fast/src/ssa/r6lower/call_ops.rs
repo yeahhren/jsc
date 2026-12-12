@@ -20,6 +20,7 @@ pub struct CallState {
     win_n: usize,
     layout: Option<ObjectLayout>,
     projections: HashMap<NodeId, Vec<ValueId>>,
+    forin_slots: HashMap<NodeId, ValueId>,
 }
 
 pub fn supports(kind: &Kind) -> bool {
@@ -101,6 +102,53 @@ impl<'a, 'g> LowerDfgToB3<'a, 'g> {
             self.out.store8(zero, p);
             self.calls.gen = Some(base);
         }
+        if self.calls.layout.is_some() {
+            let starts: Vec<NodeId> = self.graph.nodes.iter().enumerate().filter(|(_, n)| !n.dead && matches!(n.kind, Kind::ForInStart)).map(|(i, _)| NodeId(i as u32)).collect();
+            for st in starts {
+                let slot = self.out.locked_stack_slot(16);
+                let base = self.out.slot_base(slot);
+                let zero = self.out.int64_zero();
+                let p = self.out.address(self.out.heaps.stack, base, 0);
+                self.out.store64(zero, p);
+                let p = self.out.address(self.out.heaps.stack, base, 8);
+                self.out.store64(zero, p);
+                self.calls.forin_slots.insert(st, base);
+            }
+        }
+    }
+
+    fn forin_origin(&self, e: Edge) -> Option<NodeId> {
+        let mut seen = std::collections::HashSet::new();
+        let mut work = vec![e.node()];
+        let mut found = None;
+        while let Some(v) = work.pop() {
+            if !seen.insert(v) {
+                continue;
+            }
+            match self.graph.kind(v) {
+                Kind::ForInStart => {
+                    if found.is_some_and(|f| f != v) {
+                        return None;
+                    }
+                    found = Some(v);
+                }
+                Kind::Param => {
+                    let (b, i) = self.graph.blocks.iter().enumerate().find_map(|(bi, blk)| blk.params.iter().position(|&p| p == v).map(|i| (bi, i)))?;
+                    for blk in &self.graph.blocks {
+                        if blk.dead {
+                            continue;
+                        }
+                        for t in blk.term.targets() {
+                            if t.block.idx() == b {
+                                work.push(t.args.get(i)?.node());
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        found
     }
 
     pub(super) fn gen_cleanup(&mut self) {
@@ -961,12 +1009,82 @@ impl<'a, 'g> LowerDfgToB3<'a, 'g> {
         let failed = self.out.not_zero32(st);
         self.check_status(failed, n, Some((0, 1)))?;
         let r = self.load_window(0);
+        if let Some(&slot) = self.calls.forin_slots.get(&n) {
+            let sp = self.call_operation(overture_engine::fast::ov_f_forin_state as *const () as usize, Type::Int64, &[self.win]);
+            let stack = self.out.heaps.stack;
+            let p = self.out.address(stack, slot, 0);
+            self.out.store64(r, p);
+            let p = self.out.address(stack, slot, 8);
+            self.out.store64(sp, p);
+        }
         self.set_js_value(n, r);
         Ok(())
     }
 
     pub(super) fn compile_forin_next(&mut self, n: NodeId, node: &Node) -> LowerResult<()> {
+        use overture_engine::fast::{FI_HSHAPE, FI_INDEX, FI_KEYS, FI_LEN, FI_OBJ, FI_SHAPE, VM_FORIN_HINT};
         let v = self.low_js_value(node.kids[0])?;
+        let slot = self.forin_origin(node.kids[0]).and_then(|o| self.calls.forin_slots.get(&o).copied());
+        let key_phi = self.out.detached_phi(Type::Int64);
+        let ok_phi = self.out.detached_phi(Type::Int32);
+        let continuation = self.out.new_block();
+        let slow_path = self.out.new_block();
+        if let (Some(slot), Some(l)) = (slot, self.calls.layout) {
+            let stack = self.out.heaps.stack;
+            let ic = self.out.heaps.inline_caches;
+            let p = self.out.address(stack, slot, 0);
+            let owner = self.out.load64(p);
+            let p = self.out.address(stack, slot, 8);
+            let sp = self.out.load64(p);
+            let mine = self.out.equal(owner, v);
+            let live = self.out.not_zero64(sp);
+            let ok = self.out.bit_and(mine, live);
+            self.guard_or(ok, slow_path);
+            let p = self.out.address(ic, sp, FI_INDEX);
+            let idx = self.out.load64(p);
+            let p = self.out.address(ic, sp, FI_LEN);
+            let len = self.out.load64(p);
+            let more = self.out.below(idx, len);
+            self.guard_or(more, slow_path);
+            let p = self.out.address(ic, sp, FI_OBJ);
+            let ow = self.out.load64(p);
+            let o = self.object_pointer(ow);
+            let p = self.object_field(|f| f.shape, o);
+            let sh = self.out.load64(p);
+            let p = self.out.address(ic, sp, FI_SHAPE);
+            let want = self.out.load64(p);
+            let same = self.out.equal(sh, want);
+            self.guard_or(same, slow_path);
+            let p = self.object_field(|f| f.dict, o);
+            let dict = self.out.load64(p);
+            let plain = self.out.is_zero64(dict);
+            self.guard_or(plain, slow_path);
+            let p = self.out.address(ic, sp, FI_KEYS);
+            let keys = self.out.load64(p);
+            let off = self.out.shl_imm(idx, 3);
+            let ka = self.out.add(keys, off);
+            let p = self.out.address(ic, ka, 0);
+            let key = self.out.load64(p);
+            let next = self.out.add_imm(idx, 1);
+            let p = self.out.address(ic, sp, FI_INDEX);
+            self.out.store64(next, p);
+            let p = self.out.address(ic, sp, FI_HSHAPE);
+            let hs = self.out.load64(p);
+            let vmh = self.out.heaps.vm;
+            let p = self.out.address(vmh, self.vm, VM_FORIN_HINT);
+            self.out.store64(hs, p);
+            let p = self.out.address(vmh, self.vm, VM_FORIN_HINT + 8);
+            self.out.store64(key, p);
+            let p = self.out.address(vmh, self.vm, VM_FORIN_HINT + 16);
+            self.out.store64(idx, p);
+            self.out.upsilon(key, key_phi);
+            let one = self.out.int32_one();
+            self.out.upsilon(one, ok_phi);
+            self.out.jump(continuation);
+        } else {
+            self.out.jump(slow_path);
+        }
+        self.out.append_to(slow_path);
         self.store_window(&[v], 0);
         let dst = self.out.add_imm(self.win, 8);
         let st = self.call_helper("ov_f_forin_next", &[self.vm, self.win, dst, self.exc])?.unwrap();
@@ -974,8 +1092,14 @@ impl<'a, 'g> LowerDfgToB3<'a, 'g> {
         self.check_status(failed, n, Some((0, 1)))?;
         let key = self.load_window(1);
         let ok = self.out.is_zero32(st);
-        self.set_boolean(n, ok);
-        self.calls.projections.insert(n, vec![key]);
+        self.out.upsilon(key, key_phi);
+        self.out.upsilon(ok, ok_phi);
+        self.out.jump(continuation);
+        self.out.append_to(continuation);
+        self.out.insert(key_phi);
+        self.out.insert(ok_phi);
+        self.set_boolean(n, ok_phi);
+        self.calls.projections.insert(n, vec![key_phi]);
         Ok(())
     }
 

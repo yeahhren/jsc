@@ -1317,6 +1317,36 @@ impl<'a, 'g> LowerDfgToB3<'a, 'g> {
     }
 
     fn compile_value_unop(&mut self, n: NodeId, c: u8, node: &Node) -> LowerResult<()> {
+        if c == 3 {
+            let a = self.low_js_value(node.kids[0])?;
+            let phi = self.out.detached_phi(Type::Int64);
+            let fast = self.out.new_block();
+            let slow_path = self.out.new_block();
+            let continuation = self.out.new_block();
+            let num = self.is_number(a);
+            self.out.branch(num, usually(fast), rarely(slow_path));
+            self.out.append_to(fast);
+            let x = self.unbox_double(a);
+            let i = self.double_to_int32_or_slow(x, slow_path);
+            let r = self.out.bit_xor_imm(i, -1);
+            let d = self.out.int_to_double(r);
+            let w = self.box_double(d);
+            self.out.upsilon(w, phi);
+            self.out.jump(continuation);
+            self.out.append_to(slow_path);
+            self.store_window(&[a], 0);
+            let cc = self.out.const_int32(c as i32);
+            let st = self.call_helper("ov_f_unop", &[self.vm, cc, self.win, self.exc])?.unwrap();
+            let failed = self.out.not_zero32(st);
+            self.check_status(failed, n, Some((0, 1)))?;
+            let v = self.load_window(0);
+            self.out.upsilon(v, phi);
+            self.out.jump(continuation);
+            self.out.append_to(continuation);
+            self.out.insert(phi);
+            self.set_js_value(n, phi);
+            return Ok(());
+        }
         self.put_window(&node.kids, 0)?;
         let cc = self.out.const_int32(c as i32);
         let st = self.call_helper("ov_f_unop", &[self.vm, cc, self.win, self.exc])?.unwrap();
