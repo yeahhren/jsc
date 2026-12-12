@@ -18,6 +18,7 @@ fn class(k: &Kind) -> Class {
         | Kind::Truthy
         | Kind::IsNullish
         | Kind::IsUndef
+        | Kind::TypeofIs(..)
         | Kind::CheckNum
         | Kind::CheckInt
         | Kind::CheckCallee(_)

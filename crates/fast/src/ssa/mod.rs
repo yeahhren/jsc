@@ -162,5 +162,7 @@ pub fn compile_jit(fc: &FuncCode, sites: &SiteAddrs, owner: usize, osr: Option<u
     let key = land::Key { fc: fc as *const FuncCode as usize, num: plan.num_class.clone(), env: plan.env_mode };
     let cell = land::cell(owner, fc as *const FuncCode as usize, sites.clone(), pcs, key);
     let ocb = reopt::OptimizedCodeBlock::create(owner, osr.is_some(), osr.filter(|_| entry_cell != 0).map(|p| (entry_cell, p as u32)));
-    compile_b3(&g, &plan, fc, owner, cell, sites, ocb, osr.is_some(), remap).ok_or_else(|| anyhow!("b3 lowering failed"))
+    let start = compile_b3(&g, &plan, fc, owner, cell, sites, ocb, osr.is_some(), remap).ok_or_else(|| anyhow!("b3 lowering failed"))?;
+    crate::tier::compile_landing(unsafe { &*cell });
+    Ok(start)
 }

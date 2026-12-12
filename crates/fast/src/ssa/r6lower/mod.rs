@@ -44,6 +44,9 @@ pub fn compile_jit(g: &Graph, plan: &crate::plan::Plan, landing: usize, ctx_code
     }
     let mut session = Session::new(Target::Jit);
     let exits = lower_into(&mut session.proc, g, &lay, landing, ctx_code, ocb).map_err(|e| anyhow::anyhow!(e.0))?;
+    if overture_base::options().dumps("ssa-b3") {
+        eprintln!("{}", session.proc);
+    }
     if overture_base::options().ssa_verify {
         overture_r6::validate::validate_result(&session.proc).map_err(|e| anyhow::anyhow!("b3 validation failed: {e}"))?;
     }

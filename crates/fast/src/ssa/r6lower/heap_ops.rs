@@ -35,11 +35,11 @@ impl<'a, 'g> LowerDfgToB3<'a, 'g> {
         cfg!(target_arch = "x86_64") && crate::layout().is_some()
     }
 
-    fn mask_cell(&mut self, w: ValueId) -> ValueId {
+    pub(super) fn mask_cell(&mut self, w: ValueId) -> ValueId {
         self.out.bit_and_imm(w, PTR_MASK as i64)
     }
 
-    fn is_cell_with_tag(&mut self, v: ValueId, tag: u64) -> ValueId {
+    pub(super) fn is_cell_with_tag(&mut self, v: ValueId, tag: u64) -> ValueId {
         let t = self.out.l_shr_imm(v, TAG_SHIFT as i32);
         self.out.equal_imm(t, tag as i64)
     }
@@ -50,19 +50,19 @@ impl<'a, 'g> LowerDfgToB3<'a, 'g> {
         self.out.equal_imm(t, T_ACC as i64)
     }
 
-    fn is_unreadable_slot(&mut self, w: ValueId) -> ValueId {
+    pub(super) fn is_unreadable_slot(&mut self, w: ValueId) -> ValueId {
         let sym = self.is_symbol_or_accessor(w);
         let empty = self.out.equal_imm(w, EMPTY_BITS as i64);
         self.out.bit_or(sym, empty)
     }
 
-    fn load_field64(&mut self, f: impl Fn(&ObjectFields) -> HeapId, o: ValueId) -> ValueId {
+    pub(super) fn load_field64(&mut self, f: impl Fn(&ObjectFields) -> HeapId, o: ValueId) -> ValueId {
         let h = self.out.heaps.field(f);
         let p = self.out.address(h, o, 0);
         self.out.load64(p)
     }
 
-    fn load_field8(&mut self, f: impl Fn(&ObjectFields) -> HeapId, o: ValueId) -> ValueId {
+    pub(super) fn load_field8(&mut self, f: impl Fn(&ObjectFields) -> HeapId, o: ValueId) -> ValueId {
         let h = self.out.heaps.field(f);
         let p = self.out.address(h, o, 0);
         self.out.load8_zero_ext32(p)
@@ -284,6 +284,7 @@ impl<'a, 'g> LowerDfgToB3<'a, 'g> {
             self.set_js_value(n, v);
             return Ok(());
         }
+        let poly = super::poly_ops::site_is_poly(site);
         let (syms, ids) = jit_syms(&["ov_f_getprop_ic"]);
         let ic = GetIc {
             l,
@@ -301,19 +302,36 @@ impl<'a, 'g> LowerDfgToB3<'a, 'g> {
             cache_hot: true,
             succ_exc: 1,
             succ_slow: 2,
-            succ_poly: None,
+            succ_poly: poly.then_some(1),
             sym_get: ids[0],
         };
         let cache = self.out.const_int_ptr(site as usize);
         use ValueRepKind::{ColdAny, SomeRegister};
         let inputs = [(self.win, ColdAny), (self.win, ColdAny), (cache, SomeRegister), (self.vm, ColdAny), (self.ctx, ColdAny), (self.exc, ColdAny), (a, SomeRegister)];
         let fast = self.out.new_block();
-        let exception = self.out.new_block();
         let slow_path = self.out.new_block();
         let continuation = self.out.new_block();
+        let phi = self.out.detached_phi(Type::Int64);
+        if poly {
+            let r = self.ic_patchpoint(true, &inputs, 3, &[usually(fast), unsure(slow_path)], &[], gen_get(ic, syms)).unwrap();
+            self.out.append_to(fast);
+            self.out.upsilon(r, phi);
+            self.out.jump(continuation);
+            self.out.append_to(slow_path);
+            let helper = self.out.new_block();
+            self.poly_get_probe(a, site, phi, continuation, helper)?;
+            self.out.append_to(helper);
+            let v = self.by_id_slow_call(n, "ov_f_getprop_ic", idx, site, Some((0, 1)))?;
+            self.out.upsilon(v, phi);
+            self.out.jump(continuation);
+            self.out.append_to(continuation);
+            self.out.insert(phi);
+            self.set_js_value(n, phi);
+            return Ok(());
+        }
+        let exception = self.out.new_block();
         let clobbers = [(1, BSet::from_air(&volatile_set()))];
         let r = self.ic_patchpoint(true, &inputs, 3, &[usually(fast), rarely(exception), rarely(slow_path)], &clobbers, gen_get(ic, syms)).unwrap();
-        let phi = self.out.detached_phi(Type::Int64);
         self.out.append_to(fast);
         self.out.upsilon(r, phi);
         self.out.jump(continuation);

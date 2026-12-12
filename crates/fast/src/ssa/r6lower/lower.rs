@@ -15,6 +15,8 @@ use std::sync::Arc;
 mod heap_ops;
 #[path = "call_ops.rs"]
 mod call_ops;
+#[path = "poly_ops.rs"]
+mod poly_ops;
 
 pub const INT52_SHIFT_AMOUNT: i32 = 10;
 
@@ -64,6 +66,7 @@ pub fn supports(kind: &Kind) -> bool {
             | Kind::Truthy
             | Kind::IsNullish
             | Kind::IsUndef
+            | Kind::TypeofIs(..)
             | Kind::CheckNum
             | Kind::CheckInt
             | Kind::CheckNotEmpty
@@ -435,6 +438,7 @@ impl<'a, 'g> LowerDfgToB3<'a, 'g> {
             }
             Kind::IsNullish => self.compile_is_undefined_or_null(n, node.kids[0]),
             Kind::IsUndef => self.compile_is_undefined(n, node.kids[0]),
+            Kind::TypeofIs(idx, class, ne) => self.compile_typeof_is(n, node.kids[0], *idx, *class, *ne)?,
             Kind::CheckInt => self.compile_check_int(n, node.kids[0])?,
             Kind::CheckNum => self.compile_check_number(n, node.kids[0])?,
             Kind::CheckNotEmpty => self.compile_check_not_empty(n, node.kids[0])?,
@@ -1036,6 +1040,17 @@ impl<'a, 'g> LowerDfgToB3<'a, 'g> {
     }
 
     fn compile_new_string(&mut self, n: NodeId, i: u32) -> LowerResult<()> {
+        if let Some(off) = crate::layout().map(|l| l.code_strs).filter(|o| *o != 0) {
+            let h = self.out.heaps.inline_caches;
+            let p = self.out.address(h, self.ctx, 0);
+            let code = self.out.load64(p);
+            let p = self.out.address(h, code, off as i32);
+            let strs = self.out.load64(p);
+            let p = self.out.address(h, strs, i as i32 * 8);
+            let v = self.out.load64(p);
+            self.set_js_value(n, v);
+            return Ok(());
+        }
         let ic = self.out.const_int32(i as i32);
         self.call_helper("ov_f_str", &[self.ctx, ic, self.win])?;
         let v = self.load_window(0);
@@ -1366,6 +1381,11 @@ impl<'a, 'g> LowerDfgToB3<'a, 'g> {
         self.out.upsilon(t, phi);
         self.out.jump(continuation);
         self.out.append_to(slow_path);
+        if c < 4 {
+            let call = self.out.new_block();
+            self.compare_identity(c, a, b, na, nb, phi, continuation, call);
+            self.out.append_to(call);
+        }
         self.store_window(&[a, b], 0);
         let w1 = self.window(1);
         let cc = self.out.const_int32(c as i32);
@@ -1381,6 +1401,95 @@ impl<'a, 'g> LowerDfgToB3<'a, 'g> {
         Ok(())
     }
 
+    fn compare_identity(&mut self, c: u8, a: ValueId, b: ValueId, na: ValueId, nb: ValueId, phi: ValueId, continuation: B3Block, call: B3Block) {
+        use overture_engine::value::{T_OBJ, T_STR};
+        let negate = c == 1 || c == 3;
+        let same = self.out.equal(a, b);
+        let finish = |this: &mut Self, t: ValueId| {
+            let t = if negate { this.out.bit_xor_imm(t, 1) } else { t };
+            this.out.upsilon(t, phi);
+            this.out.jump(continuation);
+        };
+        let ta = self.out.l_shr_imm(a, TAG_SHIFT as i32);
+        let tb = self.out.l_shr_imm(b, TAG_SHIFT as i32);
+        if c >= 2 {
+            let sa = self.out.equal_imm(ta, T_STR as i64);
+            let sb = self.out.equal_imm(tb, T_STR as i64);
+            let strings = self.out.bit_and(sa, sb);
+            let not_strings = self.out.new_block();
+            let both_strings = self.out.new_block();
+            self.out.branch(strings, unsure(both_strings), usually(not_strings));
+            self.out.append_to(both_strings);
+            let hit = self.out.new_block();
+            let differ = self.out.new_block();
+            self.out.branch(same, unsure(hit), unsure(differ));
+            self.out.append_to(hit);
+            let one = self.out.int32_one();
+            finish(self, one);
+            self.out.append_to(differ);
+            match crate::layout() {
+                Some(l) => {
+                    let h = self.out.heaps.string_meta;
+                    let pa = self.out.bit_and_imm(a, overture_engine::value::PTR_MASK as i64);
+                    let pb = self.out.bit_and_imm(b, overture_engine::value::PTR_MASK as i64);
+                    let base = overture_engine::string::META_OFF;
+                    let p = self.out.address(h, pa, l.str_len as i32 - base);
+                    let la = self.out.load32(p);
+                    let p = self.out.address(h, pb, l.str_len as i32 - base);
+                    let lb = self.out.load32(p);
+                    let p = self.out.address(h, pa, l.str_meta as i32 - base);
+                    let ma = self.out.load32(p);
+                    let p = self.out.address(h, pb, l.str_meta as i32 - base);
+                    let mb = self.out.load32(p);
+                    let lengths = self.out.not_equal(la, lb);
+                    let metas = self.out.bit_and(ma, mb);
+                    let atoms = self.out.bit_and_imm(metas, l.str_atom as i64);
+                    let miss = self.out.new_block();
+                    let same_len = self.out.new_block();
+                    self.out.branch(lengths, usually(miss), unsure(same_len));
+                    self.out.append_to(same_len);
+                    self.out.branch(atoms, usually(miss), rarely(call));
+                    self.out.append_to(miss);
+                    let zero = self.out.int32_zero();
+                    finish(self, zero);
+                }
+                None => self.out.jump(call),
+            }
+            self.out.append_to(not_strings);
+            let mixed = self.out.bit_or(na, nb);
+            let ba = self.out.equal_imm(ta, overture_engine::value::T_BIG as i64);
+            let bb = self.out.equal_imm(tb, overture_engine::value::T_BIG as i64);
+            let bigs = self.out.bit_or(ba, bb);
+            let mixed = self.out.bit_or(mixed, bigs);
+            let identity = self.out.new_block();
+            self.out.branch(mixed, rarely(call), usually(identity));
+            self.out.append_to(identity);
+            finish(self, same);
+            return;
+        }
+        let ua = self.out.equal_imm(a, UNDEFINED_BITS as i64);
+        let la = self.out.equal_imm(a, NULL_BITS as i64);
+        let xa = self.out.bit_or(ua, la);
+        let ub = self.out.equal_imm(b, UNDEFINED_BITS as i64);
+        let lb = self.out.equal_imm(b, NULL_BITS as i64);
+        let xb = self.out.bit_or(ub, lb);
+        let either = self.out.bit_or(xa, xb);
+        let nullish = self.out.new_block();
+        let rest = self.out.new_block();
+        self.out.branch(either, unsure(nullish), unsure(rest));
+        self.out.append_to(nullish);
+        let both = self.out.bit_and(xa, xb);
+        finish(self, both);
+        self.out.append_to(rest);
+        let oa = self.out.equal_imm(ta, T_OBJ as i64);
+        let ob = self.out.equal_imm(tb, T_OBJ as i64);
+        let objects = self.out.bit_and(oa, ob);
+        let identity = self.out.new_block();
+        self.out.branch(objects, unsure(identity), unsure(call));
+        self.out.append_to(identity);
+        finish(self, same);
+    }
+
     fn compile_logical_not(&mut self, n: NodeId, e: Edge) -> LowerResult<()> {
         let t = self.boolify(e)?;
         let r = self.out.bit_xor_imm(t, 1);
@@ -1394,6 +1503,62 @@ impl<'a, 'g> LowerDfgToB3<'a, 'g> {
         let l = self.out.equal_imm(a, NULL_BITS as i64);
         let r = self.out.bit_or(u, l);
         self.set_boolean(n, r);
+    }
+
+    fn compile_typeof_is(&mut self, n: NodeId, e: Edge, idx: u32, class: u8, ne: bool) -> LowerResult<()> {
+        use overture_engine::value::{T_BIG, T_BOOL, T_OBJ, T_STR, T_SYM};
+        let a = self.low_js_value(e)?;
+        let tag = self.out.l_shr_imm(a, TAG_SHIFT as i32);
+        let r = match class {
+            0 => self.out.equal_imm(a, UNDEFINED_BITS as i64),
+            1 => self.is_number(a),
+            2 => self.out.equal_imm(tag, T_STR as i64),
+            3 => self.out.equal_imm(tag, T_BOOL as i64),
+            4 => self.out.equal_imm(tag, T_SYM as i64),
+            5 => self.out.equal_imm(tag, T_BIG as i64),
+            6 | 7 => {
+                let phi = self.out.detached_phi(Type::Int32);
+                let join = self.out.new_block();
+                let object = self.out.new_block();
+                let other = self.out.new_block();
+                let call = self.out.new_block();
+                let is_obj = self.out.equal_imm(tag, T_OBJ as i64);
+                self.out.branch(is_obj, unsure(object), unsure(other));
+                self.out.append_to(other);
+                let t = if class == 6 { self.out.equal_imm(a, NULL_BITS as i64) } else { self.out.int32_zero() };
+                self.out.upsilon(t, phi);
+                self.out.jump(join);
+                self.out.append_to(object);
+                match crate::layout().filter(|l| l.fn_box != 0) {
+                    Some(l) => {
+                        let o = self.out.bit_and_imm(a, overture_engine::value::PTR_MASK as i64);
+                        let p = self.out.address(self.out.heaps.object, o, l.fn_cls as i32);
+                        let cls = self.out.load8_zero_ext32(p);
+                        let is_fn = self.out.equal_imm(cls, l.fn_tag as i64);
+                        let known = self.out.new_block();
+                        self.out.branch(is_fn, usually(known), unsure(call));
+                        self.out.append_to(known);
+                        let t = if class == 7 { self.out.int32_one() } else { self.out.int32_zero() };
+                        self.out.upsilon(t, phi);
+                        self.out.jump(join);
+                    }
+                    None => self.out.jump(call),
+                }
+                self.out.append_to(call);
+                self.store_window(&[a], 0);
+                let k = self.out.const_int32(idx as i32);
+                let r = self.call_helper("ov_f_typeof_is", &[self.vm, self.ctx, k, self.win])?.unwrap();
+                let r = self.out.not_zero32(r);
+                self.out.upsilon(r, phi);
+                self.out.jump(join);
+                self.out.append_to(join);
+                self.out.insert(phi)
+            }
+            _ => self.out.int32_zero(),
+        };
+        let r = if ne { self.out.bit_xor_imm(r, 1) } else { r };
+        self.set_boolean(n, r);
+        Ok(())
     }
 
     fn compile_is_undefined(&mut self, n: NodeId, e: Edge) {

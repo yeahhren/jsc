@@ -289,8 +289,17 @@ impl<'a, 'g> LowerDfgToB3<'a, 'g> {
         let phi = self.out.detached_phi(Type::Int64);
         let join = self.out.new_block();
         let slow_path = self.out.new_block();
+        let kty = self.graph.ty(node.kids[1].node());
+        let maybe_string = ki.is_none() && !(kty.within(SpecType::NUMBER) && !kty.is_none());
         match self.calls.layout {
-            Some(_) => self.element_fast_path(a, k, ki, slow_path, phi, join),
+            Some(_) => {
+                if maybe_string {
+                    let elements = self.out.new_block();
+                    self.string_key_get(a, k, phi, join, elements, slow_path)?;
+                    self.out.append_to(elements);
+                }
+                self.element_fast_path(a, k, ki, slow_path, phi, join)
+            }
             None => self.out.jump(slow_path),
         }
         self.out.append_to(slow_path);
@@ -316,6 +325,13 @@ impl<'a, 'g> LowerDfgToB3<'a, 'g> {
         let join = self.out.new_block();
         let slow_path = self.out.new_block();
         if let Some(l) = self.calls.layout {
+            let kty = self.graph.ty(node.kids[1].node());
+            if ki.is_none() && !(kty.within(SpecType::NUMBER) && !kty.is_none()) {
+                let plain_value = vty.within(SpecType(SpecType::NUMBER.0 | SpecType::BOOL.0 | SpecType::OTHER.0)) && !vty.is_none();
+                let elements = self.out.new_block();
+                self.string_key_put(a, k, v, plain_value, phi, join, elements, slow_path)?;
+                self.out.append_to(elements);
+            }
             let (o, ii, ep, kind) = self.element_head(a, k, ki, slow_path);
             let el = self.element_address(ep, ii, 3);
             let contiguous = self.out.new_block();
@@ -680,7 +696,7 @@ impl<'a, 'g> LowerDfgToB3<'a, 'g> {
         if let Some(id) = intrinsic_of(argc, site) {
             return self.compile_intrinsic_call(n, node, argc, site, id);
         }
-        use overture_engine::fast::{CC_CODE, CC_ENV, CC_FF, CC_OBJ, CC_REALM, VM_DEPTH, VM_MAX_DEPTH, VM_REALM};
+        use overture_engine::fast::{CC_CODE, CC_ENV, CC_FF, CC_OBJ, CC_REALM, FC_CTOR, FC_FAST, FK_CLOSURE, FK_CODE, FK_ENV, FK_REALM, VM_DEPTH, VM_MAX_DEPTH, VM_REALM};
         let mut values = Vec::with_capacity(node.kids.len());
         for e in &node.kids {
             values.push(self.low_js_value(*e)?);
@@ -700,31 +716,84 @@ impl<'a, 'g> LowerDfgToB3<'a, 'g> {
             let p = self.out.address(ic, cache, CC_OBJ);
             let cached = self.out.load64(p);
             let same = self.out.equal(f, cached);
-            self.guard_or(same, slow_path);
             let p = self.out.address(vmh, self.vm, VM_REALM);
             let realm = self.out.load32(p);
             let p = self.out.address(ic, cache, CC_REALM);
             let cached_realm = self.out.load32(p);
             let same_realm = self.out.equal(realm, cached_realm);
+            let hit = self.out.bit_and(same, same_realm);
+            let code_phi = self.out.detached_phi(Type::Int64);
+            let env_phi = self.out.detached_phi(Type::Int64);
+            let ff_phi = self.out.detached_phi(Type::Int64);
+            let go = self.out.new_block();
+            let mono = self.out.new_block();
+            let link = crate::layout().filter(|l| l.fn_box != 0 && overture_base::options().opt_call_link);
+            let alt = if link.is_some() { self.out.new_block() } else { slow_path };
+            self.out.branch(hit, usually(mono), unsure(alt));
+            self.out.append_to(mono);
+            let p = self.out.address(ic, cache, CC_CODE);
+            let code = self.out.load64(p);
+            let p = self.out.address(ic, cache, CC_ENV);
+            let env = self.out.load64(p);
+            let p = self.out.address(ic, cache, CC_FF);
+            let ff = self.out.load64(p);
+            self.out.upsilon(code, code_phi);
+            self.out.upsilon(env, env_phi);
+            self.out.upsilon(ff, ff_phi);
+            self.out.jump(go);
+            if let Some(l) = link {
+                self.out.append_to(alt);
+                let o = self.object_pointer(f);
+                let p = self.out.address(self.out.heaps.object, o, l.fn_cls as i32);
+                let class = self.out.load8_zero_ext32(p);
+                let is_fn = self.out.equal_imm(class, l.fn_tag as i64);
+                self.guard_or(is_fn, slow_path);
+                let p = self.out.address(self.out.heaps.object, o, l.fn_box as i32);
+                let boxed = self.out.load64(p);
+                let k = self.out.bit_and_imm(boxed, -2);
+                let p = self.out.address(ic, k, 0);
+                let fk = self.out.load8_zero_ext32(p);
+                let is_closure = self.out.equal_imm(fk, FK_CLOSURE as i64);
+                self.guard_or(is_closure, slow_path);
+                let p = self.out.address(ic, k, FK_REALM);
+                let fn_realm = self.out.load32(p);
+                let local = self.out.equal(fn_realm, realm);
+                let p = self.out.address(ic, k, FK_CODE);
+                let rc = self.out.load64(p);
+                let code = self.out.add_imm(rc, l.rc_val as i64);
+                let p = self.out.address(ic, code, FC_FAST);
+                let ff = self.out.load64(p);
+                let p = self.out.address(ic, code, FC_CTOR);
+                let ctor = self.out.load8_zero_ext32(p);
+                let has_fast = self.out.not_zero64(ff);
+                let plain = self.out.is_zero32(ctor);
+                let ok = self.out.bit_and(local, has_fast);
+                let ok = self.out.bit_and(ok, plain);
+                self.guard_or(ok, slow_path);
+                let env = self.out.add_imm(k, FK_ENV as i64);
+                self.out.upsilon(code, code_phi);
+                self.out.upsilon(env, env_phi);
+                self.out.upsilon(ff, ff_phi);
+                self.out.jump(go);
+            }
+            self.out.append_to(go);
+            let code = self.out.insert(code_phi);
+            let env = self.out.insert(env_phi);
+            let ff = self.out.insert(ff_phi);
             let depth_pointer = self.out.address(vmh, self.vm, VM_DEPTH);
             let depth = self.out.load64(depth_pointer);
             let p = self.out.address(vmh, self.vm, VM_MAX_DEPTH);
             let max = self.out.load64(p);
             let room = self.out.below(depth, max);
-            let ok = self.out.bit_and(same_realm, room);
-            self.guard_or(ok, slow_path);
+            self.guard_or(room, slow_path);
             let d1 = self.out.add_imm(depth, 1);
             self.out.store64(d1, depth_pointer);
             let cx = self.call_frame_slot();
             let stack = self.out.heaps.stack;
             let p = self.out.address(stack, cx, 40);
             self.out.store64(f, p);
-            let p = self.out.address(ic, cache, CC_CODE);
-            let code = self.out.load64(p);
             let q = self.out.address(stack, cx, 0);
             self.out.store64(code, q);
-            let p = self.out.address(ic, cache, CC_ENV);
-            let env = self.out.load64(p);
             let q = self.out.address(stack, cx, 8);
             self.out.store64(env, q);
             let this = self.window(1);
@@ -736,8 +805,6 @@ impl<'a, 'g> LowerDfgToB3<'a, 'g> {
             let zero = self.out.int64_zero();
             let q = self.out.address(stack, cx, 32);
             self.out.store64(zero, q);
-            let p = self.out.address(ic, cache, CC_FF);
-            let ff = self.out.load64(p);
             let args = self.window(2);
             let st = self.js_call(ff, &[self.vm, cx, args, ac, self.win]);
             self.out.store64(depth, depth_pointer);

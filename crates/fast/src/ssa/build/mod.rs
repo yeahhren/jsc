@@ -759,6 +759,25 @@ impl<'a> Builder<'a> {
         })
     }
 
+    fn typeof_is(&mut self, pc: usize, ne: bool) -> bool {
+        if self.stack.len() < 2 {
+            return false;
+        }
+        let (a, b) = (self.peek(1).node(), self.peek(0).node());
+        let pick = |t: NodeId, s: NodeId, g: &Graph| match (g.kind(t), g.kind(s)) {
+            (Kind::Unop(4), Kind::Str(i)) => Some((g.node(t).kids[0], *i)),
+            _ => None,
+        };
+        let Some((x, idx)) = pick(a, b, &self.g).or_else(|| pick(b, a, &self.g)) else { return false };
+        let lit = self.code.strs[idx as usize].units();
+        let names = ["undefined", "number", "string", "boolean", "symbol", "bigint", "object", "function"];
+        let class = names.iter().position(|s| lit.len() == s.len() && lit.iter().zip(s.bytes()).all(|(u, b)| *u == b as u16)).unwrap_or(8) as u8;
+        self.stack.truncate(self.stack.len() - 2);
+        let r = self.emit(pc, Kind::TypeofIs(idx, class, ne), vec![x]);
+        self.push(r);
+        true
+    }
+
     fn cmp_code(op: &Op) -> Option<u8> {
         Some(match op {
             Op::Eq => 0,
@@ -1042,6 +1061,7 @@ impl<'a> Builder<'a> {
                     self.push(r);
                 }
             }
+            Op::StrictEq | Op::StrictNe if self.typeof_is(pc, matches!(op, Op::StrictNe)) => {}
             Op::Lt | Op::Le | Op::Gt | Op::Ge | Op::Eq | Op::Ne | Op::StrictEq | Op::StrictNe => {
                 let c = Self::cmp_code(op).unwrap();
                 let (a, b) = (self.peek(1), self.peek(0));
