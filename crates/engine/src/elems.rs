@@ -59,43 +59,73 @@ fn kind_of(v: &Value) -> u8 {
 impl Elems {
     #[inline]
     pub unsafe fn release(&mut self) {
-        if self.inl {
-            if self.kind == VAL {
-                for i in 0..self.len {
-                    let p = (self.ptr as *mut Value).add(i);
-                    if crate::propvec::word_needs_drop((*p).to_bits()) {
-                        std::ptr::drop_in_place(p);
-                    }
-                }
-            }
-        } else if self.cap > 0 {
-            if self.kind == VAL {
-                for i in 0..self.len {
-                    let p = (self.ptr as *mut Value).add(i);
-                    if crate::propvec::word_needs_drop((*p).to_bits()) {
-                        std::ptr::drop_in_place(p);
-                    }
-                }
-            }
+        self.free_raw();
+    }
+
+    #[inline(always)]
+    fn on_gc(&self) -> bool {
+        !self.inl && self.cap > 0 && crate::gc::mm::in_heap(self.ptr as usize)
+    }
+
+    #[inline]
+    pub fn on_malloc(&self) -> bool {
+        !self.inl && self.cap > 0 && !crate::gc::mm::in_heap(self.ptr as usize)
+    }
+
+    #[inline]
+    pub fn gc_buf(&self) -> Option<usize> {
+        self.on_gc().then_some(self.ptr as usize)
+    }
+
+    #[inline]
+    unsafe fn free_raw(&mut self) {
+        if self.on_malloc() {
             std::alloc::dealloc(self.ptr, std::alloc::Layout::from_size_align_unchecked(self.cap * kind_size(self.kind), kind_size(self.kind)));
+        }
+    }
+
+    #[inline]
+    fn owner(&self) -> Option<usize> {
+        unsafe { crate::gc::mm::props_owner(self as *const Elems as usize - crate::property::PropMap::ELEMS_OFF) }
+    }
+
+    unsafe fn install_raw(&mut self, src: *const u8, len: usize, cap: usize, ks: usize) {
+        let owner = self.owner();
+        let p = match owner {
+            Some(_) => crate::gc::mm::alloc_buf(cap * ks),
+            None => std::alloc::alloc(std::alloc::Layout::from_size_align_unchecked(cap * ks, ks)),
+        };
+        std::ptr::copy_nonoverlapping(src, p, len * ks);
+        self.free_raw();
+        self.ptr = p;
+        self.cap = cap;
+        self.inl = false;
+        match owner {
+            Some(o) => crate::gc::collect::barrier(o),
+            None => crate::property::PropMap::note_elems(self as *const Elems as usize),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn grow_to(&mut self, need: usize) {
+        if need <= self.cap {
+            return;
+        }
+        let cap = need.max(self.cap * 2).max(4);
+        unsafe { self.install_raw(self.ptr, self.len, cap, kind_size(self.kind)) };
+    }
+
+    pub unsafe fn adopt(&mut self) {
+        if self.on_malloc() && self.owner().is_some() {
+            self.install_raw(self.ptr, self.len, self.len.max(1), kind_size(self.kind));
         }
     }
 }
 
 impl Drop for Elems {
     fn drop(&mut self) {
-        if self.inl {
-            if self.kind == VAL {
-                unsafe { std::ptr::drop_in_place(std::ptr::slice_from_raw_parts_mut(self.ptr as *mut Value, self.len)) };
-            }
-            return;
-        }
-        match self.kind {
-            VAL => drop(self.take_vec::<Value>()),
-            DBL => drop(self.take_vec::<f64>()),
-            INT => drop(self.take_vec::<i32>()),
-            _ => drop(self.take_vec::<u8>()),
-        }
+        unsafe { self.free_raw() };
     }
 }
 
@@ -149,7 +179,7 @@ impl Elems {
     }
 
     fn take_vec<T>(&mut self) -> Vec<T> {
-        if self.inl {
+        if self.inl || self.on_gc() {
             let mut v: Vec<T> = Vec::with_capacity(self.cap.max(self.len).max(1));
             unsafe {
                 std::ptr::copy_nonoverlapping(self.ptr as *const T, v.as_mut_ptr(), self.len);
@@ -169,10 +199,21 @@ impl Elems {
     }
 
     fn put_vec<T>(&mut self, v: Vec<T>) {
+        let ks = std::mem::size_of::<T>();
+        if v.capacity() > 0 && ks > 0 && self.owner().is_some() {
+            self.inl = false;
+            self.cap = 0;
+            unsafe { self.install_raw(v.as_ptr() as *const u8, v.len(), v.capacity(), ks) };
+            self.len = v.len();
+            return;
+        }
         let mut v = ManuallyDrop::new(v);
         self.ptr = v.as_mut_ptr() as *mut u8;
         self.cap = v.capacity();
         self.len = v.len();
+        if self.cap > 0 && ks > 0 {
+            crate::property::PropMap::note_elems(self as *const Elems as usize);
+        }
     }
 
     fn with<T, R>(&mut self, f: impl FnOnce(&mut Vec<T>) -> R) -> R {
@@ -429,7 +470,7 @@ impl Elems {
     #[inline]
     pub fn set(&mut self, i: usize, v: Value) {
         self.adapt(&v);
-        drop(self.write(i, v));
+        self.write(i, v);
     }
 
     pub fn f64s(&self) -> Option<&[f64]> {
@@ -514,11 +555,13 @@ impl Elems {
 
     pub fn reverse(&mut self) {
         self.lo.set(0);
-        match self.kind {
-            VAL => self.with::<Value, _>(|x| x.reverse()),
-            DBL => self.with::<f64, _>(|x| x.reverse()),
-            INT => self.with::<i32, _>(|x| x.reverse()),
-            _ => self.with::<u8, _>(|x| x.reverse()),
+        unsafe {
+            match self.kind {
+                VAL => std::slice::from_raw_parts_mut(self.ptr as *mut Value, self.len).reverse(),
+                DBL => std::slice::from_raw_parts_mut(self.ptr as *mut f64, self.len).reverse(),
+                INT => std::slice::from_raw_parts_mut(self.ptr as *mut i32, self.len).reverse(),
+                _ => std::slice::from_raw_parts_mut(self.ptr, self.len).reverse(),
+            }
         }
     }
 
@@ -527,33 +570,11 @@ impl Elems {
             return None;
         }
         self.lo.set(0);
-        Some(match self.kind {
-            VAL => self.with::<Value, _>(|x| x.remove(0)),
-            DBL => self.with::<f64, _>(|x| {
-                let n = x.remove(0);
-                if n.to_bits() == HOLE_BITS {
-                    Value::Empty
-                } else {
-                    Value::Num(n)
-                }
-            }),
-            INT => self.with::<i32, _>(|x| {
-                let n = x.remove(0);
-                if n == HOLE_INT {
-                    Value::Empty
-                } else {
-                    Value::int(n)
-                }
-            }),
-            _ => self.with::<u8, _>(|x| {
-                let b = x.remove(0);
-                if b == HOLE_BOOL {
-                    Value::Empty
-                } else {
-                    Value::Bool(b != 0)
-                }
-            }),
-        })
+        let v = unsafe { self.read_at(0) };
+        let ks = kind_size(self.kind);
+        unsafe { std::ptr::copy(self.ptr.add(ks), self.ptr, (self.len - 1) * ks) };
+        self.len -= 1;
+        Some(v)
     }
 
     pub fn install_packed(&mut self, v: Packed) {
@@ -596,18 +617,19 @@ impl Elems {
     }
 
     pub fn reserve_total(&mut self, n: usize) {
-        match self.kind {
-            VAL => self.with::<Value, _>(|x| x.reserve(n.saturating_sub(x.len()))),
-            DBL => self.with::<f64, _>(|x| x.reserve(n.saturating_sub(x.len()))),
-            INT => self.with::<i32, _>(|x| x.reserve(n.saturating_sub(x.len()))),
-            _ => self.with::<u8, _>(|x| x.reserve(n.saturating_sub(x.len()))),
+        if n > self.cap {
+            let cap = n.max(self.cap * 2);
+            unsafe { self.install_raw(self.ptr, self.len, cap, kind_size(self.kind)) };
         }
     }
 
     #[inline]
     pub fn push(&mut self, v: Value) {
         self.adapt(&v);
-        if self.len < self.cap {
+        if self.len >= self.cap {
+            self.grow_to(self.len + 1);
+        }
+        {
             let i = self.len;
             unsafe {
                 match self.kind {
@@ -636,43 +658,12 @@ impl Elems {
                 }
             }
             self.len = i + 1;
-            return;
-        }
-        match self.kind {
-            VAL => {
-                self.touch(self.len);
-                self.with::<Value, _>(|x| x.push(v))
-            }
-            DBL => self.with::<f64, _>(|x| {
-                x.push(match v.view() {
-                    View::Num(n) => canon(n),
-                    _ => f64::from_bits(HOLE_BITS),
-                })
-            }),
-            INT => self.with::<i32, _>(|x| {
-                x.push(match v.view() {
-                    View::Num(n) => as_i32(n).unwrap_or(HOLE_INT),
-                    _ => HOLE_INT,
-                })
-            }),
-            _ => self.with::<u8, _>(|x| {
-                x.push(match v.view() {
-                    View::Bool(b) => *b as u8,
-                    _ => HOLE_BOOL,
-                })
-            }),
         }
     }
 
     pub fn truncate(&mut self, n: usize) {
-        if n >= self.len {
-            return;
-        }
-        match self.kind {
-            VAL => self.with::<Value, _>(|x| x.truncate(n)),
-            DBL => self.with::<f64, _>(|x| x.truncate(n)),
-            INT => self.with::<i32, _>(|x| x.truncate(n)),
-            _ => self.with::<u8, _>(|x| x.truncate(n)),
+        if n < self.len {
+            self.len = n;
         }
     }
 
@@ -680,11 +671,49 @@ impl Elems {
         if self.len == 0 {
             return None;
         }
+        let i = self.len - 1;
+        let v = unsafe { self.read_at(i) };
+        self.len = i;
+        Some(v)
+    }
+
+    #[inline]
+    unsafe fn read_at(&self, i: usize) -> Value {
         match self.kind {
-            VAL => self.with::<Value, _>(|x| x.pop()),
-            DBL => self.with::<f64, _>(|x| x.pop().map(|n| if n.to_bits() == HOLE_BITS { Value::Empty } else { Value::Num(n) })),
-            INT => self.with::<i32, _>(|x| x.pop().map(|n| if n == HOLE_INT { Value::Empty } else { Value::int(n) })),
-            _ => self.with::<u8, _>(|x| x.pop().map(|b| if b == HOLE_BOOL { Value::Empty } else { Value::Bool(b != 0) })),
+            VAL => *(self.ptr as *const Value).add(i),
+            DBL => {
+                let n = *(self.ptr as *const f64).add(i);
+                if n.to_bits() == HOLE_BITS {
+                    Value::Empty
+                } else {
+                    Value::Num(n)
+                }
+            }
+            INT => {
+                let n = *(self.ptr as *const i32).add(i);
+                if n == HOLE_INT {
+                    Value::Empty
+                } else {
+                    Value::int(n)
+                }
+            }
+            _ => {
+                let b = *self.ptr.add(i);
+                if b == HOLE_BOOL {
+                    Value::Empty
+                } else {
+                    Value::Bool(b != 0)
+                }
+            }
+        }
+    }
+
+    unsafe fn fill_holes(&mut self, from: usize, to: usize) {
+        match self.kind {
+            VAL => std::slice::from_raw_parts_mut((self.ptr as *mut Value).add(from), to - from).fill(Value::Empty),
+            DBL => std::slice::from_raw_parts_mut((self.ptr as *mut f64).add(from), to - from).fill(f64::from_bits(HOLE_BITS)),
+            INT => std::slice::from_raw_parts_mut((self.ptr as *mut i32).add(from), to - from).fill(HOLE_INT),
+            _ => std::ptr::write_bytes(self.ptr.add(from), HOLE_BOOL, to - from),
         }
     }
 
@@ -697,12 +726,9 @@ impl Elems {
         if n <= self.len {
             return;
         }
-        match self.kind {
-            VAL => self.with::<Value, _>(|x| x.resize(n, Value::Empty)),
-            DBL => self.with::<f64, _>(|x| x.resize(n, f64::from_bits(HOLE_BITS))),
-            INT => self.with::<i32, _>(|x| x.resize(n, HOLE_INT)),
-            _ => self.with::<u8, _>(|x| x.resize(n, HOLE_BOOL)),
-        }
+        self.grow_to(n);
+        unsafe { self.fill_holes(self.len, n) };
+        self.len = n;
     }
 
     pub fn fill(&mut self, start: usize, end: usize, v: &Value) {
@@ -747,15 +773,15 @@ impl Elems {
         (0..self.len).filter(|i| self.present(*i)).map(|i| i as u32).collect()
     }
 
-    pub fn for_each_obj(&self, f: &mut dyn FnMut(&crate::object::Obj)) {
-        self.for_each_obj_from(0, f);
+    pub fn for_each_cell(&self, f: &mut dyn FnMut(u64)) {
+        self.for_each_cell_from(0, f);
     }
 
-    pub fn for_each_obj_from(&self, from: usize, f: &mut dyn FnMut(&crate::object::Obj)) {
+    pub fn for_each_cell_from(&self, from: usize, f: &mut dyn FnMut(u64)) {
         if let Some(vs) = self.vals() {
             for v in vs.iter().skip(from) {
-                if let View::Obj(o) = v.view() {
-                    f(o);
+                if v.tag().wrapping_sub(crate::value::T_STR) < 4 {
+                    f(v.to_bits());
                 }
             }
         }
@@ -785,38 +811,14 @@ impl Elems {
             }
             return;
         }
-        let pad = e - real_end;
+        let n = real_end - s;
+        let total = self.len + n + (e - real_end);
+        self.grow_to(total);
+        let ks = kind_size(self.kind);
         unsafe {
-            match self.kind {
-                VAL => {
-                    let part = std::slice::from_raw_parts((src.ptr as *const Value).add(s), real_end - s);
-                    self.with::<Value, _>(|v| {
-                        v.extend_from_slice(part);
-                        v.resize(v.len() + pad, Value::Empty);
-                    });
-                }
-                DBL => {
-                    let part = std::slice::from_raw_parts((src.ptr as *const f64).add(s), real_end - s);
-                    self.with::<f64, _>(|v| {
-                        v.extend_from_slice(part);
-                        v.resize(v.len() + pad, f64::from_bits(HOLE_BITS));
-                    });
-                }
-                INT => {
-                    let part = std::slice::from_raw_parts((src.ptr as *const i32).add(s), real_end - s);
-                    self.with::<i32, _>(|v| {
-                        v.extend_from_slice(part);
-                        v.resize(v.len() + pad, HOLE_INT);
-                    });
-                }
-                _ => {
-                    let part = std::slice::from_raw_parts(src.ptr.add(s), real_end - s);
-                    self.with::<u8, _>(|v| {
-                        v.extend_from_slice(part);
-                        v.resize(v.len() + pad, HOLE_BOOL);
-                    });
-                }
-            }
+            std::ptr::copy(src.ptr.add(s * ks), self.ptr.add(self.len * ks), n * ks);
+            self.fill_holes(self.len + n, total);
         }
+        self.len = total;
     }
 }

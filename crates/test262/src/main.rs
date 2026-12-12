@@ -73,6 +73,7 @@ struct Tally {
 }
 
 fn main() -> Result<()> {
+    overture_engine::strip::install_all(overture_engine::all_gates!());
     let opts = parse_args()?;
     let mut files = Vec::new();
     for f in &opts.filters {

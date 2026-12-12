@@ -18,7 +18,7 @@ description: Which parts of the Overture runtime get linked into an executable, 
 | `bundler` | `Bun.build`, `Bun.Transpiler` | The program uses them |
 | `intl` | `Intl` and `Temporal` | The program uses them, or `--intl` |
 | `ui` | The `overture:ui` Skia backend | The program imports `overture:ui` |
-| `compile` | `eval`, `new Function`, loading modules at run time | By default |
+| `compile` | `eval`, `new Function`, loading modules at run time | The program uses `eval` or `new Function`, or `--no-strip` |
 | `jit` | The in-process tier that recompiles hot functions | By default |
 
 ## Forcing modules in or out
@@ -34,8 +34,30 @@ features = ["sqlite"]
 | --- | --- | --- |
 | `runtime.eval = false` | `--no-eval` | Leave out the JavaScript front end. `eval`, `new Function` and loading modules at run time throw `EvalError`. |
 | `runtime.jit = false` | `--no-jit` | Leave out the in-process tier |
+| `build.compact = "none"` | `--no-compact` | Compile dependencies with full inline fast paths |
 | `build.aot = true` | `--aot` | Both of the above, plus removing exports no importer uses |
 | `opt.dce = false` | | Keep unused top-level declarations of bundled modules |
+| `opt.adce-runtime = false` | `--no-strip` | Link every built-in and the JavaScript front end, even ones the program can't reach |
+
+## Stripped built-ins
+
+The same analysis works on single built-ins. The compiler collects every global name, property name and string literal in the program, its dependencies and the bundled standard library. A built-in method such as `String.prototype.localeCompare` or `Array.prototype.copyWithin` is linked only if its name appears there. Built-ins the language calls by itself, such as `toString`, `valueOf`, `toJSON`, `then`, `next` and `constructor`, are always kept. So are host functions of `node:` modules the program doesn't import, and whole globals like `Proxy`, `Date`, `DataView` and `ShadowRealm` when their name never appears.
+
+Stripping turns itself off when the program can reach any name at run time:
+
+- direct or indirect `eval`, or `new Function`, unless the build is `--aot` or `runtime.eval = false`
+- a `with` statement
+- `globalThis[key]`, `global[key]`, `self[key]` or `window[key]` with a computed key
+
+A computed key on a built-in itself, such as `Math[name]` or `String.prototype[name]`, keeps every method of that built-in. Listing a built-in prototype with `Object.getOwnPropertyNames`, `Reflect.ownKeys` or `Reflect.get` keeps that built-in whole too.
+
+If a key built at run time still reaches a stripped method, the read throws instead of returning `undefined`:
+
+```
+TypeError: String.prototype.localeCompare was removed from this executable. Rebuild with --no-strip
+```
+
+Build with `--no-strip`, or set `opt.adce-runtime = false`, to link everything.
 
 ## WebAssembly
 

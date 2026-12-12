@@ -119,21 +119,21 @@ fn reduce(vm: &mut Vm, this: &Value, args: &[Value], right: bool) -> JsResult<Va
 }
 
 pub fn init(vm: &mut Vm, proto: &Obj) {
-    vm.def_fn(proto, "entries", 0, |vm, this, _, _| iterator(vm, this, ArrayIterKind::Entries, "entries"));
-    vm.def_fn(proto, "keys", 0, |vm, this, _, _| iterator(vm, this, ArrayIterKind::Keys, "keys"));
+    gate!("TypedArray_prototype__entries", vm, proto, vm.def_fn(proto, "entries", 0, |vm, this, _, _| iterator(vm, this, ArrayIterKind::Entries, "entries")));
+    gate!("TypedArray_prototype__keys", vm, proto, vm.def_fn(proto, "keys", 0, |vm, this, _, _| iterator(vm, this, ArrayIterKind::Keys, "keys")));
     let values = vm.native_fn("values", 0, |vm, this, _, _| iterator(vm, this, ArrayIterKind::Values, "values"));
     proto.set_raw("values", Value::Obj(values.clone()), HIDDEN);
     let key = PropKey::Sym(vm.sym.iterator.clone());
     proto.borrow_mut().props.insert(key, Prop::data(Value::Obj(values), HIDDEN));
-    vm.def_fn(proto, "forEach", 1, |vm, this, args, _| for_each(vm, this, args));
-    vm.def_fn(proto, "every", 1, |vm, this, args, _| test_each(vm, this, args, "every", false));
-    vm.def_fn(proto, "some", 1, |vm, this, args, _| test_each(vm, this, args, "some", true));
-    vm.def_fn(proto, "find", 1, |vm, this, args, _| find(vm, this, args, "find", false, Find::Value));
-    vm.def_fn(proto, "findIndex", 1, |vm, this, args, _| find(vm, this, args, "findIndex", false, Find::Index));
-    vm.def_fn(proto, "findLast", 1, |vm, this, args, _| find(vm, this, args, "findLast", true, Find::Value));
-    vm.def_fn(proto, "findLastIndex", 1, |vm, this, args, _| find(vm, this, args, "findLastIndex", true, Find::Index));
-    vm.def_fn(proto, "map", 1, |vm, this, args, _| map(vm, this, args));
-    vm.def_fn(proto, "filter", 1, |vm, this, args, _| filter(vm, this, args));
-    vm.def_fn(proto, "reduce", 1, |vm, this, args, _| reduce(vm, this, args, false));
-    vm.def_fn(proto, "reduceRight", 1, |vm, this, args, _| reduce(vm, this, args, true));
+    gate!("TypedArray_prototype__forEach", vm, proto, vm.def_fn(proto, "forEach", 1, |vm, this, args, _| for_each(vm, this, args)));
+    gate!("TypedArray_prototype__every", vm, proto, vm.def_fn(proto, "every", 1, |vm, this, args, _| test_each(vm, this, args, "every", false)));
+    gate!("TypedArray_prototype__some", vm, proto, vm.def_fn(proto, "some", 1, |vm, this, args, _| test_each(vm, this, args, "some", true)));
+    gate!("TypedArray_prototype__find", vm, proto, vm.def_fn(proto, "find", 1, |vm, this, args, _| find(vm, this, args, "find", false, Find::Value)));
+    gate!("TypedArray_prototype__findIndex", vm, proto, vm.def_fn(proto, "findIndex", 1, |vm, this, args, _| find(vm, this, args, "findIndex", false, Find::Index)));
+    gate!("TypedArray_prototype__findLast", vm, proto, vm.def_fn(proto, "findLast", 1, |vm, this, args, _| find(vm, this, args, "findLast", true, Find::Value)));
+    gate!("TypedArray_prototype__findLastIndex", vm, proto, vm.def_fn(proto, "findLastIndex", 1, |vm, this, args, _| find(vm, this, args, "findLastIndex", true, Find::Index)));
+    gate!("TypedArray_prototype__map", vm, proto, vm.def_fn(proto, "map", 1, |vm, this, args, _| map(vm, this, args)));
+    gate!("TypedArray_prototype__filter", vm, proto, vm.def_fn(proto, "filter", 1, |vm, this, args, _| filter(vm, this, args)));
+    gate!("TypedArray_prototype__reduce", vm, proto, vm.def_fn(proto, "reduce", 1, |vm, this, args, _| reduce(vm, this, args, false)));
+    gate!("TypedArray_prototype__reduceRight", vm, proto, vm.def_fn(proto, "reduceRight", 1, |vm, this, args, _| reduce(vm, this, args, true)));
 }

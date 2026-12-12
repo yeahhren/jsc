@@ -808,7 +808,7 @@ impl<'r, 'a> Lowerer<'r, 'a> {
         let d = self.vreg(MTy::Rc);
         self.emit(Inst::Alloc(d, nslots, mask));
         let res = self.owned_result(d, Ty::Class(cid));
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         for (name, v) in lowered {
             let Some((idx, fty)) = self.classes[cid].field(&name) else {
                 return err(pos, format!("object literal has unknown property `{name}`"));

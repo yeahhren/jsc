@@ -2,8 +2,6 @@ use crate::object::Obj;
 use crate::string::JsStr;
 use crate::symbol::Symbol;
 use num_bigint::BigInt as Big;
-use std::mem::ManuallyDrop;
-use std::rc::Rc;
 
 pub type JsResult<T> = Result<T, Value>;
 
@@ -20,10 +18,11 @@ pub const CANON_NAN: u64 = 0x7FF8_0000_0000_0000;
 pub const UNDEFINED_BITS: u64 = NUM_LIMIT;
 pub const NULL_BITS: u64 = NUM_LIMIT | 1;
 pub const EMPTY_BITS: u64 = NUM_LIMIT | 2;
-pub const BIG_OFF: u64 = 16;
+pub const BIG_OFF: u64 = 0;
 pub const INT_HI: u64 = 0xFFF8_0001;
 pub const INT_BASE: u64 = INT_HI << 32;
 
+#[derive(Clone, Copy)]
 #[repr(transparent)]
 pub struct Value(u64);
 
@@ -63,16 +62,12 @@ impl Value {
 
     #[inline(always)]
     pub fn Str(s: JsStr) -> Value {
-        let w = s.word();
-        std::mem::forget(s);
-        Value(w)
+        Value(s.word())
     }
 
     #[inline(always)]
     pub fn Sym(s: Symbol) -> Value {
-        let w = s.word();
-        std::mem::forget(s);
-        Value(w)
+        Value(s.word())
     }
 
     #[inline(always)]
@@ -81,9 +76,8 @@ impl Value {
     }
 
     #[inline]
-    pub fn BigInt(b: Rc<Big>) -> Value {
-        let p = Rc::into_raw(b) as u64 - BIG_OFF;
-        Value(p | (T_BIG << TAG_SHIFT))
+    pub fn BigInt(b: crate::bigint::BigRef) -> Value {
+        Value(b.word())
     }
 }
 
@@ -182,11 +176,6 @@ impl Value {
     }
 
     #[inline(always)]
-    pub fn is_refcounted(&self) -> bool {
-        self.tag().wrapping_sub(T_STR) < 3
-    }
-
-    #[inline(always)]
     pub fn as_num(&self) -> Option<f64> {
         if self.is_num() {
             Some(self.num_unchecked())
@@ -240,13 +229,10 @@ impl Value {
         }
     }
 
-    pub fn bigint_rc(&self) -> Option<Rc<Big>> {
+    #[inline]
+    pub fn as_big_ref(&self) -> Option<crate::bigint::BigRef> {
         if self.is_bigint() {
-            unsafe {
-                let p = self.big_ptr();
-                Rc::increment_strong_count(p);
-                Some(Rc::from_raw(p))
-            }
+            Some(unsafe { crate::bigint::BigRef::from_word(self.0) })
         } else {
             None
         }
@@ -291,48 +277,6 @@ impl Value {
             View::Str(s) => !s.is_empty(),
             View::Obj(o) => !o.is_html_dda(),
             View::Sym(_) => true,
-        }
-    }
-}
-
-impl Clone for Value {
-    #[inline(always)]
-    fn clone(&self) -> Value {
-        if self.is_refcounted() {
-            unsafe {
-                match self.tag() {
-                    T_STR => {
-                        let _ = ManuallyDrop::new((*(self as *const Value as *const JsStr)).clone());
-                    }
-                    T_BIG => Rc::increment_strong_count(self.big_ptr()),
-                    _ => {
-                        let _ = ManuallyDrop::new((*(self as *const Value as *const Symbol)).clone());
-                    }
-                }
-            }
-        }
-        Value(self.0)
-    }
-}
-
-impl Drop for Value {
-    #[inline(always)]
-    fn drop(&mut self) {
-        if self.is_refcounted() {
-            self.drop_slow();
-        }
-    }
-}
-
-impl Value {
-    #[inline(never)]
-    fn drop_slow(&mut self) {
-        unsafe {
-            match self.tag() {
-                T_STR => std::ptr::drop_in_place(self as *mut Value as *mut JsStr),
-                T_BIG => drop(Rc::from_raw(self.big_ptr())),
-                _ => std::ptr::drop_in_place(self as *mut Value as *mut Symbol),
-            }
         }
     }
 }
@@ -391,7 +335,7 @@ impl View<'_> {
             View::Empty => Value::Empty,
             View::Bool(b) => Value::Bool(**b),
             View::Num(n) => Value::Num(*n),
-            View::BigInt(b) => Value::BigInt(Rc::new((*b).clone())),
+            View::BigInt(b) => Value::BigInt(crate::bigint::BigRef::new((*b).clone())),
             View::Str(s) => Value::Str((*s).clone()),
             View::Sym(s) => Value::Sym((*s).clone()),
             View::Obj(o) => Value::Obj(**o),

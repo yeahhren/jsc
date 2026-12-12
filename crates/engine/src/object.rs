@@ -5,7 +5,8 @@ use crate::string::JsStr;
 use crate::symbol::Symbol;
 use crate::value::{JsResult, Value};
 use crate::vm::Vm;
-use std::cell::{Ref, RefCell, RefMut};
+use crate::datacell::{DataCell, DataMut, DataRef};
+
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
@@ -141,7 +142,7 @@ pub enum Class {
     Error(Option<Box<crate::stackmap::Trace>>),
     Boolean(bool),
     Number(f64),
-    BigInt(Rc<num_bigint::BigInt>),
+    BigInt(crate::bigint::BigRef),
     String(JsStr),
     Symbol(Symbol),
     Date(f64),
@@ -191,12 +192,25 @@ impl ObjData {
         self.props.plain = is_plain(&class);
         self.props.named = named_class(&class);
         self.props.array = matches!(class, Class::Array);
+        let owns = class_owns(&class);
         self.class = class;
+        if owns {
+            unsafe { crate::gc::mm::note_props(&self.props as *const crate::property::PropMap as usize) };
+        }
+    }
+}
+
+#[inline]
+pub fn class_owns(c: &Class) -> bool {
+    match c {
+        Class::Ordinary | Class::Array | Class::Boolean(_) | Class::Number(_) | Class::Date(_) | Class::Arguments | Class::String(_) | Class::Symbol(_) | Class::BigInt(_) => false,
+        Class::Error(t) => t.is_some(),
+        _ => true,
     }
 }
 
 pub struct ObjCell {
-    pub data: RefCell<ObjData>,
+    pub data: DataCell<ObjData>,
 }
 
 #[derive(Clone, Copy)]
@@ -217,7 +231,7 @@ impl Obj {
         props.plain = is_plain(&class);
         props.named = named_class(&class);
         props.array = matches!(class, Class::Array);
-        let cell = crate::objref::ObjRef::with_inline(ObjCell { data: RefCell::new(ObjData { proto, props, class }) }, n);
+        let cell = crate::objref::ObjRef::with_inline(ObjCell { data: DataCell::new(ObjData { proto, props, class }) }, n);
         Obj(cell)
     }
 
@@ -228,7 +242,7 @@ impl Obj {
         props.named = true;
         props.array = true;
         let bytes = elems_n * 8;
-        let (cell, extra) = crate::objref::ObjRef::with_inline_extra(ObjCell { data: RefCell::new(ObjData { proto, props, class: Class::Array }) }, props_n, bytes);
+        let (cell, extra) = crate::objref::ObjRef::with_inline_extra(ObjCell { data: DataCell::new(ObjData { proto, props, class: Class::Array }) }, props_n, bytes);
         unsafe {
             let d = &mut *cell.data.as_ptr();
             d.props.elems_mut().attach_inline(extra, bytes);
@@ -247,7 +261,7 @@ impl Obj {
         props.plain = true;
         props.named = true;
         let (cell, extra) = crate::objref::ObjRef::with_inline_extra(
-            ObjCell { data: RefCell::new(ObjData { proto, props, class: Class::Ordinary }) },
+            ObjCell { data: DataCell::new(ObjData { proto, props, class: Class::Ordinary }) },
             inline,
             std::mem::size_of::<FuncKind>(),
         );
@@ -258,12 +272,12 @@ impl Obj {
         Obj(cell)
     }
 
-    pub fn borrow(&self) -> Ref<'_, ObjData> {
+    pub fn borrow(&self) -> DataRef<'_, ObjData> {
         self.0.data.borrow()
     }
 
     #[inline(always)]
-    pub fn borrow_mut(&self) -> RefMut<'_, ObjData> {
+    pub fn borrow_mut(&self) -> DataMut<'_, ObjData> {
         self.0.barrier();
         self.0.data.borrow_mut()
     }

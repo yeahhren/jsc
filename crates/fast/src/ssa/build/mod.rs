@@ -1,10 +1,11 @@
+use crate::ssa::exit_profile::ExitKind;
 use super::ir::*;
 use crate::plan::{local_of, Plan, FN_SID, HINT_NUM};
 use crate::SiteAddrs;
 use overture_engine::bytecode::{FuncCode, Op};
 use overture_engine::object::ClosureKind;
 use overture_engine::value::{EMPTY_BITS, NULL_BITS, TAG_SHIFT, T_BOOL, UNDEFINED_BITS};
-use std::collections::{HashMap, HashSet};
+use overture_air::fx::{HashMap, HashSet};
 
 pub struct Builder<'a> {
     code: &'a FuncCode,
@@ -23,12 +24,12 @@ pub struct Builder<'a> {
     pending: Vec<usize>,
     shapes: HashMap<NodeId, (u64, bool, NodeId)>,
     env_cells: HashMap<u32, (Edge, usize, usize)>,
-    env_num: std::collections::HashSet<(NodeId, u32, u32)>,
+    env_num: overture_air::fx::HashSet<(NodeId, u32, u32)>,
     fields: HashMap<(NodeId, u32), NodeId>,
     inline_props: bool,
     props_base: bool,
     spec: bool,
-    deny: HashSet<u32>,
+    exits: crate::ssa::exit_profile::QueryableExitProfile,
     nospec_locals: HashSet<usize>,
     live: Vec<Vec<u64>>,
 }
@@ -72,8 +73,6 @@ pub fn literal_width(code: &FuncCode, plan: &Plan, pc: usize) -> usize {
     n.min(64)
 }
 
-pub const REACHED: u32 = 1 << 31;
-pub const INT_DENY: u32 = 1 << 30;
 
 fn live_in(code: &FuncCode, plan: &Plan) -> Vec<Vec<u64>> {
     let n = code.ops.len();
@@ -144,7 +143,7 @@ fn live_in(code: &FuncCode, plan: &Plan) -> Vec<Vec<u64>> {
     live
 }
 
-pub fn build(code: &FuncCode, plan: &Plan, sites: &SiteAddrs, osr: Option<usize>, deny: HashSet<u32>) -> R<Graph> {
+pub fn build(code: &FuncCode, plan: &Plan, sites: &SiteAddrs, osr: Option<usize>, exits: crate::ssa::exit_profile::QueryableExitProfile) -> R<Graph> {
     if plan.env_mode {
         return unsupported("env mode");
     }
@@ -175,28 +174,28 @@ pub fn build(code: &FuncCode, plan: &Plan, sites: &SiteAddrs, osr: Option<usize>
         plan,
         sites,
         g,
-        blocks: HashMap::new(),
+        blocks: HashMap::default(),
         cur: entry,
         locals: Vec::new(),
         stack: Vec::new(),
         nl: plan.locals.len(),
         force: overture_base::options().ssa_force_exit > 0,
-        consts: HashMap::new(),
-        args: HashMap::new(),
+        consts: HashMap::default(),
+        args: HashMap::default(),
         rank,
         pending: Vec::new(),
-        shapes: HashMap::new(),
-        env_cells: HashMap::new(),
-        env_num: std::collections::HashSet::new(),
-        fields: HashMap::new(),
+        shapes: HashMap::default(),
+        env_cells: HashMap::default(),
+        env_num: overture_air::fx::HashSet::default(),
+        fields: HashMap::default(),
         inline_props: overture_base::options().ssa_spec && crate::layout().is_some(),
         props_base: overture_base::options().ssa_spec && crate::layout().is_some(),
         spec: overture_base::options().ssa_spec,
-        nospec_locals: HashSet::new(),
+        nospec_locals: HashSet::default(),
         live: if overture_base::options().ssa_live { live_in(code, plan) } else { Vec::new() },
-        deny,
+        exits,
     };
-    for &dp in b.deny.iter() {
+    for dp in b.exits.pcs(&[ExitKind::Overflow, ExitKind::InadequateCoverage]) {
         let dp = dp as usize;
         if let Some(Op::GetVar(h, s) | Op::SetVar(h, s) | Op::InitVar(h, s)) = code.ops.get(dp) {
             if let Some(l) = local_of(plan, dp, *h, *s) {
@@ -270,7 +269,7 @@ impl<'a> Builder<'a> {
         let throws = kind.may_throw() && kind != Kind::Tick;
         let int_spec = self.spec
             && overture_base::options().ssa_int
-            && !self.deny.contains(&(pc as u32 | INT_DENY))
+            && !self.exits.has_exit_site_at(pc as u32, ExitKind::Overflow)
             && matches!(kind, Kind::Binop(0..=2) | Kind::NumBinop(0..=2) | Kind::Unop(5) | Kind::Unop(6));
         let exits = kind.exits() || int_spec;
         let operands = if int_spec && !kind.exits() { kids.clone() } else { Vec::new() };
@@ -363,7 +362,7 @@ impl<'a> Builder<'a> {
         self.stack.clear();
         if let Some(opc) = self.g.osr {
             let opc = opc as usize;
-            self.spec = overture_base::options().ssa_spec && !self.deny.contains(&(opc as u32));
+            self.spec = overture_base::options().ssa_spec && !self.denied(opc as u32);
             if opc >= n || !plan.leaders[opc] || plan.depth[opc] < 0 || plan.try_at.get(opc).copied().flatten().is_some() {
                 return unsupported("osr pc");
             }
@@ -376,7 +375,7 @@ impl<'a> Builder<'a> {
                 self.push(v);
             }
             if let Some(da) = plan.entry_da.get(&opc).cloned() {
-                let ints = overture_base::options().ssa_int && !self.deny.contains(&(opc as u32 | INT_DENY));
+                let ints = overture_base::options().ssa_int && !self.exits.has_exit_site_at(opc as u32, ExitKind::Overflow);
                 for l in 0..self.nl {
                     if self.spec_local(l) && self.live_at(opc, l) && da.get(l / 64).is_some_and(|w| w >> (l % 64) & 1 == 1) {
                         let v = self.locals[l];
@@ -420,7 +419,7 @@ impl<'a> Builder<'a> {
     fn drain(&mut self) -> R<()> {
         let plan = self.plan;
         let n = self.code.ops.len();
-        let mut done = std::collections::HashSet::new();
+        let mut done = overture_air::fx::HashSet::default();
         while let Some(s) = self.pending.pop() {
             if !done.insert(s) {
                 continue;
@@ -542,10 +541,13 @@ impl<'a> Builder<'a> {
             if site != 0 {
                 let c = self.sites.fb.prop(site as usize);
                 eprintln!(
-                    "snap pc={pc} site={site:#x} shape={:#x} kind={} idx={} inline={}",
-                    c.shape, c.kind, c.idx, self.inline_props
+                    "snap pc={pc} site={site:#x} shape={:#x} kind={} idx={} inline={} poly={:#x} ents={:?}",
+                    c.shape, c.kind, c.idx, self.inline_props, c.poly, self.sites.fb.poly(site as usize)
                 );
             }
+        }
+        if self.polymorphic(site) {
+            return false;
         }
         let Some(s) = snap(&self.sites.fb, site) else { return false };
         if s.kind != overture_engine::fast_ic::KIND_OWN_READ && s.kind != overture_engine::fast_ic::KIND_PROTO_READ {
@@ -575,6 +577,9 @@ impl<'a> Builder<'a> {
         if !self.inline_props || self.g.length_idx == Some(idx) {
             return false;
         }
+        if self.polymorphic(site) {
+            return false;
+        }
         let Some(s) = snap(&self.sites.fb, site) else { return false };
         if s.kind != overture_engine::fast_ic::KIND_OWN_WRITE {
             return false;
@@ -600,9 +605,44 @@ impl<'a> Builder<'a> {
         true
     }
 
+    fn math_intrinsic(&self, argc: u32) -> Option<(i64, u64)> {
+        if !overture_base::options().opt_tni || !(argc == 1 || argc == 2) {
+            return None;
+        }
+        let f = self.peek(argc as usize + 1).node();
+        let fpc = self.g.nodes[f.idx()].pc as usize;
+        let ops = &self.code.ops;
+        let (Some(Op::GetProp(s)), Some(Op::Dup)) = (ops.get(fpc), fpc.checked_sub(1).and_then(|q| ops.get(q))) else { return None };
+        let Some(Op::GetGlobal(g)) = fpc.checked_sub(2).and_then(|q| ops.get(q)) else { return None };
+        if self.code.strs.get(*g as usize)?.units().as_ref() != "Math".encode_utf16().collect::<Vec<u16>>().as_slice() {
+            return None;
+        }
+        let name = self.code.strs.get(*s as usize)?.units().to_vec();
+        let mut found = None;
+        for id in overture_engine::tni::candidates(&name, argc) {
+            if overture_engine::tni::decl(id).holder != overture_engine::tni::Holder::Math {
+                continue;
+            }
+            if let Some((k, w)) = overture_engine::tni::intrinsic(id) {
+                found = Some((k as i64, w));
+            }
+        }
+        let (id, w) = found?;
+        let ok = if argc == 1 { matches!(id, 1..=5 | 8..=12 | 16 | 17 | 40..=55) } else { matches!(id, 6 | 7 | 13..=15 | 60) };
+        (ok && w != 0).then_some((id, w))
+    }
+
+    fn polymorphic(&self, site: u64) -> bool {
+        site != 0 && crate::ssa::lower::shape_count(self.sites.fb.peek_prop(site as usize), self.sites.fb.poly(site as usize)) > 1
+    }
+
+    fn denied(&self, pc: u32) -> bool {
+        self.exits.has_any_exit_site_at(pc, &[ExitKind::Overflow, ExitKind::InadequateCoverage])
+    }
+
     fn unreached(&self, pc: usize, site: u64) -> bool {
         let o = overture_base::options();
-        if self.g.osr.is_none() || !o.ssa_unreached || o.ssa_exit_limit == 0 || site == 0 || self.deny.contains(&(pc as u32 | REACHED)) {
+        if self.g.osr.is_none() || !o.ssa_unreached || site == 0 || self.exits.has_exit_site_at(pc as u32, ExitKind::InadequateCoverage) {
             return false;
         }
         let c = self.sites.fb.call(site as usize);
@@ -633,7 +673,7 @@ impl<'a> Builder<'a> {
             }
             let vpc = self.g.nodes[vn.idx()].pc;
             if let Kind::GetEnvVar(h, s, false) = self.g.nodes[vn.idx()].kind {
-                if !self.deny.contains(&vpc) {
+                if !self.denied(vpc) {
                     self.g.nodes[vn.idx()].kind = Kind::GetEnvVar(h, s, true);
                     self.g.nodes[vn.idx()].ty = SpecType::NUMBER;
                     let addr = self.g.nodes[vn.idx()].kids[0].node();
@@ -645,7 +685,7 @@ impl<'a> Builder<'a> {
         }
         let int = overture_base::options().ssa_int
             && self.spec
-            && !self.deny.contains(&(pc as u32 | INT_DENY))
+            && !self.exits.has_exit_site_at(pc as u32, ExitKind::Overflow)
             && matches!(self.g.kind(vn), Kind::Arg(_) | Kind::OsrLoad(_));
         let r = Edge::of(self.emit(pc, if int { Kind::CheckInt } else { Kind::CheckNum }, vec![v]));
         for e in self.locals.iter_mut().chain(self.stack.iter_mut()) {
@@ -719,6 +759,25 @@ impl<'a> Builder<'a> {
         })
     }
 
+    fn typeof_is(&mut self, pc: usize, ne: bool) -> bool {
+        if self.stack.len() < 2 {
+            return false;
+        }
+        let (a, b) = (self.peek(1).node(), self.peek(0).node());
+        let pick = |t: NodeId, s: NodeId, g: &Graph| match (g.kind(t), g.kind(s)) {
+            (Kind::Unop(4), Kind::Str(i)) => Some((g.node(t).kids[0], *i)),
+            _ => None,
+        };
+        let Some((x, idx)) = pick(a, b, &self.g).or_else(|| pick(b, a, &self.g)) else { return false };
+        let lit = self.code.strs[idx as usize].units();
+        let names = ["undefined", "number", "string", "boolean", "symbol", "bigint", "object", "function"];
+        let class = names.iter().position(|s| lit.len() == s.len() && lit.iter().zip(s.bytes()).all(|(u, b)| *u == b as u16)).unwrap_or(8) as u8;
+        self.stack.truncate(self.stack.len() - 2);
+        let r = self.emit(pc, Kind::TypeofIs(idx, class, ne), vec![x]);
+        self.push(r);
+        true
+    }
+
     fn cmp_code(op: &Op) -> Option<u8> {
         Some(match op {
             Op::Eq => 0,
@@ -737,7 +796,7 @@ impl<'a> Builder<'a> {
         let code = self.code;
         let plan = self.plan;
         let op = &code.ops[pc];
-        let denied = self.deny.contains(&(pc as u32));
+        let denied = self.denied(pc as u32);
         self.inline_props = self.props_base && !denied;
         self.spec = overture_base::options().ssa_spec && !denied;
         self.force_point(pc, op);
@@ -1002,6 +1061,7 @@ impl<'a> Builder<'a> {
                     self.push(r);
                 }
             }
+            Op::StrictEq | Op::StrictNe if self.typeof_is(pc, matches!(op, Op::StrictNe)) => {}
             Op::Lt | Op::Le | Op::Gt | Op::Ge | Op::Eq | Op::Ne | Op::StrictEq | Op::StrictNe => {
                 let c = Self::cmp_code(op).unwrap();
                 let (a, b) = (self.peek(1), self.peek(0));
@@ -1131,9 +1191,12 @@ impl<'a> Builder<'a> {
                     }
                 }
                 if self.inline_props {
-                    if let Some(id) = crate::ssa::lower::intr_known(&self.sites.fb, *argc, site) {
-                        let nobj = self.sites.fb.call(site as usize).nobj as u64;
-                        if nobj != 0 {
+                    let known = crate::ssa::lower::intr_known(&self.sites.fb, *argc, site)
+                        .map(|id| (id, self.sites.fb.call(site as usize).nobj as u64))
+                        .filter(|(_, n)| *n != 0)
+                        .or_else(|| self.math_intrinsic(*argc));
+                    if let Some((id, nobj)) = known {
+                        {
                             let f = self.peek(*argc as usize + 1);
                             self.emit(pc, Kind::CheckCallee(nobj), vec![f]);
                             let mut xs = Vec::new();
@@ -1238,6 +1301,23 @@ impl<'a> Builder<'a> {
                 let ft = self.target(*t as usize)?;
                 let tt = self.target(pc + 1)?;
                 self.finish(Term::Branch { cond: Edge::of(c), t: tt, f: ft });
+                return Ok(true);
+            }
+            Op::ForInStart => {
+                let kids = self.popn(1)?;
+                let it = self.emit(pc, Kind::ForInStart, kids);
+                self.push(it);
+            }
+            Op::ForInNext(t) => {
+                let kids = self.popn(1)?;
+                let it = kids[0];
+                let st = self.emit(pc, Kind::ForInNext, kids);
+                let ft = self.target(*t as usize)?;
+                self.push(it.node());
+                let key = self.g.add_node(self.cur, Kind::Proj(0), vec![Edge::of(st)], pc as u32);
+                self.push(key);
+                let tt = self.target(pc + 1)?;
+                self.finish(Term::Branch { cond: Edge::of(st), t: tt, f: ft });
                 return Ok(true);
             }
             Op::HofElem(t) => {

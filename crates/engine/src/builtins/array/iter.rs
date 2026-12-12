@@ -325,8 +325,8 @@ pub fn init(vm: &mut Vm, proto: &Obj) {
             }
         }
     }
-    vm.def_fn(proto, "keys", 0, |vm, this, _, _| create(vm, this, Kind::Keys));
-    vm.def_fn(proto, "entries", 0, |vm, this, _, _| create(vm, this, Kind::Entries));
+    gate!("Array_prototype__keys", vm, proto, vm.def_fn(proto, "keys", 0, |vm, this, _, _| create(vm, this, Kind::Keys)));
+    gate!("Array_prototype__entries", vm, proto, vm.def_fn(proto, "entries", 0, |vm, this, _, _| create(vm, this, Kind::Entries)));
     let values = vm.native_fn("values", 0, |vm, this, _, _| create(vm, this, Kind::Values));
     ARRAY_VALUES.with(|c| c.set(Some(values)));
     proto.set_raw("values", Value::Obj(values.clone()), HIDDEN);

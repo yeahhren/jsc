@@ -171,8 +171,8 @@ pub fn init(vm: &mut Vm) {
         Ok(Value::Obj(Obj::new(Some(proto), Class::Host(Box::new(ShadowRealmData { realm })))))
     });
     link_constructor(vm, "ShadowRealm", "ShadowRealm.prototype", &ctor, &proto);
-    vm.def_fn(&proto, "evaluate", 1, |vm, this, args, _| evaluate(vm, this, args));
-    vm.def_fn(&proto, "importValue", 2, |vm, this, args, _| import_value(vm, this, args));
+    gate!("ShadowRealm_prototype__evaluate", vm, proto, vm.def_fn(&proto, "evaluate", 1, |vm, this, args, _| evaluate(vm, this, args)));
+    gate!("ShadowRealm_prototype__importValue", vm, proto, vm.def_fn(&proto, "importValue", 2, |vm, this, args, _| import_value(vm, this, args)));
     let key = PropKey::Sym(vm.sym.to_string_tag.clone());
     proto.borrow_mut().props.insert(key, Prop::data(Value::str("ShadowRealm"), CONFIGURABLE));
 }

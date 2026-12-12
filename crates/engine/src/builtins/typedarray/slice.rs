@@ -150,7 +150,7 @@ fn subarray(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
 }
 
 pub fn init(vm: &mut Vm, proto: &Obj) {
-    vm.def_fn(proto, "set", 1, |vm, this, args, _| set(vm, this, args));
-    vm.def_fn(proto, "slice", 2, |vm, this, args, _| slice(vm, this, args));
-    vm.def_fn(proto, "subarray", 2, |vm, this, args, _| subarray(vm, this, args));
+    gate!("TypedArray_prototype__set", vm, proto, vm.def_fn(proto, "set", 1, |vm, this, args, _| set(vm, this, args)));
+    gate!("TypedArray_prototype__slice", vm, proto, vm.def_fn(proto, "slice", 2, |vm, this, args, _| slice(vm, this, args)));
+    gate!("TypedArray_prototype__subarray", vm, proto, vm.def_fn(proto, "subarray", 2, |vm, this, args, _| subarray(vm, this, args)));
 }

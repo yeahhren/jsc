@@ -24,20 +24,87 @@ use crate::vm::{ErrorKind, Vm};
 pub type Native = fn(&mut Vm, &Value, &[Value], Option<&Obj>) -> JsResult<Value>;
 
 pub fn make(vm: &mut Vm, name: &str) -> Option<Obj> {
-    if let Some((f, len, short)) = plain(name) {
+    if let Some((f, len, short)) = util(name) {
         return Some(vm.native_fn(short, len, f));
     }
-    buffer::make(vm, name).or_else(|| url::make(vm, name)).or_else(|| text::make(vm, name)).or_else(|| events::make(vm, name))
+    let (prefix, _) = name.split_once('.')?;
+    let a = crate::strip::find(crate::strip::key_hash(&format!("sn__{}", crate::strip::mangle(prefix))))?;
+    let f: fn(&mut Vm, &str) -> Option<Obj> = unsafe { std::mem::transmute::<usize, fn(&mut Vm, &str) -> Option<Obj>>(a) };
+    f(vm, name)
 }
 
-fn plain(name: &str) -> Option<(Native, u32, &'static str)> {
+fn util(name: &str) -> Option<(Native, u32, &'static str)> {
     match name {
-        "util.format" => return Some((crate::builtins::util_format, 0, "format")),
-        "util.inspectPrim" => return Some((crate::builtins::util_inspect_prim, 1, "inspect")),
-        "util.inspectHidden" => return Some((crate::builtins::util_inspect_hidden, 4, "inspect")),
-        _ => {}
+        "util.format" => Some((crate::builtins::util_format, 0, "format")),
+        "util.inspectPrim" => Some((crate::builtins::util_inspect_prim, 1, "inspect")),
+        "util.inspectHidden" => Some((crate::builtins::util_inspect_hidden, 4, "inspect")),
+        _ => None,
     }
-    buffer::plain(name).or_else(|| text::plain(name)).or_else(|| events::plain(name)).or_else(|| qs::plain(name)).or_else(|| url::plain(name)).or_else(|| deep::plain(name)).or_else(|| crypto::plain(name)).or_else(|| als::plain(name)).or_else(|| path::plain(name)).or_else(|| types::plain(name)).or_else(|| http::plain(name)).or_else(|| clone::plain(name))
+}
+
+#[export_name = "ov_bi_sn__als"]
+fn sn_als(vm: &mut Vm, name: &str) -> Option<Obj> {
+    als::plain(name).map(|(f, len, short)| vm.native_fn(short, len, f))
+}
+
+#[export_name = "ov_bi_sn__buffer"]
+fn sn_buffer(vm: &mut Vm, name: &str) -> Option<Obj> {
+    buffer::plain(name).map(|(f, len, short)| vm.native_fn(short, len, f)).or_else(|| buffer::make(vm, name))
+}
+
+#[export_name = "ov_bi_sn__web"]
+fn sn_web(vm: &mut Vm, name: &str) -> Option<Obj> {
+    clone::plain(name).map(|(f, len, short)| vm.native_fn(short, len, f))
+}
+
+#[export_name = "ov_bi_sn__crypto"]
+fn sn_crypto(vm: &mut Vm, name: &str) -> Option<Obj> {
+    crypto::plain(name).map(|(f, len, short)| vm.native_fn(short, len, f))
+}
+
+#[export_name = "ov_bi_sn__deep"]
+fn sn_deep(vm: &mut Vm, name: &str) -> Option<Obj> {
+    deep::plain(name).map(|(f, len, short)| vm.native_fn(short, len, f))
+}
+
+#[export_name = "ov_bi_sn__events"]
+fn sn_events(vm: &mut Vm, name: &str) -> Option<Obj> {
+    events::plain(name).map(|(f, len, short)| vm.native_fn(short, len, f)).or_else(|| events::make(vm, name))
+}
+
+#[export_name = "ov_bi_sn__http"]
+fn sn_http(vm: &mut Vm, name: &str) -> Option<Obj> {
+    http::plain(name).map(|(f, len, short)| vm.native_fn(short, len, f))
+}
+
+#[export_name = "ov_bi_sn__net"]
+fn sn_net(vm: &mut Vm, name: &str) -> Option<Obj> {
+    http::plain(name).map(|(f, len, short)| vm.native_fn(short, len, f))
+}
+
+#[export_name = "ov_bi_sn__path"]
+fn sn_path(vm: &mut Vm, name: &str) -> Option<Obj> {
+    path::plain(name).map(|(f, len, short)| vm.native_fn(short, len, f))
+}
+
+#[export_name = "ov_bi_sn__qs"]
+fn sn_qs(vm: &mut Vm, name: &str) -> Option<Obj> {
+    qs::plain(name).map(|(f, len, short)| vm.native_fn(short, len, f))
+}
+
+#[export_name = "ov_bi_sn__text"]
+fn sn_text(vm: &mut Vm, name: &str) -> Option<Obj> {
+    text::plain(name).map(|(f, len, short)| vm.native_fn(short, len, f)).or_else(|| text::make(vm, name))
+}
+
+#[export_name = "ov_bi_sn__types"]
+fn sn_types(vm: &mut Vm, name: &str) -> Option<Obj> {
+    types::plain(name).map(|(f, len, short)| vm.native_fn(short, len, f))
+}
+
+#[export_name = "ov_bi_sn__url"]
+fn sn_url(vm: &mut Vm, name: &str) -> Option<Obj> {
+    url::plain(name).map(|(f, len, short)| vm.native_fn(short, len, f)).or_else(|| url::make(vm, name))
 }
 
 pub fn view_bytes<'a>(v: &ViewData) -> Option<&'a mut [u8]> {

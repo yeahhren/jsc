@@ -65,6 +65,7 @@ impl EnvVars {
         self.ptr = v.as_mut_ptr();
         self.cap = v.capacity() as u32;
         self.spilled = 1;
+        unsafe { crate::gc::mm::note_env_vars(self as *const EnvVars as usize) };
     }
 
     fn from_vec(v: Vec<Value>) -> EnvVars {
@@ -147,6 +148,13 @@ impl Env {
     #[inline(always)]
     unsafe fn finish(payload: *mut u8, vars: EnvVars, layout: Rc<ScopeLayout>, kind: EnvKind, parent: Option<Env>) -> Env {
         (payload as *mut RefCell<EnvData>).write(RefCell::new(EnvData { vars, layout, kind, parent }));
+        let d = (*(payload as *const RefCell<EnvData>)).as_ptr();
+        if crate::gc::mm::ENV_VARS_OFF == 0 {
+            crate::gc::mm::ENV_VARS_OFF = std::ptr::addr_of!((*d).vars) as usize - payload as usize;
+        }
+        if (*d).vars.is_spilled() {
+            crate::gc::mm::own(payload as usize);
+        }
         Env(NonZeroU64::new_unchecked(handle::word_of(T_ENV, payload as usize)))
     }
 

@@ -38,6 +38,17 @@ extern "C" {
     static ov_stackmap_count: u64;
     static ov_feature_table: usize;
     static ov_feature_count: u64;
+    static ov_bi_table: overture_engine::strip::Entry;
+    static ov_bi_count: u64;
+    static ov_bi_removed: u8;
+    static ov_bi_removed_len: u64;
+}
+
+fn install_builtins() {
+    unsafe {
+        overture_engine::strip::install(std::slice::from_raw_parts(&ov_bi_table as *const overture_engine::strip::Entry, ov_bi_count as usize));
+        overture_engine::strip::install_removed(std::slice::from_raw_parts(&ov_bi_removed as *const u8, ov_bi_removed_len as usize));
+    }
 }
 
 fn activate_features() {
@@ -74,7 +85,7 @@ fn register_stackmap(code: &std::rc::Rc<overture_engine::bytecode::FuncCode>) {
         return;
     }
     let base = unsafe { &ov_stackmap as *const u8 };
-    let rows = unsafe { &ov_stackmap_tab as *const u8 as *const overture_engine::stackmap::Row };
+    let rows = unsafe { &ov_stackmap_tab as *const u8 };
     for k in 0..n {
         unsafe {
             let e = base.add(k * 24);
@@ -84,7 +95,7 @@ fn register_stackmap(code: &std::rc::Rc<overture_engine::bytecode::FuncCode>) {
             let off = *(e.add(16) as *const u32) as usize;
             let len = *(e.add(20) as *const u32) as usize;
             if let Some(c) = all.get(fidx) {
-                let table = overture_engine::stackmap::Table::Static(std::slice::from_raw_parts(rows.add(off), len));
+                let table = overture_engine::stackmap::Table::Packed(std::slice::from_raw_parts(rows.add(off), len));
                 overture_engine::stackmap::register(addr, size, std::rc::Rc::as_ptr(c), false, table);
             }
         }
@@ -139,7 +150,10 @@ fn install_prelude() {
 
 fn run() -> i32 {
     init_options();
+    #[cfg(windows)]
+    let sampler = prof::start();
     activate_features();
+    install_builtins();
     overture_engine::gc::init_engine_thread();
     if !layout_matches() {
         eprintln!("runtime layout does not match the compiled image");
@@ -162,8 +176,6 @@ fn run() -> i32 {
     }
     register_stackmap(&code);
     install_prelude();
-    #[cfg(windows)]
-    let sampler = prof::start();
     let mut vm = Vm::new();
     vm.set_stack_budget(64 << 20);
     unsafe {
@@ -186,7 +198,9 @@ fn run() -> i32 {
         }
     };
     overture_engine::tier::shutdown();
-    rc
+    overture_engine::host::ops::flush_stdio();
+    std::mem::forget(vm);
+    std::process::exit(rc)
 }
 
 #[no_mangle]

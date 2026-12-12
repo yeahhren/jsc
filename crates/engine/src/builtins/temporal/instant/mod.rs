@@ -14,7 +14,6 @@ use crate::value::{JsResult, Value};
 use crate::vm::Vm;
 use num_bigint::BigInt;
 use num_traits::ToPrimitive;
-use std::rc::Rc;
 
 pub fn bigint_to_epoch(vm: &mut Vm, b: &BigInt) -> JsResult<i128> {
     match b.to_i128() {
@@ -24,7 +23,7 @@ pub fn bigint_to_epoch(vm: &mut Vm, b: &BigInt) -> JsResult<i128> {
 }
 
 pub fn epoch_to_value(ns: i128) -> Value {
-    Value::BigInt(Rc::new(BigInt::from(ns)))
+    Value::BigInt(crate::bigint::BigRef::new(BigInt::from(ns)))
 }
 
 pub fn new_instant(vm: &mut Vm, ns: i128) -> JsResult<Value> {

@@ -96,7 +96,7 @@ pub enum Trap {
 }
 
 impl Trap {
-    pub(crate) fn from_code(code: u32, host: Option<String>) -> Trap {
+    pub fn from_code(code: u32, host: Option<String>) -> Trap {
         match code {
             TRAP_UNREACHABLE => Trap::Unreachable,
             TRAP_MEMORY_OOB => Trap::MemoryOutOfBounds,
@@ -112,16 +112,16 @@ impl Trap {
     }
 }
 
-pub(crate) const TRAP_UNREACHABLE: u32 = 1;
-pub(crate) const TRAP_MEMORY_OOB: u32 = 2;
-pub(crate) const TRAP_DIV_ZERO: u32 = 3;
-pub(crate) const TRAP_INT_OVERFLOW: u32 = 4;
-pub(crate) const TRAP_BAD_CONVERSION: u32 = 5;
-pub(crate) const TRAP_CALL_NULL: u32 = 6;
-pub(crate) const TRAP_CALL_MISMATCH: u32 = 7;
-pub(crate) const TRAP_TABLE_OOB: u32 = 8;
-pub(crate) const TRAP_STACK_OVERFLOW: u32 = 9;
-pub(crate) const TRAP_HOST: u32 = 10;
+pub const TRAP_UNREACHABLE: u32 = 1;
+pub const TRAP_MEMORY_OOB: u32 = 2;
+pub const TRAP_DIV_ZERO: u32 = 3;
+pub const TRAP_INT_OVERFLOW: u32 = 4;
+pub const TRAP_BAD_CONVERSION: u32 = 5;
+pub const TRAP_CALL_NULL: u32 = 6;
+pub const TRAP_CALL_MISMATCH: u32 = 7;
+pub const TRAP_TABLE_OOB: u32 = 8;
+pub const TRAP_STACK_OVERFLOW: u32 = 9;
+pub const TRAP_HOST: u32 = 10;
 
 impl fmt::Display for Trap {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

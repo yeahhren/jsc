@@ -11,12 +11,6 @@ overture-base = { path = "../base" }
 overture-bundler = { path = "../bundler" }
 anyhow = "1.0.105"
 cc = "1.13.0"
-cranelift-codegen = "0.138.1"
-cranelift-frontend = "0.138.1"
-cranelift-jit = "0.138.1"
-cranelift-module = "0.138.1"
-cranelift-native = "0.138.1"
-cranelift-object = "0.138.1"
 overture-engine = { path = "../engine" }
 overture-fast = { path = "../fast" }
 overture-rt = { path = "../rt" }
@@ -29,3 +23,6 @@ oxc_span = "0.161.0"
 oxc_syntax = "0.161.0"
 rayon = "1.12.0"
 target-lexicon = "0.13.6"
+
+[features]
+b3-host = ["overture-fast/b3-host"]

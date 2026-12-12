@@ -1,7 +1,7 @@
 use crate::plan::{self, effect, is_leader_boundary, local_of, target_of, Plan};
 use overture_engine::bytecode::{FuncCode, Op};
 use overture_engine::object::ClosureKind;
-use std::collections::{HashMap, HashSet};
+use overture_air::fx::{HashMap, HashSet};
 use std::rc::Rc;
 
 pub type Ty = u16;
@@ -166,7 +166,7 @@ fn child_index(all: &[Rc<FuncCode>]) -> Vec<Vec<u32>> {
 }
 
 fn scan_decls(all: &[Rc<FuncCode>], kids: &[Vec<u32>]) -> Decls {
-    let mut d = Decls { funcs: HashMap::new(), lex: HashMap::new(), assigned: HashSet::new() };
+    let mut d = Decls { funcs: HashMap::default(), lex: HashMap::default(), assigned: HashSet::default() };
     for c in all {
         for op in &c.ops {
             if let Op::SetGlobal(s) = op {
@@ -177,7 +177,7 @@ fn scan_decls(all: &[Rc<FuncCode>], kids: &[Vec<u32>]) -> Decls {
         }
     }
     let Some(root) = all.first() else { return d };
-    let mut dup: HashSet<String> = HashSet::new();
+    let mut dup: HashSet<String> = HashSet::default();
     let mut seen_user = false;
     for pc in 0..root.ops.len() {
         match &root.ops[pc] {
@@ -280,12 +280,12 @@ struct Classes {
 }
 
 fn no_classes() -> Classes {
-    Classes { classes: HashMap::new(), methods: HashMap::new(), by_name: HashMap::new(), super_names: HashSet::new(), accessors: HashSet::new(), self_leak: HashSet::new() }
+    Classes { classes: HashMap::default(), methods: HashMap::default(), by_name: HashMap::default(), super_names: HashSet::default(), accessors: HashSet::default(), self_leak: HashSet::default() }
 }
 
 fn scan_classes(all: &[Rc<FuncCode>], kids: &[Vec<u32>]) -> Classes {
     let mut out = no_classes();
-    let mut written: HashSet<String> = HashSet::new();
+    let mut written: HashSet<String> = HashSet::default();
     for c in all {
         for op in &c.ops {
             match op {
@@ -321,8 +321,8 @@ fn scan_classes(all: &[Rc<FuncCode>], kids: &[Vec<u32>]) -> Classes {
             let cc = &all[ctor as usize];
             let mut ok = cc.ops.iter().enumerate().all(|(q, o)| !matches!(o, Op::Return) || (q > 0 && matches!(cc.ops[q - 1], Op::Undefined)));
             let body = plan.depth[pc] + 2;
-            let mut ms: HashMap<String, u32> = HashMap::new();
-            let mut drop: HashSet<String> = HashSet::new();
+            let mut ms: HashMap<String, u32> = HashMap::default();
+            let mut drop: HashSet<String> = HashSet::default();
             let mut acc = false;
             let mut end = None;
             for j in pc + 1..c.ops.len() {
@@ -719,7 +719,7 @@ impl<'a> An<'a> {
                 _ => self.unbind_this(f),
             }
         }
-        let mut scope_locals: HashMap<usize, Vec<usize>> = HashMap::new();
+        let mut scope_locals: HashMap<usize, Vec<usize>> = HashMap::default();
         for (i, l) in plan.locals.iter().enumerate() {
             if l.sid != crate::plan::FN_SID {
                 scope_locals.entry(l.sid).or_default().push(i);
@@ -1194,6 +1194,20 @@ impl<'a> An<'a> {
                 self.merge(entry, work, *t as usize, s2, plan);
             }
             Op::CopyScope => {}
+            Op::DefineMethodElem(_) | Op::AddField(_) | Op::DefinePrivateMethod(_) | Op::DefineStaticField(_) => {
+                if st.stk.len() < 4 {
+                    return false;
+                }
+                for _ in 0..2 {
+                    let v = pop(st);
+                    self.consume(v);
+                }
+            }
+            Op::SetHome(d) => {
+                if st.stk.len() < *d as usize + 1 {
+                    return false;
+                }
+            }
             Op::Gosub(_) | Op::Ret | Op::StashRet | Op::UnstashRet | Op::Yield | Op::Await | Op::GeneratorStart | Op::YieldDelegate | Op::BindThis(..) => return false,
             _ => {
                 let Some((pops, pushes)) = effect(op) else { return false };
@@ -1255,7 +1269,7 @@ fn run_analysis(all: &[Rc<FuncCode>], aot: bool, enabled: bool, spec: bool) -> F
     let closed = world.sealed && world.static_code;
     let kids = child_index(all);
     let decls = scan_decls(all, &kids);
-    let mut const_funcs: HashMap<String, u32> = HashMap::new();
+    let mut const_funcs: HashMap<String, u32> = HashMap::default();
     if closed {
         for (name, f) in &decls.funcs {
             if !decls.assigned.contains(name) && is_plain_fn(&all[*f as usize]) {
@@ -1274,23 +1288,23 @@ fn run_analysis(all: &[Rc<FuncCode>], aot: bool, enabled: bool, spec: bool) -> F
         const_funcs,
         globals: decls.lex.keys().map(|k| (k.clone(), BOT)).collect(),
         lex_mut: decls.lex.iter().map(|(k, m)| (k.clone(), *m && (!closed || decls.assigned.contains(k)))).collect(),
-        gid: HashMap::new(),
+        gid: HashMap::default(),
         esc: vec![false; n],
         arg_in: all.iter().map(|c| vec![BOT; c.param_count as usize]).collect(),
         ret: vec![Av::default(); n],
         bail: vec![false; n],
         out: vec![FnFacts::default(); n],
         changed: false,
-        callee_seen: vec![HashMap::new(); n],
+        callee_seen: vec![HashMap::default(); n],
         classes: cls.classes,
         methods: cls.methods,
         by_name: cls.by_name,
         cls_off: false,
         this_in: vec![Av::default(); n],
         accessors: cls.accessors,
-        inst_leak: HashSet::new(),
+        inst_leak: HashSet::default(),
         cls_leak: self_leak,
-        dyn_cls: HashSet::new(),
+        dyn_cls: HashSet::default(),
     };
     an.esc[0] = true;
     for (i, c) in all.iter().enumerate() {
@@ -1448,7 +1462,15 @@ impl Facts {
 
     pub fn encode(&self) -> Vec<u8> {
         let mut v = Vec::new();
-        let put = |v: &mut Vec<u8>, x: u32| v.extend_from_slice(&x.to_le_bytes());
+        let put = |v: &mut Vec<u8>, mut x: u32| loop {
+            let b = (x & 0x7f) as u8;
+            x >>= 7;
+            if x == 0 {
+                v.push(b);
+                break;
+            }
+            v.push(b | 0x80);
+        };
         put(&mut v, 0x4F56_4654);
         put(&mut v, self.closed as u32 | (self.sealed as u32) << 1 | (self.static_code as u32) << 2);
         put(&mut v, self.funcs.len() as u32);
@@ -1481,9 +1503,17 @@ impl Facts {
     pub fn decode(b: &[u8]) -> Option<Facts> {
         let mut p = 0usize;
         let mut get = || -> Option<u32> {
-            let x = u32::from_le_bytes(b.get(p..p + 4)?.try_into().ok()?);
-            p += 4;
-            Some(x)
+            let mut x = 0u32;
+            let mut sh = 0;
+            loop {
+                let c = *b.get(p)?;
+                p += 1;
+                x |= ((c & 0x7f) as u32).checked_shl(sh)?;
+                if c & 0x80 == 0 {
+                    return Some(x);
+                }
+                sh += 7;
+            }
         };
         if get()? != 0x4F56_4654 {
             return None;

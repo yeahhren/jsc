@@ -10,7 +10,7 @@ use crate::vm::Vm;
 
 struct State {
     replacer: Option<Value>,
-    allowed: Option<Vec<PropKey>>,
+    allowed: Option<crate::gc::root::Rooted<Vec<PropKey>>>,
     gap: Vec<u16>,
     indent: Vec<u16>,
     stack: crate::gc::root::Rooted<Vec<Obj>>,
@@ -234,7 +234,7 @@ fn close(st: &mut State, any: bool, stepback: usize, close: u16) {
 
 const NO_SLOT: usize = usize::MAX;
 
-type Keys = (Vec<(PropKey, usize)>, Option<&'static Shape>);
+type Keys = (crate::gc::root::Rooted<Vec<(PropKey, usize)>>, Option<&'static Shape>);
 
 fn own_enumerable_keys(vm: &mut Vm, o: &Obj) -> JsResult<Keys> {
     if plain(o) {
@@ -258,11 +258,11 @@ fn own_enumerable_keys(vm: &mut Vm, o: &Obj) -> JsResult<Keys> {
                 }
             }
             if ok {
-                return Ok((keys, shape));
+                return Ok((crate::gc::root::Rooted::new(keys), shape));
             }
         }
     }
-    let mut keys = Vec::new();
+    let mut keys = crate::gc::root::Rooted::new(Vec::new());
     for k in vm.own_keys(o)? {
         if !k.is_symbol() && vm.get_own_property(o, &k)?.is_some_and(|p| p.enumerable()) {
             keys.push((k, NO_SLOT));
@@ -289,7 +289,7 @@ fn read_slot(o: &Obj, shape: &Option<&'static Shape>, slot: usize) -> Option<Val
 fn serialize_object(vm: &mut Vm, st: &mut State, o: &Obj) -> JsResult<()> {
     let stepback = enter(vm, st, o)?;
     let (keys, shape) = match &st.allowed {
-        Some(list) => (list.iter().map(|k| (k.clone(), NO_SLOT)).collect(), None),
+        Some(list) => (crate::gc::root::Rooted::new(list.iter().map(|k| (k.clone(), NO_SLOT)).collect()), None),
         None => own_enumerable_keys(vm, o)?,
     };
     st.out.push(0x7B);
@@ -341,10 +341,10 @@ fn serialize_array(vm: &mut Vm, st: &mut State, o: &Obj) -> JsResult<()> {
     Ok(())
 }
 
-fn build_allowed(vm: &mut Vm, list: &Obj) -> JsResult<Vec<PropKey>> {
+fn build_allowed(vm: &mut Vm, list: &Obj) -> JsResult<crate::gc::root::Rooted<Vec<PropKey>>> {
     let len_v = vm.get_str(list, "length")?;
     let len = vm.to_length(&len_v)? as u32;
-    let mut keys: Vec<PropKey> = Vec::new();
+    let mut keys = crate::gc::root::Rooted::new(Vec::<PropKey>::new());
     for i in 0..len {
         let v = vm.get(list, &PropKey::Index(i))?;
         let item = match (&v).view() {

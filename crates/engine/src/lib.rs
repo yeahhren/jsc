@@ -1,3 +1,24 @@
+macro_rules! gate {
+    ($key:literal, $vm:ident, $t:ident, $body:expr) => {{
+        #[export_name = concat!("ov_bi_", $key)]
+        fn __gate($vm: &mut $crate::vm::Vm, $t: &$crate::object::Obj) {
+            let _ = $t;
+            $body;
+        }
+        $crate::strip::run($vm, &$t, const { $crate::strip::key_hash($key) });
+    }};
+}
+
+macro_rules! gate_op {
+    ($key:literal, $f:expr) => {{
+        #[export_name = concat!("ov_bi_", $key)]
+        fn __gate() -> usize {
+            $f as usize
+        }
+    }};
+}
+
+pub mod strip;
 pub mod aot;
 pub mod image;
 pub mod arith;
@@ -15,7 +36,9 @@ pub mod coro;
 pub mod delegate;
 pub mod direct_eval;
 pub mod dispose;
+pub mod datacell;
 pub mod elems;
+pub mod enumerator;
 pub mod env;
 pub mod exec;
 #[cfg(windows)]

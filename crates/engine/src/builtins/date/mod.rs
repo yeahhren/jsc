@@ -98,15 +98,15 @@ fn locale_method(vm: &mut Vm, proto: &Obj, name: &str, style: DateStyle) {
 }
 
 fn init_statics(vm: &mut Vm, ctor: &Obj) {
-    vm.def_fn(ctor, "now", 0, |_, _, _, _| Ok(Value::Num(now())));
-    vm.def_fn(ctor, "parse", 1, |vm, _, args, _| {
+    gate!("Date__now", vm, ctor, vm.def_fn(ctor, "now", 0, |_, _, _, _| Ok(Value::Num(now()))));
+    gate!("Date__parse", vm, ctor, vm.def_fn(ctor, "parse", 1, |vm, _, args, _| {
         let s = vm.to_string(&arg(args, 0))?;
         Ok(Value::Num(parse::parse(&s.to_rust())))
-    });
-    vm.def_fn(ctor, "UTC", 7, |vm, _, args, _| {
+    }));
+    gate!("Date__UTC", vm, ctor, vm.def_fn(ctor, "UTC", 7, |vm, _, args, _| {
         let t = from_components(vm, args)?;
         Ok(Value::Num(time_clip(t)))
-    });
+    }));
 }
 
 fn init_formatting(vm: &mut Vm, proto: &Obj) {
@@ -119,21 +119,21 @@ fn init_formatting(vm: &mut Vm, proto: &Obj) {
     text_method(vm, proto, "toUTCString", format::to_utc_string);
     let utc = vm.get_str(proto, "toUTCString").unwrap_or(Value::Undefined);
     proto.set_raw("toGMTString", utc, crate::property::HIDDEN);
-    vm.def_fn(proto, "toISOString", 0, |vm, this, _, _| {
+    gate!("Date_prototype__toISOString", vm, proto, vm.def_fn(proto, "toISOString", 0, |vm, this, _, _| {
         let (_, t) = this_time(vm, this)?;
         if t.is_nan() {
             return vm.range_error("Invalid time value");
         }
         Ok(Value::str(&format::iso(t)))
-    });
-    vm.def_fn(proto, "toJSON", 1, |vm, this, _, _| {
+    }));
+    gate!("Date_prototype__toJSON", vm, proto, vm.def_fn(proto, "toJSON", 1, |vm, this, _, _| {
         let o = vm.to_object(this)?;
         let tv = vm.to_primitive(&Value::Obj(o.clone()), Hint::Number)?;
         if matches!(tv.view(), View::Num(n) if !n.is_finite()) {
             return Ok(Value::Null);
         }
         vm.invoke(&Value::Obj(o), "toISOString", &[])
-    });
+    }));
     let to_prim = vm.native_fn("[Symbol.toPrimitive]", 1, |vm, this, args, _| {
         let View::Obj(o) = this.view() else {
             return vm.type_error("Date.prototype[Symbol.toPrimitive] called on non-object");

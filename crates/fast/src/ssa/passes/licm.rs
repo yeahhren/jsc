@@ -1,5 +1,5 @@
 use crate::ssa::ir::*;
-use std::collections::HashSet;
+use overture_air::fx::HashSet;
 
 fn dominates(idom: &[Option<BlockId>], a: BlockId, mut b: BlockId) -> bool {
     loop {
@@ -48,7 +48,7 @@ pub fn run(g: &mut Graph) {
         let jargs = t.args.clone();
         let Some(&hs) = g.entry_states.get(&h) else { continue };
         let hparams = g.blocks[h.idx()].params.clone();
-        let mut body: HashSet<BlockId> = HashSet::new();
+        let mut body: HashSet<BlockId> = HashSet::default();
         body.insert(h);
         let mut work = latches.clone();
         while let Some(b) = work.pop() {

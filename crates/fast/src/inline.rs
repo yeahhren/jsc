@@ -3,7 +3,7 @@ use overture_engine::bytecode::{FuncCode, InlRow, Op, ScopeLayout};
 use overture_engine::object::ClosureKind;
 use overture_engine::string::JsStr;
 use std::cell::Cell;
-use std::collections::{HashMap, HashSet};
+use overture_air::fx::{HashMap, HashSet};
 use std::rc::Rc;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -90,7 +90,7 @@ fn name_is(s: &JsStr, n: &str) -> bool {
 
 impl Index {
     pub fn build(all: &[Rc<FuncCode>]) -> Index {
-        let mut ix = Index { globals: HashMap::new(), methods: HashMap::new(), assigned: HashSet::new(), decl: HashMap::new(), prop_written: HashSet::new(), closed: false };
+        let mut ix = Index { globals: HashMap::default(), methods: HashMap::default(), assigned: HashSet::default(), decl: HashMap::default(), prop_written: HashSet::default(), closed: false };
         let mut open = false;
         for c in all.iter() {
             for op in &c.ops {
@@ -121,7 +121,7 @@ impl Index {
                 starts.push(next);
                 next += subtree_size(f);
             }
-            let mut dup: HashSet<Vec<u16>> = HashSet::new();
+            let mut dup: HashSet<Vec<u16>> = HashSet::default();
             for pc in 0..root.ops.len().saturating_sub(1) {
                 if let (Op::Closure(k), Op::DeclareGlobalFunc(s)) = (&root.ops[pc], &root.ops[pc + 1]) {
                     let (Some(n), Some(st)) = (root.strs.get(*s as usize), starts.get(*k as usize)) else { continue };
@@ -336,7 +336,7 @@ fn find_literal(code: &FuncCode, plan: &Plan, end: usize) -> Option<Literal> {
             }
         }
     }
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     for (_, f) in &fields {
         if !seen.insert(code.strs.get(*f as usize)?.units().to_vec()) {
             return None;
@@ -440,6 +440,7 @@ pub(super) fn extend_layout(base: &ScopeLayout, extra: usize) -> Rc<ScopeLayout>
         names.push(JsStr::from("$sr"));
         tdz.push(false);
     }
+    overture_engine::bytecode::perm_strs(&names);
     Rc::new(ScopeLayout { konst: base.konst.clone(), names, tdz, var_scope: base.var_scope })
 }
 
@@ -533,7 +534,7 @@ pub(super) fn copy_code(c: &FuncCode, ops: Vec<Op>, strs: Vec<JsStr>, layouts: V
 pub(super) fn copy_code_inl(c: &FuncCode, mut ops: Vec<Op>, strs: Vec<JsStr>, layouts: Vec<Rc<ScopeLayout>>, fn_layout: Rc<ScopeLayout>, newpc: &[usize], extra: Vec<InlRow>) -> FuncCode {
     elide_jumps(&mut ops);
     let inl = remap_inl(c, newpc, ops.len(), extra);
-    FuncCode {
+    let code = FuncCode {
         name: c.name.clone(),
         ops,
         strs,
@@ -566,7 +567,9 @@ pub(super) fn copy_code_inl(c: &FuncCode, mut ops: Vec<Op>, strs: Vec<JsStr>, la
         ctor_cap: Cell::new(0),
         hot: Cell::new(0),
         selfhost: c.selfhost,
-    }
+    };
+    code.perm_strs();
+    code
 }
 
 enum Rw {
@@ -601,7 +604,7 @@ pub fn expand_round(all: &[Rc<FuncCode>], ix: &Index, idx: usize, definable: &[b
     }
     let n_ops = caller.ops.len();
     let mut sites: Vec<Site> = Vec::new();
-    let mut callee_plans: HashMap<usize, Plan> = HashMap::new();
+    let mut callee_plans: HashMap<usize, Plan> = HashMap::default();
     let slow_arms: HashSet<usize> = caller
         .ops
         .iter()
@@ -611,8 +614,13 @@ pub fn expand_round(all: &[Rc<FuncCode>], ix: &Index, idx: usize, definable: &[b
         })
         .collect();
     let aggressive = lto() == Lto::Aggressive;
+    let o = overture_base::options();
+    let cold_root = idx == 0 && o.r6_cold_top;
     for pc in 0..n_ops {
         if plan.depth[pc] < 0 || slow_arms.contains(&pc) {
+            continue;
+        }
+        if cold_root && matches!(caller.ops[pc], Op::Call(_)) && loop_depth(caller, &plan, pc) == 0 {
             continue;
         }
         let Op::Call(n) = caller.ops[pc] else { continue };
@@ -665,7 +673,7 @@ pub fn expand_round(all: &[Rc<FuncCode>], ix: &Index, idx: usize, definable: &[b
     }
 
     let mut objs: Vec<Obj> = Vec::new();
-    let mut extra: HashMap<usize, usize> = HashMap::new();
+    let mut extra: HashMap<usize, usize> = HashMap::default();
     let base_len = |sid: usize| -> usize {
         if sid == FN_SID {
             caller.fn_layout.names.len()
@@ -676,7 +684,7 @@ pub fn expand_round(all: &[Rc<FuncCode>], ix: &Index, idx: usize, definable: &[b
             }
         }
     };
-    let mut claimed: HashSet<usize> = HashSet::new();
+    let mut claimed: HashSet<usize> = HashSet::default();
     let add_obj = |objs: &mut Vec<Obj>, extra: &mut HashMap<usize, usize>, claimed: &mut HashSet<usize>, local: usize, init_pc: usize, h: u32, names: Vec<JsStr>, direct: Option<Literal>| -> Option<usize> {
         if claimed.contains(&local) {
             return None;
@@ -731,7 +739,7 @@ pub fn expand_round(all: &[Rc<FuncCode>], ix: &Index, idx: usize, definable: &[b
 
     let mut layouts: Vec<Rc<ScopeLayout>> = caller.layouts.clone();
     let mut fn_layout = caller.fn_layout.clone();
-    let mut push_layout: HashMap<usize, u32> = HashMap::new();
+    let mut push_layout: HashMap<usize, u32> = HashMap::default();
     for (sid, n) in &extra {
         if *sid == FN_SID {
             fn_layout = extend_layout(&caller.fn_layout, *n);
@@ -741,7 +749,7 @@ pub fn expand_round(all: &[Rc<FuncCode>], ix: &Index, idx: usize, definable: &[b
         }
     }
 
-    let mut rw: HashMap<usize, Rw> = HashMap::new();
+    let mut rw: HashMap<usize, Rw> = HashMap::default();
     for o in &objs {
         if let Some(lit) = &o.direct {
             rw.insert(lit.q, Rw::Drop);
@@ -763,7 +771,7 @@ pub fn expand_round(all: &[Rc<FuncCode>], ix: &Index, idx: usize, definable: &[b
     let mut newpc: Vec<usize> = vec![0; n_ops + 1];
     let mut caller_jumps: Vec<usize> = Vec::new();
     let mut targets: Vec<usize> = init_targets.to_vec();
-    let mut site_at: HashMap<usize, usize> = HashMap::new();
+    let mut site_at: HashMap<usize, usize> = HashMap::default();
     for (i, s) in sites.iter().enumerate() {
         site_at.insert(s.pc, i);
     }
@@ -945,7 +953,7 @@ pub(super) fn emit_site(
         let rets: Vec<usize> = (0..callee.ops.len()).filter(|k| cp.depth[*k] >= 0 && matches!(callee.ops[*k], Op::Return)).collect();
         find_literal(callee, cp, rets[0]).unwrap()
     });
-    let mut field_of: HashMap<usize, usize> = HashMap::new();
+    let mut field_of: HashMap<usize, usize> = HashMap::default();
     if let Some(l) = &lit {
         for (i, (k, _)) in l.fields.iter().enumerate() {
             field_of.insert(*k, i);
@@ -1148,7 +1156,7 @@ pub fn expand_fb(all: &[Rc<FuncCode>], idx: usize, chosen: &[(usize, usize)], ac
         })
         .collect();
     let mut sites: Vec<Site> = Vec::new();
-    let mut cps: HashMap<usize, Plan> = HashMap::new();
+    let mut cps: HashMap<usize, Plan> = HashMap::default();
     for &(pc, ci) in chosen {
         if sites.len() >= max_sites() || ci == idx || pc >= n_ops || plan.depth[pc] < 0 || guarded.contains(&pc) {
             continue;
@@ -1243,17 +1251,24 @@ pub struct Tree {
 }
 
 pub fn expand_tree(root: &Rc<FuncCode>) -> Tree {
+    expand_tree_cold(root, &[])
+}
+
+pub fn expand_tree_cold(root: &Rc<FuncCode>, cold: &[bool]) -> Tree {
     let all = overture_engine::aot::flatten(root);
+    let is_cold = |i: usize| cold.get(i).copied().unwrap_or(false);
     if !overture_base::options().opt_inline {
         return Tree { root: root.clone(), targets: vec![Vec::new(); all.len()] };
     }
+    let memo = plan::CaptureMemo::enter();
     let definable: Vec<bool> = all.iter().map(|c| super::definable(c)).collect();
     let index = Index::build(&all);
     let prog = super::ea::Prog::build(&all, &definable);
+    drop(memo);
     let use_ea = overture_base::options().opt_escape;
     let mut exps: Vec<Option<Expanded>> = (0..all.len())
         .map(|i| {
-            if !definable[i] {
+            if !definable[i] || is_cold(i) {
                 return None;
             }
             let base = if use_ea { super::ea::run(&prog, i) } else { None };
@@ -1278,7 +1293,7 @@ pub fn expand_tree(root: &Rc<FuncCode>) -> Tree {
             .collect();
         let mut changed = false;
         for i in 0..all.len() {
-            if !definable[i] {
+            if !definable[i] || is_cold(i) {
                 continue;
             }
             let init: Vec<usize> = exps[i].as_ref().map(|e| e.targets.clone()).unwrap_or_default();

@@ -115,6 +115,7 @@ pub enum Kind {
     Truthy,
     IsNullish,
     IsUndef,
+    TypeofIs(u32, u8, bool),
     GuardCode(u64, u64),
     GuardProp(u32),
     GetGlobal { idx: u32, site: u64 },
@@ -142,6 +143,8 @@ pub enum Kind {
     VecLoop(u32),
     HofGuard(u32),
     HofElem,
+    ForInStart,
+    ForInNext,
     PushNum,
     CharCodeAt,
     FromCharCode,
@@ -160,23 +163,19 @@ pub enum Kind {
     CheckNotEmpty,
     ForcePoint,
     Reprofile,
-    Retain,
-    Release,
     Tick,
     ExcValue,
-}
-
-#[derive(Copy, Clone, PartialEq, Eq, Debug)]
-pub enum Own {
-    Borrow,
-    Consume,
-    Structural,
+    MaterializeObject { shape: u64, cap: u32 },
+    MaterializeArray,
+    PhantomObject { shape: u64, cap: u32 },
+    PhantomArray,
+    PhantomClosure(u32),
 }
 
 impl Kind {
     pub fn repr(&self) -> Repr {
         match self {
-            Kind::Truthy | Kind::IsNullish | Kind::IsUndef | Kind::GuardCode(..) | Kind::GuardProp(_) | Kind::VecLoop(_) | Kind::HofGuard(_) | Kind::HofElem => Repr::Bool,
+            Kind::Truthy | Kind::IsNullish | Kind::IsUndef | Kind::TypeofIs(..) | Kind::GuardCode(..) | Kind::GuardProp(_) | Kind::VecLoop(_) | Kind::HofGuard(_) | Kind::HofElem | Kind::ForInNext => Repr::Bool,
             Kind::SetGlobal(_)
             | Kind::InitProp { .. }
             | Kind::ArrayPush
@@ -190,8 +189,6 @@ impl Kind {
             | Kind::CheckCallee(_)
             | Kind::ForcePoint
             | Kind::Reprofile
-            | Kind::Retain
-            | Kind::Release
             | Kind::Tick => Repr::None,
             Kind::Generic { pushes, .. } if *pushes != 1 => Repr::None,
             _ => Repr::Boxed,
@@ -234,6 +231,8 @@ impl Kind {
                 | Kind::GetOuter(..)
                 | Kind::SetOuter(..)
                 | Kind::Generic { .. }
+                | Kind::ForInStart
+                | Kind::ForInNext
                 | Kind::Tick
         )
     }
@@ -267,7 +266,7 @@ impl Kind {
             return e.writes() || e.calls_js() || e.side() || e.allocs();
         }
         self.may_throw() && !matches!(self, Kind::Binop(_) | Kind::Cmp(_) | Kind::Unop(_))
-            || matches!(self, Kind::ArrayPush | Kind::NewObject(_) | Kind::NewArray | Kind::Closure(_) | Kind::VecLoop(_) | Kind::HofElem | Kind::PushNum | Kind::SetEnvVar(..))
+            || matches!(self, Kind::ArrayPush | Kind::NewObject(_) | Kind::NewArray | Kind::Closure(_) | Kind::MaterializeObject { .. } | Kind::MaterializeArray | Kind::VecLoop(_) | Kind::HofElem | Kind::ForInStart | Kind::ForInNext | Kind::PushNum | Kind::SetEnvVar(..))
     }
 
     pub fn pure(&self) -> bool {
@@ -283,47 +282,10 @@ impl Kind {
                 | Kind::Truthy
                 | Kind::IsNullish
                 | Kind::IsUndef
+                | Kind::TypeofIs(..)
+                | Kind::Unop(4)
                 | Kind::Arg(_)
         )
-    }
-
-    pub fn own(&self, i: usize) -> Own {
-        match self {
-            Kind::Binop(_)
-            | Kind::Cmp(_)
-            | Kind::Unop(_)
-            | Kind::SetGlobal(_)
-            | Kind::GetProp { .. }
-            | Kind::HasProp { .. }
-            | Kind::InOp { .. }
-            | Kind::InstOf
-            | Kind::SetProp { .. }
-            | Kind::GetElem
-            | Kind::HofElem
-            | Kind::SetElem => Own::Consume,
-            Kind::Call { .. } | Kind::New(_) | Kind::SetOuter(..) | Kind::Generic { .. } | Kind::VecLoop(_) => Own::Consume,
-            Kind::SetEnvVar(..) => {
-                if i == 2 {
-                    Own::Consume
-                } else {
-                    Own::Borrow
-                }
-            }
-            Kind::InitProp { .. } | Kind::ArrayPush | Kind::PutByOffset { .. } => {
-                if i == 0 {
-                    Own::Borrow
-                } else {
-                    Own::Consume
-                }
-            }
-            Kind::Proj(_) => Own::Structural,
-            Kind::Retain | Kind::Release => Own::Structural,
-            _ => Own::Borrow,
-        }
-    }
-
-    pub fn owned_result(&self) -> bool {
-        !matches!(self, Kind::Arg(_) | Kind::Const(_) | Kind::ExcValue) && self.repr() == Repr::Boxed
     }
 
     pub fn result_type(&self) -> SpecType {
@@ -340,15 +302,19 @@ impl Kind {
                 _ => SpecType::TOP,
             },
             Kind::NumCmp(_) | Kind::Cmp(_) | Kind::Not | Kind::HasProp { .. } | Kind::InOp { .. } | Kind::InstOf => SpecType::BOOL,
-            Kind::NewObject(_) => SpecType::OBJ_ORDINARY,
-            Kind::NewArray => SpecType::ARRAY,
-            Kind::Closure(_) => SpecType::FUNCTION,
+            Kind::NewObject(_) | Kind::MaterializeObject { .. } | Kind::PhantomObject { .. } => SpecType::OBJ_ORDINARY,
+            Kind::NewArray | Kind::MaterializeArray | Kind::PhantomArray => SpecType::ARRAY,
+            Kind::Closure(_) | Kind::PhantomClosure(_) => SpecType::FUNCTION,
             Kind::LoadThis | Kind::CheckShape { .. } | Kind::LoadElemObj => SpecType::OBJECT,
             Kind::Str(_) => SpecType::STRING,
             Kind::Unop(4) => SpecType::STRING,
             Kind::Unop(1) => SpecType::NUMBER,
             _ => SpecType::TOP,
         }
+    }
+
+    pub fn phantom(&self) -> bool {
+        matches!(self, Kind::PhantomObject { .. } | Kind::PhantomArray | Kind::PhantomClosure(_))
     }
 
     pub fn name(&self) -> String {

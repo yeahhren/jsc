@@ -3,6 +3,8 @@ mod global;
 pub mod capture;
 pub mod collect;
 pub mod handle;
+pub mod leaf;
+pub mod mm;
 pub mod root;
 pub mod roots;
 pub mod space;
@@ -16,11 +18,41 @@ static MI: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 thread_local! {
     static MALLOC: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
+    static ENGINE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[inline(always)]
+pub fn on_engine() -> bool {
+    ENGINE.try_with(|e| e.get()).unwrap_or(false)
 }
 
 #[inline(always)]
 fn count(d: isize) {
-    let _ = MALLOC.try_with(|m| m.set(m.get() + d));
+    let _ = MALLOC.try_with(|m| {
+        let v = m.get() + d;
+        m.set(v);
+        if d > 0 {
+            let _ = MALLOC_PEAK.try_with(|p| {
+                if v > p.get() {
+                    p.set(v)
+                }
+            });
+        }
+    });
+}
+
+thread_local! {
+    static MALLOC_PEAK: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
+}
+
+pub fn malloc_peak_reset() -> isize {
+    let cur = MALLOC.try_with(|m| m.get()).unwrap_or(0);
+    let _ = MALLOC_PEAK.try_with(|p| p.set(cur));
+    cur
+}
+
+pub fn malloc_peak() -> isize {
+    MALLOC_PEAK.try_with(|p| p.get()).unwrap_or(0)
 }
 
 extern "C" {
@@ -29,6 +61,18 @@ extern "C" {
 
 pub fn trim_malloc() {
     unsafe { mi_collect(false) }
+}
+
+pub fn release_malloc() {
+    unsafe { mi_collect(true) }
+}
+
+pub fn malloc_bytes_signed() -> isize {
+    MALLOC.try_with(|m| m.get()).unwrap_or(0)
+}
+
+pub fn malloc_adjust(d: isize) {
+    count(d)
 }
 
 pub fn malloc_bytes() -> usize {
@@ -69,6 +113,7 @@ pub fn init_engine_thread() -> bool {
     if OWNED.swap(true, Ordering::AcqRel) {
         return false;
     }
+    ENGINE.with(|e| e.set(true));
     #[cfg(windows)]
     if overture_base::options().crash_trace {
         crate::crash::install();
@@ -80,6 +125,7 @@ pub fn init_engine_thread() -> bool {
 }
 
 pub fn release_engine_thread() {
+    let _ = ENGINE.try_with(|e| e.set(false));
     OWNED.store(false, Ordering::Release);
 }
 

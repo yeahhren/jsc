@@ -1,10 +1,8 @@
-use crate::codegen::{self, IsaOptions};
+use crate::codegen;
 use crate::mir::{self, Inst};
 use crate::{CompileOptions, Timings};
 use anyhow::{anyhow, Result};
-use cranelift_jit::{JITBuilder, JITModule};
-use cranelift_module::default_libcall_names;
-use std::collections::HashMap;
+use overture_fast::fxmap::HashMap;
 use std::hash::{Hash, Hasher};
 use std::time::Instant;
 
@@ -12,14 +10,12 @@ const TABLE_SIZE: usize = 16384;
 const GLOBALS_SIZE: usize = 4096;
 
 pub struct HotSession {
-    isa: codegen::Isa,
     table: &'static mut [u64],
     globals: &'static mut [u64],
     global_slots: HashMap<String, (usize, mir::MTy)>,
     slots: HashMap<String, u32>,
     hashes: HashMap<String, u64>,
     layout_sig: String,
-    modules: Vec<JITModule>,
     opts: CompileOptions,
     pub generation: u32,
 }
@@ -62,26 +58,15 @@ fn func_hash(f: &mir::Func, m: &mir::Module) -> u64 {
 
 impl HotSession {
     pub fn new(opts: CompileOptions) -> Result<Self> {
-        let isa = codegen::make_isa(&IsaOptions {
-            triple: None,
-            opt_speed: opts.optimize,
-            pic: false,
-            verify: opts.verify,
-            native_cpu: true,
-            fast_regalloc: !opts.optimize,
-            frame_pointers: false,
-        })?;
         let table: &'static mut [u64] = unsafe { &mut *overture_engine::gc::pin_slice(vec![0u64; TABLE_SIZE].into_boxed_slice()) };
         let globals: &'static mut [u64] = unsafe { &mut *overture_engine::gc::pin_slice(vec![0u64; GLOBALS_SIZE].into_boxed_slice()) };
         Ok(HotSession {
-            isa,
             table,
             globals,
-            global_slots: HashMap::new(),
-            slots: HashMap::new(),
-            hashes: HashMap::new(),
+            global_slots: HashMap::default(),
+            slots: HashMap::default(),
+            hashes: HashMap::default(),
             layout_sig: String::new(),
-            modules: vec![],
             opts,
             generation: 0,
         })
@@ -139,20 +124,12 @@ impl HotSession {
 
         if !changed.is_empty() {
             let t = Instant::now();
-            let mut jb = JITBuilder::with_isa(self.isa.clone(), default_libcall_names());
-            jb.symbols(overture_rt::symbols());
-            let mut module = JITModule::new(jb);
-            let mut env = codegen::declare_all(&mut module, &m, self.isa.clone(), Some(&changed), true)?;
-            env.abs_globals = Some(abs_globals);
-            env.fn_table = Some((self.table.as_ptr() as usize, slot_of.clone()));
-            codegen::compile_all(&mut module, &env, Some(&changed), self.opts.parallel)?;
-            module.finalize_definitions()?;
-            for fid in &changed {
-                let p = module.get_finalized_function(env.funcs[*fid as usize]);
-                self.table[slot_of[*fid as usize] as usize] = p as u64;
+            let env = codegen::env_jit(&m, abs_globals, (self.table.as_ptr() as usize, slot_of.clone()));
+            for (fid, c) in codegen::compile_all(&env, Some(&changed), self.opts.parallel)? {
+                if let codegen::Compiled::Jit(j) = c {
+                    self.table[slot_of[fid as usize] as usize] = j.start as u64;
+                }
             }
-            drop(env);
-            self.modules.push(module);
             rep.timings.codegen = t.elapsed();
         }
         self.generation += 1;
@@ -212,5 +189,42 @@ impl HotSession {
 
     pub fn shutdown(&self) {
         overture_rt::flush_out();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn num_fn(s: &HotSession, name: &str) -> extern "C" fn(f64) -> f64 {
+        let p = s.entry(name).unwrap_or_else(|| panic!("{name} missing: {:?}", s.slots.keys().collect::<Vec<_>>()));
+        unsafe { std::mem::transmute::<*const u8, extern "C" fn(f64) -> f64>(p) }
+    }
+
+    const V1: &str = "export function sq(x: number): number { let t = 0; for (let i = 0; i < x; i++) { t += i * 2; } return t + x * x; }\nlet r = sq(3);\n";
+    const V2: &str = "export function sq(x: number): number { return x + 1; }\nlet r = sq(3);\n";
+
+    #[test]
+    fn hot_session_compiles_and_reloads_on_b3() {
+        let mut opts = CompileOptions::default();
+        opts.inline = false;
+        let mut s = HotSession::new(opts).unwrap();
+        let rep = s.load(V1, "t.ts").unwrap();
+        assert!(rep.changed.iter().any(|n| n == "sq"), "{:?}", rep.changed);
+        assert_eq!(num_fn(&s, "sq")(4.0), 12.0 + 16.0);
+        let rep = s.load(V2, "t.ts").unwrap();
+        assert_eq!(rep.changed, vec!["sq".to_string()]);
+        assert_eq!(num_fn(&s, "sq")(4.0), 5.0);
+    }
+
+    #[test]
+    fn typed_object_defines_main_and_functions() {
+        let mut opts = CompileOptions::default();
+        opts.inline = false;
+        let fe = crate::frontend(V1, "t.ts", &opts).unwrap();
+        let bytes = crate::compile_object(&fe.module, &opts).unwrap();
+        let has = |n: &str| bytes.windows(n.len()).any(|w| w == n.as_bytes());
+        assert!(has("js_main") && has("rt_init") && has("rt_shutdown"));
+        assert!(fe.module.funcs.iter().enumerate().all(|(i, f)| has(&crate::codegen::func_name(i, f))));
     }
 }

@@ -213,20 +213,20 @@ pub fn init(vm: &mut Vm) {
     });
     link_constructor(vm, "ArrayBuffer", "ArrayBuffer.prototype", &ctor, &proto);
     vm.intr.abuf_proto = Some(proto.clone());
-    vm.def_fn(&ctor, "isView", 1, |_, _, args, _| {
+    gate!("ArrayBuffer__isView", vm, ctor, vm.def_fn(&ctor, "isView", 1, |_, _, args, _| {
         let is_view = match arg(args, 0).view() {
             View::Obj(o) => matches!(o.borrow().class, Class::TypedArray(_) | Class::DataView(_)),
             _ => false,
         };
         Ok(Value::Bool(is_view))
-    });
+    }));
     def_species(vm, &ctor);
     init_getters(vm, &proto);
-    vm.def_fn(&proto, "resize", 1, |vm, this, args, _| resize(vm, this, args));
-    vm.def_fn(&proto, "slice", 2, |vm, this, args, _| slice_buffer(vm, this, args, false));
-    vm.def_fn(&proto, "transfer", 0, |vm, this, args, _| copy_and_detach(vm, this, args, Mode::Preserve));
-    vm.def_fn(&proto, "transferToFixedLength", 0, |vm, this, args, _| copy_and_detach(vm, this, args, Mode::Fixed));
-    vm.def_fn(&proto, "transferToImmutable", 0, |vm, this, args, _| copy_and_detach(vm, this, args, Mode::Immutable));
-    vm.def_fn(&proto, "sliceToImmutable", 2, |vm, this, args, _| slice_to_immutable(vm, this, args));
+    gate!("ArrayBuffer_prototype__resize", vm, proto, vm.def_fn(&proto, "resize", 1, |vm, this, args, _| resize(vm, this, args)));
+    gate!("ArrayBuffer_prototype__slice", vm, proto, vm.def_fn(&proto, "slice", 2, |vm, this, args, _| slice_buffer(vm, this, args, false)));
+    gate!("ArrayBuffer_prototype__transfer", vm, proto, vm.def_fn(&proto, "transfer", 0, |vm, this, args, _| copy_and_detach(vm, this, args, Mode::Preserve)));
+    gate!("ArrayBuffer_prototype__transferToFixedLength", vm, proto, vm.def_fn(&proto, "transferToFixedLength", 0, |vm, this, args, _| copy_and_detach(vm, this, args, Mode::Fixed)));
+    gate!("ArrayBuffer_prototype__transferToImmutable", vm, proto, vm.def_fn(&proto, "transferToImmutable", 0, |vm, this, args, _| copy_and_detach(vm, this, args, Mode::Immutable)));
+    gate!("ArrayBuffer_prototype__sliceToImmutable", vm, proto, vm.def_fn(&proto, "sliceToImmutable", 2, |vm, this, args, _| slice_to_immutable(vm, this, args)));
     def_tag(vm, &proto, "ArrayBuffer");
 }

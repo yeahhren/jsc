@@ -288,14 +288,14 @@ pub fn delete(vm: &mut Vm, o: &Obj, k: &PropKey) -> JsResult<bool> {
 pub fn own_keys(vm: &mut Vm, o: &Obj) -> JsResult<Vec<PropKey>> {
     let p = parts(vm, o, "ownKeys")?;
     let Some(trap) = p.trap else {
-        return vm.own_keys(&p.target);
+        return vm.own_keys(&p.target).map(|k| k.into_inner());
     };
     let r = vm.call(&trap, &Value::Obj(p.handler), &[Value::Obj(p.target.clone())])?;
     let View::Obj(ro) = (&r).view() else {
         return vm.type_error("CreateListFromArrayLike called on non-object");
     };
-    let items = vm.array_like_to_vec(ro)?;
-    let mut keys: Vec<PropKey> = Vec::with_capacity(items.len());
+    let items = crate::gc::root::Rooted::new(vm.array_like_to_vec(ro)?);
+    let mut keys = crate::gc::root::Rooted::new(Vec::<PropKey>::with_capacity(items.len()));
     for item in &items {
         if !matches!(item.view(), View::Str(_) | View::Sym(_)) {
             return vm
@@ -318,7 +318,7 @@ pub fn own_keys(vm: &mut Vm, o: &Obj) -> JsResult<Vec<PropKey>> {
         }
     }
     if extensible && nonconfigurable_keys.is_empty() {
-        return Ok(keys);
+        return Ok(keys.into_inner());
     }
     let mut unchecked: Vec<&PropKey> = keys.iter().collect();
     for k in &nonconfigurable_keys {
@@ -333,7 +333,7 @@ pub fn own_keys(vm: &mut Vm, o: &Obj) -> JsResult<Vec<PropKey>> {
         }
     }
     if extensible {
-        return Ok(keys);
+        return Ok(keys.into_inner());
     }
     for k in &configurable_keys {
         match unchecked.iter().position(|u| *u == k) {
@@ -350,7 +350,7 @@ pub fn own_keys(vm: &mut Vm, o: &Obj) -> JsResult<Vec<PropKey>> {
     if !unchecked.is_empty() {
         return vm.type_error("'ownKeys' on proxy: trap returned extra keys but proxy target is non-extensible");
     }
-    Ok(keys)
+    Ok(keys.into_inner())
 }
 
 pub fn is_array(vm: &mut Vm, o: &Obj) -> JsResult<bool> {

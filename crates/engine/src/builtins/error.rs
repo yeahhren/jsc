@@ -145,6 +145,8 @@ fn trace_frames(o: &Obj) -> Option<String> {
 fn init_stack(vm: &mut Vm) {
     let value_key = crate::symbol::Symbol::private(JsStr::from("stack"));
     let trace_key = crate::symbol::Symbol::private(JsStr::from("stack trace"));
+    crate::gc::root::perm(value_key.word());
+    crate::gc::root::perm(trace_key.word());
     let (vk, tk) = (value_key.clone(), trace_key.clone());
     let getter = vm.native_fn("", 0, move |vm, this, _, _| {
         let View::Obj(o) = this.view() else {
@@ -203,11 +205,11 @@ pub fn init(vm: &mut Vm) {
     }
     vm.def_fn(&base_proto, "toString", 0, |vm, this, _, _| error_to_string(vm, this));
     if let Some(base) = base_ctor {
-        vm.def_fn(&base, "captureStackTrace", 2, |vm, _, args, _| capture_stack_trace(vm, args));
+        gate!("Error__captureStackTrace", vm, base, vm.def_fn(&base, "captureStackTrace", 2, |vm, _, args, _| capture_stack_trace(vm, args)));
         base.set_raw("stackTraceLimit", Value::Num(10.0), crate::property::ALL);
-        vm.def_fn(&base, "isError", 1, |_, _, args, _| {
+        gate!("Error__isError", vm, base, vm.def_fn(&base, "isError", 1, |_, _, args, _| {
             Ok(Value::Bool(args.first().and_then(|v| v.as_object()).map_or(false, |o| matches!(o.borrow().class, Class::Error(_)))))
-        });
+        }));
         init_aggregate(vm, &base_proto, &base);
         init_suppressed(vm, &base_proto, &base);
     }

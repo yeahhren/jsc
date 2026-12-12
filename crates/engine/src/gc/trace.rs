@@ -8,6 +8,20 @@ pub trait Tracer {
     fn obj(&mut self, o: &Obj);
     fn env(&mut self, e: &Env);
     fn ephemeron(&mut self, key: &Obj, value: &Value);
+    fn leaf(&mut self, p: usize);
+}
+
+#[inline(always)]
+pub fn trace_word(t: &mut dyn Tracer, w: u64) {
+    let tag = w >> crate::value::TAG_SHIFT;
+    if tag == crate::value::T_OBJ {
+        t.obj(unsafe { &*(&w as *const u64 as *const Obj) });
+    } else if tag.wrapping_sub(crate::value::T_STR) < 3 {
+        let p = (w & crate::value::PTR_MASK) as usize;
+        if super::space::contains(p) {
+            t.leaf(p);
+        }
+    }
 }
 
 pub trait Trace {
@@ -86,8 +100,31 @@ impl<T: Slots> HostData for std::rc::Rc<T> {
 impl Trace for Value {
     #[inline]
     fn trace(&self, t: &mut dyn Tracer) {
-        if let Some(o) = self.as_object() {
-            t.obj(o);
+        trace_word(t, self.to_bits());
+    }
+}
+
+impl Trace for crate::symbol::Symbol {
+    #[inline]
+    fn trace(&self, t: &mut dyn Tracer) {
+        trace_word(t, self.word());
+    }
+}
+
+impl Trace for crate::bigint::BigRef {
+    #[inline]
+    fn trace(&self, t: &mut dyn Tracer) {
+        trace_word(t, self.word());
+    }
+}
+
+impl Trace for crate::property::PropKey {
+    #[inline]
+    fn trace(&self, t: &mut dyn Tracer) {
+        match self {
+            crate::property::PropKey::Index(_) => {}
+            crate::property::PropKey::Str(s) => s.trace(t),
+            crate::property::PropKey::Sym(s) => s.trace(t),
         }
     }
 }
@@ -140,14 +177,16 @@ impl<A: Trace, B: Trace> Trace for (A, B) {
 
 impl Trace for PropMap {
     fn trace(&self, t: &mut dyn Tracer) {
-        self.for_each_obj(&mut |o| t.obj(o));
+        self.gc_bufs(&mut |b| t.leaf(b));
+        self.for_each_cell(&mut |w| trace_word(t, w));
     }
 }
 
 impl ObjData {
     pub fn trace_minor(&self, t: &mut dyn Tracer) {
         self.proto.trace(t);
-        self.props.for_each_obj_minor(&mut |o| t.obj(o));
+        self.props.gc_bufs(&mut |b| t.leaf(b));
+        self.props.for_each_cell_minor(&mut |w| trace_word(t, w));
         match &self.class {
             Class::Promise(p) => p.trace_minor(t),
             Class::Host(h) => HostData::trace_minor(&**h, t),
@@ -173,18 +212,22 @@ impl Trace for Class {
             Class::TypedArray(v) | Class::DataView(v) => v.buffer.trace(t),
             Class::Host(h) => HostData::trace(&**h, t),
             Class::Promise(p) => p.trace(t),
+            Class::BigInt(b) => b.trace(t),
+            Class::String(s) => s.trace(t),
+            Class::Symbol(s) => s.trace(t),
+            Class::RegExp(r) => r.source.trace(t),
+            Class::Namespace(n) => {
+                for (k, _) in n.names.iter() {
+                    k.trace(t);
+                }
+            }
             Class::Ordinary
             | Class::Array
             | Class::Error(_)
             | Class::Boolean(_)
             | Class::Number(_)
-            | Class::BigInt(_)
-            | Class::String(_)
-            | Class::Symbol(_)
             | Class::Date(_)
             | Class::Arguments
-            | Class::RegExp(_)
-            | Class::Namespace(_)
             | Class::ArrayBuffer(_) => {}
         }
     }
@@ -210,6 +253,7 @@ impl Trace for Closure {
 
 impl Trace for ClassField {
     fn trace(&self, t: &mut dyn Tracer) {
+        self.key.trace(t);
         self.init.trace(t);
     }
 }
@@ -288,6 +332,23 @@ impl<T: Trace + ?Sized> Trace for Box<T> {
     }
 }
 
+impl<T: Trace, S> Trace for std::collections::HashSet<T, S> {
+    fn trace(&self, t: &mut dyn Tracer) {
+        for x in self {
+            x.trace(t);
+        }
+    }
+}
+
+impl<K: Trace, V: Trace, S> Trace for std::collections::HashMap<K, V, S> {
+    fn trace(&self, t: &mut dyn Tracer) {
+        for (k, v) in self {
+            k.trace(t);
+            v.trace(t);
+        }
+    }
+}
+
 impl<T: Trace> Trace for std::collections::VecDeque<T> {
     fn trace(&self, t: &mut dyn Tracer) {
         for x in self {
@@ -315,12 +376,42 @@ impl<A: Trace, B: Trace, C: Trace, D: Trace> Trace for (A, B, C, D) {
 
 impl Trace for crate::string::JsStr {
     #[inline]
-    fn trace(&self, _t: &mut dyn Tracer) {}
+    fn trace(&self, t: &mut dyn Tracer) {
+        trace_word(t, self.word());
+    }
+}
+
+macro_rules! trace_leaf {
+    ($($t:ty),*) => {
+        $(impl Trace for $t {
+            #[inline]
+            fn trace(&self, _t: &mut dyn Tracer) {}
+        })*
+    };
+}
+
+trace_leaf!(bool, u8, u16, u32, u64, usize, i32, i64, f64);
+
+impl<T: Trace + ?Sized> Trace for std::mem::ManuallyDrop<T> {
+    #[inline]
+    fn trace(&self, t: &mut dyn Tracer) {
+        (**self).trace(t);
+    }
+}
+
+impl<T: Trace> Trace for std::cell::Cell<T> {
+    #[inline]
+    fn trace(&self, t: &mut dyn Tracer) {
+        unsafe { (*self.as_ptr()).trace(t) }
+    }
 }
 
 impl Trace for crate::elems::Elems {
     fn trace(&self, t: &mut dyn Tracer) {
-        self.for_each_obj(&mut |o| t.obj(o));
+        if let Some(b) = self.gc_buf() {
+            t.leaf(b);
+        }
+        self.for_each_cell(&mut |w| trace_word(t, w));
     }
 }
 

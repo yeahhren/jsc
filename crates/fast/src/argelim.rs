@@ -1,6 +1,6 @@
 use crate::plan::{consumer, resolve, Plan, FN_SID};
 use overture_engine::bytecode::{FuncCode, Op};
-use std::collections::HashMap;
+use overture_air::fx::HashMap;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Use {
@@ -64,7 +64,7 @@ pub fn analyze(code: &FuncCode, plan: &Plan) -> Option<ArgElim> {
     if plan.snap.get(l).copied().unwrap_or(false) {
         return None;
     }
-    let mut at: HashMap<usize, Use> = HashMap::new();
+    let mut at: HashMap<usize, Use> = HashMap::default();
     at.insert(inits[0], Use::Init);
     if rest {
         at.insert(inits[1], Use::Store);

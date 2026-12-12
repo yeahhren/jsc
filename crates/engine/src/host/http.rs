@@ -674,6 +674,16 @@ fn widen(b: &[u8]) -> Vec<u16> {
 }
 
 impl Names {
+    pub fn trace(&self, t: &mut dyn crate::gc::trace::Tracer) {
+        use crate::gc::trace::Trace;
+        for e in &self.names {
+            e.raw_s.trace(t);
+            e.lower.trace(t);
+            e.last_s.trace(t);
+        }
+        self.methods.trace(t);
+    }
+
     fn find(&mut self, raw: &[u8]) -> usize {
         if let Some(i) = self.names.iter().position(|e| &*e.raw == raw) {
             return i;

@@ -7,7 +7,7 @@ use std::rc::Rc;
 use std::sync::OnceLock;
 
 const MAGIC: [u8; 4] = *b"OVTI";
-const VERSION: u32 = 4;
+const VERSION: u32 = 5;
 
 static TEXT: OnceLock<&'static [u8]> = OnceLock::new();
 
@@ -154,7 +154,7 @@ fn func_out(c: &FuncCode, t: &Text) -> WireFunc {
         param_slots: c.param_slots.clone(),
         simple_params: c.simple_params,
         self_slot: c.self_slot,
-        positions: c.positions.clone(),
+        positions: pack_positions(&c.positions),
         inl: c.inl.iter().map(|r| (r.pc, r.fi, r.line, r.col, r.site)).collect(),
         selfhost: c.selfhost,
         span: t.map(c),
@@ -162,7 +162,7 @@ fn func_out(c: &FuncCode, t: &Text) -> WireFunc {
 }
 
 fn func_in(w: WireFunc, source: &Rc<str>, origin: &Rc<str>) -> Rc<FuncCode> {
-    Rc::new(FuncCode {
+    let code = Rc::new(FuncCode {
         name: JsStr::new(w.name),
         ops: w.ops,
         strs: w.strs.into_iter().map(|u| JsStr::new(u).atomize()).collect(),
@@ -189,7 +189,7 @@ fn func_in(w: WireFunc, source: &Rc<str>, origin: &Rc<str>) -> Rc<FuncCode> {
         param_slots: w.param_slots,
         simple_params: w.simple_params,
         self_slot: w.self_slot,
-        positions: w.positions,
+        positions: unpack_positions(w.positions),
         inl: w.inl.into_iter().map(|(pc, fi, line, col, site)| crate::bytecode::InlRow { pc, fi, line, col, site }).collect(),
         origin: origin.clone(),
         native: Cell::new(None),
@@ -199,7 +199,33 @@ fn func_in(w: WireFunc, source: &Rc<str>, origin: &Rc<str>) -> Rc<FuncCode> {
         ctor_cap: Cell::new(0),
         hot: Cell::new(0),
         selfhost: w.selfhost,
-    })
+    });
+    code.perm_strs();
+    code
+}
+
+fn pack_positions(p: &[(u32, u32, u32)]) -> Vec<(u32, u32, u32)> {
+    let (mut pc, mut line) = (0u32, 0u32);
+    p.iter()
+        .map(|&(a, l, c)| {
+            let d = l.wrapping_sub(line) as i32;
+            let r = (a.wrapping_sub(pc), ((d << 1) ^ (d >> 31)) as u32, c);
+            pc = a;
+            line = l;
+            r
+        })
+        .collect()
+}
+
+fn unpack_positions(p: Vec<(u32, u32, u32)>) -> Vec<(u32, u32, u32)> {
+    let (mut pc, mut line) = (0u32, 0u32);
+    p.into_iter()
+        .map(|(a, d, c)| {
+            pc = pc.wrapping_add(a);
+            line = line.wrapping_add(((d >> 1) as i32 ^ -((d & 1) as i32)) as u32);
+            (pc, line, c)
+        })
+        .collect()
 }
 
 pub fn encode(root: &Rc<FuncCode>) -> Result<Vec<u8>, String> {

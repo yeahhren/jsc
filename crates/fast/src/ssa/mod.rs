@@ -1,29 +1,16 @@
-use crate::{emit, SiteAddrs, Sites};
+use crate::SiteAddrs;
 use anyhow::{anyhow, Result};
-use cranelift_codegen::ir::{types, InstBuilder};
-use cranelift_codegen::isa::{CallConv, TargetFrontendConfig};
-use cranelift_codegen::Context;
-use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
-use cranelift_jit::JITModule;
-use cranelift_module::{FuncId, Linkage, Module};
-use overture_engine::bytecode::{FuncCode, Op};
-use std::collections::HashMap;
+use overture_engine::bytecode::FuncCode;
 
-pub struct Jit<'a> {
-    pub module: &'a mut JITModule,
-    pub ctx: &'a mut Context,
-    pub fbc: &'a mut FunctionBuilderContext,
-    pub helpers: &'a HashMap<&'static str, FuncId>,
-    pub cc: CallConv,
-    pub frontend: TargetFrontendConfig,
-    pub counter: &'a mut usize,
-}
-
+pub mod r6lower;
 pub mod build;
-pub mod deny;
+pub mod dfg;
+pub mod exit_profile;
 pub mod ir;
+pub mod land;
 pub mod lower;
 pub mod passes;
+pub mod reopt;
 
 pub fn wanted(code: &FuncCode) -> bool {
     let o = overture_base::options();
@@ -61,10 +48,10 @@ fn state_pcs(g: &ir::Graph) -> Vec<usize> {
     pcs
 }
 
-pub fn build_graph(fc: &FuncCode, plan: &crate::plan::Plan, sites: &SiteAddrs, osr: Option<usize>, deny: std::collections::HashSet<u32>) -> Result<ir::Graph> {
+pub fn build_graph(fc: &FuncCode, plan: &crate::plan::Plan, sites: &SiteAddrs, osr: Option<usize>, exits: exit_profile::QueryableExitProfile) -> Result<ir::Graph> {
     let name = fc.name.to_string();
     let verify = overture_base::options().ssa_verify;
-    let mut g = build::build(fc, plan, sites, osr, deny).map_err(|e| anyhow!(e))?;
+    let mut g = build::build(fc, plan, sites, osr, exits).map_err(|e| anyhow!(e))?;
     if dump_on("build", &name) {
         eprintln!("{}", ir::print::print(&g, &format!("{name} after build")));
     }
@@ -81,17 +68,29 @@ pub fn build_graph(fc: &FuncCode, plan: &crate::plan::Plan, sites: &SiteAddrs, o
     passes::types::infer(&mut g);
     passes::types::specialize(&mut g);
     passes::types::infer(&mut g);
+    dfg::run_phases(&mut g);
+    if verify {
+        ir::verify::verify(&g).map_err(|e| anyhow!("verify after dfg: {e}"))?;
+    }
     passes::types::strip_int_states(&mut g);
     let gvn = overture_base::options().ssa_gvn;
-    if gvn {
-        passes::gvn::run(&mut g);
-    }
-    if overture_base::options().ssa_licm {
-        passes::licm::run(&mut g);
-        if gvn {
-            passes::gvn::run(&mut g);
+    let cse = |g: &mut ir::Graph| {
+        if gvn && overture_base::options().ssa_dfg_cse {
+            dfg::cse::run(g);
+        } else if gvn {
+            passes::gvn::run(g);
         }
+    };
+    cse(&mut g);
+    if overture_base::options().ssa_licm {
+        if overture_base::options().ssa_dfg_licm {
+            dfg::licm::run(&mut g);
+        } else {
+            passes::licm::run(&mut g);
+        }
+        cse(&mut g);
     }
+    dfg::run_sinking(&mut g, &sites.fb);
     passes::types::infer(&mut g);
     if passes::types::relax_int_checks(&mut g) {
         passes::types::infer(&mut g);
@@ -102,207 +101,68 @@ pub fn build_graph(fc: &FuncCode, plan: &crate::plan::Plan, sites: &SiteAddrs, o
     if verify {
         ir::verify::verify(&g).map_err(|e| anyhow!("verify after types: {e}"))?;
     }
-    passes::rc::run(&mut g);
-    if dump_on("rc", &name) {
-        eprintln!("{}", ir::print::print(&g, &format!("{name} after rc")));
-    }
-    if verify {
-        ir::verify::verify(&g).map_err(|e| anyhow!("verify after rc: {e}"))?;
-    }
     Ok(g)
 }
 
-fn define_ssa(
-    j: &mut Jit,
-    g: &ir::Graph,
-    plan: &crate::plan::Plan,
-    land: FuncId,
-    ctx_code: Option<usize>,
-    owner: usize,
-    nops: usize,
-    fb: std::sync::Arc<crate::Feedback>,
-    remap: Option<&emit::OsrMap>,
-) -> Result<FuncId> {
-    *j.counter += 1;
-    let sig = if g.osr.is_some() { emit::osr_sig(j.cc) } else { emit::fast_sig(j.cc) };
-    let id = j.module.declare_function(&format!("ov_ssa_{}", j.counter), Linkage::Local, &sig)?;
-    j.ctx.clear();
+pub fn place_landing(fc: &FuncCode, sites: &SiteAddrs, owner: usize, pcs: Vec<usize>, cell: usize) -> Result<usize> {
+    use crate::r6emit::backend::Target;
+    use crate::r6emit::define as b3;
+    let wrapped = b3::Sites::Addrs(sites);
+    let built = b3::define(Target::Jit, fc, Some(&wrapped), &[], b3::Mode::Landing { pcs, cell })?.ok_or_else(|| anyhow!("landing not definable"))?;
+    let code = b3::compile_jit(built)?;
+    overture_engine::stackmap::name_code(code.start, code.size, format!("landing {}", fc.name.to_string()));
     if crate::pcmap::enabled() {
-        crate::pcmap::start(j.ctx);
+        let rows = code.rows.iter().map(|(off, pc)| overture_engine::stackmap::Row { off: *off, pc: *pc }).collect();
+        overture_engine::stackmap::register_at(code.start, code.size, owner as *const FuncCode, fc as *const FuncCode, true, overture_engine::stackmap::Table::Owned(rows));
     }
-    j.ctx.func.signature = sig;
-    let frontend = j.frontend;
-    let mut lay = lower::Layout::new(plan);
-    if let Some(m) = remap {
-        let mem = m.mem.iter().map(|&(o, n)| (n, o)).collect();
-        let num = m.num.iter().map(|&(k, l)| (l, k)).collect();
-        lay.remap = Some((mem, num));
-    }
-    {
-        let mut b = FunctionBuilder::new(&mut j.ctx.func, j.fbc);
-        let mut hrefs = HashMap::new();
-        for (name, fid) in j.helpers.iter() {
-            hrefs.insert(*name, j.module.declare_func_in_func(*fid, b.func));
+    Ok(code.start)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compile_b3(g: &ir::Graph, plan: &crate::plan::Plan, fc: &FuncCode, owner: usize, cell: *mut land::Cell, sites: &SiteAddrs, ocb: *mut reopt::OptimizedCodeBlock, osr: bool, remap: Option<&crate::r6emit::OsrMap>) -> Option<usize> {
+    let r = overture_base::crash::guarded(std::panic::AssertUnwindSafe(|| r6lower::compile_jit(g, plan, cell as usize, sites.code_ptr, ocb as usize, remap)));
+    let code = match r {
+        Ok(Ok(c)) => c,
+        Ok(Err(e)) => {
+            if overture_base::log::enabled(overture_base::log::Level::Debug, "ssa") {
+                overture_base::log::debug("ssa", format_args!("b3 lowering of {} failed: {e}", fc.name.to_string()));
+            }
+            return None;
         }
-        let lref = j.module.declare_func_in_func(land, b.func);
-        let mut lw = lower::Lower::new(b, g, &lay, hrefs, lref, ctx_code, fb);
-        if owner != 0 && overture_base::options().ssa_exit_limit > 0 {
-            let counts: &'static mut [u32] = Box::leak(vec![0u32; nops.max(1)].into_boxed_slice());
-            lw.counts = Some((owner, counts.as_mut_ptr() as usize));
+        Err(_) => {
+            if overture_base::log::enabled(overture_base::log::Level::Debug, "ssa") {
+                overture_base::log::debug("ssa", format_args!("b3 lowering of {} panicked", fc.name.to_string()));
+            }
+            return None;
         }
-        lw.run();
-        lw.b.finalize(frontend);
-    }
-    if overture_base::options().dumps("ir") {
-        eprintln!("{}", j.ctx.func.display());
-    }
-    let asm = overture_base::options().ssa_dump.iter().any(|d| d == "asm");
-    if asm {
-        j.ctx.set_disasm(true);
-    }
-    crate::absolute_symbols(j.module.isa(), &mut j.ctx.func);
-    j.module.define_function(id, j.ctx).map_err(|e| anyhow!("ssa codegen failed: {e:?}"))?;
-    if asm {
-        if let Some(v) = j.ctx.compiled_code().and_then(|c| c.vcode.as_ref()) {
-            eprintln!("{v}");
-        }
-    }
-    if overture_base::options().ssa_dump.iter().any(|d| d == "bin") {
-        if let Some(c) = j.ctx.compiled_code() {
-            static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-            let k = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let _ = std::fs::write(format!("ssa_{k}.bin"), c.code_buffer());
-        }
-    }
+    };
+    unsafe { (*ocb).set_exits(code.exits) };
+    overture_engine::stackmap::name_code(code.start, code.size, format!("ssa {}", fc.name.to_string()));
     if crate::pcmap::enabled() {
-        if let Some(c) = j.ctx.compiled_code() {
-            crate::pcmap::record(id, crate::pcmap::unit_of(&j.ctx.func, c));
-        }
+        let rows = code.rows.iter().map(|(off, pc)| overture_engine::stackmap::Row { off: *off, pc: *pc }).collect();
+        overture_engine::stackmap::register_at(code.start, code.size, owner as *const FuncCode, fc as *const FuncCode, osr, overture_engine::stackmap::Table::Owned(rows));
     }
-    j.module.clear_context(j.ctx);
-    Ok(id)
+    reopt::did_compile(code.start, ocb);
+    if overture_base::log::enabled(overture_base::log::Level::Debug, "ssa") {
+        overture_base::log::debug("ssa", format_args!("compiled {} with b3 at {:#x} size={}", fc.name.to_string(), code.start, code.size));
+    }
+    Some(code.start)
 }
 
-fn loop_heads(code: &FuncCode) -> Vec<usize> {
-    let mut v: Vec<usize> = code
-        .ops
-        .iter()
-        .enumerate()
-        .filter_map(|(pc, o)| match o {
-            Op::Jump(t) if (*t as usize) <= pc => Some(*t as usize),
-            _ => None,
-        })
-        .collect();
-    v.sort_unstable();
-    v.dedup();
-    v
-}
-
-fn register(j: &mut Jit, id: FuncId, owner: usize, pos: &FuncCode, osr: bool) -> usize {
-    let start = j.module.get_finalized_function(id) as usize;
-    if let Some(unit) = crate::pcmap::take(id) {
-        overture_engine::stackmap::register_at(start, unit.size, owner as *const FuncCode, pos as *const FuncCode, osr, overture_engine::stackmap::Table::Owned(unit.rows));
-    }
-    start
-}
-
-pub fn define_landing(j: &mut Jit, fc: &FuncCode, sites: &SiteAddrs, pcs: Vec<usize>) -> Result<FuncId> {
-    *j.counter += 1;
-    let id = j.module.declare_function(&format!("ov_land_{}", j.counter), Linkage::Local, &emit::landing_sig(j.cc))?;
-    let wrapped = Sites::Addrs(sites);
-    let ok = crate::define(
-        j.module,
-        j.ctx,
-        j.fbc,
-        id,
-        j.helpers,
-        fc,
-        j.cc,
-        j.frontend,
-        Some(&wrapped),
-        &[],
-        crate::Mode::Landing { pcs },
-    )?;
-    if !ok {
-        return Err(anyhow!("landing not definable"));
-    }
-    Ok(id)
-}
-
-fn define_trampoline(j: &mut Jit, landing: FuncId) -> Result<FuncId> {
-    *j.counter += 1;
-    let id = j.module.declare_function(&format!("ov_lt_{}", j.counter), Linkage::Local, &emit::fast_sig(j.cc))?;
-    j.ctx.clear();
-    j.ctx.func.signature = emit::fast_sig(j.cc);
-    let frontend = j.frontend;
-    {
-        let mut b = FunctionBuilder::new(&mut j.ctx.func, j.fbc);
-        let lref = j.module.declare_func_in_func(landing, b.func);
-        let e = b.create_block();
-        b.append_block_params_for_function_params(e);
-        b.switch_to_block(e);
-        let p = b.block_params(e).to_vec();
-        let z = b.ins().iconst(types::I64, 0);
-        let fresh = b.ins().iconst(types::I32, u32::MAX as i64);
-        let c = b.ins().call(lref, &[p[0], p[1], p[2], p[3], p[4], z, z, fresh]);
-        let r = b.inst_results(c)[0];
-        b.ins().return_(&[r]);
-        b.seal_all_blocks();
-        b.finalize(frontend);
-    }
-    crate::absolute_symbols(j.module.isa(), &mut j.ctx.func);
-    j.module.define_function(id, j.ctx).map_err(|e| anyhow!("trampoline codegen failed: {e:?}"))?;
-    j.module.clear_context(j.ctx);
-    Ok(id)
-}
-
-pub fn compile_jit(
-    j: &mut Jit,
-    fc: &FuncCode,
-    sites: &SiteAddrs,
-    owner: usize,
-    osr: Option<usize>,
-    remap: Option<&emit::OsrMap>,
-) -> Result<usize> {
-    let o = overture_base::options();
-    if o.ssa_landing_test && !o.ssa_enabled {
-        let mut pcs = loop_heads(fc);
-        pcs.push(0);
-        let land = define_landing(j, fc, sites, pcs)?;
-        let tr = define_trampoline(j, land)?;
-        j.module.finalize_definitions()?;
-        register(j, land, owner, fc, true);
-        return Ok(register(j, tr, owner, fc, false));
-    }
-    if deny::banned(owner) {
-        return Err(anyhow!("speculation failed too often"));
-    }
+pub fn compile_jit(fc: &FuncCode, sites: &SiteAddrs, owner: usize, osr: Option<usize>, remap: Option<&crate::r6emit::OsrMap>, entry_cell: usize) -> Result<usize> {
     let plan = crate::plan::build_with(fc, &sites.hints).ok_or_else(|| anyhow!("no plan"))?;
-    if osr.is_some() && crate::plan::build(fc).is_none_or(|p| p.num_class != plan.num_class) {
+    if osr.is_some() && entry_cell == 0 && crate::plan::build(fc).is_none_or(|p| p.num_class != plan.num_class) {
         return Err(anyhow!("osr layout mismatch"));
     }
-    let g = build_graph(fc, &plan, sites, osr, deny::denied(owner))?;
+    if plan.env_mode && crate::layout().is_none() {
+        return Err(anyhow!("landing not definable"));
+    }
+    let g = build_graph(fc, &plan, sites, osr, exit_profile::QueryableExitProfile::initialize(owner))?;
     let pcs = state_pcs(&g);
-    let land = define_landing(j, fc, sites, pcs.clone())?;
-    let id = define_ssa(j, &g, &plan, land, sites.code_ptr, owner, fc.ops.len(), sites.fb.clone(), remap)?;
-    if overture_base::log::enabled(overture_base::log::Level::Debug, "ssa") {
-        let live = g.nodes.iter().filter(|n| !n.dead).count();
-        overture_base::log::debug(
-            "ssa",
-            format_args!(
-                "compiled {} nodes={} blocks={} exits={}",
-                fc.name.to_string(),
-                live,
-                g.live_blocks().len(),
-                pcs.len()
-            ),
-        );
-    }
-    j.module.finalize_definitions()?;
-    let la = register(j, land, owner, fc, true);
-    let sa = register(j, id, owner, fc, osr.is_some());
-    if overture_base::log::enabled(overture_base::log::Level::Debug, "ssa") {
-        overture_base::log::debug("ssa", format_args!("placed {} ssa={sa:#x} landing={la:#x}", fc.name.to_string()));
-    }
-    Ok(sa)
+    let key = land::Key { fc: fc as *const FuncCode as usize, num: plan.num_class.clone(), env: plan.env_mode };
+    let cell = land::cell(owner, fc as *const FuncCode as usize, sites.clone(), pcs, key);
+    let ocb = reopt::OptimizedCodeBlock::create(owner, osr.is_some(), osr.filter(|_| entry_cell != 0).map(|p| (entry_cell, p as u32)));
+    let start = compile_b3(&g, &plan, fc, owner, cell, sites, ocb, osr.is_some(), remap).ok_or_else(|| anyhow!("b3 lowering failed"))?;
+    crate::tier::compile_landing(unsafe { &*cell });
+    Ok(start)
 }

@@ -141,6 +141,8 @@ fn parse_args() -> Result<Args> {
             "--aot" => a.option_flags.push("build.aot=on".to_string()),
             "--no-eval" => a.option_flags.push("runtime.eval=off".to_string()),
             "--no-jit" => a.option_flags.push("runtime.jit=off".to_string()),
+            "--no-compact" => a.option_flags.push("build.compact=none".to_string()),
+            "--no-strip" => a.option_flags.push("opt.adce-runtime=off".to_string()),
             "--emit" => {
                 let v = it.next().unwrap_or_default();
                 if v == "obj" {
@@ -184,6 +186,9 @@ fn ms(d: Duration) -> String {
 const STACK_BYTES: usize = 256 * 1024 * 1024;
 
 fn main() {
+    overture_engine::strip::install_all(overture_engine::all_gates!());
+    overture_compiler::fast::regex::install();
+    overture_compiler::fast::wasm::install();
     upgrade::cleanup();
     overture_base::crash::install("overture", ui::VERSION);
     let h = std::thread::Builder::new().stack_size(STACK_BYTES).spawn(real_main);

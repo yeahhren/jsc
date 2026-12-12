@@ -300,9 +300,6 @@ impl Vm {
             Some(p) => {
                 if !virtual_prop {
                     let mut d = o.borrow_mut();
-                    if !matches!(key, PropKey::Index(_)) && current.as_ref().is_some_and(|c| c.is_accessor() != p.is_accessor()) {
-                        d.props.force_dict();
-                    }
                     d.props.insert(key.clone(), p);
                 }
                 true
@@ -339,7 +336,7 @@ impl Vm {
         d.props.insert(key.clone(), Prop::data(v.clone(), ALL));
         if index >= len {
             if let Some(p) = d.props.get_mut(&length_key()) {
-                p.set_slot(Slot::Data(Value::Num(index as f64 + 1.0)));
+                p.set_data(Value::Num(index as f64 + 1.0));
             }
         }
         true
@@ -362,7 +359,7 @@ impl Vm {
         }
         if index >= len {
             if let Some(p) = o.borrow_mut().props.get_mut(&length_key()) {
-                p.set_slot(Slot::Data(Value::Num(index as f64 + 1.0)));
+                p.set_data(Value::Num(index as f64 + 1.0));
             }
         }
         Ok(true)
@@ -634,12 +631,12 @@ impl Vm {
         Ok(true)
     }
 
-    pub fn own_keys(&mut self, o: &Obj) -> JsResult<Vec<PropKey>> {
+    pub fn own_keys(&mut self, o: &Obj) -> JsResult<crate::gc::root::Rooted<Vec<PropKey>>> {
         if o.is_namespace() {
-            return crate::module::namespace::own_keys(self, o);
+            return crate::module::namespace::own_keys(self, o).map(crate::gc::root::Rooted::new);
         }
         if o.is_proxy() {
-            return crate::proxy::own_keys(self, o);
+            return crate::proxy::own_keys(self, o).map(crate::gc::root::Rooted::new);
         }
         self.materialize_proto(o);
         let d = o.borrow();
@@ -656,7 +653,7 @@ impl Vm {
         let mut keys: Vec<PropKey> = indices.into_iter().map(PropKey::Index).collect();
         keys.extend(d.props.named_keys().filter(|k| matches!(k, PropKey::Str(_))).cloned());
         keys.extend(d.props.named_keys().filter(|k| matches!(k, PropKey::Sym(s) if !s.is_private())).cloned());
-        Ok(keys)
+        Ok(crate::gc::root::Rooted::new(keys))
     }
 
     pub fn create_data_property(&mut self, o: &Obj, key: &PropKey, v: Value) -> JsResult<bool> {

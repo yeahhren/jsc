@@ -329,6 +329,55 @@ unsafe fn fill_ta_len(o: &Obj, c: &mut PropCache) {
     }
 }
 
+pub fn kind_desc(v: &Value) -> &'static str {
+    match v.view() {
+        View::Obj(_) => "obj",
+        View::Str(_) => "str",
+        _ => if v.is_num() { "num" } else { "other" },
+    }
+}
+
+pub fn callee_desc(v: &Value) -> String {
+    if let View::Obj(o) = v.view() {
+        let d = unsafe { &*o.0.data.as_ptr() };
+        if let Class::Function(f) = &d.class {
+            return match &**f {
+                crate::object::FuncKind::Closure(c) => format!("js {}", c.code.name),
+                crate::object::FuncKind::Native(_) => {
+                    let nm = d.props.get(&PropKey::name("name")).and_then(|p| match p { crate::property::PropRef::Stored(v) => v.val().cloned(), _ => None });
+                    let this = unsafe { &*(v as *const Value).add(1) };
+                    let td = match this.view() { View::Obj(t) => match &unsafe { &*t.0.data.as_ptr() }.class { Class::Function(_) => { let tn = unsafe { &*t.0.data.as_ptr() }.props.get(&PropKey::name("name")).and_then(|p| match p { crate::property::PropRef::Stored(v) => v.val().cloned(), _ => None }); format!("fn {}", tn.map(|x| crate::exec::describe(&x)).unwrap_or_default()) }, Class::Array => "arr".into(), _ => "obj".into() }, View::Str(_) => "str".into(), _ => "prim".into() };
+                    format!("native {} this={td}", nm.map(|x| crate::exec::describe(&x)).unwrap_or_default())
+                }
+                crate::object::FuncKind::Bound(_) => "bound".to_string(),
+            };
+        }
+        return "obj".to_string();
+    }
+    "nonobj".to_string()
+}
+
+#[inline(always)]
+pub fn icstat_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("OV_ICSTAT").is_some())
+}
+
+pub fn icstat(key: &str, path: &'static str) {
+    thread_local! { static M: std::cell::RefCell<(u64, std::collections::HashMap<(String, &'static str), u64>)> = Default::default(); }
+    M.with(|m| {
+        let mut m = m.borrow_mut();
+        *m.1.entry((key.to_string(), path)).or_insert(0) += 1;
+        m.0 += 1;
+        if m.0 % 2_000_000 == 0 {
+            let mut v: Vec<_> = m.1.iter().map(|(k, n)| (k.clone(), *n)).collect();
+            v.sort_by(|a, b| b.1.cmp(&a.1));
+            eprintln!("--- icstat {}", m.0);
+            for ((k, p), n) in v.iter().take(40) { eprintln!("{n:9} {p:10} {k}"); }
+        }
+    });
+}
+
 pub(crate) unsafe fn inline_get(vm: *mut Vm, c: &PropCache, v: &Value) -> Option<Value> {
     if let View::Obj(o) = v.view() {
         if c.kind == KIND_OWN_READ || c.kind == KIND_PROTO_READ || c.kind == KIND_PROTO_DEEP || c.kind == KIND_ABSENT {
@@ -493,10 +542,7 @@ unsafe fn pin_key(c: &mut PropCache, k: &Value) {
     if c.to == k.to_bits() as usize {
         return;
     }
-    if c.to != 0 {
-        drop(Value::from_bits(c.to as u64));
-    }
-    std::mem::forget(k.clone());
+    crate::gc::root::perm(k.to_bits());
     c.to = k.to_bits() as usize;
 }
 
@@ -551,7 +597,11 @@ pub unsafe extern "C" fn ov_f_instanceof(vm: *mut Vm, base: *mut Value, exc: *mu
 #[no_mangle]
 pub unsafe extern "C" fn ov_f_getprop_ic(vm: *mut Vm, ctx: *const FastCtx, idx: u32, slot: *mut Value, exc: *mut Value, cache: *mut PropCache) -> u32 {
     let c = &mut *cache;
+    let st = icstat_on();
+    let tag = |path: &'static str| { if st { icstat(&format!("{} k={} poly={} in {}", code(ctx).strs[idx as usize], (*cache).kind, (*cache).poly != 0, code(ctx).name), path); } };
+    let prim = !matches!((&*slot).view(), View::Obj(_));
     if let Some(r) = inline_get(vm, c, &*slot) {
+        tag(if prim { "get-prim:rt-hit" } else { "get:rt-hit" });
         std::ptr::drop_in_place(slot);
         std::ptr::write(slot, r);
         return 0;
@@ -559,6 +609,7 @@ pub unsafe extern "C" fn ov_f_getprop_ic(vm: *mut Vm, ctx: *const FastCtx, idx: 
     if let View::Obj(o) = (&*slot).view() {
         if plain_dict(o) {
             if let Some(r) = dict_chain_get(o, &PropKey::from_jsstr(code(ctx).strs[idx as usize].clone())) {
+                tag("get:dict");
                 std::ptr::drop_in_place(slot);
                 std::ptr::write(slot, r);
                 return 0;
@@ -567,17 +618,20 @@ pub unsafe extern "C" fn ov_f_getprop_ic(vm: *mut Vm, ctx: *const FastCtx, idx: 
     }
     match crate::poly_ic::get(vm, c, || PropKey::from_jsstr(code(ctx).strs[idx as usize].clone()), &*slot) {
         crate::poly_ic::Out::Done(r) => {
+            tag(if prim { "get-prim:poly" } else { "get:poly" });
             std::ptr::drop_in_place(slot);
             std::ptr::write(slot, Value::Undefined);
             return done(r, slot, exc);
         }
         crate::poly_ic::Out::Generic => {
+            tag(if prim { "get-prim:generic" } else { "get:generic" });
             let key = PropKey::from_jsstr(code(ctx).strs[idx as usize].clone());
             let o = take(slot);
             return done((*vm).get_v(&o, &key), slot, exc);
         }
         crate::poly_ic::Out::Legacy => {}
     }
+    tag(if prim { "get-prim:fill" } else { "get:fill" });
     let key = PropKey::from_jsstr(code(ctx).strs[idx as usize].clone());
     let o = take(slot);
     if let View::Obj(ob) = (&o).view() {
@@ -707,6 +761,7 @@ pub(crate) unsafe fn inline_set_probe(vm: *mut Vm, c: &PropCache, o: &Obj) -> bo
 #[no_mangle]
 pub unsafe extern "C" fn ov_f_setprop_ic(vm: *mut Vm, ctx: *const FastCtx, idx: u32, base: *mut Value, exc: *mut Value, cache: *mut PropCache) -> u32 {
     let c = &mut *cache;
+    if icstat_on() { icstat(&code(ctx).strs[idx as usize].to_string(), "set"); }
     if c.kind == KIND_ARR_LEN {
         if let (View::Obj(o), Some(n)) = ((&*base).view(), crate::ops::uint32_of(&*base.add(1))) {
             let d = &mut *o.0.data.as_ptr();
@@ -726,7 +781,7 @@ pub unsafe extern "C" fn ov_f_setprop_ic(vm: *mut Vm, ctx: *const FastCtx, idx: 
             if c.kind == KIND_OWN_WRITE {
                 *d.props.val_at_mut(c.idx as usize).unwrap().val_mut().unwrap() = v.clone();
             } else {
-                d.props.push_with_shape(c.to, Prop::data(v.clone(), ALL));
+                d.props.push_with_shape(c.to, v.clone());
             }
             std::ptr::drop_in_place(base);
             std::ptr::write(base, v);
@@ -800,7 +855,7 @@ pub unsafe extern "C" fn ov_f_initprop_ic(vm: *mut Vm, ctx: *const FastCtx, idx:
             let d = &mut *o.0.data.as_ptr();
             if d.props.shape_word() == c.shape && !d.props.has_dict() && d.props.extensible && matches!(d.class, Class::Ordinary) {
                 let v = take(base.add(1));
-                d.props.push_with_shape(c.to, Prop::data(v, ALL));
+                d.props.push_with_shape(c.to, v);
                 return 0;
             }
         }
@@ -832,6 +887,29 @@ pub unsafe extern "C" fn ov_f_initprop_ic(vm: *mut Vm, ctx: *const FastCtx, idx:
 pub unsafe extern "C" fn ov_f_newobject(vm: *mut Vm, dst: *mut Value, cap: u32) {
     let o = Obj::with_inline(Some((*vm).intr.object_proto.clone()), Class::Ordinary, cap as usize);
     std::ptr::write(dst, Value::Obj(o));
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ov_f_materialize_object(vm: *mut Vm, buf: *mut Value, n: u32, shape: u64, cap: u32) {
+    let n = n as usize;
+    let o = Obj::with_inline(Some((*vm).intr.object_proto.clone()), Class::Ordinary, n.max(cap as usize));
+    if n > 0 {
+        let d = &mut *o.0.data.as_ptr();
+        d.props.reserve_named(n);
+        for i in 0..n {
+            d.props.push_with_shape(shape as usize, std::ptr::read(buf.add(i)));
+        }
+    }
+    std::ptr::write(buf, Value::Obj(o));
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ov_f_materialize_array(vm: *mut Vm, buf: *mut Value, n: u32) {
+    let a = (*vm).new_array(Vec::new());
+    for i in 0..n as usize {
+        (*vm).array_append(&a, std::ptr::read(buf.add(i)));
+    }
+    std::ptr::write(buf, Value::Obj(a));
 }
 
 #[no_mangle]
@@ -879,7 +957,7 @@ pub unsafe extern "C" fn ov_f_objspread(vm: *mut Vm, base: *mut Value, exc: *mut
         View::Obj(o) => (*vm).copy_data_properties(o, &*base.add(1), &[]),
         _ => Ok(()),
     };
-    drop(take(base.add(1)));
+    take(base.add(1));
     match r {
         Ok(()) => 0,
         Err(e) => {
@@ -925,15 +1003,23 @@ pub unsafe extern "C" fn ov_f_getelem_ic(vm: *mut Vm, base: *mut Value, exc: *mu
     }
     if let (View::Obj(o), View::Str(k)) = ((&*base).view(), (&*base.add(1)).view()) {
         if let Some(v) = crate::objops::forin_hint(&*vm, o, k) {
-            drop(take(base.add(1)));
+            take(base.add(1));
             std::ptr::drop_in_place(base);
             std::ptr::write(base, v);
             return 0;
         }
     }
+    if icstat_on() {
+        if let (View::Obj(o), View::Str(k)) = ((&*base).view(), (&*base.add(1)).view()) {
+            let plain = o.borrow().props.has_dict();
+            icstat(&format!("{} dict={} {}", k, plain, crate::poly_ic::word_desc(false, &*base, k)), "getelem:str");
+        } else {
+            icstat(&format!("{}/{}", kind_desc(&*base), kind_desc(&*base.add(1))), "getelem:other");
+        }
+    }
     if let (View::Obj(_), View::Str(k)) = ((&*base).view(), (&*base.add(1)).view()) {
         if let Some(r) = crate::poly_ic::get_word(vm, &*base, k) {
-            drop(take(base.add(1)));
+            take(base.add(1));
             std::ptr::drop_in_place(base);
             std::ptr::write(base, Value::Undefined);
             return done(r, base, exc);
@@ -942,13 +1028,13 @@ pub unsafe extern "C" fn ov_f_getelem_ic(vm: *mut Vm, base: *mut Value, exc: *mu
     if let (View::Obj(o), View::Str(k)) = ((&*base).view(), (&*base.add(1)).view()) {
         let key = PropKey::from_jsstr(k.clone());
         if let Some(v) = dict_chain_get(o, &key) {
-            drop(take(base.add(1)));
+            take(base.add(1));
             std::ptr::drop_in_place(base);
             std::ptr::write(base, v);
             return 0;
         }
         if let Some(r) = crate::poly_ic::get_key(vm, &*base, &key, Some(k)) {
-            drop(take(base.add(1)));
+            take(base.add(1));
             std::ptr::drop_in_place(base);
             std::ptr::write(base, Value::Undefined);
             return done(r, base, exc);
@@ -1006,10 +1092,18 @@ pub unsafe extern "C" fn ov_f_setelem_ic(vm: *mut Vm, ctx: *const FastCtx, base:
             return 0;
         }
     }
+    if icstat_on() {
+        if let (View::Obj(o), View::Str(k)) = ((&*base).view(), (&*base.add(1)).view()) {
+            let plain = o.borrow().props.has_dict();
+            icstat(&format!("{} dict={} {}", k, plain, crate::poly_ic::word_desc(true, &*base, k)), "setelem:str");
+        } else {
+            icstat(&format!("{}/{}", kind_desc(&*base), kind_desc(&*base.add(1))), "setelem:other");
+        }
+    }
     if let (View::Obj(_), View::Str(k)) = ((&*base).view(), (&*base.add(1)).view()) {
         if let Some(r) = crate::poly_ic::set_word(vm, &*base, k, &*base.add(2)) {
             let v = take(base.add(2));
-            drop(take(base.add(1)));
+            take(base.add(1));
             std::ptr::drop_in_place(base);
             std::ptr::write(base, Value::Undefined);
             return done(r.map(|_| v), base, exc);
@@ -1019,14 +1113,14 @@ pub unsafe extern "C" fn ov_f_setelem_ic(vm: *mut Vm, ctx: *const FastCtx, base:
         let key = PropKey::from_jsstr(k.clone());
         if dict_store(o, &key, base.add(2)) {
             let v = take(base.add(2));
-            drop(take(base.add(1)));
+            take(base.add(1));
             std::ptr::drop_in_place(base);
             std::ptr::write(base, v);
             return 0;
         }
         if let Some(r) = crate::poly_ic::set_key(vm, &*base, &key, Some(k), &*base.add(2), code(ctx).strict) {
             let v = take(base.add(2));
-            drop(take(base.add(1)));
+            take(base.add(1));
             std::ptr::drop_in_place(base);
             std::ptr::write(base, Value::Undefined);
             return done(r.map(|_| v), base, exc);
@@ -1241,6 +1335,8 @@ pub fn symbols() -> Vec<(&'static str, usize)> {
         ("ov_f_initprop_ic", ov_f_initprop_ic as *const () as usize),
         ("ov_f_newobject", ov_f_newobject as *const () as usize),
         ("ov_f_newarray", ov_f_newarray as *const () as usize),
+        ("ov_f_materialize_object", ov_f_materialize_object as *const () as usize),
+        ("ov_f_materialize_array", ov_f_materialize_array as *const () as usize),
         ("ov_f_newarray_n", ov_f_newarray_n as *const () as usize),
         ("ov_f_arraypush", ov_f_arraypush as *const () as usize),
         ("ov_f_objspread", ov_f_objspread as *const () as usize),

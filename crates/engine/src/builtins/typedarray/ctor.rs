@@ -197,8 +197,8 @@ pub fn init(vm: &mut Vm) {
     proto.set_raw("constructor", Value::Obj(ctor.clone()), HIDDEN);
     vm.intr.ctors.insert("TypedArray", ctor.clone());
     vm.intr.protos.insert("TypedArray.prototype", proto.clone());
-    vm.def_fn(&ctor, "from", 1, |vm, this, args, _| typed_from(vm, this, args));
-    vm.def_fn(&ctor, "of", 0, |vm, this, args, _| typed_of(vm, this, args));
+    gate!("TypedArray__from", vm, ctor, vm.def_fn(&ctor, "from", 1, |vm, this, args, _| typed_from(vm, this, args)));
+    gate!("TypedArray__of", vm, ctor, vm.def_fn(&ctor, "of", 0, |vm, this, args, _| typed_of(vm, this, args)));
     def_species(vm, &ctor);
     super::access::init(vm, &proto);
     super::iteration::init(vm, &proto);

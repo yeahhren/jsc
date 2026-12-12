@@ -263,9 +263,9 @@ pub fn init(vm: &mut Vm) {
     let proto = vm.intr.array_proto.clone();
     let ctor = vm.native_ctor("Array", 1, |vm, _, args, nt| construct_array(vm, args, nt));
     link_constructor(vm, "Array", "Array.prototype", &ctor, &proto);
-    vm.def_fn(&ctor, "isArray", 1, |vm, _, args, _| Ok(Value::Bool(is_array(vm, &arg(args, 0))?)));
-    vm.def_fn(&ctor, "from", 1, |vm, this, args, _| array_from(vm, this, args));
-    vm.def_fn(&ctor, "of", 0, |vm, this, args, _| array_of(vm, this, args));
+    gate!("Array__isArray", vm, ctor, vm.def_fn(&ctor, "isArray", 1, |vm, _, args, _| Ok(Value::Bool(is_array(vm, &arg(args, 0))?))));
+    gate!("Array__from", vm, ctor, vm.def_fn(&ctor, "from", 1, |vm, this, args, _| array_from(vm, this, args)));
+    gate!("Array__of", vm, ctor, vm.def_fn(&ctor, "of", 0, |vm, this, args, _| array_of(vm, this, args)));
     let species = vm.native_fn("get [Symbol.species]", 0, |_, this, _, _| Ok(this.clone()));
     vm.intr.protos.insert("Array.species", species.clone());
     let key = PropKey::Sym(vm.sym.species.clone());

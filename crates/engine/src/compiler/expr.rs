@@ -109,6 +109,38 @@ impl<'s> Compiler<'s> {
         self.expr_chain(e, &mut sites)
     }
 
+    pub fn test_jump(&mut self, e: &Expression<'_>, when: bool) -> CResult<Vec<usize>> {
+        match e {
+            Expression::ParenthesizedExpression(p) => self.test_jump(&p.expression, when),
+            Expression::UnaryExpression(u) if u.operator == UnaryOperator::LogicalNot => self.test_jump(&u.argument, !when),
+            Expression::LogicalExpression(l) if l.operator != LogicalOperator::Coalesce => {
+                let and = l.operator == LogicalOperator::And;
+                if and != when {
+                    let mut j = self.test_jump(&l.left, when)?;
+                    j.extend(self.test_jump(&l.right, when)?);
+                    Ok(j)
+                } else {
+                    let skip = self.test_jump(&l.left, !when)?;
+                    let j = self.test_jump(&l.right, when)?;
+                    for s in skip {
+                        self.patch(s);
+                    }
+                    Ok(j)
+                }
+            }
+            _ => {
+                self.expr(e)?;
+                Ok(vec![self.emit(if when { Op::JumpIfTrue(0) } else { Op::JumpIfFalse(0) })])
+            }
+        }
+    }
+
+    pub fn patch_all(&mut self, js: Vec<usize>) {
+        for j in js {
+            self.patch(j);
+        }
+    }
+
     pub fn named_expr(&mut self, e: &Expression<'_>, name: Option<&JsStr>) -> CResult<()> {
         match (e, name) {
             (Expression::FunctionExpression(f), Some(n)) if f.id.is_none() => self.function_closure(f, Some(n.clone())),
@@ -227,11 +259,10 @@ impl<'s> Compiler<'s> {
                 self.patch(j);
             }
             Expression::ConditionalExpression(c) => {
-                self.expr(&c.test)?;
-                let jf = self.emit(Op::JumpIfFalse(0));
+                let jf = self.test_jump(&c.test, false)?;
                 self.expr(&c.consequent)?;
                 let je = self.emit(Op::Jump(0));
-                self.patch(jf);
+                self.patch_all(jf);
                 self.expr(&c.alternate)?;
                 self.patch(je);
             }

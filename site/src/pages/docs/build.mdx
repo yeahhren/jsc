@@ -19,6 +19,8 @@ overture build src/index.ts -o app
 | `--aot` | Fully ahead of time: no `eval`, no `new Function`, no in-process tier |
 | `--no-eval` | Leave the JavaScript front end out of the executable |
 | `--no-jit` | Leave the in-process tier out of the executable |
+| `--no-compact` | Compile dependencies with full inline fast paths. Executables get larger and builds slower. |
+| `--no-strip` | Link every built-in and the JavaScript front end, even ones the program can't reach. Same as `-O opt.adce-runtime=off`. |
 | `--native` | Use every CPU feature of this machine. The executable may not run on older CPUs. |
 | `--intl` | Always link the full `Intl` and `Temporal` runtime |
 | `--typed` | Force the typed-subset compiler for `.ts` files |
@@ -42,6 +44,8 @@ Under `--aot`, `eval` and `new Function` throw `EvalError: code generation from 
 ## What gets linked
 
 The compiler works out which runtime modules the program needs, such as TLS, SQLite, compression, public-key crypto, FFI, WebAssembly or `Intl`, and links only those. See [runtime modules](/docs/runtime) for the list and how to force one in.
+
+Built-ins are linked the same way. A built-in method is kept only when its name appears somewhere in the program or its dependencies, and globals like `Proxy` or `Date` are left out when nothing names them. The JavaScript front end is linked only when the program uses `eval` or `new Function`. A computed key on `globalThis`, a `with` statement or `eval` keeps everything. See [stripped built-ins](/docs/runtime#stripped-built-ins) for the rules, and use `--no-strip` to turn it off.
 
 ## Defaults in overture.toml
 

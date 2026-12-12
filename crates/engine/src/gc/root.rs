@@ -6,6 +6,52 @@ use std::ops::{Deref, DerefMut};
 static mut HELD: Vec<*const dyn Trace> = Vec::new();
 static mut SLICES: Vec<(*const Value, usize)> = Vec::new();
 static mut SHARED: Vec<Box<dyn Fn(&mut dyn Tracer) -> bool>> = Vec::new();
+static mut PERM: Vec<usize> = Vec::new();
+static mut PENDING: Vec<usize> = Vec::new();
+static mut TRACERS: Vec<fn(&mut dyn Tracer)> = Vec::new();
+
+pub fn perm(w: u64) {
+    if (w >> crate::value::TAG_SHIFT).wrapping_sub(crate::value::T_STR) >= 4 {
+        return;
+    }
+    let p = (w & crate::value::PTR_MASK) as usize;
+    if !super::space::contains(p) {
+        return;
+    }
+    unsafe {
+        let h = super::handle::header(p);
+        if (*h).has(super::handle::F_PERM) {
+            return;
+        }
+        (*h).set_flag(super::handle::F_PERM);
+        (*std::ptr::addr_of_mut!(PERM)).push(p);
+        if !(*h).has(super::handle::F_OLD) {
+            (*std::ptr::addr_of_mut!(PENDING)).push(p);
+        }
+        super::collect::shade_obj(p);
+    }
+}
+
+pub fn add_tracer(f: fn(&mut dyn Tracer)) {
+    unsafe { (*std::ptr::addr_of_mut!(TRACERS)).push(f) }
+}
+
+pub fn trace_perm(t: &mut dyn Tracer, minor: bool) {
+    unsafe {
+        if minor {
+            for p in (*std::ptr::addr_of_mut!(PENDING)).drain(..) {
+                t.leaf(p);
+            }
+        } else {
+            for &p in (*std::ptr::addr_of!(PERM)).iter() {
+                t.leaf(p);
+            }
+        }
+        for f in (*std::ptr::addr_of!(TRACERS)).iter() {
+            f(t);
+        }
+    }
+}
 
 pub fn share<T: Trace + 'static>(w: std::rc::Weak<T>) {
     unsafe {
@@ -79,6 +125,50 @@ impl<T: Trace + 'static> Deref for Rooted<T> {
 impl<T: Trace + 'static> DerefMut for Rooted<T> {
     fn deref_mut(&mut self) -> &mut T {
         &mut self.b
+    }
+}
+
+pub struct RootedIter<T: Trace + Clone + 'static> {
+    r: Rooted<Vec<T>>,
+    i: usize,
+}
+
+impl<T: Trace + Clone + 'static> Iterator for RootedIter<T> {
+    type Item = T;
+
+    fn next(&mut self) -> Option<T> {
+        let x = self.r.get(self.i).cloned();
+        self.i += 1;
+        x
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let n = self.r.len().saturating_sub(self.i);
+        (n, Some(n))
+    }
+}
+
+impl<T: Trace + Clone + 'static> IntoIterator for Rooted<Vec<T>> {
+    type Item = T;
+    type IntoIter = RootedIter<T>;
+
+    fn into_iter(self) -> RootedIter<T> {
+        RootedIter { r: self, i: 0 }
+    }
+}
+
+impl<'a, T: Trace + 'static> IntoIterator for &'a Rooted<Vec<T>> {
+    type Item = &'a T;
+    type IntoIter = std::slice::Iter<'a, T>;
+
+    fn into_iter(self) -> std::slice::Iter<'a, T> {
+        self.iter()
+    }
+}
+
+impl<T: Trace + 'static> Default for Rooted<Vec<T>> {
+    fn default() -> Self {
+        Rooted::new(Vec::new())
     }
 }
 

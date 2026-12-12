@@ -92,4 +92,16 @@ pub fn init(vm: &mut Vm) {
     define_iterator_proto(vm, ITERATOR, "Segmenter String Iterator", next);
 }
 
-crate::slots_leaf!(SegmentsData, std::cell::RefCell<IteratorState>);
+impl crate::gc::trace::Slots for SegmentsData {
+    fn trace_slots(&self, t: &mut dyn crate::gc::trace::Tracer) {
+        crate::gc::trace::Trace::trace(&self.string, t);
+    }
+}
+
+impl crate::gc::trace::Slots for std::cell::RefCell<IteratorState> {
+    fn trace_slots(&self, t: &mut dyn crate::gc::trace::Tracer) {
+        if let Ok(s) = self.try_borrow() {
+            crate::gc::trace::Slots::trace_slots(&*s.segments, t);
+        }
+    }
+}

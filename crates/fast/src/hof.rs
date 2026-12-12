@@ -277,7 +277,7 @@ fn kernel_of(callee: &FuncCode, cp: &plan::Plan, kind: Hof) -> Option<Kernel> {
     }
     let mut st: Vec<(Vec<Tok>, bool)> = Vec::new();
     let mut done: Option<(Vec<Tok>, bool)> = None;
-    let mut slots: std::collections::HashMap<u32, Vec<Tok>> = std::collections::HashMap::new();
+    let mut slots: overture_air::fx::HashMap<u32, Vec<Tok>> = overture_air::fx::HashMap::default();
     for (pc, op) in callee.ops.iter().enumerate() {
         if cp.depth[pc] < 0 {
             continue;

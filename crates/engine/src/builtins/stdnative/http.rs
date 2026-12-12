@@ -105,6 +105,8 @@ fn name_pair(name: &[u8]) -> (Value, Value) {
         let n = lat(name);
         let l = if name.iter().any(|b| b.is_ascii_uppercase()) { lat(&name.to_ascii_lowercase()) } else { n.clone() };
         if c.names.len() < 64 {
+            crate::gc::root::perm(n.to_bits());
+            crate::gc::root::perm(l.to_bits());
             c.names.push((name.into(), n.clone(), l.clone()));
         }
         (n, l)
@@ -119,6 +121,7 @@ fn method_str(m: &[u8]) -> Value {
         }
         let v = lat(m);
         if c.methods.len() < 16 {
+            crate::gc::root::perm(v.to_bits());
             c.methods.push((m.into(), v.clone()));
         }
         v

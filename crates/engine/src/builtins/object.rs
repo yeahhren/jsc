@@ -105,24 +105,59 @@ fn define_properties(vm: &mut Vm, o: &Obj, props: &Value) -> JsResult<()> {
     Ok(())
 }
 
-fn enumerable_own_fast(vm: &mut Vm, o: &Obj, kind: &Kind) -> Option<Vec<Value>> {
-    let d = o.borrow();
-    if !matches!(d.class, Class::Ordinary) {
+fn own_array_fast(vm: &mut Vm, o: &Obj, kind: Kind) -> Option<Value> {
+    let en = {
+        let d = o.borrow();
+        if !matches!(d.class, Class::Ordinary) {
+            return None;
+        }
+        d.props.enumerator()?
+    };
+    let n = en.len();
+    if let Kind::Keys = kind {
+        let names = en.names();
+        return Some(Value::Obj(if n <= crate::elems::INLINE_MAX { vm.new_array_with(n, |i| names[i]) } else { vm.new_array(names.to_vec()) }));
+    }
+    if !en.data {
         return None;
     }
-    let keys = d.props.enum_string_keys(!matches!(kind, Kind::Keys))?;
-    Some(match kind {
-        Kind::Keys => match d.props.shape_key_values() {
-            Some(block) => block.to_vec(),
-            None => keys.iter().map(|k| Value::Str(k.clone())).collect(),
-        },
-        Kind::Values => d.props.string_vals().map(|p| p.val().cloned().unwrap_or(Value::Undefined)).collect(),
-        Kind::Entries => {
-            let vals: Vec<Value> = d.props.string_vals().map(|p| p.val().cloned().unwrap_or(Value::Undefined)).collect();
-            drop(d);
-            keys.iter().zip(vals).map(|(k, v)| Value::Obj(vm.new_pair(Value::Str(k.clone()), v))).collect()
+    let mut buf = [Value::Undefined; crate::elems::INLINE_MAX];
+    let mut heap = Vec::new();
+    let vals: &mut [Value] = if n <= crate::elems::INLINE_MAX {
+        &mut buf[..n]
+    } else {
+        heap.resize(n, Value::Undefined);
+        &mut heap[..]
+    };
+    {
+        let d = o.borrow();
+        for (v, &s) in vals.iter_mut().zip(en.slots()) {
+            *v = *d.props.slot_at(s as usize)?.val()?;
         }
-    })
+    }
+    let arr = match kind {
+        Kind::Values => {
+            if n <= crate::elems::INLINE_MAX {
+                vm.new_array_with(n, |i| vals[i])
+            } else {
+                vm.new_array(vals.to_vec())
+            }
+        }
+        _ => {
+            let names = en.names();
+            if n <= crate::elems::INLINE_MAX {
+                let mut pairs = [Value::Undefined; crate::elems::INLINE_MAX];
+                for i in 0..n {
+                    pairs[i] = Value::Obj(vm.new_pair(names[i], vals[i]));
+                }
+                vm.new_array_with(n, |i| pairs[i])
+            } else {
+                let pairs: Vec<Value> = (0..n).map(|i| Value::Obj(vm.new_pair(names[i], vals[i]))).collect();
+                vm.new_array(pairs)
+            }
+        }
+    };
+    Some(Value::Obj(arr))
 }
 
 type FastFn = unsafe extern "C" fn(*mut Vm, *const Value, *const Value, u32, *mut Value) -> u32;
@@ -132,8 +167,9 @@ unsafe fn fast_own(vm: *mut Vm, args: *const Value, argc: u32, out: *mut Value, 
         return 2;
     }
     let View::Obj(o) = (&*args).view() else { return 2 };
-    let Some(items) = enumerable_own_fast(&mut *vm, o, &kind) else { return 2 };
-    std::ptr::write(out, Value::Obj((*vm).new_array(items)));
+    let o = *o;
+    let Some(arr) = own_array_fast(&mut *vm, &o, kind) else { return 2 };
+    std::ptr::write(out, arr);
     0
 }
 
@@ -155,8 +191,7 @@ pub(crate) fn own_list_fast(vm: &mut Vm, o: &Obj, kind: u8) -> Option<Value> {
         1 => Kind::Values,
         _ => Kind::Entries,
     };
-    let items = enumerable_own_fast(vm, o, &k)?;
-    Some(Value::Obj(vm.new_array(items)))
+    own_array_fast(vm, o, k)
 }
 
 pub fn fast_entries() -> [(&'static str, FastFn); 3] {
@@ -164,9 +199,6 @@ pub fn fast_entries() -> [(&'static str, FastFn); 3] {
 }
 
 fn enumerable_own(vm: &mut Vm, o: &Obj, kind: Kind) -> JsResult<Vec<Value>> {
-    if let Some(v) = enumerable_own_fast(vm, o, &kind) {
-        return Ok(v);
-    }
     let mut out = crate::gc::root::Rooted::new(Vec::new());
     for key in vm.own_keys(o)? {
         if key.is_symbol() {
@@ -229,11 +261,11 @@ fn keys_array(vm: &mut Vm, o: &Obj, symbols: bool) -> JsResult<Value> {
 }
 
 fn init_statics(vm: &mut Vm, ctor: &Obj) {
-    vm.def_fn(ctor, "getPrototypeOf", 1, |vm, _, args, _| {
+    gate!("Object__getPrototypeOf", vm, ctor, vm.def_fn(ctor, "getPrototypeOf", 1, |vm, _, args, _| {
         let o = vm.to_object(&arg(args, 0))?;
         Ok(vm.get_prototype_of(&o)?.map_or(Value::Null, Value::Obj))
-    });
-    vm.def_fn(ctor, "setPrototypeOf", 2, |vm, _, args, _| {
+    }));
+    gate!("Object__setPrototypeOf", vm, ctor, vm.def_fn(ctor, "setPrototypeOf", 2, |vm, _, args, _| {
         let target = arg(args, 0);
         if target.is_nullish() {
             return vm.type_error("Object.setPrototypeOf called on null or undefined");
@@ -250,8 +282,8 @@ fn init_statics(vm: &mut Vm, ctor: &Obj) {
             }
         }
         Ok(target)
-    });
-    vm.def_fn(ctor, "create", 2, |vm, _, args, _| {
+    }));
+    gate!("Object__create", vm, ctor, vm.def_fn(ctor, "create", 2, |vm, _, args, _| {
         let binding = arg(args, 0);
         let proto = match binding.view() {
             View::Obj(p) => Some(p),
@@ -263,28 +295,28 @@ fn init_statics(vm: &mut Vm, ctor: &Obj) {
             define_properties(vm, &o, &arg(args, 1))?;
         }
         Ok(Value::Obj(o))
-    });
-    vm.def_fn(ctor, "defineProperty", 3, |vm, _, args, _| {
+    }));
+    gate!("Object__defineProperty", vm, ctor, vm.def_fn(ctor, "defineProperty", 3, |vm, _, args, _| {
         let o = this_object(vm, &arg(args, 0))?;
         let key = vm.to_property_key(&arg(args, 1))?;
         let d = to_desc(vm, &arg(args, 2))?;
         define_property_or_throw(vm, &o, &key, &d)?;
         Ok(Value::Obj(o))
-    });
-    vm.def_fn(ctor, "defineProperties", 2, |vm, _, args, _| {
+    }));
+    gate!("Object__defineProperties", vm, ctor, vm.def_fn(ctor, "defineProperties", 2, |vm, _, args, _| {
         let o = this_object(vm, &arg(args, 0))?;
         define_properties(vm, &o, &arg(args, 1))?;
         Ok(Value::Obj(o))
-    });
-    vm.def_fn(ctor, "getOwnPropertyDescriptor", 2, |vm, _, args, _| {
+    }));
+    gate!("Object__getOwnPropertyDescriptor", vm, ctor, vm.def_fn(ctor, "getOwnPropertyDescriptor", 2, |vm, _, args, _| {
         let o = vm.to_object(&arg(args, 0))?;
         let key = vm.to_property_key(&arg(args, 1))?;
         match vm.get_own_property(&o, &key)? {
             Some(p) => Ok(desc_to_object(vm, &Desc::from_prop(&p))),
             None => Ok(Value::Undefined),
         }
-    });
-    vm.def_fn(ctor, "getOwnPropertyDescriptors", 1, |vm, _, args, _| {
+    }));
+    gate!("Object__getOwnPropertyDescriptors", vm, ctor, vm.def_fn(ctor, "getOwnPropertyDescriptors", 1, |vm, _, args, _| {
         let o = vm.to_object(&arg(args, 0))?;
         let out = vm.new_object();
         for key in vm.own_keys(&o)? {
@@ -294,31 +326,40 @@ fn init_statics(vm: &mut Vm, ctor: &Obj) {
             }
         }
         Ok(Value::Obj(out))
-    });
-    vm.def_fn(ctor, "getOwnPropertyNames", 1, |vm, _, args, _| {
+    }));
+    gate!("Object__getOwnPropertyNames", vm, ctor, vm.def_fn(ctor, "getOwnPropertyNames", 1, |vm, _, args, _| {
         let o = vm.to_object(&arg(args, 0))?;
         keys_array(vm, &o, false)
-    });
-    vm.def_fn(ctor, "getOwnPropertySymbols", 1, |vm, _, args, _| {
+    }));
+    gate!("Object__getOwnPropertySymbols", vm, ctor, vm.def_fn(ctor, "getOwnPropertySymbols", 1, |vm, _, args, _| {
         let o = vm.to_object(&arg(args, 0))?;
         keys_array(vm, &o, true)
-    });
-    vm.def_fn(ctor, "keys", 1, |vm, _, args, _| {
+    }));
+    gate!("Object__keys", vm, ctor, vm.def_fn(ctor, "keys", 1, |vm, _, args, _| {
         let o = vm.to_object(&arg(args, 0))?;
+        if let Some(a) = own_array_fast(vm, &o, Kind::Keys) {
+            return Ok(a);
+        }
         let items = enumerable_own(vm, &o, Kind::Keys)?;
         Ok(Value::Obj(vm.new_array(items)))
-    });
-    vm.def_fn(ctor, "values", 1, |vm, _, args, _| {
+    }));
+    gate!("Object__values", vm, ctor, vm.def_fn(ctor, "values", 1, |vm, _, args, _| {
         let o = vm.to_object(&arg(args, 0))?;
+        if let Some(a) = own_array_fast(vm, &o, Kind::Values) {
+            return Ok(a);
+        }
         let items = enumerable_own(vm, &o, Kind::Values)?;
         Ok(Value::Obj(vm.new_array(items)))
-    });
-    vm.def_fn(ctor, "entries", 1, |vm, _, args, _| {
+    }));
+    gate!("Object__entries", vm, ctor, vm.def_fn(ctor, "entries", 1, |vm, _, args, _| {
         let o = vm.to_object(&arg(args, 0))?;
+        if let Some(a) = own_array_fast(vm, &o, Kind::Entries) {
+            return Ok(a);
+        }
         let items = enumerable_own(vm, &o, Kind::Entries)?;
         Ok(Value::Obj(vm.new_array(items)))
-    });
-    vm.def_fn(ctor, "assign", 2, |vm, _, args, _| {
+    }));
+    gate!("Object__assign", vm, ctor, vm.def_fn(ctor, "assign", 2, |vm, _, args, _| {
         let target = vm.to_object(&arg(args, 0))?;
         for src in args.iter().skip(1) {
             if src.is_nullish() {
@@ -338,49 +379,49 @@ fn init_statics(vm: &mut Vm, ctor: &Obj) {
             }
         }
         Ok(Value::Obj(target))
-    });
-    vm.def_fn(ctor, "hasOwn", 2, |vm, _, args, _| {
+    }));
+    gate!("Object__hasOwn", vm, ctor, vm.def_fn(ctor, "hasOwn", 2, |vm, _, args, _| {
         let o = vm.to_object(&arg(args, 0))?;
         let key = vm.to_property_key(&arg(args, 1))?;
         Ok(Value::Bool(vm.has_own_property(&o, &key)?))
-    });
-    vm.def_fn(ctor, "is", 2, |_, _, args, _| Ok(Value::Bool(crate::convert::same_value(&arg(args, 0), &arg(args, 1)))));
-    vm.def_fn(ctor, "freeze", 1, |vm, _, args, _| {
+    }));
+    gate!("Object__is", vm, ctor, vm.def_fn(ctor, "is", 2, |_, _, args, _| Ok(Value::Bool(crate::convert::same_value(&arg(args, 0), &arg(args, 1))))));
+    gate!("Object__freeze", vm, ctor, vm.def_fn(ctor, "freeze", 1, |vm, _, args, _| {
         if let View::Obj(o) = (&arg(args, 0)).view() {
             if !set_integrity(vm, o, true)? {
                 return vm.type_error("Cannot freeze");
             }
         }
         Ok(arg(args, 0))
-    });
-    vm.def_fn(ctor, "seal", 1, |vm, _, args, _| {
+    }));
+    gate!("Object__seal", vm, ctor, vm.def_fn(ctor, "seal", 1, |vm, _, args, _| {
         if let View::Obj(o) = (&arg(args, 0)).view() {
             if !set_integrity(vm, o, false)? {
                 return vm.type_error("Cannot seal");
             }
         }
         Ok(arg(args, 0))
-    });
-    vm.def_fn(ctor, "preventExtensions", 1, |vm, _, args, _| {
+    }));
+    gate!("Object__preventExtensions", vm, ctor, vm.def_fn(ctor, "preventExtensions", 1, |vm, _, args, _| {
         if let View::Obj(o) = (&arg(args, 0)).view() {
             if !vm.prevent_extensions(o)? {
                 return vm.type_error("Cannot prevent extensions");
             }
         }
         Ok(arg(args, 0))
-    });
-    vm.def_fn(ctor, "isFrozen", 1, |vm, _, args, _| match (&arg(args, 0)).view() {
+    }));
+    gate!("Object__isFrozen", vm, ctor, vm.def_fn(ctor, "isFrozen", 1, |vm, _, args, _| match (&arg(args, 0)).view() {
         View::Obj(o) => Ok(Value::Bool(test_integrity(vm, o, true)?)),
         _ => Ok(Value::Bool(true)),
-    });
-    vm.def_fn(ctor, "isSealed", 1, |vm, _, args, _| match (&arg(args, 0)).view() {
+    }));
+    gate!("Object__isSealed", vm, ctor, vm.def_fn(ctor, "isSealed", 1, |vm, _, args, _| match (&arg(args, 0)).view() {
         View::Obj(o) => Ok(Value::Bool(test_integrity(vm, o, false)?)),
         _ => Ok(Value::Bool(true)),
-    });
-    vm.def_fn(ctor, "isExtensible", 1, |vm, _, args, _| match (&arg(args, 0)).view() {
+    }));
+    gate!("Object__isExtensible", vm, ctor, vm.def_fn(ctor, "isExtensible", 1, |vm, _, args, _| match (&arg(args, 0)).view() {
         View::Obj(o) => Ok(Value::Bool(vm.is_extensible(o)?)),
         _ => Ok(Value::Bool(false)),
-    });
+    }));
 }
 
 fn builtin_tag(vm: &mut Vm, o: &Obj) -> JsResult<&'static str> {
@@ -418,7 +459,7 @@ fn object_to_string(vm: &mut Vm, this: &Value) -> JsResult<Value> {
 }
 
 fn init_prototype(vm: &mut Vm, proto: &Obj) {
-    vm.def_fn(proto, "hasOwnProperty", 1, |vm, this, args, _| {
+    gate!("Object_prototype__hasOwnProperty", vm, proto, vm.def_fn(proto, "hasOwnProperty", 1, |vm, this, args, _| {
         let key = vm.to_property_key(&arg(args, 0))?;
         if let View::Obj(o) = this.view() {
             let d = o.borrow();
@@ -428,8 +469,8 @@ fn init_prototype(vm: &mut Vm, proto: &Obj) {
         }
         let o = vm.to_object(this)?;
         Ok(Value::Bool(vm.has_own_property(&o, &key)?))
-    });
-    vm.def_fn(proto, "isPrototypeOf", 1, |vm, this, args, _| {
+    }));
+    gate!("Object_prototype__isPrototypeOf", vm, proto, vm.def_fn(proto, "isPrototypeOf", 1, |vm, this, args, _| {
         let binding = arg(args, 0);
         let View::Obj(v) = binding.view() else {
             return Ok(Value::Bool(false));
@@ -443,15 +484,15 @@ fn init_prototype(vm: &mut Vm, proto: &Obj) {
             cur = vm.get_prototype_of(&p)?;
         }
         Ok(Value::Bool(false))
-    });
-    vm.def_fn(proto, "propertyIsEnumerable", 1, |vm, this, args, _| {
+    }));
+    gate!("Object_prototype__propertyIsEnumerable", vm, proto, vm.def_fn(proto, "propertyIsEnumerable", 1, |vm, this, args, _| {
         let key = vm.to_property_key(&arg(args, 0))?;
         let o = vm.to_object(this)?;
         Ok(Value::Bool(vm.get_own_property(&o, &key)?.is_some_and(|p| p.enumerable())))
-    });
-    vm.def_fn(proto, "toString", 0, |vm, this, _, _| object_to_string(vm, this));
-    vm.def_fn(proto, "toLocaleString", 0, |vm, this, _, _| vm.invoke(this, "toString", &[]));
-    vm.def_fn(proto, "valueOf", 0, |vm, this, _, _| Ok(Value::Obj(vm.to_object(this)?)));
+    }));
+    gate!("Object_prototype__toString", vm, proto, vm.def_fn(proto, "toString", 0, |vm, this, _, _| object_to_string(vm, this)));
+    gate!("Object_prototype__toLocaleString", vm, proto, vm.def_fn(proto, "toLocaleString", 0, |vm, this, _, _| vm.invoke(this, "toString", &[])));
+    gate!("Object_prototype__valueOf", vm, proto, vm.def_fn(proto, "valueOf", 0, |vm, this, _, _| Ok(Value::Obj(vm.to_object(this)?))));
 
     let getter = vm.native_fn("get __proto__", 0, |vm, this, _, _| {
         let o = vm.to_object(this)?;

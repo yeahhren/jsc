@@ -181,6 +181,7 @@ impl UrlData {
 impl crate::gc::trace::Trace for UrlData {
     fn trace(&self, t: &mut dyn crate::gc::trace::Tracer) {
         self.sp.trace(t);
+        self.href.trace(t);
     }
 }
 crate::host_traced!(UrlData);
@@ -693,7 +694,7 @@ fn sp_record(vm: &mut Vm, _: &Value, args: &[Value], _: Option<&Obj>) -> JsResul
         let k = match key.as_jsstr() {
             Some(s) => well_formed(s),
             None => match &key {
-                crate::property::PropKey::Index(i) => JsStr::from(i.to_string()),
+                crate::property::PropKey::Index(i) => crate::convert::int_to_jsstr(*i as i64),
                 _ => return vm.type_error("Cannot convert a Symbol value to a string"),
             },
         };

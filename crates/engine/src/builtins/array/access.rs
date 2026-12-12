@@ -570,23 +570,23 @@ fn to_string(vm: &mut Vm, this: &Value, fallback: &Value) -> JsResult<Value> {
 }
 
 pub fn init(vm: &mut Vm, proto: &Obj) {
-    vm.def_fn(proto, "push", 1, |vm, this, args, _| push(vm, this, args));
-    vm.def_fn(proto, "pop", 0, |vm, this, _, _| pop(vm, this));
-    vm.def_fn(proto, "shift", 0, |vm, this, _, _| shift(vm, this));
-    vm.def_fn(proto, "unshift", 1, |vm, this, args, _| unshift(vm, this, args));
-    vm.def_fn(proto, "slice", 2, |vm, this, args, _| slice(vm, this, args));
-    vm.def_fn(proto, "splice", 2, |vm, this, args, _| splice(vm, this, args));
-    vm.def_fn(proto, "concat", 1, |vm, this, args, _| concat(vm, this, args));
-    vm.def_fn(proto, "join", 1, |vm, this, args, _| join(vm, this, args));
-    vm.def_fn(proto, "reverse", 0, |vm, this, _, _| reverse(vm, this));
-    vm.def_fn(proto, "at", 1, |vm, this, args, _| at(vm, this, args));
-    vm.def_fn(proto, "fill", 1, |vm, this, args, _| fill(vm, this, args));
-    vm.def_fn(proto, "copyWithin", 2, |vm, this, args, _| copy_within(vm, this, args));
-    vm.def_fn(proto, "flat", 0, |vm, this, args, _| flat(vm, this, args));
-    vm.def_fn(proto, "flatMap", 1, |vm, this, args, _| flat_map(vm, this, args));
-    vm.def_fn(proto, "toReversed", 0, |vm, this, _, _| to_reversed(vm, this));
-    vm.def_fn(proto, "toSpliced", 2, |vm, this, args, _| to_spliced(vm, this, args));
-    vm.def_fn(proto, "with", 2, |vm, this, args, _| with(vm, this, args));
+    gate!("Array_prototype__push", vm, proto, vm.def_fn(proto, "push", 1, |vm, this, args, _| push(vm, this, args)));
+    gate!("Array_prototype__pop", vm, proto, vm.def_fn(proto, "pop", 0, |vm, this, _, _| pop(vm, this)));
+    gate!("Array_prototype__shift", vm, proto, vm.def_fn(proto, "shift", 0, |vm, this, _, _| shift(vm, this)));
+    gate!("Array_prototype__unshift", vm, proto, vm.def_fn(proto, "unshift", 1, |vm, this, args, _| unshift(vm, this, args)));
+    gate!("Array_prototype__slice", vm, proto, vm.def_fn(proto, "slice", 2, |vm, this, args, _| slice(vm, this, args)));
+    gate!("Array_prototype__splice", vm, proto, vm.def_fn(proto, "splice", 2, |vm, this, args, _| splice(vm, this, args)));
+    gate!("Array_prototype__concat", vm, proto, vm.def_fn(proto, "concat", 1, |vm, this, args, _| concat(vm, this, args)));
+    gate!("Array_prototype__join", vm, proto, vm.def_fn(proto, "join", 1, |vm, this, args, _| join(vm, this, args)));
+    gate!("Array_prototype__reverse", vm, proto, vm.def_fn(proto, "reverse", 0, |vm, this, _, _| reverse(vm, this)));
+    gate!("Array_prototype__at", vm, proto, vm.def_fn(proto, "at", 1, |vm, this, args, _| at(vm, this, args)));
+    gate!("Array_prototype__fill", vm, proto, vm.def_fn(proto, "fill", 1, |vm, this, args, _| fill(vm, this, args)));
+    gate!("Array_prototype__copyWithin", vm, proto, vm.def_fn(proto, "copyWithin", 2, |vm, this, args, _| copy_within(vm, this, args)));
+    gate!("Array_prototype__flat", vm, proto, vm.def_fn(proto, "flat", 0, |vm, this, args, _| flat(vm, this, args)));
+    gate!("Array_prototype__flatMap", vm, proto, vm.def_fn(proto, "flatMap", 1, |vm, this, args, _| flat_map(vm, this, args)));
+    gate!("Array_prototype__toReversed", vm, proto, vm.def_fn(proto, "toReversed", 0, |vm, this, _, _| to_reversed(vm, this)));
+    gate!("Array_prototype__toSpliced", vm, proto, vm.def_fn(proto, "toSpliced", 2, |vm, this, args, _| to_spliced(vm, this, args)));
+    gate!("Array_prototype__with", vm, proto, vm.def_fn(proto, "with", 2, |vm, this, args, _| with(vm, this, args)));
     let object_proto = vm.intr.object_proto.clone();
     let fallback = match object_proto.get_own(&PropKey::name("toString")).map(|p| p.into_slot()) {
         Some(crate::property::Slot::Data(v)) => v,
@@ -594,7 +594,7 @@ pub fn init(vm: &mut Vm, proto: &Obj) {
     };
     let f = vm.native_fn_rooted("toString", 0, std::rc::Rc::new(fallback.clone()), move |vm, this, _, _| to_string(vm, this, &fallback));
     proto.set_raw("toString", Value::Obj(f), crate::property::HIDDEN);
-    vm.def_fn(proto, "toLocaleString", 0, |vm, this, args, _| to_locale_string(vm, this, args));
+    gate!("Array_prototype__toLocaleString", vm, proto, vm.def_fn(proto, "toLocaleString", 0, |vm, this, args, _| to_locale_string(vm, this, args)));
 }
 
 fn fill_dense(vm: &Vm, o: &Obj, start: usize, end: usize, v: &Value) -> bool {

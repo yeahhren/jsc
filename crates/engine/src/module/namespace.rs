@@ -76,7 +76,7 @@ fn trigger(vm: &mut Vm, o: &Obj, key: &PropKey) -> JsResult<()> {
 
 fn key_name(key: &PropKey) -> Option<JsStr> {
     match key {
-        PropKey::Index(i) => Some(JsStr::from(i.to_string())),
+        PropKey::Index(i) => Some(crate::convert::int_to_jsstr(*i as i64)),
         PropKey::Str(s) => Some(s.clone()),
         PropKey::Sym(_) => None,
     }

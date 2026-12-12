@@ -51,7 +51,7 @@ pub fn init(vm: &mut Vm) {
     link_constructor(vm, "SharedArrayBuffer", "SharedArrayBuffer.prototype", &ctor, &proto);
     def_species(vm, &ctor);
     init_getters(vm, &proto);
-    vm.def_fn(&proto, "grow", 1, |vm, this, args, _| grow(vm, this, args));
-    vm.def_fn(&proto, "slice", 2, |vm, this, args, _| slice_buffer(vm, this, args, true));
+    gate!("SharedArrayBuffer_prototype__grow", vm, proto, vm.def_fn(&proto, "grow", 1, |vm, this, args, _| grow(vm, this, args)));
+    gate!("SharedArrayBuffer_prototype__slice", vm, proto, vm.def_fn(&proto, "slice", 2, |vm, this, args, _| slice_buffer(vm, this, args, true)));
     def_tag(vm, &proto, "SharedArrayBuffer");
 }

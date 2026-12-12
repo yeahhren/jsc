@@ -3,7 +3,7 @@ use super::prog::{name_of, Callee, Name, Prog, SiteInfo, SiteKind};
 use crate::plan::{effect, local_of, target_of, Plan, FN_SID};
 use overture_engine::bytecode::{FuncCode, Op, ScopeLayout};
 use overture_engine::string::JsStr;
-use std::collections::{HashMap, HashSet};
+use overture_air::fx::{HashMap, HashSet};
 use std::rc::Rc;
 
 pub struct Fail;
@@ -88,7 +88,7 @@ pub fn retarget(op: &mut Op, t: u32) {
 }
 
 fn defs_of(code: &FuncCode, plan: &Plan) -> HashMap<usize, u32> {
-    let mut m = HashMap::new();
+    let mut m = HashMap::default();
     for pc in 0..code.ops.len() {
         if plan.depth[pc] < 0 {
             continue;
@@ -117,10 +117,10 @@ impl<'a> Sim<'a> {
             targets: Vec::new(),
             gfn: Vec::new(),
             labels: Vec::new(),
-            slots: HashMap::new(),
+            slots: HashMap::default(),
             next_slot: 0,
             fn_slots0: code.fn_layout.names.len() as u32,
-            written: HashSet::new(),
+            written: HashSet::default(),
             fresh: Vec::new(),
             label_at: usize::MAX,
             allocs: 0,

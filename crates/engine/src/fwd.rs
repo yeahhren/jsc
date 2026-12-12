@@ -50,7 +50,7 @@ pub unsafe extern "C" fn ov_f_call_frame(vm: *mut Vm, ctx: *const FastCtx, base:
     let vm = &mut *vm;
     let func = take(base);
     let this = take(base.add(1));
-    drop(take(base.add(2)));
+    take(base.add(2));
     let list = frame(args, argc, from);
     let rest = rest != 0;
     let r = (|| {
@@ -85,7 +85,7 @@ pub unsafe extern "C" fn ov_f_apply_frame(vm: *mut Vm, ctx: *const FastCtx, base
     let apply = take(base);
     let f = take(base.add(1));
     let t = take(base.add(2));
-    drop(take(base.add(3)));
+    take(base.add(3));
     let list = frame(args, argc, 0);
     let r = if intr_apply(vm, &apply) && vm.depth < vm.max_depth {
         vm.depth += 1;

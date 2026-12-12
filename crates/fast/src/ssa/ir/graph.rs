@@ -102,7 +102,7 @@ pub struct Graph {
     pub exc: NodeId,
     pub length_idx: Option<u32>,
     pub osr: Option<u32>,
-    pub entry_states: std::collections::HashMap<BlockId, FsId>,
+    pub entry_states: overture_air::fx::HashMap<BlockId, FsId>,
 }
 
 impl Graph {
@@ -114,7 +114,7 @@ impl Graph {
             entry: BlockId(0),
             undef: NodeId(0),
             exc: NodeId(0),
-            length_idx: None, osr: None, entry_states: std::collections::HashMap::new(),
+            length_idx: None, osr: None, entry_states: overture_air::fx::HashMap::default(),
         };
         let e = g.add_block(None);
         g.entry = e;
@@ -186,15 +186,6 @@ impl Graph {
             Kind::Const(b) => Some(*b),
             _ => None,
         }
-    }
-
-    pub fn may_rc(&self, n: NodeId) -> bool {
-        let node = self.node(n);
-        node.kind.repr() == Repr::Boxed && node.ty.overlaps(SpecType::REFCOUNTED)
-    }
-
-    pub fn owned(&self, n: NodeId) -> bool {
-        self.node(n).kind.owned_result() && self.may_rc(n)
     }
 
     pub fn live_blocks(&self) -> Vec<BlockId> {

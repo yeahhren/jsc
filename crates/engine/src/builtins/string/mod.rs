@@ -188,9 +188,9 @@ pub fn init(vm: &mut Vm) {
     proto.set_raw("length", Value::Num(0.0), 0);
     let ctor = vm.native_ctor("String", 1, |vm, _, args, nt| construct(vm, args, nt));
     link_constructor(vm, "String", "String.prototype", &ctor, &proto);
-    vm.def_fn(&ctor, "fromCharCode", 1, |vm, _, args, _| from_char_code(vm, args));
-    vm.def_fn(&ctor, "fromCodePoint", 1, |vm, _, args, _| from_code_point(vm, args));
-    vm.def_fn(&ctor, "raw", 1, |vm, _, args, _| raw(vm, args));
+    gate!("String__fromCharCode", vm, ctor, vm.def_fn(&ctor, "fromCharCode", 1, |vm, _, args, _| from_char_code(vm, args)));
+    gate!("String__fromCodePoint", vm, ctor, vm.def_fn(&ctor, "fromCodePoint", 1, |vm, _, args, _| from_code_point(vm, args)));
+    gate!("String__raw", vm, ctor, vm.def_fn(&ctor, "raw", 1, |vm, _, args, _| raw(vm, args)));
     vm.def_fn(&proto, "toString", 0, |vm, this, _, _| Ok(Value::Str(this_string_value(vm, this)?)));
     vm.def_fn(&proto, "valueOf", 0, |vm, this, _, _| Ok(Value::Str(this_string_value(vm, this)?)));
     let ip = define_iterator_proto(vm, "StringIterator.prototype", "String Iterator", string_iterator_next);
@@ -211,4 +211,10 @@ pub fn init(vm: &mut Vm) {
     case::init(vm, &proto);
 }
 
-crate::host_leaf!(StringIter);
+impl crate::gc::trace::Trace for StringIter {
+    fn trace(&self, t: &mut dyn crate::gc::trace::Tracer) {
+        crate::gc::trace::Trace::trace(&self.s, t);
+    }
+}
+
+crate::host_traced!(StringIter);

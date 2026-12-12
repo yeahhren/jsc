@@ -20,7 +20,7 @@ const NARROW: bool = true;
 
 #[repr(C)]
 struct Header {
-    rc: Cell<usize>,
+    shares: Cell<usize>,
     used: Cell<u32>,
     cap: u32,
 }
@@ -33,20 +33,20 @@ const ROPE_MIN: usize = 32;
 
 #[repr(C)]
 struct Handle {
-    rc: Cell<usize>,
     len: u32,
     meta: Cell<u32>,
     data: Cell<*const u8>,
     owner: Cell<usize>,
-    inline: std::mem::MaybeUninit<[u8; INLINE]>,
+    inline: [u8; 0],
 }
 
+const BASE: usize = std::mem::size_of::<Handle>();
 const INLINE: usize = 24;
 const M_INLINE: u32 = 16;
 
-pub const LEN_OFF: i32 = 8;
-pub const META_OFF: i32 = 12;
-pub const DATA_OFF: i32 = 16;
+pub const LEN_OFF: i32 = std::mem::offset_of!(Handle, len) as i32;
+pub const META_OFF: i32 = std::mem::offset_of!(Handle, meta) as i32;
+pub const DATA_OFF: i32 = std::mem::offset_of!(Handle, data) as i32;
 pub const M_ATOM: u32 = 1;
 const M_HASHED: u32 = 2;
 pub const M_WIDE: u32 = 4;
@@ -75,8 +75,8 @@ fn hash_repr(r: Repr<'_>) -> u32 {
 
 thread_local! {
     static WIDE_SINGLES: std::cell::RefCell<Vec<Option<JsStr>>> = std::cell::RefCell::new((0..256).map(|_| None).collect());
-    static SINGLES: Vec<JsStr> = (0..256u16).map(JsStr::fresh_single).collect();
-    static EMPTY: JsStr = JsStr::fresh(0, 0, false).0;
+    static SINGLES: Vec<JsStr> = (0..256u16).map(|u| JsStr::fresh_single(u).perm()).collect();
+    static EMPTY: JsStr = JsStr::fresh(0, 0, false).0.perm();
 }
 
 struct Atoms {
@@ -157,6 +157,9 @@ impl Atoms {
             self.grow();
         }
         self.put(p);
+        if crate::gc::space::contains(p) && !(*crate::gc::handle::header(p)).has(crate::gc::handle::F_OLD) {
+            YOUNG_ATOMS.with(|y| (*y.get()).push(p));
+        }
     }
 
     unsafe fn remove(&mut self, p: usize) {
@@ -180,47 +183,93 @@ impl Atoms {
 }
 
 thread_local! {
-    static FREE: Cell<*mut Handle> = const { Cell::new(std::ptr::null_mut()) };
-}
-
-const SLAB: usize = 256;
-
-#[cold]
-fn refill_handles() -> *mut Handle {
-    let layout = Layout::array::<Handle>(SLAB).expect("handle slab");
-    unsafe {
-        let base = alloc(layout) as *mut Handle;
-        if base.is_null() {
-            handle_alloc_error(layout);
-        }
-        for i in 1..SLAB - 1 {
-            *(base.add(i) as *mut *mut Handle) = base.add(i + 1);
-        }
-        *(base.add(SLAB - 1) as *mut *mut Handle) = std::ptr::null_mut();
-        base
-    }
+    static YOUNG_ATOMS: std::cell::UnsafeCell<std::mem::ManuallyDrop<Vec<usize>>> = const { std::cell::UnsafeCell::new(std::mem::ManuallyDrop::new(Vec::new())) };
 }
 
 #[inline]
-fn new_handle(h: Handle) -> NonNull<Handle> {
-    let p = FREE.with(|f| unsafe {
-        let mut head = f.get();
-        if head.is_null() {
-            head = refill_handles();
-            f.set(head.add(1));
+fn new_handle(len: usize, meta: u32, data: *const u8, owner: usize, inline: usize) -> NonNull<Handle> {
+    let size = BASE + inline;
+    unsafe {
+        let p = if crate::gc::on_engine() {
+            crate::objref::alloc_cell(crate::gc::handle::K_STR, size + crate::gc::handle::HEADER) as *mut Handle
         } else {
-            f.set(*(head as *mut *mut Handle));
+            let layout = Layout::from_size_align(size, 16).expect("string handle");
+            let p = alloc(layout) as *mut Handle;
+            if p.is_null() {
+                handle_alloc_error(layout);
+            }
+            p
+        };
+        std::ptr::write(p, Handle { len: len as u32, meta: Cell::new(meta), data: Cell::new(data), owner: Cell::new(owner), inline: [] });
+        if meta & (M_ROPE | M_INLINE) == 0 && crate::gc::on_engine() && !crate::gc::mm::in_heap(owner) {
+            crate::gc::mm::own(p as usize);
         }
-        std::ptr::write(head, h);
-        head
-    });
-    unsafe { NonNull::new_unchecked((p as u64 | (T_STR << TAG_SHIFT)) as *mut Handle) }
+        NonNull::new_unchecked((p as u64 | (T_STR << TAG_SHIFT)) as *mut Handle)
+    }
 }
 
-fn free_handle(p: *mut Handle) {
-    FREE.with(|f| unsafe {
-        *(p as *mut *mut Handle) = f.get();
-        f.set(p);
+#[inline(always)]
+fn cell_of(p: usize) -> u64 {
+    p as u64 | (T_STR << TAG_SHIFT)
+}
+
+pub(crate) unsafe fn trace_cell(p: usize, t: &mut dyn crate::gc::trace::Tracer) {
+    let h = &*(p as *const Handle);
+    let m = h.meta.get();
+    if m & M_ROPE != 0 {
+        crate::gc::trace::trace_word(t, cell_of(h.data.get() as usize));
+        crate::gc::trace::trace_word(t, cell_of(h.owner.get()));
+    } else if m & M_INLINE == 0 && crate::gc::mm::in_heap(h.owner.get()) {
+        t.leaf(h.owner.get());
+    }
+}
+
+pub(crate) unsafe fn cell_owns(p: usize) -> bool {
+    let h = &*(p as *const Handle);
+    h.meta.get() & (M_ROPE | M_INLINE) == 0 && !crate::gc::mm::in_heap(h.owner.get())
+}
+
+pub(crate) unsafe fn release_cell(p: usize) {
+    let h = &*(p as *const Handle);
+    if h.meta.get() & (M_ROPE | M_INLINE) == 0 {
+        release_buf(h.owner.get() as *const Header);
+    }
+}
+
+pub(crate) unsafe fn purge_atoms(minor: bool) {
+    let _ = ATOMS.try_with(|a| {
+        let a = &mut *a.get();
+        let young = YOUNG_ATOMS.with(|y| std::mem::take(&mut **y.get()));
+        if minor {
+            for p in young {
+                if !crate::gc::space::is_cell_start(p) {
+                    a.remove(p);
+                }
+            }
+            return;
+        }
+        for i in 0..a.slots.len() {
+            let p = a.slots[i];
+            if p > TOMB && crate::gc::space::contains(p) && !crate::gc::space::is_cell_start(p) {
+                a.slots[i] = TOMB;
+            }
+        }
+    });
+}
+
+pub(crate) fn trace_caches(t: &mut dyn crate::gc::trace::Tracer) {
+    use crate::gc::trace::Trace;
+    let _ = WIDE_SINGLES.try_with(|w| {
+        if let Ok(w) = w.try_borrow() {
+            w.trace(t);
+        }
+    });
+    let _ = LITERALS.try_with(|c| {
+        if let Ok(c) = c.try_borrow() {
+            for e in c.iter().flatten() {
+                e.val.trace(t);
+            }
+        }
     });
 }
 
@@ -232,9 +281,9 @@ fn alloc_buf(bytes: usize) -> NonNull<Header> {
     assert!(bytes <= u32::MAX as usize, "string too large");
     let layout = buf_layout(bytes);
     unsafe {
-        let p = alloc(layout) as *mut Header;
+        let p = if crate::gc::on_engine() { crate::gc::mm::alloc_buf(HEADER + bytes) as *mut Header } else { alloc(layout) as *mut Header };
         let Some(nn) = NonNull::new(p) else { handle_alloc_error(layout) };
-        std::ptr::write(p, Header { rc: Cell::new(1), used: Cell::new(0), cap: bytes as u32 });
+        std::ptr::write(p, Header { shares: Cell::new(1), used: Cell::new(0), cap: bytes as u32 });
         nn
     }
 }
@@ -245,13 +294,16 @@ fn buf_data(b: *const Header) -> *mut u8 {
 }
 
 fn release_buf(b: *const Header) {
+    if crate::gc::mm::in_heap(b as usize) {
+        return;
+    }
     unsafe {
         let h = &*b;
-        let n = h.rc.get() - 1;
+        let n = h.shares.get() - 1;
         if n == 0 {
             dealloc(b as *mut u8, buf_layout(h.cap as usize));
         } else {
-            h.rc.set(n);
+            h.shares.set(n);
         }
     }
 }
@@ -274,6 +326,7 @@ unsafe fn write_repr(dst: *mut u8, wide: bool, r: Repr<'_>) {
     }
 }
 
+#[derive(Clone, Copy)]
 #[repr(transparent)]
 pub struct JsStr {
     ptr: NonNull<Handle>,
@@ -304,7 +357,7 @@ impl JsStr {
         let w = wide as usize;
         let meta = if wide { M_WIDE } else { 0 };
         if cap << w <= INLINE {
-            let ptr = new_handle(Handle { rc: Cell::new(1), len: len as u32, meta: Cell::new(meta | M_INLINE), data: Cell::new(std::ptr::null()), owner: Cell::new(0), inline: std::mem::MaybeUninit::uninit() });
+            let ptr = new_handle(len, meta | M_INLINE, std::ptr::null(), 0, ((cap << w) + 7) & !7);
             let hp = (ptr.as_ptr() as u64 & PTR_MASK) as *mut Handle;
             unsafe {
                 let d = std::ptr::addr_of_mut!((*hp).inline) as *mut u8;
@@ -315,7 +368,7 @@ impl JsStr {
         let buf = alloc_buf(cap << w);
         let d = buf_data(buf.as_ptr());
         unsafe { buf.as_ref().used.set((len << w) as u32) };
-        let s = JsStr { ptr: new_handle(Handle { rc: Cell::new(1), len: len as u32, meta: Cell::new(meta), data: Cell::new(d), owner: Cell::new(buf.as_ptr() as usize), inline: std::mem::MaybeUninit::uninit() }) };
+        let s = JsStr { ptr: new_handle(len, meta, d, buf.as_ptr() as usize, 0) };
         (s, d)
     }
 
@@ -399,12 +452,8 @@ impl JsStr {
     }
 
     fn rope(&self, other: &JsStr, wide: bool, total: usize) -> JsStr {
-        let (l, r) = (self.clone(), other.clone());
-        let (la, ra) = (l.addr(), r.addr());
-        std::mem::forget(l);
-        std::mem::forget(r);
         let meta = M_ROPE | if wide { M_WIDE } else { 0 };
-        JsStr { ptr: new_handle(Handle { rc: Cell::new(1), len: total as u32, meta: Cell::new(meta), data: Cell::new(la as *const u8), owner: Cell::new(ra), inline: std::mem::MaybeUninit::uninit() }) }
+        JsStr { ptr: new_handle(total, meta, self.addr() as *const u8, other.addr(), 0) }
     }
 
     #[cold]
@@ -437,9 +486,13 @@ impl JsStr {
         h.data.set(d);
         h.owner.set(buf.as_ptr() as usize);
         h.meta.set(h.meta.get() & !M_ROPE);
-        unsafe {
-            release_handle(l);
-            release_handle(r);
+        let hp = h as *const Handle as usize;
+        if crate::gc::space::contains(hp) {
+            if crate::gc::mm::in_heap(buf.as_ptr() as usize) {
+                crate::gc::collect::barrier(hp);
+            } else {
+                unsafe { crate::gc::mm::own(hp) };
+            }
         }
     }
 
@@ -598,7 +651,7 @@ impl JsStr {
         let total = self.len() + other.len();
         let w = wide as usize;
         let sh = self.h();
-        if self.is_wide() == wide && sh.meta.get() & (M_ROPE | M_INLINE) == 0 {
+        if self.is_wide() == wide && sh.meta.get() & (M_ROPE | M_INLINE) == 0 && (crate::gc::on_engine() || !crate::gc::mm::in_heap(sh.owner.get())) {
             let buf = sh.owner.get() as *const Header;
             unsafe {
                 let b = &*buf;
@@ -607,9 +660,9 @@ impl JsStr {
                 if off + (self.len() << w) == used && off + (total << w) <= b.cap as usize {
                     write_repr(buf_data(buf).add(used), wide, other.repr());
                     b.used.set((off + (total << w)) as u32);
-                    b.rc.set(b.rc.get() + 1);
+                    b.shares.set(b.shares.get() + 1);
                     let meta = if wide { M_WIDE } else { 0 };
-                    return JsStr { ptr: new_handle(Handle { rc: Cell::new(1), len: total as u32, meta: Cell::new(meta), data: Cell::new(sh.data.get()), owner: Cell::new(buf as usize), inline: std::mem::MaybeUninit::uninit() }) };
+                    return JsStr { ptr: new_handle(total, meta, sh.data.get(), buf as usize, 0) };
                 }
             }
         }
@@ -632,7 +685,7 @@ impl JsStr {
         }
         let r = self.repr();
         let h = self.h();
-        if n < VIEW_MIN || h.meta.get() & M_INLINE != 0 {
+        if n < VIEW_MIN || h.meta.get() & M_INLINE != 0 || (!crate::gc::on_engine() && crate::gc::mm::in_heap(h.owner.get())) {
             return Self::from_repr(r.sub(start, end));
         }
         let w = r.is_wide() as usize;
@@ -643,9 +696,9 @@ impl JsStr {
                 return Self::from_repr(r.sub(start, end));
             }
             assert!(end <= self.len());
-            b.rc.set(b.rc.get() + 1);
+            b.shares.set(b.shares.get() + 1);
             let meta = h.meta.get() & M_WIDE;
-            JsStr { ptr: new_handle(Handle { rc: Cell::new(1), len: n as u32, meta: Cell::new(meta), data: Cell::new(h.data.get().add(start << w)), owner: Cell::new(buf as usize), inline: std::mem::MaybeUninit::uninit() }) }
+            JsStr { ptr: new_handle(n, meta, h.data.get().add(start << w), buf as usize, 0) }
         }
     }
 
@@ -731,9 +784,13 @@ impl JsStr {
     }
 
     unsafe fn from_atom(p: usize) -> JsStr {
-        let h = Atoms::handle(p);
-        h.rc.set(h.rc.get() + 1);
-        JsStr { ptr: NonNull::new_unchecked((p as u64 | (T_STR << TAG_SHIFT)) as *mut Handle) }
+        JsStr { ptr: NonNull::new_unchecked(cell_of(p) as *mut Handle) }
+    }
+
+    #[inline]
+    pub fn perm(self) -> JsStr {
+        crate::gc::root::perm(self.word());
+        self
     }
 
     pub fn atomize(self) -> JsStr {
@@ -890,76 +947,6 @@ impl fmt::Display for JsStr {
 impl fmt::Debug for JsStr {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{:?}", self.to_rust())
-    }
-}
-
-impl Clone for JsStr {
-    #[inline(always)]
-    fn clone(&self) -> Self {
-        let h = self.h();
-        h.rc.set(h.rc.get() + 1);
-        JsStr { ptr: self.ptr }
-    }
-}
-
-impl Drop for JsStr {
-    #[inline]
-    fn drop(&mut self) {
-        let h = self.h();
-        let n = h.rc.get() - 1;
-        if n == 0 {
-            self.drop_slow();
-        } else {
-            h.rc.set(n);
-        }
-    }
-}
-
-impl JsStr {
-    #[inline(never)]
-    fn drop_slow(&mut self) {
-        unsafe { destroy(self.addr()) }
-    }
-}
-
-unsafe fn release_handle(p: usize) {
-    let h = &*(p as *const Handle);
-    let n = h.rc.get() - 1;
-    if n == 0 {
-        destroy(p);
-    } else {
-        h.rc.set(n);
-    }
-}
-
-unsafe fn destroy(p: usize) {
-    let mut stack: Vec<usize> = Vec::new();
-    let mut cur = p;
-    loop {
-        let h = &*(cur as *const Handle);
-        let m = h.meta.get();
-        let (a, b) = (h.data.get() as usize, h.owner.get());
-        if m & M_ATOM != 0 {
-            ATOMS.with(|t| (*t.get()).remove(cur));
-        }
-        free_handle(cur as *mut Handle);
-        if m & M_ROPE != 0 {
-            for c in [a, b] {
-                let ch = &*(c as *const Handle);
-                let n = ch.rc.get() - 1;
-                if n == 0 {
-                    stack.push(c);
-                } else {
-                    ch.rc.set(n);
-                }
-            }
-        } else if m & M_INLINE == 0 {
-            release_buf(b as *const Header);
-        }
-        match stack.pop() {
-            Some(x) => cur = x,
-            None => break,
-        }
     }
 }
 

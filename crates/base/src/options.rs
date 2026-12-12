@@ -111,8 +111,11 @@ macro_rules! define_options {
 
 define_options! {
     gc_enabled: bool = true, "gc.enabled", "Run the garbage collector";
-    gc_nursery_mb: usize = 8, "gc.nursery-mb", "Young generation size in MiB";
-    gc_min_mb: usize = 64, "gc.min-mb", "Heap size in MiB before the first full collection";
+    gc_nursery_mb: usize = 24, "gc.nursery-mb", "Largest young generation size in MiB";
+    gc_min_mb: usize = 32, "gc.min-mb", "Heap size in MiB before the first full collection";
+    gc_nursery_min_mb: usize = 4, "gc.nursery-min-mb", "Smallest nursery in MiB; the nursery grows toward gc.nursery-mb while collection time is high";
+    gc_prefault_mb: usize = 2, "gc.prefault-mb", "Heap MiB faulted in on a background thread ahead of allocation (0 disables)";
+    gc_threads: usize = 0, "gc.threads", "Garbage collector worker threads (0 picks from the CPU count, at most 8)";
     gc_verify: bool = false, "gc.verify", "Check heap invariants after every collection (slow)";
     gc_verify_tick: bool = false, "gc.verify-tick", "Check heap invariants on every allocation tick (very slow)";
 
@@ -121,6 +124,7 @@ define_options! {
     tier_enabled: bool = true, "tier.enabled", "Recompile hot functions while the program runs";
     tier_hot: usize = 300, "tier.hot", "Calls or loop iterations before a function is considered hot";
     tier_threads: Option<usize> = None, "tier.threads", "Background compiler threads";
+    tier_big_ops: usize = 400, "tier.big-ops", "Bytecode length from which tier compiles run one at a time to bound compile memory (0 runs every compile in parallel)";
     tier_opt: String = "speed".to_string(), "tier.opt", "Optimization level of the hot-code compiler (none, speed, speed_and_size)";
     tier_regalloc: String = "backtracking".to_string(), "tier.regalloc", "Register allocator of the hot-code compiler (backtracking, single_pass)";
     regex_jit: bool = true, "regex.jit", "Compile hot regular expressions to native code";
@@ -130,6 +134,7 @@ define_options! {
     tier_max_insts: usize = 20000, "tier.max-insts", "Largest hot-code unit in IR instructions. Bigger units are retried without fallback inlining, then left on quick code";
 
     ssa_enabled: bool = false, "ssa.enabled", "Compile hot functions with the SSA optimising tier";
+    ssa_backend: String = "b3".to_string(), "ssa.backend", "Code generator of the SSA optimising tier (b3)";
     ssa_hot: usize = 0, "ssa.hot", "Extra calls before the SSA tier replaces quick hot code (0 compiles SSA at the first hot-code compile)";
     ssa_force_exit: usize = 0, "ssa.force-exit", "Leave SSA code for the generic landing at every Nth check (testing)";
     ssa_verify: bool = false, "ssa.verify", "Verify the SSA graph after every pass";
@@ -140,16 +145,45 @@ define_options! {
     ssa_preheader: bool = true, "ssa.preheader", "Give every ssa loop a single preheader block so invariant phis, checks and loads can leave the loop";
     ssa_licm: bool = true, "ssa.licm", "Hoist loop-invariant checks and loads in the ssa tier";
     ssa_osr: bool = true, "ssa.osr", "Enter the ssa tier at hot loop headers";
+    r6_osr_exits: bool = false, "r6.osr-exits", "Turn R6 tier guards into B3 checks that leave through an OSR exit to the generic landing";
+    r6_check_arith: bool = false, "r6.check-arith", "Use B3 CheckAdd, CheckSub and CheckMul for int32 arithmetic in the R6 tier (needs r6.osr-exits)";
+    r6_ic_patchpoints: bool = false, "r6.ic-patchpoints", "Emit property get and put inline caches as B3 terminal patchpoints with out-of-line slow paths and exception successors";
+    r6_cold_top: bool = true, "r6.cold-top", "Build the top-level script with compact generic paths outside its loops and skip inlining at its run-once call sites";
+    tier_cold_split: bool = true, "tier.cold-split", "Emit blocks whose inline caches never ran as compact code when a hot unit is over the value budget";
+    r6_max_values: usize = 60000, "r6.max-values", "Largest R6 procedure in values before it is re-emitted with compact paths outside loops, then fully compact";
+    r6_frame_regs: bool = true, "r6.frame-regs", "Keep R6 tier frame cells in registers and write the frame only around helper calls, inline caches and exits";
+    r6_forin_enum: bool = true, "r6.forin-enum", "Start for-in loops over plain objects from the property name enumerator cached on the shape, end them inline and read o[k] by the enumerator slot";
+    r6_trust_types: bool = true, "r6.trust-types", "Skip R6 tier type guards the static plan or predictor marks as certain (a wrong prediction gives a wrong result instead of a bail)";
+    r6_exit_count_for_flag: usize = 16, "r6.exit-flag", "Exits through one R6 OSR exit before the function is sent to its generic path on entry";
+    ssa_dfg_int_range: bool = false, "ssa.dfg-int-range", "Run the ported DFG integer range optimization on the ssa graph";
+    ssa_dfg_constant_folding: bool = true, "ssa.dfg-fold", "Run the ported DFG abstract-interpreter constant folding on the ssa graph";
+    ssa_dfg_fold_branches: bool = true, "ssa.dfg-fold-branches", "Let DFG constant folding prove branch directions, skip infeasible edges and drop the dead side";
+    ssa_dfg_cfg_simplification: bool = true, "ssa.dfg-cfg", "Run the ported DFG CFG simplification (merge straight-line blocks, turn same-target branches into jumps)";
+    ssa_dfg_strength_reduction: bool = true, "ssa.dfg-strength", "Run the ported DFG strength reduction (arithmetic identities, reciprocal division, negated branches)";
+    ssa_dfg_int_check_combining: bool = true, "ssa.dfg-int-check-combining", "Drop int add and sub range checks implied by an earlier dominating check on the same value with a wider constant";
+    ssa_dfg_backwards_propagation: bool = true, "ssa.dfg-backwards-propagation", "Drop the negative-zero exit of int mul when no use can observe negative zero";
+    ssa_dfg_licm: bool = true, "ssa.dfg-licm", "Use the ported DFG LICM (nested loops, pure arithmetic, clobberize heaps) instead of the ssa licm";
+    ssa_dfg_cse: bool = true, "ssa.dfg-cse", "Use the ported DFG global CSE with clobberize heaps instead of the ssa gvn";
+    ssa_dfg_sink: bool = false, "ssa.dfg-sink", "Run the ported DFG object allocation sinking (scalar-replace object, array and closure allocations, materialise them where they escape and at exits)";
+    ssa_dfg_type_check_hoisting: bool = false, "ssa.dfg-type-check-hoisting", "Hoist loop-header shape checks on loop phis to the loop entry edges when every back edge already carries a checked value";
     ssa_int: bool = true, "ssa.int", "Speculate integral add, sub and mul in the ssa tier and keep integral values in integer registers";
     ssa_live: bool = true, "ssa.live", "Drop locals that are dead in bytecode from ssa phis and exit states";
     ssa_unreached: bool = true, "ssa.unreached", "Exit and reprofile at call sites that never ran when entering the ssa tier via osr";
-    ssa_exit_limit: usize = 100, "ssa.exit-limit", "Exits of one ssa check before its function is recompiled without that speculation";
-    ssa_max_jettisons: usize = 4, "ssa.max-jettisons", "Recompiles after failed speculation before a function stays on quick code";
+    ssa_osr_exit_count_for_reoptimization: usize = 100, "ssa.reopt-exits", "Exits of ssa code before it is thrown away and recompiled, doubled per earlier recompile";
+    ssa_osr_exit_count_for_reoptimization_from_loop: usize = 5, "ssa.reopt-exits-loop", "Exits of ssa code that is stuck in a loop before it is recompiled, doubled per earlier recompile";
+    ssa_reoptimization_retry_counter_max: usize = 18, "ssa.reopt-retry-max", "Most recompiles counted for the exponential back-off of ssa thresholds";
+    ssa_threshold_for_optimize_after_warm_up: usize = 1000, "ssa.warm-up", "Calls and loop ticks of quick code before an ssa recompile";
+    ssa_threshold_for_optimize_after_long_warm_up: usize = 1000, "ssa.long-warm-up", "Calls and loop ticks after an ssa exit before a loop counts as stuck";
+    ssa_threshold_for_optimize_soon: usize = 1000, "ssa.soon", "Calls and loop ticks before an ssa compile that was asked for soon";
+    ssa_max_counts_between_checkpoints: usize = 1000, "ssa.checkpoint", "Most calls and loop ticks between two ssa threshold checks";
+    ssa_loop_tick: usize = 100, "ssa.loop-tick", "Count added to the ssa recompile counter per 1024 loop iterations of landing code";
+    ssa_high_cost_bytecode: usize = 10000, "ssa.high-cost", "Bytecode length from which ssa threshold checks are spaced further apart";
     ssa_spec: bool = true, "ssa.spec", "Let the ssa tier speculate on profile hints";
     ssa_landing_test: bool = false, "ssa.landing-test", "Run hot functions through the generic landing entry instead of quick code (testing)";
 
     opt_dce: bool = true, "opt.dce", "Remove unused top-level declarations from bundled modules";
     opt_adce: bool = false, "opt.adce", "Also remove exports no importer uses, across the whole module graph (assumes bundled modules are never looked up at run time, and implied by build.aot)";
+    opt_adce_runtime: bool = true, "opt.adce-runtime", "Link only the built-ins and runtime modules the program can reach (off when the program uses eval, new Function or a with statement, unless built with --aot or runtime.eval=off)";
     opt_inline: bool = true, "opt.inline", "Inline small functions";
     opt_selfhost: bool = false, "opt.selfhost", "Compile self-hosted built-ins (Array callback methods) into the program";
     opt_tni: bool = true, "opt.tni", "Call typed native entries of known built-ins directly from compiled code";
@@ -174,6 +208,8 @@ define_options! {
     opt_typed_elems: bool = true, "opt.typed-elems", "Inline typed-array element reads and writes";
     opt_predict: bool = true, "opt.predict", "Use the ahead-of-time type and shape predictor";
     opt_poly_inline: bool = true, "opt.poly-inline", "Probe polymorphic property caches and call accessors inline in native code";
+    opt_access_cases: bool = true, "opt.access-cases", "Compile property sites with a few cached shapes as an inline shape switch of access cases (own, prototype, getter, miss, has) taken from tier-up feedback";
+    opt_instanceof_inline: bool = true, "opt.instanceof-inline", "Answer instanceof inline by checking the cached constructor and walking the prototype chain in native code";
     opt_arg_elim: bool = true, "opt.arg-elim", "Read non-escaping arguments and rest parameters from the frame and forward them to calls without allocating";
     opt_call_link: bool = true, "opt.call-link", "Call any closure of a compiled function directly from call sites";
     opt_facts: bool = true, "opt.facts", "Run the whole-program fact analysis (call graph, argument and return types, constant bindings)";
@@ -188,6 +224,8 @@ define_options! {
     debug_leak_check: bool = false, "debug.leak-check", "Report objects still alive at exit";
     debug_profile: bool = false, "debug.profile", "Sample the program and print a profile at exit";
     debug_profile_callers: bool = false, "debug.profile-callers", "Attribute profile samples to callers";
+    debug_profile_tier: bool = false, "debug.profile-tier", "Sample the background compiler threads instead of the main thread";
+    debug_profile_chain: Option<String> = None, "debug.profile-chain", "Print the call chains of samples whose leaf function name contains this text";
     debug_profile_dump: Option<String> = None, "debug.profile-dump", "Write raw profile data with this path prefix";
     debug_link: bool = false, "debug.link-symbols", "Keep debug symbols in the linked executable";
 
@@ -201,6 +239,11 @@ define_options! {
 
     build_rt_lib: Option<String> = None, "build.rt-lib", "Path to the typed runtime library";
     build_dynrt_lib: Option<String> = None, "build.dynrt-lib", "Path to the dynamic runtime library";
+    build_compact: String = "deps".to_string(), "build.compact", "Functions compiled to compact native code that calls shared helpers instead of inline fast paths: none, deps (dependency packages and built-in modules) or all";
+    build_compact_opt: bool = false, "build.compact-opt", "Run the optimizing code generator passes on compact functions";
+    build_merge_returns: bool = true, "build.merge-returns", "Share one function epilogue between all returns of compact functions";
+    build_near_calls: bool = true, "build.near-calls", "Call runtime helpers with direct relative calls in built executables";
+    build_egraph: bool = true, "build.egraph", "Rewrite pure integer arithmetic with equality saturation in the B3 backend at optimization level 2 and above";
     build_aot: bool = false, "build.aot", "Ahead-of-time only: no eval or new Function and no in-process native tier (same as runtime.eval=off and runtime.jit=off)";
 
     runtime_features: Vec<String> = Vec::new(), "runtime.features", "Runtime modules to link even when the program does not use them (tls, sqlite, compress, password, pubcrypto, ffi, wasm, bundler, intl or ui, separated by +)";

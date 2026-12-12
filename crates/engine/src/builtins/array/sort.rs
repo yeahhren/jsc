@@ -88,7 +88,7 @@ fn small_int(v: &Value) -> Option<i32> {
 }
 
 fn sort_default_objects(vm: &mut Vm, items: &mut Vec<Value>) -> JsResult<()> {
-    let mut keys: Vec<Option<JsStr>> = Vec::with_capacity(items.len());
+    let mut keys = Rooted::new(Vec::<Option<JsStr>>::with_capacity(items.len()));
     for v in items.iter() {
         keys.push(if v.is_object() || v.is_sym() { None } else { Some(vm.to_string(v)?) });
     }
@@ -127,13 +127,13 @@ fn sort_default(vm: &mut Vm, items: &mut Vec<Value>) -> JsResult<()> {
         items.extend(ints.into_iter().map(Value::int));
         return Ok(());
     }
-    let mut keyed: Vec<(JsStr, u32)> = Vec::with_capacity(items.len());
+    let mut keyed = Rooted::new(Vec::<(JsStr, u32)>::with_capacity(items.len()));
     for (i, v) in items.iter().enumerate() {
         keyed.push((vm.to_string(v)?, i as u32));
     }
     keyed.sort_by(|a, b| a.0.cmp(&b.0));
     let old = std::mem::take(items);
-    items.extend(keyed.into_iter().map(|(_, i)| old[i as usize].clone()));
+    items.extend(keyed.iter().map(|(_, i)| old[*i as usize].clone()));
     Ok(())
 }
 
@@ -287,6 +287,6 @@ fn to_sorted(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
 }
 
 pub fn init(vm: &mut Vm, proto: &Obj) {
-    vm.def_fn(proto, "sort", 1, |vm, this, args, _| sort(vm, this, args));
-    vm.def_fn(proto, "toSorted", 1, |vm, this, args, _| to_sorted(vm, this, args));
+    gate!("Array_prototype__sort", vm, proto, vm.def_fn(proto, "sort", 1, |vm, this, args, _| sort(vm, this, args)));
+    gate!("Array_prototype__toSorted", vm, proto, vm.def_fn(proto, "toSorted", 1, |vm, this, args, _| to_sorted(vm, this, args)));
 }

@@ -6,7 +6,6 @@ use crate::value::{JsResult, Value};
 use crate::vm::Vm;
 use num_bigint::BigInt;
 use num_traits::ToPrimitive;
-use std::rc::Rc;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u8)]
@@ -184,8 +183,8 @@ pub fn from_bits(kind: Kind, bits: u64) -> Value {
         Kind::Float16 => Value::Num(f16_bits_to_f64(bits as u16)),
         Kind::Float32 => Value::Num(f32::from_bits(bits as u32) as f64),
         Kind::Float64 => Value::Num(f64::from_bits(bits)),
-        Kind::BigInt64 => Value::BigInt(Rc::new(as_int_n(64, &BigInt::from(bits)))),
-        Kind::BigUint64 => Value::BigInt(Rc::new(BigInt::from(bits))),
+        Kind::BigInt64 => Value::BigInt(crate::bigint::BigRef::new(as_int_n(64, &BigInt::from(bits)))),
+        Kind::BigUint64 => Value::BigInt(crate::bigint::BigRef::new(BigInt::from(bits))),
     }
 }
 

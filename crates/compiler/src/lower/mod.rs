@@ -7,7 +7,7 @@ mod stmt;
 use crate::mir::*;
 use crate::types::*;
 use oxc_ast::ast::*;
-use std::collections::{HashMap, HashSet};
+use overture_fast::fxmap::{HashMap, HashSet};
 
 #[derive(Debug, Clone)]
 pub struct Diag {
@@ -92,7 +92,7 @@ impl FnCtx {
             loops: vec![],
             ret_ty: None,
             ret_null_pending: false,
-            narrowed: HashSet::new(),
+            narrowed: HashSet::default(),
             this: None,
             is_main: false,
         }
@@ -164,21 +164,21 @@ impl<'r, 'a> Lowerer<'r, 'a> {
             src,
             classes: vec![],
             class_srcs: vec![],
-            type_names: HashMap::new(),
+            type_names: HashMap::default(),
             funcs: vec![],
-            func_names: HashMap::new(),
+            func_names: HashMap::default(),
             out_funcs: vec![],
             globals: vec![],
-            global_scope: HashMap::new(),
+            global_scope: HashMap::default(),
             strings: vec![],
-            string_ids: HashMap::new(),
+            string_ids: HashMap::default(),
             f: FnCtx::new("__main"),
             next_var_id: 0,
-            inspect_fns: HashMap::new(),
-            anon_records: HashMap::new(),
+            inspect_fns: HashMap::default(),
+            anon_records: HashMap::default(),
             arrow_count: 0,
             rc_globals: vec![],
-            fn_referenced: HashSet::new(),
+            fn_referenced: HashSet::default(),
         }
     }
 

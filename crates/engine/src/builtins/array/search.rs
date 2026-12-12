@@ -334,21 +334,21 @@ fn reduce(vm: &mut Vm, this: &Value, args: &[Value], right: bool) -> JsResult<Va
 }
 
 pub fn init(vm: &mut Vm, proto: &Obj) {
-    vm.def_fn(proto, "indexOf", 1, |vm, this, args, _| index_of(vm, this, args));
-    vm.def_fn(proto, "lastIndexOf", 1, |vm, this, args, _| last_index_of(vm, this, args));
-    vm.def_fn(proto, "includes", 1, |vm, this, args, _| includes(vm, this, args));
-    vm.def_fn(proto, "find", 1, |vm, this, args, _| find(vm, this, args, false, Find::Value));
-    vm.def_fn(proto, "findIndex", 1, |vm, this, args, _| find(vm, this, args, false, Find::Index));
-    vm.def_fn(proto, "findLast", 1, |vm, this, args, _| find(vm, this, args, true, Find::Value));
-    vm.def_fn(proto, "findLastIndex", 1, |vm, this, args, _| find(vm, this, args, true, Find::Index));
-    vm.def_fn(proto, "forEach", 1, |vm, this, args, _| {
+    gate!("Array_prototype__indexOf", vm, proto, vm.def_fn(proto, "indexOf", 1, |vm, this, args, _| index_of(vm, this, args)));
+    gate!("Array_prototype__lastIndexOf", vm, proto, vm.def_fn(proto, "lastIndexOf", 1, |vm, this, args, _| last_index_of(vm, this, args)));
+    gate!("Array_prototype__includes", vm, proto, vm.def_fn(proto, "includes", 1, |vm, this, args, _| includes(vm, this, args)));
+    gate!("Array_prototype__find", vm, proto, vm.def_fn(proto, "find", 1, |vm, this, args, _| find(vm, this, args, false, Find::Value)));
+    gate!("Array_prototype__findIndex", vm, proto, vm.def_fn(proto, "findIndex", 1, |vm, this, args, _| find(vm, this, args, false, Find::Index)));
+    gate!("Array_prototype__findLast", vm, proto, vm.def_fn(proto, "findLast", 1, |vm, this, args, _| find(vm, this, args, true, Find::Value)));
+    gate!("Array_prototype__findLastIndex", vm, proto, vm.def_fn(proto, "findLastIndex", 1, |vm, this, args, _| find(vm, this, args, true, Find::Index)));
+    gate!("Array_prototype__forEach", vm, proto, vm.def_fn(proto, "forEach", 1, |vm, this, args, _| {
         for_each_present(vm, this, args, false, |_, _, _, _, _| Ok(true))?;
         Ok(Value::Undefined)
-    });
-    vm.def_fn(proto, "map", 1, |vm, this, args, _| map(vm, this, args));
-    vm.def_fn(proto, "filter", 1, |vm, this, args, _| filter(vm, this, args));
-    vm.def_fn(proto, "some", 1, |vm, this, args, _| some(vm, this, args));
-    vm.def_fn(proto, "every", 1, |vm, this, args, _| every(vm, this, args));
-    vm.def_fn(proto, "reduce", 1, |vm, this, args, _| reduce(vm, this, args, false));
-    vm.def_fn(proto, "reduceRight", 1, |vm, this, args, _| reduce(vm, this, args, true));
+    }));
+    gate!("Array_prototype__map", vm, proto, vm.def_fn(proto, "map", 1, |vm, this, args, _| map(vm, this, args)));
+    gate!("Array_prototype__filter", vm, proto, vm.def_fn(proto, "filter", 1, |vm, this, args, _| filter(vm, this, args)));
+    gate!("Array_prototype__some", vm, proto, vm.def_fn(proto, "some", 1, |vm, this, args, _| some(vm, this, args)));
+    gate!("Array_prototype__every", vm, proto, vm.def_fn(proto, "every", 1, |vm, this, args, _| every(vm, this, args)));
+    gate!("Array_prototype__reduce", vm, proto, vm.def_fn(proto, "reduce", 1, |vm, this, args, _| reduce(vm, this, args, false)));
+    gate!("Array_prototype__reduceRight", vm, proto, vm.def_fn(proto, "reduceRight", 1, |vm, this, args, _| reduce(vm, this, args, true)));
 }

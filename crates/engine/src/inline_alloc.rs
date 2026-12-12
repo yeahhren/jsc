@@ -51,16 +51,15 @@ pub fn obj_payload_words() -> usize {
 
 pub fn init() {
     unsafe {
-        let s = &mut *crate::gc::space::SPACE.get();
         let a = &mut *std::ptr::addr_of_mut!(ov_inline_alloc);
-        a.cursor = std::ptr::addr_of_mut!(s.cur);
-        a.limit = std::ptr::addr_of!(s.lim);
-        a.base = s.base;
-        a.starts = s.starts;
+        a.cursor = crate::gc::mm::BP as *mut usize;
+        a.limit = (crate::gc::mm::BP as *const usize).add(1);
+        a.base = 0;
+        a.starts = crate::gc::mm::VO_BASE;
         a.serial = std::ptr::addr_of_mut!(crate::gc::handle::SERIAL);
         a.live = std::ptr::addr_of_mut!(crate::gc::handle::LIVE);
         let words = obj_payload_words();
-        let prop_words = std::mem::size_of::<Prop>() / 8;
+        let prop_words = std::mem::size_of::<crate::property::PSlot>() / 8;
         if words + prop_words > TMPL_WORDS {
             return;
         }

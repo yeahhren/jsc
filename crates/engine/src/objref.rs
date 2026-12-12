@@ -9,7 +9,7 @@ pub const MAX_INLINE: usize = 12;
 pub struct ObjBox {
     hdr: Header,
     cell: ObjCell,
-    inline: [std::mem::MaybeUninit<crate::property::Prop>; 0],
+    inline: [std::mem::MaybeUninit<crate::property::PSlot>; 0],
 }
 
 pub const HEADER: usize = std::mem::offset_of!(ObjBox, cell);
@@ -27,11 +27,19 @@ pub struct ObjWeak {
 
 #[inline(always)]
 pub unsafe fn alloc_cell(kind: u8, total: usize) -> *mut u8 {
-    let total = (total + 15) & !15;
-    let p = crate::gc::space::alloc_young(total);
-    (p as *mut Header).write(Header::new(handle::next_serial(), kind, 0, total));
-    crate::gc::space::set_start(p as usize + handle::HEADER);
-    p.add(handle::HEADER)
+    crate::gc::mm::alloc(kind, (total + 15) & !15)
+}
+
+#[inline(always)]
+unsafe fn note_new(payload: usize) {
+    let d = (*(payload as *const ObjCell)).data.as_ptr();
+    if crate::gc::mm::DATA_OFF == 0 {
+        crate::gc::mm::DATA_OFF = d as usize - payload;
+    }
+    (*d).props.adopt();
+    if crate::object::class_owns(&(*d).class) || (*d).props.needs_final() {
+        crate::gc::mm::own(payload);
+    }
 }
 
 impl ObjRef {
@@ -39,17 +47,18 @@ impl ObjRef {
     pub fn with_inline(cell: ObjCell, n: usize) -> ObjRef {
         let n = n.min(MAX_INLINE);
         unsafe {
-            let prop = std::mem::size_of::<crate::property::Prop>();
+            let prop = std::mem::size_of::<crate::property::PSlot>();
             let total = (std::mem::size_of::<ObjBox>() + n * prop + 15) & !15;
             let payload = alloc_cell(K_OBJ, total);
             let p = payload.sub(HEADER) as *mut ObjBox;
             std::ptr::addr_of_mut!((*p).cell).write(cell);
-            let buf = std::ptr::addr_of_mut!((*p).inline) as *mut crate::property::Prop;
+            let buf = std::ptr::addr_of_mut!((*p).inline) as *mut crate::property::PSlot;
             if n > 0 {
                 std::ptr::write_bytes(buf as *mut u8, 0, n * prop);
                 let d = (*p).cell.data.as_ptr();
                 (*d).props.attach_inline(buf, n);
             }
+            note_new(payload as usize);
             ObjRef::from_addr(payload as usize)
         }
     }
@@ -58,17 +67,18 @@ impl ObjRef {
     pub fn with_inline_extra(cell: ObjCell, n: usize, extra: usize) -> (ObjRef, *mut u8) {
         let n = n.min(MAX_INLINE);
         unsafe {
-            let prop = std::mem::size_of::<crate::property::Prop>();
+            let prop = std::mem::size_of::<crate::property::PSlot>();
             let base = (std::mem::size_of::<ObjBox>() + n * prop + 7) & !7;
             let payload = alloc_cell(K_OBJ, base + extra);
             let p = payload.sub(HEADER) as *mut ObjBox;
             std::ptr::addr_of_mut!((*p).cell).write(cell);
-            let buf = std::ptr::addr_of_mut!((*p).inline) as *mut crate::property::Prop;
+            let buf = std::ptr::addr_of_mut!((*p).inline) as *mut crate::property::PSlot;
             if n > 0 {
                 std::ptr::write_bytes(buf as *mut u8, 0, n * prop);
                 let d = (*p).cell.data.as_ptr();
                 (*d).props.attach_inline(buf, n);
             }
+            note_new(payload as usize);
             (ObjRef::from_addr(payload as usize), (p as *mut u8).add(base))
         }
     }

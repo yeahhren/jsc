@@ -84,14 +84,18 @@ for (let p = 0; p < 30; p++) {
   });
 }
 
+const reps = Number(globalThis.process?.argv?.[2] ?? 40);
 const t = Date.now();
 let hsh = 2166136261;
 let total = 0;
-for (let rep = 0; rep < 40; rep++) {
+let warm = t;
+for (let rep = 0; rep < reps; rep++) {
+  if (rep === reps >> 1) warm = Date.now();
   for (let p = 0; p < pages.length; p++) {
     const html = rep & 1 ? renderToStaticMarkup(h(Page, { data: pages[p] })) : renderToString(h(Page, { data: pages[p] }));
     total += html.length;
     if (rep < 2) for (let i = 0; i < html.length; i++) hsh = Math.imul(hsh ^ html.charCodeAt(i), 16777619);
   }
 }
-console.log("react_ssr", hsh >>> 0, total, Date.now() - t);
+const end = Date.now();
+console.log("react_ssr", hsh >>> 0, total, end - t, end - warm);

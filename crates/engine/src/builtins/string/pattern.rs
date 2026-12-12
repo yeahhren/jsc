@@ -271,10 +271,10 @@ fn search(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult<Value> {
 }
 
 pub fn init(vm: &mut Vm, proto: &Obj) {
-    vm.def_fn(proto, "split", 2, |vm, this, args, _| split(vm, this, args));
-    vm.def_fn(proto, "replace", 2, |vm, this, args, _| replace_impl(vm, this, args, false));
-    vm.def_fn(proto, "replaceAll", 2, |vm, this, args, _| replace_impl(vm, this, args, true));
-    vm.def_fn(proto, "match", 1, |vm, this, args, _| match_method(vm, this, args));
-    vm.def_fn(proto, "matchAll", 1, |vm, this, args, _| match_all(vm, this, args));
-    vm.def_fn(proto, "search", 1, |vm, this, args, _| search(vm, this, args));
+    gate!("String_prototype__split", vm, proto, vm.def_fn(proto, "split", 2, |vm, this, args, _| split(vm, this, args)));
+    gate!("String_prototype__replace", vm, proto, vm.def_fn(proto, "replace", 2, |vm, this, args, _| replace_impl(vm, this, args, false)));
+    gate!("String_prototype__replaceAll", vm, proto, vm.def_fn(proto, "replaceAll", 2, |vm, this, args, _| replace_impl(vm, this, args, true)));
+    gate!("String_prototype__match", vm, proto, vm.def_fn(proto, "match", 1, |vm, this, args, _| match_method(vm, this, args)));
+    gate!("String_prototype__matchAll", vm, proto, vm.def_fn(proto, "matchAll", 1, |vm, this, args, _| match_all(vm, this, args)));
+    gate!("String_prototype__search", vm, proto, vm.def_fn(proto, "search", 1, |vm, this, args, _| search(vm, this, args)));
 }

@@ -73,17 +73,6 @@ fn code<'a>(ctx: *const FastCtx) -> &'a FuncCode {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn ov_f_clone(dst: *mut Value, src: *const Value) {
-    std::ptr::write(dst, (*src).clone());
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn ov_f_drop(p: *mut Value) {
-    std::ptr::drop_in_place(p);
-    std::ptr::write(p, Value::Undefined);
-}
-
-#[no_mangle]
 pub unsafe extern "C" fn ov_f_str(ctx: *const FastCtx, idx: u32, dst: *mut Value) {
     std::ptr::write(dst, Value::Str(code(ctx).strs[idx as usize].clone()));
 }
@@ -109,6 +98,7 @@ pub unsafe extern "C" fn ov_f_typeof_is(vm: *mut Vm, ctx: *const FastCtx, idx: u
 
 #[no_mangle]
 pub unsafe extern "C" fn ov_f_binop(vm: *mut Vm, op: u32, a: *mut Value, b: *mut Value, dst: *mut Value, exc: *mut Value) -> u32 {
+    if crate::fast_ic::icstat_on() { crate::fast_ic::icstat(&format!("op{op} {}/{}", crate::fast_ic::kind_desc(&*a), crate::fast_ic::kind_desc(&*b)), "binop"); }
     if op == 0 {
         if let (View::Str(x), View::Str(y)) = ((&*a).view(), (&*b).view()) {
             let r = Value::Str(x.concat(y));
@@ -186,6 +176,7 @@ pub unsafe extern "C" fn ov_f_cmp(vm: *mut Vm, op: u32, a: *mut Value, b: *mut V
 #[no_mangle]
 pub unsafe extern "C" fn ov_f_unop(vm: *mut Vm, op: u32, a: *mut Value, exc: *mut Value) -> u32 {
     let vm = &mut *vm;
+    if crate::fast_ic::icstat_on() { crate::fast_ic::icstat(&format!("op{} {}", op, crate::fast_ic::kind_desc(&*a)), "unop"); }
     let v = take(a);
     let r = match op {
         0 => vm.op_neg(v),
@@ -356,7 +347,7 @@ pub unsafe extern "C" fn ov_f_setprop(vm: *mut Vm, ctx: *const FastCtx, idx: u32
 pub unsafe extern "C" fn ov_f_getelem(vm: *mut Vm, base: *mut Value, exc: *mut Value) -> u32 {
     if let (View::Obj(o), View::Num(i)) = ((&*base).view(), (&*base.add(1)).view()) {
         if let Some(x) = crate::builtins::typedarray::direct::get(o, i) {
-            drop(take(base));
+            take(base);
             std::ptr::write(base, Value::Num(x));
             return 0;
         }
@@ -367,7 +358,9 @@ pub unsafe extern "C" fn ov_f_getelem(vm: *mut Vm, base: *mut Value, exc: *mut V
     let r = (|| {
         crate::exec::require_object_coercible(vm, &o)?;
         let key = vm.to_property_key(&k)?;
-        vm.get_v(&o, &key)
+        let v = vm.get_v(&o, &key)?;
+        crate::strip::check_elem(vm, &o, &key, &v)?;
+        Ok(v)
     })();
     done(r, base, exc)
 }
@@ -376,7 +369,7 @@ pub unsafe extern "C" fn ov_f_getelem(vm: *mut Vm, base: *mut Value, exc: *mut V
 pub unsafe extern "C" fn ov_f_setelem(vm: *mut Vm, ctx: *const FastCtx, base: *mut Value, exc: *mut Value) -> u32 {
     if let (View::Obj(o), View::Num(i), View::Num(x)) = ((&*base).view(), (&*base.add(1)).view(), (&*base.add(2)).view()) {
         if crate::builtins::typedarray::direct::set(o, i, x) {
-            drop(take(base));
+            take(base);
             std::ptr::write(base, Value::Num(x));
             return 0;
         }
@@ -450,6 +443,7 @@ pub const VM_REALM: i32 = std::mem::offset_of!(Vm, realm) as i32;
 pub const VM_EPOCH: i32 = std::mem::offset_of!(Vm, lex_epoch) as i32;
 pub const VM_FORIN_HINT: i32 = std::mem::offset_of!(Vm, forin_hint) as i32;
 pub const VM_WORDS: i32 = std::mem::offset_of!(Vm, words) as i32;
+pub const VM_INST: i32 = std::mem::offset_of!(Vm, inst) as i32;
 pub const VM_AWAIT_CALLEE: i32 = std::mem::offset_of!(Vm, await_callee) as i32;
 pub const VM_CO_CUR: i32 = std::mem::offset_of!(Vm, co_cur) as i32;
 pub const FI_INDEX: i32 = std::mem::offset_of!(crate::objops::ForInState, index) as i32;
@@ -458,6 +452,7 @@ pub const FI_KEYS: i32 = std::mem::offset_of!(crate::objops::ForInState, keys_pt
 pub const FI_SHAPE: i32 = std::mem::offset_of!(crate::objops::ForInState, shape) as i32;
 pub const FI_OBJ: i32 = std::mem::offset_of!(crate::objops::ForInState, obj) as i32;
 pub const FI_HSHAPE: i32 = std::mem::offset_of!(crate::objops::ForInState, hshape) as i32;
+pub const FI_SLOTS: i32 = std::mem::offset_of!(crate::objops::ForInState, slots_ptr) as i32;
 pub const VM_GLOBAL: i32 = std::mem::offset_of!(Vm, global) as i32;
 pub const FK_CLOSURE: i64 = 0;
 pub const FK_CODE: i32 = (std::mem::align_of::<crate::object::Closure>() + std::mem::offset_of!(crate::object::Closure, code)) as i32;
@@ -555,14 +550,51 @@ pub unsafe extern "C" fn ov_native_shim(vm: *mut Vm, this: *const Value, args: *
 
 #[no_mangle]
 pub unsafe extern "C" fn ov_f_call_cached(vm: *mut Vm, argc: u32, base: *mut Value, exc: *mut Value, cache: *mut CallCache) -> u32 {
+    if crate::fast_ic::icstat_on() { crate::fast_ic::icstat(&format!("{} obj={} hit={}", crate::fast_ic::callee_desc(&*base), (*cache).obj != 0, matches!((&*base).view(), View::Obj(o) if *(o as *const Obj as *const usize) == (*cache).obj)), "callc"); }
     if let View::Obj(o) = (&*base).view() {
         let c = &mut *cache;
+        let w = *(o as *const Obj as *const usize);
+        let v = &mut *vm;
+        if v.depth < v.max_depth {
+            if w == c.nobj && c.nfast != 0 {
+                let f: NativeFastFn = std::mem::transmute(c.nfast);
+                let mut out = std::mem::MaybeUninit::<Value>::uninit();
+                v.depth += 1;
+                let st = f(vm, base.add(1), base.add(2), argc, out.as_mut_ptr(), c.nctx as *const crate::object::NativeFunc);
+                (*vm).depth -= 1;
+                if st != 2 {
+                    let r = out.assume_init();
+                    return finish_direct(if st == 0 { Ok(r) } else { Err(r) }, argc, base, exc);
+                }
+            } else if w == c.obj && c.ff != 0 && c.realm == v.realm {
+                let ff: FastFn = std::mem::transmute(c.ff);
+                let ctx = FastCtx { code: c.code as *const FuncCode, env: c.env as *const Option<Env>, this: base.add(1), func: o as *const Obj, nt: std::ptr::null() };
+                let mut out = std::mem::MaybeUninit::<Value>::uninit();
+                v.depth += 1;
+                let st = ff(vm, &ctx, base.add(2), argc, out.as_mut_ptr());
+                (*vm).depth -= 1;
+                let r = out.assume_init();
+                return finish_direct(if st == 0 { Ok(r) } else { Err(r) }, argc, base, exc);
+            }
+        }
         c.pad = c.pad.wrapping_add(1);
         if c.pad & 15 == 1 {
             fill_cache(cache, o);
         }
     }
     ov_f_call(vm, argc, base, exc)
+}
+
+pub type NativeFastFn = unsafe extern "C" fn(*mut Vm, *const Value, *const Value, u32, *mut Value, *const crate::object::NativeFunc) -> u32;
+
+#[inline(always)]
+unsafe fn finish_direct(r: JsResult<Value>, argc: u32, base: *mut Value, exc: *mut Value) -> u32 {
+    take(base);
+    take(base.add(1));
+    for i in 0..argc as usize {
+        take(base.add(2 + i));
+    }
+    done(r, base, exc)
 }
 
 #[no_mangle]
@@ -618,6 +650,7 @@ pub unsafe extern "C" fn ov_f_overflow(vm: *mut Vm) {
 
 #[no_mangle]
 pub unsafe extern "C" fn ov_f_call(vm: *mut Vm, argc: u32, base: *mut Value, exc: *mut Value) -> u32 {
+    if crate::fast_ic::icstat_on() { crate::fast_ic::icstat(&crate::fast_ic::callee_desc(&*base), "call"); }
     let vm = &mut *vm;
     let func = take(base);
     let this = take(base.add(1));
@@ -953,7 +986,7 @@ pub unsafe extern "C" fn ov_f_env_put(cur: usize, slot: u32, src: *const Value) 
 #[no_mangle]
 pub unsafe extern "C" fn ov_f_env_release(cur: usize) {
     if cur != 0 {
-        drop(env_owned(cur));
+        env_owned(cur);
     }
 }
 
@@ -1019,6 +1052,7 @@ pub unsafe extern "C" fn ov_f_tdz(vm: *mut Vm, ctx: *const FastCtx, layout: u32,
 
 #[no_mangle]
 pub unsafe extern "C" fn ov_f_getouter(vm: *mut Vm, ctx: *const FastCtx, hops: u32, slot: u32, dst: *mut Value, exc: *mut Value) -> u32 {
+    if crate::fast_ic::icstat_on() { crate::fast_ic::icstat(&format!("h{hops}"), "getouter"); }
     let env = (*(*ctx).env).as_ref().expect("scope chain").ancestor(hops as usize);
     let v = env.get(slot as usize);
     if v.is_empty() {
@@ -1136,6 +1170,25 @@ pub unsafe extern "C" fn ov_f_forin_state(it: *const Value) -> *mut crate::objop
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn ov_f_forin_fast(vm: *mut Vm, a: *mut Value) -> *mut crate::objops::ForInState {
+    let View::Obj(o) = (*a).view() else { return std::ptr::null_mut() };
+    let o = *o;
+    match (*vm).for_in_fast(&o) {
+        Some((v, p)) => {
+            *a = v;
+            p
+        }
+        None => std::ptr::null_mut(),
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ov_f_forin_end(vm: *mut Vm, it: *mut Value) {
+    let v = take(it);
+    (*vm).forin_release(&v);
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn ov_f_forin_next(vm: *mut Vm, it: *mut Value, dst: *mut Value, exc: *mut Value) -> u32 {
     match (*vm).for_in_next(&*it) {
         Ok(Some(k)) => {
@@ -1143,7 +1196,7 @@ pub unsafe extern "C" fn ov_f_forin_next(vm: *mut Vm, it: *mut Value, dst: *mut 
             0
         }
         Ok(None) => {
-            drop(take(it));
+            take(it);
             2
         }
         Err(e) => {
@@ -1286,8 +1339,6 @@ fn symbols_core() -> Vec<(&'static str, usize)> {
         ("ov_f_derived_ret", ov_f_derived_ret as *const () as usize),
         ("ov_f_derived_ret_env", ov_f_derived_ret_env as *const () as usize),
         ("ov_f_gen_drop", ov_f_gen_drop as *const () as usize),
-        ("ov_f_clone", ov_f_clone as usize),
-        ("ov_f_drop", ov_f_drop as usize),
         ("ov_f_str", ov_f_str as usize),
         ("ov_f_binop", ov_f_binop as usize),
         ("ov_f_concat", ov_f_concat as usize),
@@ -1340,6 +1391,8 @@ fn symbols_core() -> Vec<(&'static str, usize)> {
         ("ov_f_forin_start", ov_f_forin_start as usize),
         ("ov_f_forin_next", ov_f_forin_next as usize),
         ("ov_f_forin_state", ov_f_forin_state as usize),
+        ("ov_f_forin_fast", ov_f_forin_fast as usize),
+        ("ov_f_forin_end", ov_f_forin_end as usize),
         ("ov_f_await_mark", ov_f_await_mark as usize),
         ("ov_f_forawait_result", crate::delegate::ov_f_forawait_result as usize),
     ]

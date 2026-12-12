@@ -1,5 +1,5 @@
 use crate::ssa::ir::*;
-use std::collections::{HashMap, HashSet};
+use overture_air::fx::{HashMap, HashSet};
 
 fn root(g: &Graph, mut n: NodeId) -> NodeId {
     while matches!(g.node(n).kind, Kind::CheckShape { .. } | Kind::CheckNum | Kind::CheckInt) {
@@ -147,7 +147,7 @@ pub fn prune_params(g: &mut Graph) {
                 incoming.push(inc);
             }
         }
-        let mut forced = HashSet::new();
+        let mut forced = HashSet::default();
         let st = loop {
             let st = solve(g, &params, &incoming, &forced);
             let mut bad = false;

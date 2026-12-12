@@ -124,23 +124,23 @@ pub fn init(vm: &mut Vm) {
     let species = vm.native_fn("get [Symbol.species]", 0, |_, this, _, _| Ok(this.clone()));
     let key = PropKey::Sym(vm.sym.species.clone());
     ctor.borrow_mut().props.insert(key, Prop::accessor(Some(species), None, CONFIGURABLE));
-    vm.def_fn(&ctor, "groupBy", 2, |vm, _, args, _| group_by(vm, args));
+    gate!("Map__groupBy", vm, ctor, vm.def_fn(&ctor, "groupBy", 2, |vm, _, args, _| group_by(vm, args)));
 
-    vm.def_fn(&proto, "get", 1, |vm, this, args, _| {
+    gate!("Map_prototype__get", vm, proto, vm.def_fn(&proto, "get", 1, |vm, this, args, _| {
         let m = this_collection(vm, this, true, "get")?;
         Ok(with_table_ref(&m, true, |t| t.get(&arg(args, 0)).cloned()).flatten().unwrap_or(Value::Undefined))
-    });
-    vm.def_fn(&proto, "set", 2, |vm, this, args, _| {
+    }));
+    gate!("Map_prototype__set", vm, proto, vm.def_fn(&proto, "set", 2, |vm, this, args, _| {
         let m = this_collection(vm, this, true, "set")?;
         with_table(&m, true, |t| t.set(arg(args, 0), arg(args, 1)));
         Ok(this.clone())
-    });
+    }));
     if let Some(crate::property::Slot::Data(f)) = proto.get_own(&PropKey::name("set")).map(|p| p.into_slot()) {
         if let Some(f) = f.as_object() {
             vm.intr.protos.insert("Map.prototype.set", f.clone());
         }
     }
-    vm.def_fn(&proto, "getOrInsert", 2, |vm, this, args, _| {
+    gate!("Map_prototype__getOrInsert", vm, proto, vm.def_fn(&proto, "getOrInsert", 2, |vm, this, args, _| {
         let m = this_collection(vm, this, true, "getOrInsert")?;
         if let Some(v) = with_table(&m, true, |t| t.get(&arg(args, 0)).cloned()).flatten() {
             return Ok(v);
@@ -148,8 +148,8 @@ pub fn init(vm: &mut Vm) {
         let v = arg(args, 1);
         with_table(&m, true, |t| t.set(arg(args, 0), v.clone()));
         Ok(v)
-    });
-    vm.def_fn(&proto, "getOrInsertComputed", 2, |vm, this, args, _| {
+    }));
+    gate!("Map_prototype__getOrInsertComputed", vm, proto, vm.def_fn(&proto, "getOrInsertComputed", 2, |vm, this, args, _| {
         let m = this_collection(vm, this, true, "getOrInsertComputed")?;
         let callback = arg(args, 1);
         if !callback.is_callable() {
@@ -162,34 +162,34 @@ pub fn init(vm: &mut Vm) {
         let v = vm.call(&callback, &Value::Undefined, &[key.clone()])?;
         with_table(&m, true, |t| t.set(key, v.clone()));
         Ok(v)
-    });
-    vm.def_fn(&proto, "has", 1, |vm, this, args, _| {
+    }));
+    gate!("Map_prototype__has", vm, proto, vm.def_fn(&proto, "has", 1, |vm, this, args, _| {
         let m = this_collection(vm, this, true, "has")?;
         Ok(Value::Bool(with_table_ref(&m, true, |t| t.has(&arg(args, 0))).unwrap_or(false)))
-    });
-    vm.def_fn(&proto, "delete", 1, |vm, this, args, _| {
+    }));
+    gate!("Map_prototype__delete", vm, proto, vm.def_fn(&proto, "delete", 1, |vm, this, args, _| {
         let m = this_collection(vm, this, true, "delete")?;
         Ok(Value::Bool(with_table(&m, true, |t| t.delete(&arg(args, 0))).unwrap_or(false)))
-    });
-    vm.def_fn(&proto, "clear", 0, |vm, this, _, _| {
+    }));
+    gate!("Map_prototype__clear", vm, proto, vm.def_fn(&proto, "clear", 0, |vm, this, _, _| {
         let m = this_collection(vm, this, true, "clear")?;
         with_table(&m, true, |t| t.clear());
         Ok(Value::Undefined)
-    });
+    }));
     let size = vm.native_fn("get size", 0, |vm, this, _, _| {
         let m = this_collection(vm, this, true, "size")?;
         Ok(Value::Num(with_table_ref(&m, true, |t| t.len()).unwrap_or(0) as f64))
     });
     proto.borrow_mut().props.insert(PropKey::name("size"), Prop::accessor(Some(size), None, CONFIGURABLE));
-    vm.def_fn(&proto, "forEach", 1, |vm, this, args, _| for_each(vm, this, args));
-    vm.def_fn(&proto, "keys", 0, |vm, this, _, _| {
+    gate!("Map_prototype__forEach", vm, proto, vm.def_fn(&proto, "forEach", 1, |vm, this, args, _| for_each(vm, this, args)));
+    gate!("Map_prototype__keys", vm, proto, vm.def_fn(&proto, "keys", 0, |vm, this, _, _| {
         let m = this_collection(vm, this, true, "keys")?;
         Ok(create_iterator(vm, m, IterKind::Keys, true))
-    });
-    vm.def_fn(&proto, "values", 0, |vm, this, _, _| {
+    }));
+    gate!("Map_prototype__values", vm, proto, vm.def_fn(&proto, "values", 0, |vm, this, _, _| {
         let m = this_collection(vm, this, true, "values")?;
         Ok(create_iterator(vm, m, IterKind::Values, true))
-    });
+    }));
     let entries = vm.native_fn("entries", 0, |vm, this, _, _| {
         let m = this_collection(vm, this, true, "entries")?;
         Ok(create_iterator(vm, m, IterKind::Entries, true))

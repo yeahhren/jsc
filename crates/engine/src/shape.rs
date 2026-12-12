@@ -1,18 +1,24 @@
-use crate::property::PropKey;
-use crate::string::JsStr;
+// Ported from WebKit JavaScriptCore runtime/Structure.cpp (BSD-2-Clause, Apple Inc.)
+use crate::property::{PropKey, ACCESSOR, ALL, CONFIGURABLE, ENUMERABLE, WRITABLE};
 use rustc_hash::FxHashMap;
 use std::cell::{Cell, OnceCell, RefCell};
-use std::rc::Rc;
 
 const LINEAR_LIMIT: usize = 8;
 const MAX_CHILDREN: u32 = 256;
 const MAX_ROOT_CHILDREN: u32 = 16384;
 const LIT_CACHE: usize = 512;
 
-pub const MAX_SHAPED: usize = 128;
+pub const MAX_SHAPED: usize = 512;
+
+pub const T_ADD: u8 = 1;
+pub const T_ATTR: u8 = 2;
+pub const T_SEAL: u8 = 3;
+pub const T_FREEZE: u8 = 4;
+pub const T_UNIQUE: u8 = 5;
 
 struct Table {
     ptr: *mut PropKey,
+    attrs: *mut u8,
     cap: u32,
     len: Cell<u32>,
     index: RefCell<FxHashMap<PropKey, u32>>,
@@ -76,9 +82,20 @@ impl Table {
     fn new(cap: usize) -> &'static Table {
         let mut v: Vec<PropKey> = Vec::with_capacity(cap);
         let ptr = v.as_mut_ptr();
-        let cap = v.capacity() as u32;
+        let cap = v.capacity();
         std::mem::forget(v);
-        Box::leak(Box::new(Table { ptr, cap, len: Cell::new(0), index: RefCell::new(FxHashMap::default()), words: Default::default() }))
+        let mut a: Vec<u8> = vec![0; cap];
+        let attrs = a.as_mut_ptr();
+        std::mem::forget(a);
+        Box::leak(Box::new(Table { ptr, attrs, cap: cap as u32, len: Cell::new(0), index: RefCell::new(FxHashMap::default()), words: Default::default() }))
+    }
+
+    fn copy_of(keys: &[PropKey], attrs: &[u8], extra: usize) -> &'static Table {
+        let t = Table::new((keys.len() + extra).next_power_of_two().max(8));
+        for (k, a) in keys.iter().zip(attrs) {
+            t.push(k.clone(), *a);
+        }
+        t
     }
 
     #[inline]
@@ -96,10 +113,19 @@ impl Table {
         unsafe { std::slice::from_raw_parts(self.ptr, n) }
     }
 
-    fn push(&self, k: PropKey) {
+    #[inline(always)]
+    fn attrs(&self, n: usize) -> &'static [u8] {
+        unsafe { std::slice::from_raw_parts(self.attrs, n) }
+    }
+
+    fn push(&self, k: PropKey, a: u8) {
+        k.make_perm();
         let n = self.len.get();
         assert!(n < self.cap);
-        unsafe { self.ptr.add(n as usize).write(k) };
+        unsafe {
+            self.ptr.add(n as usize).write(k);
+            self.attrs.add(n as usize).write(a);
+        }
         self.len.set(n + 1);
     }
 
@@ -117,17 +143,24 @@ impl Table {
     }
 }
 
+type TKey = (PropKey, u8, u8);
+
 pub struct Shape {
     table: &'static Table,
     len: u32,
     kids: Cell<u32>,
     last: PropKey,
+    tkey: PropKey,
+    tattr: u8,
+    kind: u8,
+    ro: bool,
+    acc: bool,
+    hidden: bool,
     parent: Option<&'static Shape>,
     kid: Cell<Option<&'static Shape>>,
-    more: OnceCell<RefCell<FxHashMap<PropKey, &'static Shape>>>,
-    strs: OnceCell<Rc<[JsStr]>>,
-    kv: OnceCell<Rc<[crate::value::Value]>>,
-    asked: Cell<bool>,
+    more: OnceCell<RefCell<FxHashMap<TKey, &'static Shape>>>,
+    enumc: Cell<usize>,
+    enum_str: Cell<u8>,
 }
 
 pub type ShapeRef = &'static Shape;
@@ -136,19 +169,38 @@ fn leak(s: Shape) -> &'static Shape {
     Box::leak(Box::new(s))
 }
 
-thread_local! {
-    static ROOT: &'static Shape = leak(Shape {
-        table: Table::new(8),
-        len: 0,
+fn summary(attrs: &[u8], keys: &[PropKey]) -> (bool, bool, bool) {
+    let ro = attrs.iter().any(|a| a & WRITABLE == 0 || a & ACCESSOR != 0);
+    let acc = attrs.iter().any(|a| a & ACCESSOR != 0);
+    let hidden = attrs.iter().zip(keys).any(|(a, k)| a & ENUMERABLE == 0 && !k.is_symbol());
+    (ro, acc, hidden)
+}
+
+fn make(table: &'static Table, len: usize, kind: u8, parent: Option<&'static Shape>, tkey: PropKey, tattr: u8) -> &'static Shape {
+    let keys = table.keys(len);
+    let attrs = table.attrs(len);
+    let (ro, acc, hidden) = summary(attrs, keys);
+    leak(Shape {
+        table,
+        len: len as u32,
         kids: Cell::new(0),
-        last: PropKey::Index(u32::MAX),
-        parent: None,
+        last: keys.last().cloned().unwrap_or(PropKey::Index(u32::MAX)),
+        tkey,
+        tattr,
+        kind,
+        ro,
+        acc,
+        hidden,
+        parent,
         kid: Cell::new(None),
         more: OnceCell::new(),
-        strs: OnceCell::new(),
-        kv: OnceCell::new(),
-        asked: Cell::new(false),
-    });
+        enumc: Cell::new(0),
+        enum_str: Cell::new(0),
+    })
+}
+
+thread_local! {
+    static ROOT: &'static Shape = make(Table::new(8), 0, T_ADD, None, PropKey::Index(u32::MAX), 0);
     static LITS: RefCell<Vec<Option<&'static Shape>>> = RefCell::new(vec![None; LIT_CACHE]);
 }
 
@@ -159,6 +211,10 @@ fn key_word(k: &PropKey) -> u64 {
         PropKey::Index(i) => (*i as u64) << 1 | 1,
         PropKey::Sym(s) => s.word() ^ 2,
     }
+}
+
+fn sentinel() -> PropKey {
+    PropKey::Index(u32::MAX)
 }
 
 impl Shape {
@@ -177,24 +233,55 @@ impl Shape {
         self as *const Shape as usize
     }
 
-    pub fn unique(&self) -> &'static Shape {
-        let n = self.len as usize;
-        let table = Table::new(n.max(1).next_power_of_two().max(8));
-        for k in self.keys() {
-            table.push(k.clone());
+    #[inline(always)]
+    pub fn has_ro(&self) -> bool {
+        self.ro
+    }
+
+    #[inline(always)]
+    pub fn has_accessor(&self) -> bool {
+        self.acc
+    }
+
+    #[inline(always)]
+    pub fn all_enumerable(&self) -> bool {
+        !self.hidden
+    }
+
+    pub fn transition_kind(&self) -> u8 {
+        self.kind
+    }
+
+    pub fn enumerator(&'static self) -> Option<&'static crate::enumerator::Enumerator> {
+        match self.enumc.get() {
+            0 => {
+                let e = crate::enumerator::Enumerator::build(self).map(|e| &*Box::leak(Box::new(e)));
+                self.enumc.set(e.map_or(1, |e| e as *const crate::enumerator::Enumerator as usize));
+                e
+            }
+            1 => None,
+            p => Some(unsafe { &*(p as *const crate::enumerator::Enumerator) }),
         }
-        leak(Shape {
-            table,
-            len: self.len,
-            kids: Cell::new(0),
-            last: self.last.clone(),
-            parent: None,
-            kid: Cell::new(None),
-            more: OnceCell::new(),
-            strs: OnceCell::new(),
-            kv: OnceCell::new(),
-            asked: Cell::new(false),
-        })
+    }
+
+    pub fn has_enum_string_keys(&'static self) -> bool {
+        match self.enum_str.get() {
+            1 => false,
+            2 => true,
+            _ => {
+                let r = match self.enumerator() {
+                    Some(e) => !e.is_empty(),
+                    None => self.keys().iter().zip(self.attrs()).any(|(k, a)| !k.is_symbol() && a & crate::property::ENUMERABLE != 0),
+                };
+                self.enum_str.set(if r { 2 } else { 1 });
+                r
+            }
+        }
+    }
+
+    pub fn unique(&self) -> &'static Shape {
+        let table = Table::copy_of(self.keys(), self.attrs(), 0);
+        make(table, self.len(), T_UNIQUE, None, sentinel(), 0)
     }
 
     pub fn cacheable(&self) -> bool {
@@ -206,32 +293,28 @@ impl Shape {
         self.table.keys(self.len as usize)
     }
 
+    #[inline(always)]
+    pub fn attrs(&self) -> &'static [u8] {
+        self.table.attrs(self.len as usize)
+    }
+
+    #[inline(always)]
+    pub fn attr(&self, i: usize) -> u8 {
+        self.attrs()[i]
+    }
+
+    #[inline(always)]
+    pub fn flags(&self, i: usize) -> u8 {
+        self.attrs()[i] & ALL
+    }
+
+    #[inline(always)]
+    pub fn is_data_writable(&self, i: usize) -> bool {
+        self.attrs().get(i).is_some_and(|a| a & (WRITABLE | ACCESSOR) == WRITABLE)
+    }
+
     pub fn parent(&self) -> Option<&'static Shape> {
         self.parent
-    }
-
-    pub fn string_keys(&self) -> Rc<[JsStr]> {
-        self.strs
-            .get_or_init(|| {
-                self.keys()
-                    .iter()
-                    .filter_map(|k| match k {
-                        PropKey::Str(s) => Some(s.clone()),
-                        _ => None,
-                    })
-                    .collect()
-            })
-            .clone()
-    }
-
-    pub fn key_values(&self) -> Option<Rc<[crate::value::Value]>> {
-        if let Some(v) = self.kv.get() {
-            return Some(v.clone());
-        }
-        if !self.asked.replace(true) {
-            return None;
-        }
-        Some(self.kv.get_or_init(|| self.string_keys().iter().map(|k| crate::value::Value::Str(k.clone())).collect()).clone())
     }
 
     #[inline]
@@ -257,71 +340,124 @@ impl Shape {
     }
 
     #[inline]
-    pub fn next(&self, key: &PropKey) -> Option<&'static Shape> {
+    fn lookup(&self, key: &PropKey, attr: u8, kind: u8) -> Option<&'static Shape> {
         let k = self.kid.get()?;
-        if k.last == *key {
+        if k.kind == kind && k.tattr == attr && k.tkey == *key {
             return Some(k);
         }
         let m = self.more.get()?;
-        let r = m.borrow().get(key).copied();
+        let r = m.borrow().get(&(key.clone(), attr, kind)).copied();
         r
+    }
+
+    fn remember(&'static self, key: PropKey, attr: u8, kind: u8, child: &'static Shape) {
+        if self.kid.get().is_none() {
+            self.kid.set(Some(child));
+        } else {
+            self.more.get_or_init(|| RefCell::new(FxHashMap::default())).borrow_mut().insert((key, attr, kind), child);
+        }
+        self.kids.set(self.kids.get() + 1);
+    }
+
+    #[inline]
+    pub fn next(&self, key: &PropKey) -> Option<&'static Shape> {
+        self.lookup(key, ALL, T_ADD)
     }
 
     #[inline]
     pub fn add(&'static self, key: &PropKey) -> Option<&'static Shape> {
-        if let Some(s) = self.next(key) {
+        self.add_attr(key, ALL)
+    }
+
+    #[inline]
+    #[inline]
+    pub fn cached_add(&'static self, key: &PropKey, attr: u8) -> Option<&'static Shape> {
+        self.lookup(key, attr, T_ADD)
+    }
+
+    pub fn add_attr(&'static self, key: &PropKey, attr: u8) -> Option<&'static Shape> {
+        if let Some(s) = self.lookup(key, attr, T_ADD) {
             return Some(s);
         }
-        self.add_slow(key, false)
+        self.add_slow(key, attr, false)
     }
 
     pub fn add_always(&'static self, key: &PropKey) -> &'static Shape {
-        match self.next(key) {
+        self.add_always_attr(key, ALL)
+    }
+
+    pub fn add_always_attr(&'static self, key: &PropKey, attr: u8) -> &'static Shape {
+        match self.lookup(key, attr, T_ADD) {
             Some(s) => s,
-            None => self.add_slow(key, true).unwrap(),
+            None => self.add_slow(key, attr, true).unwrap(),
         }
     }
 
     #[cold]
-    fn add_slow(&'static self, key: &PropKey, force: bool) -> Option<&'static Shape> {
+    fn add_slow(&'static self, key: &PropKey, attr: u8, force: bool) -> Option<&'static Shape> {
         let n = self.len as usize;
         let cap = if n == 0 { MAX_ROOT_CHILDREN } else { MAX_CHILDREN };
         if !force && (n >= MAX_SHAPED || self.kids.get() >= cap) {
             return None;
         }
-        let table = if self.table.len.get() as usize == n && n < self.table.cap as usize {
-            self.table
-        } else {
-            let t = Table::new((n + 1).next_power_of_two().max(8));
-            for k in self.keys() {
-                t.push(k.clone());
-            }
-            t
-        };
         let key = match key {
             PropKey::Str(x) if !x.is_atom() => PropKey::Str(x.clone().atomize()),
             _ => key.clone(),
         };
-        table.push(key.clone());
-        let child = leak(Shape {
-            table,
-            len: n as u32 + 1,
-            kids: Cell::new(0),
-            last: key.clone(),
-            parent: Some(self),
-            kid: Cell::new(None),
-            more: OnceCell::new(),
-            strs: OnceCell::new(),
-            kv: OnceCell::new(),
-            asked: Cell::new(false),
-        });
-        if self.kid.get().is_none() {
-            self.kid.set(Some(child));
+        let table = if self.table.len.get() as usize == n && n < self.table.cap as usize {
+            self.table
         } else {
-            self.more.get_or_init(|| RefCell::new(FxHashMap::default())).borrow_mut().insert(key, child);
-        }
-        self.kids.set(self.kids.get() + 1);
+            Table::copy_of(self.keys(), self.attrs(), 1)
+        };
+        table.push(key.clone(), attr);
+        let child = make(table, n + 1, T_ADD, Some(self), key.clone(), attr);
+        self.remember(key, attr, T_ADD, child);
         Some(child)
+    }
+
+    pub fn reattr(&'static self, i: usize, attr: u8) -> &'static Shape {
+        if self.attr(i) == attr {
+            return self;
+        }
+        let key = self.keys()[i].clone();
+        if self.kind != T_UNIQUE {
+            if let Some(s) = self.lookup(&key, attr, T_ATTR) {
+                return s;
+            }
+        }
+        let table = Table::copy_of(self.keys(), self.attrs(), 0);
+        unsafe { table.attrs.add(i).write(attr) };
+        let child = make(table, self.len(), if self.kind == T_UNIQUE { T_UNIQUE } else { T_ATTR }, None, key.clone(), attr);
+        if self.kind != T_UNIQUE {
+            self.remember(key, attr, T_ATTR, child);
+        }
+        child
+    }
+
+    pub fn integrity(&'static self, freeze: bool) -> &'static Shape {
+        let kind = if freeze { T_FREEZE } else { T_SEAL };
+        let fix = |a: u8| -> u8 {
+            let mut a = a & !CONFIGURABLE;
+            if freeze && a & ACCESSOR == 0 {
+                a &= !WRITABLE;
+            }
+            a
+        };
+        if self.attrs().iter().all(|a| fix(*a) == *a) {
+            return self;
+        }
+        if self.kind != T_UNIQUE {
+            if let Some(s) = self.lookup(&sentinel(), 0, kind) {
+                return s;
+            }
+        }
+        let attrs: Vec<u8> = self.attrs().iter().map(|a| fix(*a)).collect();
+        let table = Table::copy_of(self.keys(), &attrs, 0);
+        let child = make(table, self.len(), if self.kind == T_UNIQUE { T_UNIQUE } else { kind }, None, sentinel(), 0);
+        if self.kind != T_UNIQUE {
+            self.remember(sentinel(), 0, kind, child);
+        }
+        child
     }
 
     pub fn from_keys<'a>(keys: impl IntoIterator<Item = &'a PropKey>) -> Option<&'static Shape> {
@@ -331,6 +467,17 @@ impl Shape {
                 return None;
             }
             s = s.add(k)?;
+        }
+        Some(s)
+    }
+
+    pub fn from_entries<'a>(ents: impl IntoIterator<Item = (&'a PropKey, u8)>) -> Option<&'static Shape> {
+        let mut s = Shape::root();
+        for (k, a) in ents {
+            if s.find(k).is_some() {
+                return None;
+            }
+            s = s.add_attr(k, a)?;
         }
         Some(s)
     }
@@ -345,7 +492,7 @@ impl Shape {
         let slot = (h >> 40) as usize & (LIT_CACHE - 1);
         let hit = LITS.with(|c| c.borrow()[slot]);
         if let Some(s) = hit {
-            if s.len() == n && s.keys().iter().zip(keys.clone()).all(|(a, b)| a == b) {
+            if s.len() == n && !s.ro && !s.hidden && s.keys().iter().zip(keys.clone()).all(|(a, b)| a == b) {
                 return Some(s);
             }
         }

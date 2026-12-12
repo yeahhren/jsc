@@ -593,7 +593,7 @@ impl<'r, 'a> Lowerer<'r, 'a> {
     }
 
     fn check_definite_assignment(&mut self, cid: ClassId, f: &'r Function<'a>) -> R<()> {
-        let mut assigned: HashSet<String> = HashSet::new();
+        let mut assigned: HashSet<String> = HashSet::default();
         if let Some(b) = &f.body {
             for s in &b.statements {
                 if let Statement::ExpressionStatement(es) = s {

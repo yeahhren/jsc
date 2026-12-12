@@ -151,17 +151,16 @@ impl<'s> Compiler<'s> {
             }
             Statement::IfStatement(i) => {
                 let body = |c: &mut Self| -> CResult<()> {
-                    c.expr(&i.test)?;
-                    let jf = c.emit(Op::JumpIfFalse(0));
+                    let jf = c.test_jump(&i.test, false)?;
                     c.branch(&i.consequent)?;
                     match &i.alternate {
                         Some(a) => {
                             let je = c.emit(Op::Jump(0));
-                            c.patch(jf);
+                            c.patch_all(jf);
                             c.branch(a)?;
                             c.patch(je);
                         }
-                        None => c.patch(jf),
+                        None => c.patch_all(jf),
                     }
                     Ok(())
                 };
@@ -430,12 +429,11 @@ impl<'s> Compiler<'s> {
     fn while_stmt(&mut self, w: &WhileStatement<'_>, labels: Vec<JsStr>) -> CResult<()> {
         self.push_target(labels, TargetKind::Loop, Cleanup::None);
         let top = self.here();
-        self.expr(&w.test)?;
-        let jf = self.emit(Op::JumpIfFalse(0));
+        let jf = self.test_jump(&w.test, false)?;
         self.stmt(&w.body)?;
         let j = self.emit(Op::Jump(0));
         self.patch_to(j, top);
-        self.patch(jf);
+        self.patch_all(jf);
         self.pop_target_patch(Some(top));
         Ok(())
     }
@@ -445,9 +443,9 @@ impl<'s> Compiler<'s> {
         let top = self.here();
         self.stmt(&w.body)?;
         let test = self.here();
-        self.expr(&w.test)?;
-        let jt = self.emit(Op::JumpIfTrue(0));
-        self.patch_to(jt, top);
+        for jt in self.test_jump(&w.test, true)? {
+            self.patch_to(jt, top);
+        }
         self.pop_target_patch(Some(test));
         Ok(())
     }
@@ -489,8 +487,7 @@ impl<'s> Compiler<'s> {
         let top = self.here();
         let mut exit = None;
         if let Some(t) = &f.test {
-            self.expr(t)?;
-            exit = Some(self.emit(Op::JumpIfFalse(0)));
+            exit = Some(self.test_jump(t, false)?);
         }
         self.stmt(&f.body)?;
         let cont = self.here();
@@ -504,7 +501,7 @@ impl<'s> Compiler<'s> {
         let j = self.emit(Op::Jump(0));
         self.patch_to(j, top);
         if let Some(e) = exit {
-            self.patch(e);
+            self.patch_all(e);
         }
         self.pop_target_patch(Some(cont));
         if let Some(d) = disposal {

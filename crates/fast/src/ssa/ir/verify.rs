@@ -33,6 +33,22 @@ impl Dom {
     }
 }
 
+fn phantom_avail(g: &Graph, d: &Dom, n: NodeId, b: BlockId, at: i64, depth: u32) -> bool {
+    if depth > 64 {
+        return false;
+    }
+    g.node(n).kids.iter().all(|e| {
+        let m = e.node();
+        if m == g.exc || g.node(m).dead {
+            return false;
+        }
+        if g.node(m).kind.phantom() {
+            return phantom_avail(g, d, m, b, at, depth + 1);
+        }
+        d.avail(m, b, at) && g.node(m).kind.repr() == Repr::Boxed
+    })
+}
+
 pub fn verify(g: &Graph) -> Result<(), String> {
     let (_, idom) = g.idom();
     let mut pos = vec![(BlockId(0), i64::MIN); g.nodes.len()];
@@ -62,6 +78,12 @@ pub fn verify(g: &Graph) -> Result<(), String> {
             if n == g.exc {
                 continue;
             }
+            if g.node(n).kind.phantom() {
+                if g.node(n).dead || !phantom_avail(g, &d, n, b, at, 0) {
+                    return Err(format!("{what}: state fs{} phantom v{} not available", f.0, n.0));
+                }
+                continue;
+            }
             if g.node(n).dead || !d.avail(n, b, at) {
                 return Err(format!("{what}: state fs{} slot v{} not available", f.0, n.0));
             }
@@ -87,7 +109,7 @@ pub fn verify(g: &Graph) -> Result<(), String> {
                 }
             }
             if let Kind::Proj(_) = node.kind {
-                if !matches!(g.node(node.kids[0].node()).kind, Kind::Generic { .. } | Kind::VecLoop(_) | Kind::HofElem) {
+                if !matches!(g.node(node.kids[0].node()).kind, Kind::Generic { .. } | Kind::VecLoop(_) | Kind::HofElem | Kind::ForInNext) {
                     return Err(format!("v{} projects a non-generic node", n.0));
                 }
             }

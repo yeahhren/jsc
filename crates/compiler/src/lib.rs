@@ -1,11 +1,13 @@
 pub mod bc;
 pub mod codegen;
 pub mod dynbuild;
+pub mod strip;
 pub use overture_fast as fast;
 pub mod jit;
 pub mod link;
 pub mod lower;
 pub mod mir;
+pub mod obj;
 pub mod opt;
 pub mod rtabi;
 pub mod types;
@@ -25,6 +27,8 @@ pub struct CompileOptions {
     pub verify: bool,
     pub lto: fast::inline::Lto,
     pub modules: Vec<String>,
+    pub builtins: Option<Vec<String>>,
+    pub removed_builtins: String,
 }
 
 impl Default for CompileOptions {
@@ -39,6 +43,8 @@ impl Default for CompileOptions {
             verify: false,
             lto: fast::inline::Lto::Thin,
             modules: Vec::new(),
+            builtins: None,
+            removed_builtins: String::new(),
         }
     }
 }
@@ -118,24 +124,21 @@ fn line_col(src: &str, pos: u32) -> (usize, usize) {
 }
 
 pub fn compile_object(m: &mir::Module, opts: &CompileOptions) -> Result<Vec<u8>> {
-    let isa = codegen::make_isa(&codegen::IsaOptions {
-        triple: opts.target.clone(),
-        opt_speed: opts.optimize,
-        pic: true,
-        verify: opts.verify,
-        native_cpu: opts.native_cpu,
-        fast_regalloc: !opts.optimize,
-        frame_pointers: false,
-    })?;
-    let builder =
-        cranelift_object::ObjectBuilder::new(isa.clone(), "ov_module", cranelift_module::default_libcall_names())?;
-    let mut module = cranelift_object::ObjectModule::new(builder);
-    let env = codegen::declare_all(&mut module, m, isa, None, false)?;
-    codegen::compile_all(&mut module, &env, None, opts.parallel)?;
-    let main_id = env.funcs[m.main as usize];
-    codegen::emit_c_main(&mut module, &env, main_id)?;
-    let obj = module.finish();
-    Ok(obj.emit().map_err(|e| anyhow!("object emission failed: {e}"))?)
+    use std::str::FromStr;
+    let triple = match &opts.target {
+        Some(t) => target_lexicon::Triple::from_str(t).map_err(|e| anyhow!("bad target triple {t}: {e}"))?,
+        None => target_lexicon::Triple::host(),
+    };
+    let (format, arch) = obj::format_for(&triple)?;
+    let mut object = obj::Object::new(arch);
+    let env = codegen::env_object(m, &mut object);
+    for (fid, c) in codegen::compile_all(&env, None, opts.parallel)? {
+        if let codegen::Compiled::Object(code) = c {
+            object.add_b3(&env.funcs[fid as usize], code)?;
+        }
+    }
+    object.add_b3("main", codegen::emit_c_main(&env)?)?;
+    object.write(format)
 }
 
 pub struct BuildReport {

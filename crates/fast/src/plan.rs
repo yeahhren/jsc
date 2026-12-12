@@ -1,6 +1,6 @@
 use overture_engine::bytecode::{FuncCode, Op};
 use overture_engine::object::ClosureKind;
-use std::collections::HashMap;
+use overture_air::fx::HashMap;
 
 pub const FN_SID: usize = usize::MAX;
 
@@ -19,6 +19,7 @@ pub enum Use {
     Unknown,
 }
 
+#[derive(Clone)]
 pub struct LocalInfo {
     pub sid: usize,
     pub layout: u32,
@@ -27,6 +28,7 @@ pub struct LocalInfo {
     pub special: bool,
 }
 
+#[derive(Clone)]
 pub struct Plan {
     pub depth: Vec<i32>,
     pub scopes: Vec<Vec<usize>>,
@@ -232,13 +234,13 @@ fn reg_scopes(code: &FuncCode, depth: &[i32], scopes: &[Vec<usize>]) -> Vec<usiz
 
 pub fn ret_sites(code: &FuncCode) -> HashMap<usize, Vec<usize>> {
     let n = code.ops.len();
-    let mut entries: HashMap<usize, Vec<usize>> = HashMap::new();
+    let mut entries: HashMap<usize, Vec<usize>> = HashMap::default();
     for (g, op) in code.ops.iter().enumerate() {
         if let Op::Gosub(t) = op {
             entries.entry(*t as usize).or_default().push(g + 1);
         }
     }
-    let mut out: HashMap<usize, Vec<usize>> = HashMap::new();
+    let mut out: HashMap<usize, Vec<usize>> = HashMap::default();
     for (&t, sites) in &entries {
         let mut seen = vec![false; n];
         let mut work = vec![t];
@@ -581,8 +583,23 @@ pub fn resolve(plan_scopes: &[usize], hops: u32) -> Result<usize, u32> {
     }
 }
 
+thread_local! {
+    static PLANS: std::cell::RefCell<HashMap<(usize, bool, bool), (Option<Plan>, (&'static str, usize))>> = std::cell::RefCell::new(HashMap::default());
+}
+
 pub fn build(code: &FuncCode) -> Option<Plan> {
-    build_with(code, &[])
+    if !CAPTURES.with(|c| c.borrow().is_some()) {
+        return build_with(code, &[]);
+    }
+    let key = (code as *const FuncCode as usize, LAZY.with(|l| l.get()), ANALYSIS.with(|a| a.get()));
+    if let Some((p, why)) = PLANS.with(|m| m.borrow().get(&key).cloned()) {
+        WHY.with(|w| w.set(why));
+        return p;
+    }
+    let p = build_with(code, &[]);
+    let why = WHY.with(|w| w.get());
+    PLANS.with(|m| m.borrow_mut().insert(key, (p.clone(), why)));
+    p
 }
 
 thread_local! {
@@ -652,7 +669,7 @@ pub fn build_with(code: &FuncCode, hints: &[u8]) -> Option<Plan> {
     let mut depth = vec![-1i32; n];
     let mut scopes: Vec<Vec<usize>> = vec![Vec::new(); n];
     let mut hs: Vec<Vec<usize>> = vec![Vec::new(); n];
-    let mut base: HashMap<usize, usize> = HashMap::new();
+    let mut base: HashMap<usize, usize> = HashMap::default();
     let mut locals: Vec<LocalInfo> = Vec::new();
     let mut leaders = vec![false; n + 1];
     leaders[0] = true;
@@ -828,7 +845,7 @@ pub fn build_with(code: &FuncCode, hints: &[u8]) -> Option<Plan> {
     }
     let reg_sids = if env_mode { reg_scopes(code, &depth, &scopes) } else { Vec::new() };
     let reg_local = if env_mode { reg_locals(code, &depth, &scopes, &base, &locals, &reg_sids) } else { Vec::new() };
-    let mut plan = Plan { depth, scopes, max_depth, locals, base, leaders, num_class, env_mode, spec_class: Vec::new(), int_class: Vec::new(), idx_class: Vec::new(), unread: Vec::new(), entry_da: HashMap::new(), spec: false, try_at, da_ok: Vec::new(), rets, snap, snap_at, reg_sids, reg_local, live: Vec::new() };
+    let mut plan = Plan { depth, scopes, max_depth, locals, base, leaders, num_class, env_mode, spec_class: Vec::new(), int_class: Vec::new(), idx_class: Vec::new(), unread: Vec::new(), entry_da: HashMap::default(), spec: false, try_at, da_ok: Vec::new(), rets, snap, snap_at, reg_sids, reg_local, live: Vec::new() };
     classify(code, &mut plan, hints);
     if env_mode {
         let reg = plan.reg_local.clone();
@@ -988,7 +1005,7 @@ fn refine_tdz(code: &FuncCode, plan: &mut Plan) {
         }
     }
     let scope_locals: HashMap<usize, Vec<usize>> = {
-        let mut m: HashMap<usize, Vec<usize>> = HashMap::new();
+        let mut m: HashMap<usize, Vec<usize>> = HashMap::default();
         for (i, l) in plan.locals.iter().enumerate() {
             if l.tdz {
                 m.entry(l.sid).or_default().push(i);
@@ -1097,7 +1114,53 @@ fn arguments_unmappable(code: &FuncCode, depth: &[i32], scopes: &[Vec<usize>]) -
     true
 }
 
+thread_local! {
+    static CAPTURES: std::cell::RefCell<Option<HashMap<(usize, bool, bool, u8), bool>>> = const { std::cell::RefCell::new(None) };
+}
+
+pub struct CaptureMemo(bool);
+
+impl CaptureMemo {
+    pub fn enter() -> Self {
+        CaptureMemo(CAPTURES.with(|c| {
+            let mut c = c.borrow_mut();
+            let had = c.is_some();
+            if !had {
+                *c = Some(HashMap::default());
+            }
+            had
+        }))
+    }
+}
+
+impl Drop for CaptureMemo {
+    fn drop(&mut self) {
+        if !self.0 {
+            CAPTURES.with(|c| *c.borrow_mut() = None);
+            PLANS.with(|m| m.borrow_mut().clear());
+        }
+    }
+}
+
 fn captures(code: &FuncCode) -> bool {
+    memoized(code, 0, || captures_uncached(code))
+}
+
+pub fn memoized(code: &FuncCode, tag: u8, f: impl FnOnce() -> bool) -> bool {
+    let key = (code as *const FuncCode as usize, LAZY.with(|l| l.get()), ANALYSIS.with(|a| a.get()), tag);
+    if let Some(r) = CAPTURES.with(|c| c.borrow().as_ref().and_then(|m| m.get(&key).copied())) {
+        return r;
+    }
+    let r = f();
+    CAPTURES.with(|c| {
+        if let Some(m) = c.borrow_mut().as_mut() {
+            m.insert(key, r);
+        }
+    });
+    r
+}
+
+fn captures_uncached(code: &FuncCode) -> bool {
     let Some(p) = build(code) else { return true };
     let direct = code.ops.iter().enumerate().any(|(pc, op)| {
         p.depth[pc] >= 0
@@ -1240,7 +1303,7 @@ fn classify(code: &FuncCode, plan: &mut Plan, hints: &[u8]) {
     let starts = block_starts(code, plan);
     let words = nl.div_ceil(64).max(1);
     let full = vec![u64::MAX; words];
-    let mut entry_da: HashMap<usize, Vec<u64>> = HashMap::new();
+    let mut entry_da: HashMap<usize, Vec<u64>> = HashMap::default();
     for s in &starts {
         entry_da.insert(*s, if *s == 0 { vec![0; words] } else { full.clone() });
     }
@@ -1378,6 +1441,17 @@ fn spec_classify(code: &FuncCode, plan: &mut Plan, da_ok: Vec<bool>, hints: &[u8
                 }
             }
         }
+        if let Op::ForInNext(_) = &code.ops[pc] {
+            let mut q = pc + 1;
+            while matches!(code.ops.get(q), Some(Op::PushScope(_))) {
+                q += 1;
+            }
+            if let Some(Op::InitVar(h, s) | Op::SetVar(h, s)) = code.ops.get(q) {
+                if let Some(l) = local_of(plan, q, *h, *s) {
+                    other[l] = true;
+                }
+            }
+        }
         if let Op::GetVar(h, s) = &code.ops[pc] {
             if let Some(l) = local_of(plan, pc, *h, *s) {
                 match use_of(code, pc, hints) {
@@ -1413,7 +1487,7 @@ fn edge_tys(tys: &[Ty], d: i32) -> Vec<Ty> {
 }
 
 fn spec_entry_types(code: &FuncCode, plan: &Plan, hints: &[u8], cand: &[bool], starts: &[usize]) -> HashMap<usize, Vec<Ty>> {
-    let mut entry: HashMap<usize, Vec<Ty>> = HashMap::new();
+    let mut entry: HashMap<usize, Vec<Ty>> = HashMap::default();
     entry.insert(0, Vec::new());
     let mut scratch = cand.to_vec();
     let mut changed = true;
@@ -1449,7 +1523,7 @@ fn spec_entry_types(code: &FuncCode, plan: &Plan, hints: &[u8], cand: &[bool], s
         }
     }
     if changed {
-        return HashMap::new();
+        return HashMap::default();
     }
     entry
 }

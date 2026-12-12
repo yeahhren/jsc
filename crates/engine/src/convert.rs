@@ -203,7 +203,7 @@ pub fn number_to_jsstr(n: f64) -> JsStr {
 }
 
 thread_local! {
-    static SMALL_INTS: Vec<JsStr> = (0..1024).map(fmt_int).collect();
+    static SMALL_INTS: Vec<JsStr> = (0..1024).map(|i| fmt_int(i).perm()).collect();
 }
 
 pub fn int_to_jsstr(v: i64) -> JsStr {
@@ -375,7 +375,7 @@ impl Vm {
             View::BigInt(b) => {
                 let proto =
                     self.intr.protos.get("BigInt.prototype").cloned().unwrap_or_else(|| self.intr.object_proto.clone());
-                Ok(Obj::new(Some(proto), Class::BigInt(std::rc::Rc::new(b.clone()))))
+                Ok(Obj::new(Some(proto), Class::BigInt(crate::bigint::BigRef::new(b.clone()))))
             }
             View::Sym(s) => Ok(Obj::new(Some(self.intr.symbol_proto.clone()), Class::Symbol(s.clone()))),
             View::Str(s) => {
@@ -541,7 +541,7 @@ pub const TYPEOF_NAMES: [&str; 8] = ["undefined", "object", "boolean", "number",
 pub fn typeof_table() -> *const Value {
     thread_local! {
         static TABLE: &'static [Value] = Box::leak(
-            TYPEOF_NAMES.iter().map(|n| Value::Str(crate::string::JsStr::intern(&n.encode_utf16().collect::<Vec<u16>>()))).collect::<Vec<_>>().into_boxed_slice(),
+            TYPEOF_NAMES.iter().map(|n| Value::Str(crate::string::JsStr::intern(&n.encode_utf16().collect::<Vec<u16>>()).perm())).collect::<Vec<_>>().into_boxed_slice(),
         );
     }
     TABLE.with(|t| t.as_ptr())
