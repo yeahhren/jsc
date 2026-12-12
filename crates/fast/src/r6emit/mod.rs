@@ -4585,7 +4585,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
             return false;
         }
         let jumps_to = |l: usize| ops.iter().enumerate().filter(|(q, o)| self.plan.depth[*q] >= 0 && super::plan::target_of(o).is_some_and(|x| x as usize == l)).count();
-        if jumps_to(l2) != 1 || jumps_to(t) != 1 {
+        if jumps_to(l2) != 1 || jumps_to(t) != 1 || jumps_to(pc + 1) != 0 {
             return false;
         }
         let arm_ok = |this: &Self, lo: usize, hi: usize| -> bool {
