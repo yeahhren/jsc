@@ -1,5 +1,5 @@
 use super::{Arch, Object};
-use overture_fast::b3emit::backend::Frame;
+use overture_fast::r6emit::backend::Frame;
 
 const ADVANCE_LOC: u8 = 0x40;
 const OFFSET: u8 = 0x80;

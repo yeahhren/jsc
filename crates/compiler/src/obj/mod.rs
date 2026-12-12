@@ -6,7 +6,7 @@ pub mod macho;
 mod tests;
 
 use anyhow::{bail, Result};
-use overture_fast::b3emit::backend::{Frame, ObjCode, ObjectRelocationKind as Ork, RelocTarget as B3Target};
+use overture_fast::r6emit::backend::{Frame, ObjCode, ObjectRelocationKind as Ork, RelocTarget as B3Target};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Arch {

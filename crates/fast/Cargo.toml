@@ -10,7 +10,7 @@ name = "overture_fast"
 overture-base = { path = "../base" }
 anyhow = "1.0.105"
 overture-engine = { path = "../engine", default-features = false }
-overture-b3 = { path = "../backend/b3" }
+overture-r6 = { path = "../backend/r6" }
 overture-air = { path = "../backend/air" }
 overture-wasm = { path = "../wasm" }
 wasmparser = { version = "0.264.0", default-features = false, features = ["std", "validate", "features"] }

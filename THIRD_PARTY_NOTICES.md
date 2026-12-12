@@ -34,17 +34,17 @@ Overture itself is licensed under MIT OR Apache-2.0. Code derived from LGPL-lice
 | crates/engine/src/shape.rs | Source/JavaScriptCore/runtime/Structure.cpp, Structure.h, StructureTransitionTable.h | Apple Inc. | BSD-2-Clause |
 | crates/fast/src/ssa/exit_profile.rs | Source/JavaScriptCore/bytecode/ExitKind.h, ExitKind.cpp, DFGExitProfile.h, DFGExitProfile.cpp | Apple Inc. | BSD-2-Clause |
 | crates/fast/src/ssa/reopt.rs | Source/JavaScriptCore/bytecode/CodeBlock.cpp, ExecutionCounter.cpp, dfg/DFGOSRExitCompilerCommon.cpp, dfg/DFGOperations.cpp | Apple Inc. | BSD-2-Clause |
-| crates/fast/src/b3emit/osr_exit.rs | Source/JavaScriptCore/ftl/FTLExitValue.h, FTLExitArgument.h, FTLOSRExit.cpp, FTLOSRExitHandle.cpp, FTLOSRExitCompiler.cpp, dfg/DFGOSRExitBase.cpp, dfg/DFGOSRExitCompilerCommon.cpp | Apple Inc. | BSD-2-Clause |
-| crates/fast/src/b3emit/ic_patch.rs | Source/JavaScriptCore/ftl/FTLLowerDFGToB3.cpp, ftl/FTLLazySlowPath.cpp, ftl/FTLPatchpointExceptionHandle.cpp, jit/JITInlineCacheGenerator.cpp | Apple Inc. | BSD-2-Clause |
-| crates/fast/src/b3emit/access.rs | Source/JavaScriptCore/bytecode/AccessCase.cpp, bytecode/InlineCacheCompiler.cpp, bytecode/InlineAccess.cpp, bytecode/InstanceOfAccessCase.cpp, ftl/FTLLowerDFGToB3.cpp | Apple Inc. | BSD-2-Clause |
-| crates/fast/src/ssa/b3lower/mod.rs | Source/JavaScriptCore/ftl/FTLLowerDFGToB3.cpp, ftl/FTLCompile.cpp, ftl/FTLState.cpp | Apple Inc. | BSD-2-Clause |
-| crates/fast/src/ssa/b3lower/lower.rs | Source/JavaScriptCore/ftl/FTLLowerDFGToB3.cpp, ftl/FTLLoweredNodeValue.h, ftl/FTLCommonValues.cpp | Apple Inc. | BSD-2-Clause |
-| crates/fast/src/ssa/b3lower/heap_ops.rs | Source/JavaScriptCore/ftl/FTLLowerDFGToB3.cpp, ftl/FTLPatchpointExceptionHandle.cpp, ftl/FTLLazySlowPath.cpp | Apple Inc. | BSD-2-Clause |
-| crates/fast/src/ssa/b3lower/output.rs | Source/JavaScriptCore/ftl/FTLOutput.h, ftl/FTLOutput.cpp, ftl/FTLWeight.h, ftl/FTLWeightedTarget.h | Apple Inc. | BSD-2-Clause |
-| crates/fast/src/ssa/b3lower/abstract_heap.rs | Source/JavaScriptCore/b3/B3AbstractHeap.h, b3/B3AbstractHeap.cpp, b3/B3AbstractHeapRepository.h, b3/B3AbstractHeapRepository.cpp, b3/B3TypedPointer.h | Apple Inc. | BSD-2-Clause |
-| crates/fast/src/ssa/b3lower/exit.rs | Source/JavaScriptCore/ftl/FTLOSRExit.h, ftl/FTLOSRExit.cpp, ftl/FTLExitTimeObjectMaterialization.h, ftl/FTLExitTimeObjectMaterialization.cpp, ftl/FTLOSRExitCompiler.cpp, ftl/FTLOperations.cpp | Apple Inc. | BSD-2-Clause |
-| crates/fast/src/ssa/b3lower/value_range.rs | Source/JavaScriptCore/ftl/FTLValueRange.h, ftl/FTLValueRange.cpp | Apple Inc. | BSD-2-Clause |
-| crates/fast/src/ssa/b3lower/call_ops.rs | Source/JavaScriptCore/ftl/FTLLowerDFGToB3.cpp | Apple Inc. | BSD-2-Clause |
+| crates/fast/src/r6emit/osr_exit.rs | Source/JavaScriptCore/ftl/FTLExitValue.h, FTLExitArgument.h, FTLOSRExit.cpp, FTLOSRExitHandle.cpp, FTLOSRExitCompiler.cpp, dfg/DFGOSRExitBase.cpp, dfg/DFGOSRExitCompilerCommon.cpp | Apple Inc. | BSD-2-Clause |
+| crates/fast/src/r6emit/ic_patch.rs | Source/JavaScriptCore/ftl/FTLLowerDFGToB3.cpp, ftl/FTLLazySlowPath.cpp, ftl/FTLPatchpointExceptionHandle.cpp, jit/JITInlineCacheGenerator.cpp | Apple Inc. | BSD-2-Clause |
+| crates/fast/src/r6emit/access.rs | Source/JavaScriptCore/bytecode/AccessCase.cpp, bytecode/InlineCacheCompiler.cpp, bytecode/InlineAccess.cpp, bytecode/InstanceOfAccessCase.cpp, ftl/FTLLowerDFGToB3.cpp | Apple Inc. | BSD-2-Clause |
+| crates/fast/src/ssa/r6lower/mod.rs | Source/JavaScriptCore/ftl/FTLLowerDFGToB3.cpp, ftl/FTLCompile.cpp, ftl/FTLState.cpp | Apple Inc. | BSD-2-Clause |
+| crates/fast/src/ssa/r6lower/lower.rs | Source/JavaScriptCore/ftl/FTLLowerDFGToB3.cpp, ftl/FTLLoweredNodeValue.h, ftl/FTLCommonValues.cpp | Apple Inc. | BSD-2-Clause |
+| crates/fast/src/ssa/r6lower/heap_ops.rs | Source/JavaScriptCore/ftl/FTLLowerDFGToB3.cpp, ftl/FTLPatchpointExceptionHandle.cpp, ftl/FTLLazySlowPath.cpp | Apple Inc. | BSD-2-Clause |
+| crates/fast/src/ssa/r6lower/output.rs | Source/JavaScriptCore/ftl/FTLOutput.h, ftl/FTLOutput.cpp, ftl/FTLWeight.h, ftl/FTLWeightedTarget.h | Apple Inc. | BSD-2-Clause |
+| crates/fast/src/ssa/r6lower/abstract_heap.rs | Source/JavaScriptCore/b3/B3AbstractHeap.h, b3/B3AbstractHeap.cpp, b3/B3AbstractHeapRepository.h, b3/B3AbstractHeapRepository.cpp, b3/B3TypedPointer.h | Apple Inc. | BSD-2-Clause |
+| crates/fast/src/ssa/r6lower/exit.rs | Source/JavaScriptCore/ftl/FTLOSRExit.h, ftl/FTLOSRExit.cpp, ftl/FTLExitTimeObjectMaterialization.h, ftl/FTLExitTimeObjectMaterialization.cpp, ftl/FTLOSRExitCompiler.cpp, ftl/FTLOperations.cpp | Apple Inc. | BSD-2-Clause |
+| crates/fast/src/ssa/r6lower/value_range.rs | Source/JavaScriptCore/ftl/FTLValueRange.h, ftl/FTLValueRange.cpp | Apple Inc. | BSD-2-Clause |
+| crates/fast/src/ssa/r6lower/call_ops.rs | Source/JavaScriptCore/ftl/FTLLowerDFGToB3.cpp | Apple Inc. | BSD-2-Clause |
 | crates/fast/src/ssa/dfg/integer_range_optimization.rs | Source/JavaScriptCore/dfg/DFGIntegerRangeOptimizationPhase.cpp | Apple Inc. | BSD-2-Clause |
 | crates/fast/src/ssa/dfg/constant_folding.rs | Source/JavaScriptCore/dfg/DFGConstantFoldingPhase.cpp, DFGAbstractValue.cpp, DFGAbstractInterpreterInlines.h | Apple Inc. | BSD-2-Clause |
 | crates/fast/src/ssa/dfg/cfg_simplification.rs | Source/JavaScriptCore/dfg/DFGCFGSimplificationPhase.cpp | Apple Inc. | BSD-2-Clause |
@@ -93,49 +93,49 @@ Overture itself is licensed under MIT OR Apache-2.0. Code derived from LGPL-lice
 | crates/backend/air/src/lower_stack_args.rs | Source/JavaScriptCore/b3/air/AirLowerStackArgs.cpp | Apple Inc. | BSD-2-Clause |
 | crates/backend/air/src/optimize_block_order.rs | Source/JavaScriptCore/b3/air/AirOptimizeBlockOrder.cpp | Apple Inc. | BSD-2-Clause |
 | crates/backend/air/src/generate.rs | Source/JavaScriptCore/b3/air/AirGenerate.cpp | Apple Inc. | BSD-2-Clause |
-| crates/backend/b3/src/block.rs | Source/JavaScriptCore/b3/B3BasicBlock.h, B3BasicBlock.cpp, B3FrequencyClass.h, B3FrequentedBlock.h | Apple Inc. | BSD-2-Clause |
-| crates/backend/b3/src/dominators.rs | Source/JavaScriptCore/b3/B3Dominators.h, B3NaturalLoops.h, B3BackwardsDominators.h, B3BackwardsCFG.h, Source/WTF/wtf/Dominators.h, wtf/NaturalLoops.h, wtf/BackwardsGraph.h | Apple Inc. | BSD-2-Clause |
-| crates/backend/b3/src/effects.rs | Source/JavaScriptCore/b3/B3Effects.h, B3Effects.cpp | Apple Inc. | BSD-2-Clause |
-| crates/backend/b3/src/heap.rs | Source/JavaScriptCore/b3/B3HeapRange.h, B3HeapSet.h, B3HeapSet.cpp, Source/WTF/wtf/Range.h | Apple Inc. and Oven, Inc. | BSD-2-Clause |
-| crates/backend/b3/src/insertion_set.rs | Source/JavaScriptCore/b3/B3InsertionSet.h, B3InsertionSet.cpp, B3BlockInsertionSet.h, B3BlockInsertionSet.cpp, B3GenericBlockInsertionSet.h | Apple Inc. | BSD-2-Clause |
-| crates/backend/b3/src/int_range.rs | Source/JavaScriptCore/b3/B3IntRange.h, B3IntRange.cpp, B3ComputeDivisionMagic.h | Apple Inc., the V8 project authors and University of Illinois at Urbana-Champaign | BSD-2-Clause and NCSA |
-| crates/backend/b3/src/lib.rs | Source/JavaScriptCore/b3/B3ValueKey.cpp, B3UseCounts.cpp, B3PhiChildren.cpp | Apple Inc. | BSD-2-Clause |
-| crates/backend/b3/src/opcode.rs | Source/JavaScriptCore/b3/B3Opcode.h, B3Opcode.cpp, B3Kind.h, B3Kind.cpp | Apple Inc. | BSD-2-Clause |
-| crates/backend/b3/src/origin.rs | Source/JavaScriptCore/b3/B3Origin.h, B3Origin.cpp | Apple Inc. | BSD-2-Clause |
-| crates/backend/b3/src/phases/break_critical_edges.rs | Source/JavaScriptCore/b3/B3BreakCriticalEdges.cpp, B3EstimateStaticExecutionCounts.cpp | Apple Inc. | BSD-2-Clause |
-| crates/backend/b3/src/phases/duplicate_tails.rs | Source/JavaScriptCore/b3/B3DuplicateTails.cpp | Apple Inc. | BSD-2-Clause |
-| crates/backend/b3/src/phases/eliminate_dead_code.rs | Source/JavaScriptCore/b3/B3EliminateDeadCode.cpp | Apple Inc. | BSD-2-Clause |
-| crates/backend/b3/src/phases/fix_ssa.rs | Source/JavaScriptCore/b3/B3FixSSA.cpp, B3SSACalculator.h, B3VariableLiveness.h, Source/JavaScriptCore/dfg/DFGSSACalculator.cpp | Apple Inc. | BSD-2-Clause |
-| crates/backend/b3/src/phases/hoist_loop_invariant_values.rs | Source/JavaScriptCore/b3/B3HoistLoopInvariantValues.cpp, B3EnsureLoopPreHeaders.cpp | Apple Inc. and Oven, Inc. | BSD-2-Clause |
-| crates/backend/b3/src/phases/infer_switches.rs | Source/JavaScriptCore/b3/B3InferSwitches.cpp | Apple Inc. and Oven, Inc. | BSD-2-Clause |
-| crates/backend/b3/src/phases/lower_relocatable_values.rs | Source/JavaScriptCore/b3/B3LowerRelocatableValues.cpp | Oven, Inc. | BSD-2-Clause |
-| crates/backend/b3/src/phases/optimize_associative_expression_trees.rs | Source/JavaScriptCore/b3/B3OptimizeAssociativeExpressionTrees.cpp | Apple Inc. | BSD-2-Clause |
-| crates/backend/b3/src/phases/mod.rs | Source/JavaScriptCore/b3/B3Generate.cpp | Apple Inc. | BSD-2-Clause |
-| crates/backend/b3/src/phases/move_constants.rs | Source/JavaScriptCore/b3/B3MoveConstants.cpp | Apple Inc. | BSD-2-Clause |
-| crates/backend/b3/src/phases/pure_cse.rs | Source/JavaScriptCore/b3/B3PureCSE.cpp, B3PureCSE.h | Apple Inc. | BSD-2-Clause |
-| crates/backend/b3/src/phases/legalize_memory_offsets.rs | Source/JavaScriptCore/b3/B3LegalizeMemoryOffsets.cpp, B3MemoryValue.cpp, B3MemoryValueInlines.h | Apple Inc. | BSD-2-Clause |
-| crates/backend/b3/src/phases/lower_macros.rs | Source/JavaScriptCore/b3/B3LowerMacros.cpp | Apple Inc. | BSD-2-Clause |
-| crates/backend/b3/src/phases/lower_macros_after_optimizations.rs | Source/JavaScriptCore/b3/B3LowerMacrosAfterOptimizations.cpp, B3BulkMemoryValue.cpp | Apple Inc. | BSD-2-Clause |
-| crates/backend/b3/src/phases/eliminate_common_subexpressions.rs | Source/JavaScriptCore/b3/B3EliminateCommonSubexpressions.cpp | Apple Inc. | BSD-2-Clause |
-| crates/backend/b3/src/phases/fold_path_constants.rs | Source/JavaScriptCore/b3/B3FoldPathConstants.cpp | Apple Inc. | BSD-2-Clause |
-| crates/backend/b3/src/phases/canonicalize_pre_post_increments.rs | Source/JavaScriptCore/b3/B3CanonicalizePrePostIncrements.cpp | Apple Inc. | BSD-2-Clause |
-| crates/backend/b3/src/ssa_calculator.rs | Source/JavaScriptCore/b3/B3SSACalculator.h, Source/WTF/wtf/SSACalculator.h | Apple Inc. | BSD-2-Clause |
-| crates/backend/b3/src/limits.rs | Source/JavaScriptCore/b3/B3Limits.h | Oven, Inc. | BSD-2-Clause |
-| crates/backend/b3/src/range_reductions.rs | Source/JavaScriptCore/b3/B3RangeReductions.cpp, B3RangeReductions.h | Oven, Inc. | BSD-2-Clause |
-| crates/backend/b3/src/phases/reduce_strength.rs | Source/JavaScriptCore/b3/B3ReduceStrength.cpp, B3ReduceStrength.h | Apple Inc. and Oven, Inc. | BSD-2-Clause |
-| crates/backend/b3/src/lower_to_air/mod.rs | Source/JavaScriptCore/b3/B3LowerToAir.cpp, B3ImmediateForms.h, b3/air/AirExtendedForms.h | Apple Inc., the V8 project authors and Oven, Inc. | BSD-2-Clause |
-| crates/backend/b3/src/lower_to_air/compare.rs | Source/JavaScriptCore/b3/B3LowerToAir.cpp | Apple Inc. and the V8 project authors | BSD-2-Clause |
-| crates/backend/b3/src/lower_to_air/lower.rs | Source/JavaScriptCore/b3/B3LowerToAir.cpp | Apple Inc. and the V8 project authors | BSD-2-Clause |
-| crates/backend/b3/src/lower_to_air/specials.rs | Source/JavaScriptCore/b3/B3StackmapSpecial.cpp, B3PatchpointSpecial.cpp, B3CheckSpecial.cpp, B3StackmapGenerationParams.cpp, b3/air/AirBlockEntryClobberSpecial.cpp | Apple Inc. and Oven, Inc. | BSD-2-Clause |
-| crates/backend/b3/src/generate.rs | Source/JavaScriptCore/b3/B3Generate.cpp | Apple Inc. | BSD-2-Clause |
-| crates/backend/b3/src/procedure.rs | Source/JavaScriptCore/b3/B3Procedure.h, B3Procedure.cpp, B3ProcedureInlines.h, B3BasicBlockInlines.h, B3BasicBlockUtils.h, B3Variable.h, B3SlotBaseValue.h | Apple Inc. and Oven, Inc. | BSD-2-Clause |
-| crates/backend/b3/src/relocatable.rs | Source/JavaScriptCore/b3/B3RelocatableValue.h, B3RelocatableValue.cpp, B3RelocationLowering.h | Oven, Inc. | BSD-2-Clause |
-| crates/backend/b3/src/stackmap.rs | Source/JavaScriptCore/b3/B3StackmapValue.h, B3StackmapValue.cpp, B3PatchpointValue.h, B3CheckValue.h, B3StackmapGenerationParams.h, B3ConstrainedValue.h | Apple Inc. | BSD-2-Clause |
-| crates/backend/b3/src/tests.rs | Source/JavaScriptCore/b3/testb3_1.cpp | Apple Inc. | BSD-2-Clause |
-| crates/backend/b3/src/types.rs | Source/JavaScriptCore/b3/B3Type.h, B3Bank.h, B3Width.h | Apple Inc. | BSD-2-Clause |
-| crates/backend/b3/src/validate.rs | Source/JavaScriptCore/b3/B3Validate.cpp, B3Validate.h | Apple Inc. | BSD-2-Clause |
-| crates/backend/b3/src/value.rs | Source/JavaScriptCore/b3/B3Value.h, B3Value.cpp, B3ValueInlines.h, B3*Value.h | Apple Inc. and Oven, Inc. | BSD-2-Clause |
-| crates/backend/b3/src/value_rep.rs | Source/JavaScriptCore/b3/B3ValueRep.h, B3ValueRep.cpp, Source/JavaScriptCore/jit/Reg.h, Source/JavaScriptCore/jit/RegisterSet.h | Apple Inc. | BSD-2-Clause |
+| crates/backend/r6/src/block.rs | Source/JavaScriptCore/b3/B3BasicBlock.h, B3BasicBlock.cpp, B3FrequencyClass.h, B3FrequentedBlock.h | Apple Inc. | BSD-2-Clause |
+| crates/backend/r6/src/dominators.rs | Source/JavaScriptCore/b3/B3Dominators.h, B3NaturalLoops.h, B3BackwardsDominators.h, B3BackwardsCFG.h, Source/WTF/wtf/Dominators.h, wtf/NaturalLoops.h, wtf/BackwardsGraph.h | Apple Inc. | BSD-2-Clause |
+| crates/backend/r6/src/effects.rs | Source/JavaScriptCore/b3/B3Effects.h, B3Effects.cpp | Apple Inc. | BSD-2-Clause |
+| crates/backend/r6/src/heap.rs | Source/JavaScriptCore/b3/B3HeapRange.h, B3HeapSet.h, B3HeapSet.cpp, Source/WTF/wtf/Range.h | Apple Inc. and Oven, Inc. | BSD-2-Clause |
+| crates/backend/r6/src/insertion_set.rs | Source/JavaScriptCore/b3/B3InsertionSet.h, B3InsertionSet.cpp, B3BlockInsertionSet.h, B3BlockInsertionSet.cpp, B3GenericBlockInsertionSet.h | Apple Inc. | BSD-2-Clause |
+| crates/backend/r6/src/int_range.rs | Source/JavaScriptCore/b3/B3IntRange.h, B3IntRange.cpp, B3ComputeDivisionMagic.h | Apple Inc., the V8 project authors and University of Illinois at Urbana-Champaign | BSD-2-Clause and NCSA |
+| crates/backend/r6/src/lib.rs | Source/JavaScriptCore/b3/B3ValueKey.cpp, B3UseCounts.cpp, B3PhiChildren.cpp | Apple Inc. | BSD-2-Clause |
+| crates/backend/r6/src/opcode.rs | Source/JavaScriptCore/b3/B3Opcode.h, B3Opcode.cpp, B3Kind.h, B3Kind.cpp | Apple Inc. | BSD-2-Clause |
+| crates/backend/r6/src/origin.rs | Source/JavaScriptCore/b3/B3Origin.h, B3Origin.cpp | Apple Inc. | BSD-2-Clause |
+| crates/backend/r6/src/phases/break_critical_edges.rs | Source/JavaScriptCore/b3/B3BreakCriticalEdges.cpp, B3EstimateStaticExecutionCounts.cpp | Apple Inc. | BSD-2-Clause |
+| crates/backend/r6/src/phases/duplicate_tails.rs | Source/JavaScriptCore/b3/B3DuplicateTails.cpp | Apple Inc. | BSD-2-Clause |
+| crates/backend/r6/src/phases/eliminate_dead_code.rs | Source/JavaScriptCore/b3/B3EliminateDeadCode.cpp | Apple Inc. | BSD-2-Clause |
+| crates/backend/r6/src/phases/fix_ssa.rs | Source/JavaScriptCore/b3/B3FixSSA.cpp, B3SSACalculator.h, B3VariableLiveness.h, Source/JavaScriptCore/dfg/DFGSSACalculator.cpp | Apple Inc. | BSD-2-Clause |
+| crates/backend/r6/src/phases/hoist_loop_invariant_values.rs | Source/JavaScriptCore/b3/B3HoistLoopInvariantValues.cpp, B3EnsureLoopPreHeaders.cpp | Apple Inc. and Oven, Inc. | BSD-2-Clause |
+| crates/backend/r6/src/phases/infer_switches.rs | Source/JavaScriptCore/b3/B3InferSwitches.cpp | Apple Inc. and Oven, Inc. | BSD-2-Clause |
+| crates/backend/r6/src/phases/lower_relocatable_values.rs | Source/JavaScriptCore/b3/B3LowerRelocatableValues.cpp | Oven, Inc. | BSD-2-Clause |
+| crates/backend/r6/src/phases/optimize_associative_expression_trees.rs | Source/JavaScriptCore/b3/B3OptimizeAssociativeExpressionTrees.cpp | Apple Inc. | BSD-2-Clause |
+| crates/backend/r6/src/phases/mod.rs | Source/JavaScriptCore/b3/B3Generate.cpp | Apple Inc. | BSD-2-Clause |
+| crates/backend/r6/src/phases/move_constants.rs | Source/JavaScriptCore/b3/B3MoveConstants.cpp | Apple Inc. | BSD-2-Clause |
+| crates/backend/r6/src/phases/pure_cse.rs | Source/JavaScriptCore/b3/B3PureCSE.cpp, B3PureCSE.h | Apple Inc. | BSD-2-Clause |
+| crates/backend/r6/src/phases/legalize_memory_offsets.rs | Source/JavaScriptCore/b3/B3LegalizeMemoryOffsets.cpp, B3MemoryValue.cpp, B3MemoryValueInlines.h | Apple Inc. | BSD-2-Clause |
+| crates/backend/r6/src/phases/lower_macros.rs | Source/JavaScriptCore/b3/B3LowerMacros.cpp | Apple Inc. | BSD-2-Clause |
+| crates/backend/r6/src/phases/lower_macros_after_optimizations.rs | Source/JavaScriptCore/b3/B3LowerMacrosAfterOptimizations.cpp, B3BulkMemoryValue.cpp | Apple Inc. | BSD-2-Clause |
+| crates/backend/r6/src/phases/eliminate_common_subexpressions.rs | Source/JavaScriptCore/b3/B3EliminateCommonSubexpressions.cpp | Apple Inc. | BSD-2-Clause |
+| crates/backend/r6/src/phases/fold_path_constants.rs | Source/JavaScriptCore/b3/B3FoldPathConstants.cpp | Apple Inc. | BSD-2-Clause |
+| crates/backend/r6/src/phases/canonicalize_pre_post_increments.rs | Source/JavaScriptCore/b3/B3CanonicalizePrePostIncrements.cpp | Apple Inc. | BSD-2-Clause |
+| crates/backend/r6/src/ssa_calculator.rs | Source/JavaScriptCore/b3/B3SSACalculator.h, Source/WTF/wtf/SSACalculator.h | Apple Inc. | BSD-2-Clause |
+| crates/backend/r6/src/limits.rs | Source/JavaScriptCore/b3/B3Limits.h | Oven, Inc. | BSD-2-Clause |
+| crates/backend/r6/src/range_reductions.rs | Source/JavaScriptCore/b3/B3RangeReductions.cpp, B3RangeReductions.h | Oven, Inc. | BSD-2-Clause |
+| crates/backend/r6/src/phases/reduce_strength.rs | Source/JavaScriptCore/b3/B3ReduceStrength.cpp, B3ReduceStrength.h | Apple Inc. and Oven, Inc. | BSD-2-Clause |
+| crates/backend/r6/src/lower_to_air/mod.rs | Source/JavaScriptCore/b3/B3LowerToAir.cpp, B3ImmediateForms.h, b3/air/AirExtendedForms.h | Apple Inc., the V8 project authors and Oven, Inc. | BSD-2-Clause |
+| crates/backend/r6/src/lower_to_air/compare.rs | Source/JavaScriptCore/b3/B3LowerToAir.cpp | Apple Inc. and the V8 project authors | BSD-2-Clause |
+| crates/backend/r6/src/lower_to_air/lower.rs | Source/JavaScriptCore/b3/B3LowerToAir.cpp | Apple Inc. and the V8 project authors | BSD-2-Clause |
+| crates/backend/r6/src/lower_to_air/specials.rs | Source/JavaScriptCore/b3/B3StackmapSpecial.cpp, B3PatchpointSpecial.cpp, B3CheckSpecial.cpp, B3StackmapGenerationParams.cpp, b3/air/AirBlockEntryClobberSpecial.cpp | Apple Inc. and Oven, Inc. | BSD-2-Clause |
+| crates/backend/r6/src/generate.rs | Source/JavaScriptCore/b3/B3Generate.cpp | Apple Inc. | BSD-2-Clause |
+| crates/backend/r6/src/procedure.rs | Source/JavaScriptCore/b3/B3Procedure.h, B3Procedure.cpp, B3ProcedureInlines.h, B3BasicBlockInlines.h, B3BasicBlockUtils.h, B3Variable.h, B3SlotBaseValue.h | Apple Inc. and Oven, Inc. | BSD-2-Clause |
+| crates/backend/r6/src/relocatable.rs | Source/JavaScriptCore/b3/B3RelocatableValue.h, B3RelocatableValue.cpp, B3RelocationLowering.h | Oven, Inc. | BSD-2-Clause |
+| crates/backend/r6/src/stackmap.rs | Source/JavaScriptCore/b3/B3StackmapValue.h, B3StackmapValue.cpp, B3PatchpointValue.h, B3CheckValue.h, B3StackmapGenerationParams.h, B3ConstrainedValue.h | Apple Inc. | BSD-2-Clause |
+| crates/backend/r6/src/tests.rs | Source/JavaScriptCore/b3/testb3_1.cpp | Apple Inc. | BSD-2-Clause |
+| crates/backend/r6/src/types.rs | Source/JavaScriptCore/b3/B3Type.h, B3Bank.h, B3Width.h | Apple Inc. | BSD-2-Clause |
+| crates/backend/r6/src/validate.rs | Source/JavaScriptCore/b3/B3Validate.cpp, B3Validate.h | Apple Inc. | BSD-2-Clause |
+| crates/backend/r6/src/value.rs | Source/JavaScriptCore/b3/B3Value.h, B3Value.cpp, B3ValueInlines.h, B3*Value.h | Apple Inc. and Oven, Inc. | BSD-2-Clause |
+| crates/backend/r6/src/value_rep.rs | Source/JavaScriptCore/b3/B3ValueRep.h, B3ValueRep.cpp, Source/JavaScriptCore/jit/Reg.h, Source/JavaScriptCore/jit/RegisterSet.h | Apple Inc. | BSD-2-Clause |
 | crates/backend/air/src/allocate_registers_and_stack_and_generate_code.rs | Source/JavaScriptCore/b3/air/AirAllocateRegistersAndStackAndGenerateCode.cpp | Apple Inc. | BSD-2-Clause |
 | crates/backend/air/src/allocate_registers_by_greedy.rs | Source/JavaScriptCore/b3/air/AirAllocateRegistersByGreedy.cpp, Source/JavaScriptCore/b3/air/AirAllocateRegistersByGreedy.h | Apple Inc. | BSD-2-Clause |
 | crates/backend/air/src/bit_matrix_liveness.rs | Source/JavaScriptCore/b3/air/AirBitMatrixLiveness.h | Oven, Inc. | BSD-2-Clause |

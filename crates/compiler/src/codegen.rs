@@ -1,9 +1,9 @@
-use crate::fast::b3emit::backend::{JitCode, ObjCode, Session, Target};
-use crate::fast::b3emit::cl::frontend::{FunctionBuilder, Variable};
-use crate::fast::b3emit::cl::ir::condcodes::{FloatCC, IntCC};
-use crate::fast::b3emit::cl::ir::{self, types, AbiParam, InstBuilder, MemFlagsData, Signature, TrapCode, Type, Value};
-use crate::fast::b3emit::cl::isa::{CallConv, TargetFrontendConfig};
-use crate::fast::b3emit::define::{compile_jit, compile_object, Built};
+use crate::fast::r6emit::backend::{JitCode, ObjCode, Session, Target};
+use crate::fast::r6emit::cl::frontend::{FunctionBuilder, Variable};
+use crate::fast::r6emit::cl::ir::condcodes::{FloatCC, IntCC};
+use crate::fast::r6emit::cl::ir::{self, types, AbiParam, InstBuilder, MemFlagsData, Signature, TrapCode, Type, Value};
+use crate::fast::r6emit::cl::isa::{CallConv, TargetFrontendConfig};
+use crate::fast::r6emit::define::{compile_jit, compile_object, Built};
 use crate::mir::*;
 use crate::obj::Object;
 use crate::rtabi;

@@ -2397,14 +2397,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "overture-b3"
-version = "0.1.0"
-dependencies = [
- "overture-air",
- "overture-assembler",
-]
-
-[[package]]
 name = "overture-base"
 version = "0.1.0"
 
@@ -2539,9 +2531,9 @@ dependencies = [
  "anyhow",
  "overture-air",
  "overture-assembler",
- "overture-b3",
  "overture-base",
  "overture-engine",
+ "overture-r6",
  "overture-wasm",
  "wasmparser",
  "wat",
@@ -2564,6 +2556,14 @@ dependencies = [
  "sha2",
  "tar",
  "ureq",
+]
+
+[[package]]
+name = "overture-r6"
+version = "0.1.0"
+dependencies = [
+ "overture-air",
+ "overture-assembler",
 ]
 
 [[package]]

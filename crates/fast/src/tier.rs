@@ -1,4 +1,4 @@
-use crate::b3emit::OsrMap;
+use crate::r6emit::OsrMap;
 use crate::{Feedback, SiteAddrs};
 use anyhow::{anyhow, Result};
 use overture_engine::bytecode::{FuncCode, Op};
@@ -168,8 +168,8 @@ impl Worker {
 
     fn attempt(&mut self, a: Attempt, owner: usize) -> Result<usize> {
         let mode = match a.osr {
-            Some((pc, map)) => crate::b3emit::define::Mode::Osr { pc, map },
-            None => crate::b3emit::define::Mode::Fast,
+            Some((pc, map)) => crate::r6emit::define::Mode::Osr { pc, map },
+            None => crate::r6emit::define::Mode::Fast,
         };
         let fc = unsafe { &*(a.fc as *const FuncCode) };
         let r = overture_base::crash::guarded(AssertUnwindSafe(|| build_b3(fc, &a.sites, mode, owner)));
@@ -261,9 +261,9 @@ impl Worker {
     }
 }
 
-fn build_b3(fc: &FuncCode, sites: &SiteAddrs, m: crate::b3emit::define::Mode, owner: usize) -> Result<usize> {
-    use crate::b3emit::backend::Target;
-    use crate::b3emit::define as b3;
+fn build_b3(fc: &FuncCode, sites: &SiteAddrs, m: crate::r6emit::define::Mode, owner: usize) -> Result<usize> {
+    use crate::r6emit::backend::Target;
+    use crate::r6emit::define as b3;
     let osr = matches!(m, b3::Mode::Osr { .. });
     let wrapped = b3::Sites::Addrs(sites);
     let mem0 = overture_engine::gc::malloc_peak_reset();
@@ -272,9 +272,9 @@ fn build_b3(fc: &FuncCode, sites: &SiteAddrs, m: crate::b3emit::define::Mode, ow
     if dump {
         let _ = std::fs::write(format!("ovops_{}.txt", fc.span.0), fc.ops.iter().enumerate().map(|(i, o)| format!("{i} {o:?}\n")).collect::<String>());
     }
-    overture_b3::generate::DUMP_THIS.with(|d| d.set(dump));
+    overture_r6::generate::DUMP_THIS.with(|d| d.set(dump));
     let code = b3::compile_jit(built);
-    overture_b3::generate::DUMP_THIS.with(|d| d.set(false));
+    overture_r6::generate::DUMP_THIS.with(|d| d.set(false));
     let code = code?;
     if overture_air::timing::enabled() {
         eprintln!("b3mem {} span={:?} ops={} osr={} code={} peak={}KB", fc.name.to_string(), fc.span, fc.ops.len(), osr, code.size, (overture_engine::gc::malloc_peak() - mem0) / 1024);

@@ -8,7 +8,7 @@ thread_local! {
 
 pub fn enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("OV_B3_TIME").is_some())
+    *ON.get_or_init(|| std::env::var_os("OV_R6_TIME").is_some())
 }
 
 pub fn record(name: &str, d: Duration) {

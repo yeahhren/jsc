@@ -280,18 +280,18 @@ fn explain_undefinable(i: usize, c: &FuncCode) {
     }
 }
 
-type B3Done = ([bool; 3], Vec<(u8, String, crate::fast::b3emit::backend::ObjCode)>);
+type B3Done = ([bool; 3], Vec<(u8, String, crate::fast::r6emit::backend::ObjCode)>);
 
 fn b3_job(code: &FuncCode, job: &Job, targets: &[usize], pred: Option<Rc<crate::fast::predict::FnPred>>, have_shapes: bool) -> Result<B3Done> {
     let mut out = Vec::new();
-    use crate::fast::b3emit::backend::Target;
-    use crate::fast::b3emit::define as b3;
+    use crate::fast::r6emit::backend::Target;
+    use crate::fast::r6emit::define as b3;
     let i = job.i;
     let [calls, globals, props, flag, hot, prof] = job.sites.clone();
     let sd = b3::Packed { calls, globals, props, flag, hot, prof, shapes: have_shapes.then(|| "ov_shape_table".to_string()), pred, compact: job.compact, split: job.split, root: i == 0 };
     let sites = b3::Sites::Packed(&sd);
     let targets: Vec<String> = targets.iter().map(|t| format!("overture_fast_{t}")).collect();
-    let cc = crate::fast::b3emit::cl::isa::CallConv::host();
+    let cc = crate::fast::r6emit::cl::isa::CallConv::host();
     let mut emit = |kind: u8, fname: String, built: b3::Built| -> Result<bool> {
         let ok = built.ok;
         let code = b3::compile_object(built)?;

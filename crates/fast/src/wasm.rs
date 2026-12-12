@@ -1,12 +1,12 @@
-use crate::b3emit::backend::{Session, Target};
-use crate::b3emit::cl::frontend::{FunctionBuilder, Variable};
-use crate::b3emit::cl::ir::condcodes::{FloatCC, IntCC};
-use crate::b3emit::cl::ir::{
+use crate::r6emit::backend::{Session, Target};
+use crate::r6emit::cl::frontend::{FunctionBuilder, Variable};
+use crate::r6emit::cl::ir::condcodes::{FloatCC, IntCC};
+use crate::r6emit::cl::ir::{
     self, types, AbiParam, AliasRegion, Block, BlockCall, Ieee32, Ieee64, InstBuilder, JumpTableData, MemFlagsData, SigRef, Signature, StackSlotData,
     StackSlotKind, Type, Value,
 };
-use crate::b3emit::cl::isa::{CallConv, TargetFrontendConfig};
-use crate::b3emit::define::{compile_jit, Built};
+use crate::r6emit::cl::isa::{CallConv, TargetFrontendConfig};
+use crate::r6emit::define::{compile_jit, Built};
 use overture_wasm::info::*;
 use overture_wasm::runtime::*;
 use overture_wasm::types::*;

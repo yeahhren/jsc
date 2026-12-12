@@ -9,8 +9,8 @@ fn step_loop() -> NativeFn {
 }
 
 fn compile_fast(code: &FuncCode) -> Option<(usize, usize, Vec<(u32, u32)>)> {
-    use crate::fast::b3emit::backend::Target;
-    use crate::fast::b3emit::define as b3;
+    use crate::fast::r6emit::backend::Target;
+    use crate::fast::r6emit::define as b3;
     let attempt = overture_base::crash::guarded(std::panic::AssertUnwindSafe(|| -> Result<Option<(usize, usize, Vec<(u32, u32)>)>> {
         let Some(built) = b3::define(Target::Jit, code, None, &[], b3::Mode::Fast)? else { return Ok(None) };
         if !built.ok {

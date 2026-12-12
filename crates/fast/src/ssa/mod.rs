@@ -2,7 +2,7 @@ use crate::SiteAddrs;
 use anyhow::{anyhow, Result};
 use overture_engine::bytecode::FuncCode;
 
-pub mod b3lower;
+pub mod r6lower;
 pub mod build;
 pub mod dfg;
 pub mod exit_profile;
@@ -105,8 +105,8 @@ pub fn build_graph(fc: &FuncCode, plan: &crate::plan::Plan, sites: &SiteAddrs, o
 }
 
 pub fn place_landing(fc: &FuncCode, sites: &SiteAddrs, owner: usize, pcs: Vec<usize>, cell: usize) -> Result<usize> {
-    use crate::b3emit::backend::Target;
-    use crate::b3emit::define as b3;
+    use crate::r6emit::backend::Target;
+    use crate::r6emit::define as b3;
     let wrapped = b3::Sites::Addrs(sites);
     let built = b3::define(Target::Jit, fc, Some(&wrapped), &[], b3::Mode::Landing { pcs, cell })?.ok_or_else(|| anyhow!("landing not definable"))?;
     let code = b3::compile_jit(built)?;
@@ -118,8 +118,8 @@ pub fn place_landing(fc: &FuncCode, sites: &SiteAddrs, owner: usize, pcs: Vec<us
 }
 
 #[allow(clippy::too_many_arguments)]
-fn compile_b3(g: &ir::Graph, plan: &crate::plan::Plan, fc: &FuncCode, owner: usize, cell: *mut land::Cell, sites: &SiteAddrs, ocb: *mut reopt::OptimizedCodeBlock, osr: bool, remap: Option<&crate::b3emit::OsrMap>) -> Option<usize> {
-    let r = overture_base::crash::guarded(std::panic::AssertUnwindSafe(|| b3lower::compile_jit(g, plan, cell as usize, sites.code_ptr, ocb as usize, remap)));
+fn compile_b3(g: &ir::Graph, plan: &crate::plan::Plan, fc: &FuncCode, owner: usize, cell: *mut land::Cell, sites: &SiteAddrs, ocb: *mut reopt::OptimizedCodeBlock, osr: bool, remap: Option<&crate::r6emit::OsrMap>) -> Option<usize> {
+    let r = overture_base::crash::guarded(std::panic::AssertUnwindSafe(|| r6lower::compile_jit(g, plan, cell as usize, sites.code_ptr, ocb as usize, remap)));
     let code = match r {
         Ok(Ok(c)) => c,
         Ok(Err(e)) => {
@@ -148,7 +148,7 @@ fn compile_b3(g: &ir::Graph, plan: &crate::plan::Plan, fc: &FuncCode, owner: usi
     Some(code.start)
 }
 
-pub fn compile_jit(fc: &FuncCode, sites: &SiteAddrs, owner: usize, osr: Option<usize>, remap: Option<&crate::b3emit::OsrMap>, entry_cell: usize) -> Result<usize> {
+pub fn compile_jit(fc: &FuncCode, sites: &SiteAddrs, owner: usize, osr: Option<usize>, remap: Option<&crate::r6emit::OsrMap>, entry_cell: usize) -> Result<usize> {
     let plan = crate::plan::build_with(fc, &sites.hints).ok_or_else(|| anyhow!("no plan"))?;
     if osr.is_some() && entry_cell == 0 && crate::plan::build(fc).is_none_or(|p| p.num_class != plan.num_class) {
         return Err(anyhow!("osr layout mismatch"));

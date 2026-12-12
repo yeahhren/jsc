@@ -102,7 +102,7 @@ pub fn write(obj: &Object) -> Result<Vec<u8>> {
     let starts = lay.starts.clone();
     let mut unwinds: Vec<(usize, u32)> = Vec::new();
     for (i, f) in obj.funcs.iter().enumerate() {
-        if let Some(info) = f.frame.as_ref().and_then(overture_fast::b3emit::unwind::win64) {
+        if let Some(info) = f.frame.as_ref().and_then(overture_fast::r6emit::unwind::win64) {
             align(&mut xdata.data, 4, 0);
             unwinds.push((i, xdata.data.len() as u32));
             xdata.data.extend_from_slice(&info);
