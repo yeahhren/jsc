@@ -10,7 +10,7 @@ use overture_r6::stackmap::{StackmapGenerationParams, StackmapGenerator};
 use overture_r6::value_rep::{RegisterSet as BSet, ValueRep, ValueRepKind};
 use overture_engine::fast_ic::{PC_H2, PC_H2SHAPE, PC_HOLDER, PC_HSHAPE, PC_IDX, PC_KIND, PC_SHAPE, PC_TO};
 use overture_engine::layout::Layout;
-use overture_engine::value::{EMPTY_BITS, T_OBJ, T_SPECIAL, T_STR, T_SYM, UNDEFINED_BITS};
+use overture_engine::value::{EMPTY_BITS, T_OBJ, T_SPECIAL, T_STR, UNDEFINED_BITS};
 use std::sync::{Arc, Mutex};
 
 const TEMP: GPRReg = GPRInfo::NON_PRESERVED_NON_ARGUMENT_GPR0;
@@ -293,9 +293,7 @@ pub(crate) fn gen_get(ic: GetIc, syms: Arc<Mutex<Syms>>) -> StackmapGenerator {
         if ic.want_num {
             slow.append(jit.branch32_rc_r_i32(Rc::AboveOrEqual, r.s1, TrustedImm32(T_SPECIAL as i32)));
         } else {
-            jit.move_reg(r.s1, r.s0);
-            jit.or64_i32_r(TrustedImm32((T_SYM ^ overture_engine::property::T_ACC) as i32), r.s0);
-            slow.append(jit.branch32_rc_r_i32(Rc::Equal, r.s0, TrustedImm32(overture_engine::property::T_ACC as i32)));
+            slow.append(jit.branch32_rc_r_i32(Rc::Equal, r.s1, TrustedImm32(overture_engine::property::T_ACC as i32)));
             jit.move_i64_r(TrustedImm64(EMPTY_BITS as i64), r.s0);
             slow.append(jit.branch64_rc_r_a(Rc::Equal, r.s0, Address::new(r.s2, 0)));
         }

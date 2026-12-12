@@ -112,12 +112,16 @@ unsafe extern "C" fn from_char_code(_: *mut Vm, _: *const Value, args: *const Va
 
 unsafe extern "C" fn push(_: *mut Vm, this: *const Value, args: *const Value, argc: u32, out: *mut Value) -> u32 {
     let View::Obj(o) = (&*this).view() else { return DECLINE };
-    if argc != 1 {
+    if argc == 0 {
         return DECLINE;
     }
     let mut d = o.borrow_mut();
     if !matches!(d.class, Class::Array) || !d.props.extensible || !d.props.array_push((*args).clone()) {
         return DECLINE;
+    }
+    for k in 1..argc as usize {
+        let pushed = d.props.array_push((*args.add(k)).clone());
+        debug_assert!(pushed);
     }
     let n = d.props.array_len().unwrap_or(0) as f64;
     drop(d);

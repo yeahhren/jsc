@@ -312,8 +312,7 @@ impl<'a, 'b> Emitter<'a, 'b> {
 
     fn value_ok_at(&mut self, vt: Value, slot: Value) -> Value {
         use overture_engine::value::*;
-        let vm2 = self.b.ins().bor_imm(vt, (T_SYM ^ overture_engine::property::T_ACC) as i64);
-        let ns = self.b.ins().icmp_imm(IntCC::NotEqual, vm2, overture_engine::property::T_ACC as i64);
+        let ns = self.b.ins().icmp_imm(IntCC::NotEqual, vt, overture_engine::property::T_ACC as i64);
         let w = self.load_word(slot);
         let k = self.b.ins().iconst(types::I64, EMPTY_BITS as i64);
         let ne = self.b.ins().icmp(IntCC::NotEqual, w, k);
