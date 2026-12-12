@@ -60,6 +60,10 @@ static FORCE: AtomicBool = AtomicBool::new(false);
 static REQUESTED: AtomicBool = AtomicBool::new(false);
 static LAST_FULL: AtomicBool = AtomicBool::new(false);
 static TARGET: AtomicUsize = AtomicUsize::new(0);
+static NURSERY: AtomicUsize = AtomicUsize::new(0);
+static mut NURSERY_MIN: usize = 0;
+static mut NURSERY_MAX: usize = 0;
+static mut LAST_END: Option<std::time::Instant> = None;
 static MIN_PAGES: AtomicUsize = AtomicUsize::new(0);
 static MALLOC_DELTA: AtomicIsize = AtomicIsize::new(0);
 
@@ -116,7 +120,12 @@ pub fn init(young_mb: usize, min_mb: usize) {
         };
         b.set_option("threads", &n.to_string());
         let young = young_mb.max(1) << 20;
-        b.set_option("nursery", &format!("Bounded:{young},{young}"));
+        let low = (overture_base::options().gc_nursery_min_mb.max(1) << 20).min(young);
+        NURSERY_MIN = low;
+        NURSERY_MAX = young;
+        NURSERY.store(low, Relaxed);
+        LAST_END = Some(std::time::Instant::now());
+        b.set_option("nursery", &format!("Bounded:{low},{young}"));
         let m: &'static MMTK<Ov> = Box::leak(mm::mmtk_init::<Ov>(&b));
         MMTK_PTR = m;
         let l = mmtk::util::heap::vm_layout::vm_layout();
@@ -418,12 +427,31 @@ unsafe fn after_gc(us: u64) {
     } else {
         MINORS += 1;
     }
+    resize_nursery(full, us);
     PAUSE_TOTAL += us;
     PAUSE_MAX = PAUSE_MAX.max(us);
     MALLOC_MARK = super::malloc_bytes();
     if overture_base::log::enabled(overture_base::log::Level::Trace, "gc") {
-        overture_base::log::trace("gc", format_args!("{} #{} {}us used={}KB owners={}", if full { "major" } else { "minor" }, MINORS + MAJORS, us, mm::used_bytes(mmtk()) >> 10, (*std::ptr::addr_of!(OLD_OWN)).len()));
+        overture_base::log::trace("gc", format_args!("{} #{} {}us used={}KB nursery={}KB owners={}", if full { "major" } else { "minor" }, MINORS + MAJORS, us, mm::used_bytes(mmtk()) >> 10, NURSERY.load(Relaxed) >> 10, (*std::ptr::addr_of!(OLD_OWN)).len()));
     }
+}
+
+unsafe fn resize_nursery(full: bool, us: u64) {
+    let now = std::time::Instant::now();
+    let Some(prev) = LAST_END.replace(now) else { return };
+    if full {
+        return;
+    }
+    let run = now.duration_since(prev).as_micros() as u64;
+    let n = NURSERY.load(Relaxed);
+    let next = if us * 25 > run {
+        (n * 2).min(NURSERY_MAX)
+    } else if us * 100 < run {
+        (n * 3 / 4).max(NURSERY_MIN)
+    } else {
+        n
+    };
+    NURSERY.store(next & !4095, Relaxed);
 }
 
 pub fn stats() -> (usize, usize, u64, u64) {
@@ -758,6 +786,10 @@ impl GCTriggerPolicy<Ov> for Trig {
                 g.force_full_heap_collection();
             }
         }
+    }
+
+    fn max_nursery_bytes(&self) -> Option<usize> {
+        Some(NURSERY.load(Relaxed))
     }
 
     fn is_heap_full(&self, plan: &dyn Plan<VM = Ov>) -> bool {

@@ -231,6 +231,9 @@ impl<VM: VMBinding> GCTrigger<VM> {
     pub fn get_max_nursery_bytes(&self) -> usize {
         use crate::util::options::NurserySize;
         debug_assert!(self.plan().generational().is_some());
+        if let Some(b) = self.policy.max_nursery_bytes() {
+            return b;
+        }
         match *self.options.nursery {
             NurserySize::Bounded { min: _, max } => max,
             NurserySize::ProportionalBounded { min: _, max } => {
@@ -333,6 +336,10 @@ pub trait GCTriggerPolicy<VM: VMBinding>: Sync + Send {
     /// Failing to do so may result in unnecessay GCs, or result in an infinite loop if the new heap size
     /// can never accomodate the pending allocation.
     fn on_pending_allocation(&self, _pages: usize) {}
+    /// The current nursery bound in bytes, when the policy sizes the nursery itself.
+    fn max_nursery_bytes(&self) -> Option<usize> {
+        None
+    }
     /// Inform the triggering policy that a GC cycle starts. A GC cycle consists of one or more
     /// GC pauses (see [`Self::on_pause_start`]) plus any concurrent work in between the pauses.
     /// For a stop-the-world GC, a GC cycle is just a single pause, and this is called at the same

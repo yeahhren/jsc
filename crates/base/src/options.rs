@@ -111,8 +111,9 @@ macro_rules! define_options {
 
 define_options! {
     gc_enabled: bool = true, "gc.enabled", "Run the garbage collector";
-    gc_nursery_mb: usize = 24, "gc.nursery-mb", "Young generation size in MiB";
-    gc_min_mb: usize = 64, "gc.min-mb", "Heap size in MiB before the first full collection";
+    gc_nursery_mb: usize = 24, "gc.nursery-mb", "Largest young generation size in MiB";
+    gc_min_mb: usize = 32, "gc.min-mb", "Heap size in MiB before the first full collection";
+    gc_nursery_min_mb: usize = 4, "gc.nursery-min-mb", "Smallest nursery in MiB; the nursery grows toward gc.nursery-mb while collection time is high";
     gc_prefault_mb: usize = 2, "gc.prefault-mb", "Heap MiB faulted in on a background thread ahead of allocation (0 disables)";
     gc_threads: usize = 0, "gc.threads", "Garbage collector worker threads (0 picks from the CPU count, at most 8)";
     gc_verify: bool = false, "gc.verify", "Check heap invariants after every collection (slow)";
