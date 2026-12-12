@@ -1070,7 +1070,7 @@ pub fn poll(vm: &mut Vm) {
 }
 
 fn heap_size() -> usize {
-    space::account().1 + super::malloc_bytes()
+    space::old_footprint() + super::malloc_bytes()
 }
 
 unsafe fn step_paced(vm: &mut Vm) {

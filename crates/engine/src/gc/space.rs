@@ -400,6 +400,13 @@ pub fn account() -> (usize, usize) {
     }
 }
 
+pub fn old_footprint() -> usize {
+    unsafe {
+        let s = &*SPACE.get();
+        (s.used_regions * REGION).saturating_sub(s.young_budget).max(s.old_bytes)
+    }
+}
+
 pub fn used_regions() -> usize {
     unsafe { (*SPACE.get()).used_regions }
 }
