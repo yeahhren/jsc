@@ -62,6 +62,10 @@ pub fn trim_malloc() {
     unsafe { mi_collect(false) }
 }
 
+pub fn release_malloc() {
+    unsafe { mi_collect(true) }
+}
+
 pub fn malloc_bytes() -> usize {
     MALLOC.try_with(|m| m.get().max(0) as usize).unwrap_or(0)
 }

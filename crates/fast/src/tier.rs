@@ -326,6 +326,7 @@ fn worker_loop(q: Arc<Queue>, tx: Sender<Done>) {
             return;
         }
         overture_engine::tier::signal_ready();
+        overture_engine::gc::release_malloc();
     }
 }
 
@@ -956,6 +957,7 @@ pub unsafe fn init(root: &Rc<FuncCode>, site_table: *const usize, targets: &[u8]
         index.insert(&**c as *const FuncCode as usize, i);
     }
     overture_engine::tier::set_hook(hook);
+    overture_air::timing::set_memory_probe(overture_engine::gc::malloc_peak_reset, overture_engine::gc::malloc_peak);
     overture_engine::tier::set_drain(drain);
     overture_engine::tier::set_heat(heat);
     overture_engine::tier::set_shutdown(shutdown);
